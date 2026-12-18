@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       minio:
-        image: minio/minio:latest
+        image: quay.io/minio/minio:latest
         env:
           MINIO_ROOT_USER: minioadmin
           MINIO_ROOT_PASSWORD: minioadmin_ci_password
@@ -47,8 +47,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Start MinIO and create test bucket
         run: |
-          docker run --rm --network host minio/mc:latest alias set local http://127.0.0.1:9000 minioadmin minioadmin_ci_password
-          docker run --rm --network host minio/mc:latest mb --ignore-existing local/orbit-ci-artifacts
+          docker run --rm --network host quay.io/minio/mc:latest alias set local http://127.0.0.1:9000 minioadmin minioadmin_ci_password
+          docker run --rm --network host quay.io/minio/mc:latest mb --ignore-existing local/orbit-ci-artifacts
       - name: Run S3 unit tests
         run: cargo test -p orbit-state --test s3_artifact_unit -- --nocapture
       - name: Run live S3 ArtifactStore conformance suite

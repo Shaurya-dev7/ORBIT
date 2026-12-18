@@ -1816,6 +1816,11 @@ impl StateStore for PostgresStore {
         )?);
         let mode = str_to_execution_mode(&task_row.try_get::<String, _>("execution_mode")?);
 
+        let mut rec = effect.clone();
+        if rec.status == EffectStatus::Pending {
+            rec.transition(EffectTransition::MarkInFlight, now)?;
+        }
+
         let now_str = format_ts(now)?;
         sqlx::query(
             "INSERT INTO effects \
@@ -1823,23 +1828,21 @@ impl StateStore for PostgresStore {
               request_digest, status, receipt_ref_json, resolution_json, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
-        .bind(effect.effect_id.as_uuid().to_string())
-        .bind(effect.task_id.as_uuid().to_string())
-        .bind(effect.attempt_epoch.as_u64() as i64)
-        .bind(serde_json::to_string(&effect.capability)?)
-        .bind(effect.idempotency_key.as_str())
-        .bind(effect.request_digest.as_str())
-        .bind(effect_status_to_str(effect.status))
+        .bind(rec.effect_id.as_uuid().to_string())
+        .bind(rec.task_id.as_uuid().to_string())
+        .bind(rec.attempt_epoch.as_u64() as i64)
+        .bind(serde_json::to_string(&rec.capability)?)
+        .bind(rec.idempotency_key.as_str())
+        .bind(rec.request_digest.as_str())
+        .bind(effect_status_to_str(rec.status))
         .bind(
-            effect
-                .receipt_ref
+            rec.receipt_ref
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,
         )
         .bind(
-            effect
-                .resolution_source
+            rec.resolution_source
                 .as_ref()
                 .map(serde_json::to_string)
                 .transpose()?,
@@ -1853,19 +1856,19 @@ impl StateStore for PostgresStore {
             RecordEventParams {
                 ts: now,
                 workflow_id: wf_id,
-                task_id: Some(effect.task_id),
-                attempt_epoch: Some(effect.attempt_epoch),
+                task_id: Some(rec.task_id),
+                attempt_epoch: Some(rec.attempt_epoch),
                 execution_mode: mode,
                 kind: EventKind::EffectStateChanged,
                 detail: json!({
-                    "effect_id": effect.effect_id,
-                    "status": effect_status_to_str(effect.status),
+                    "effect_id": rec.effect_id,
+                    "status": effect_status_to_str(rec.status),
                 }),
             },
         )
         .await?;
         tx.commit().await?;
-        Ok(effect.clone())
+        Ok(rec)
     }
 
     async fn transition_effect(

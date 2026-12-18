@@ -3,7 +3,9 @@
 
 use std::io;
 use std::path::Path;
+#[cfg(windows)]
 use std::pin::Pin;
+#[cfg(windows)]
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -11,7 +13,9 @@ use orbit_protocol::ipc_v1::{
     decode_frame, encode_frame, IpcEnvelope, IpcFrameError, MAX_IPC_FRAME_BYTES,
 };
 use thiserror::Error;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+#[cfg(windows)]
+use tokio::io::ReadBuf;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
 #[derive(Debug, Error)]
