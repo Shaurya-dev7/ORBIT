@@ -2668,16 +2668,26 @@ fn require_planner(
 /// `POST /v1/plans` — Propose, validate, and optionally submit an execution plan (`CAP-012` Step 4.2).
 pub async fn create_plan(
     State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
     headers: HeaderMap,
     Json(req): Json<CreatePlanRequest>,
 ) -> Result<(StatusCode, Json<ExecutionPlanResponse>), ApiError> {
     let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManagePlan)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let planner = require_planner(&state, rid)?;
     let now = OffsetDateTime::now_utc();
     let resp = planner
         .create_plan(req, now)
         .await
         .map_err(|e| ApiError::from_gateway(e, rid))?;
+    if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
+        state
+            .store
+            .set_plan_tenant(resp.plan.plan_id, &principal.tenant_id)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+    }
     Ok((StatusCode::CREATED, Json(resp)))
 }
 
@@ -3405,7 +3415,7 @@ pub async fn dashboard_summary(
 
     let all_events = state
         .store
-        .export_audit_events(&principal.tenant_id, None, 200)
+        .export_audit_events(&principal.tenant_id, None, 10_000)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
     let recent_events: Vec<EventItemDto> = all_events
@@ -3554,7 +3564,10 @@ pub async fn stream_events(
                     }
                 }
             }
-            tokio::time::sleep(poll_dur).await;
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = tokio::time::sleep(poll_dur) => {}
+            }
         }
     });
 
