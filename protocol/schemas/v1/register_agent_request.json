@@ -1,0 +1,26 @@
+{
+  "agent_id": "00000000-0000-0000-0000-000000000010",
+  "version": "1.0.0",
+  "name": "triage-agent",
+  "runtime": "python",
+  "entrypoint": "triage:run",
+  "capability_ceiling": [
+    {
+      "grant_id": "00000000-0000-0000-0000-000000000001",
+      "capability": {
+        "kind": "fs_read",
+        "path_prefix": "/workspace/*"
+      },
+      "expires_at": "2027-01-01T00:00:00Z"
+    }
+  ],
+  "default_budget": {
+    "cost_nano_usd": 1000000000,
+    "input_tokens": 100000,
+    "output_tokens": 50000,
+    "model_calls": 20,
+    "tool_calls": 10,
+    "runtime_seconds": 300
+  },
+  "checkpoint_schema_version": 1
+}

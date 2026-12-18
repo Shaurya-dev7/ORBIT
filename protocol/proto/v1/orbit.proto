@@ -1,0 +1,160 @@
+syntax = "proto3";
+
+package orbit.v1;
+
+// Bidirectional remote worker transport for Stage 2 ORBIT Cloud / multi-node execution.
+service OrbitWorkerService {
+  rpc WorkerStream(stream WorkerToKernelFrame) returns (stream KernelToWorkerFrame);
+  rpc GetHealth(GetHealthRequest) returns (GetHealthResponse);
+}
+
+message GetHealthRequest {}
+
+message GetHealthResponse {
+  string status = 1;
+  uint32 remote_workers_connected = 2;
+  uint64 max_frame_bytes = 3;
+}
+
+message WorkerToKernelFrame {
+  string protocol_version = 1;
+  string request_id = 2;
+  string correlation_id = 3;
+  string task_id = 4;
+  uint64 attempt_epoch = 5;
+  string traceparent = 6;
+  string sent_at_rfc3339 = 7;
+
+  oneof payload {
+    WorkerRegister register = 10;
+    WorkerHeartbeat heartbeat = 11;
+    CheckpointCommit checkpoint_commit = 12;
+    EffectBegin effect_begin = 13;
+    EffectComplete effect_complete = 14;
+    TaskComplete task_complete = 15;
+    TaskFail task_fail = 16;
+    Ack ack = 17;
+    Error error = 18;
+    TaskPreempted task_preempted = 19;
+  }
+}
+
+message KernelToWorkerFrame {
+  string protocol_version = 1;
+  string request_id = 2;
+  string correlation_id = 3;
+  string task_id = 4;
+  uint64 attempt_epoch = 5;
+  string traceparent = 6;
+  string sent_at_rfc3339 = 7;
+
+  oneof payload {
+    TaskDispatch task_dispatch = 10;
+    TaskCancel task_cancel = 11;
+    Ack ack = 12;
+    Error error = 13;
+    TaskPreempt task_preempt = 14;
+  }
+}
+
+message WorkerRegister {
+  string worker_id = 1;
+  string runtime = 2;
+  uint32 pid = 3;
+  repeated string capabilities_tags = 4;
+  uint32 max_concurrent_tasks = 5;
+  string hostname = 6;
+  map<string, string> labels = 7;
+}
+
+message WorkerHeartbeat {
+  string worker_id = 1;
+  uint32 active_tasks = 2;
+  uint64 uptime_ms = 3;
+  float cpu_load_pct = 4;
+  bool has_cpu_load = 5;
+  uint64 memory_rss_bytes = 6;
+}
+
+message CheckpointCommit {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string step_key = 3;
+  uint32 schema_version = 4;
+  string kind = 5;
+  string payload_json = 6;
+  string request_digest = 7;
+  uint64 cost_nano_usd = 8;
+}
+
+message EffectBegin {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string idempotency_key = 3;
+  string target = 4;
+  string request_digest = 5;
+}
+
+message EffectComplete {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string effect_id = 3;
+  bool succeeded = 4;
+  string receipt_json = 5;
+  string error_message = 6;
+}
+
+message TaskComplete {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string output_json = 3;
+  uint64 cost_nano_usd = 4;
+}
+
+message TaskFail {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string error_code = 3;
+  string error_message = 4;
+  bool retryable = 5;
+}
+
+message TaskDispatch {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string entrypoint = 3;
+  string input_json = 4;
+  string checkpoints_json = 5;
+  string execution_mode = 6;
+  string fork_after_step = 7;
+  string dependency_outputs_json = 8;
+  string barrier_results_json = 9;
+}
+
+message TaskCancel {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string reason = 3;
+  uint64 grace_ms = 4;
+}
+
+message TaskPreempt {
+  string task_id = 1;
+  uint64 attempt_epoch = 2;
+  string reason = 3;
+}
+
+message TaskPreempted {
+  bool checkpoint_saved = 1;
+}
+
+message Ack {
+  string request_id = 1;
+  bool ok = 2;
+}
+
+message Error {
+  string code = 1;
+  string message = 2;
+  bool retryable = 3;
+}

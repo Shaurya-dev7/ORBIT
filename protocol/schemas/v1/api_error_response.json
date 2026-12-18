@@ -1,0 +1,6 @@
+{
+  "code": "STALE_EPOCH",
+  "message": "stale attempt epoch: expected 2, got 1",
+  "retryable": false,
+  "request_id": "00000000-0000-0000-0000-000000000999"
+}

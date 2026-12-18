@@ -1,0 +1,25 @@
+[package]
+name = "orbit-gateway"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+orbit-protocol = { path = "../orbit-protocol" }
+orbit-state = { path = "../orbit-state" }
+orbit-sandbox = { path = "../orbit-sandbox" }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }
+wat = "1"

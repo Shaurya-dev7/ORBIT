@@ -1,0 +1,16 @@
+[package]
+name = "orbit-core"
+version.workspace = true
+edition.workspace = true
+
+# STRICT RULE: Zero I/O dependencies allowed in orbit-core.
+# Do NOT add tokio, sqlx, axum, tower, reqwest, or std::fs / std::net usage.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }

@@ -1,0 +1,428 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "ORBIT Agent Execution Kernel API",
+    "version": "1.0.0",
+    "description": "Language-neutral v1 HTTP/JSON control plane and mandatory LLM/Tool syscall gateway for the ORBIT userspace agent execution kernel.",
+    "license": {
+      "name": "Apache-2.0"
+    }
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Local ORBIT daemon (orbitd)"
+    }
+  ],
+  "tags": [
+    { "name": "Health & Ops" },
+    { "name": "Agents & Tasks" },
+    { "name": "DAGs & Coordination" },
+    { "name": "LLM & Tool Syscall Gateway" },
+    { "name": "Planning & Verification" },
+    { "name": "Multi-Tenancy & Governance" },
+    { "name": "Streaming & Dashboard" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "BearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT or orb_ API Key",
+        "description": "ORBIT hashed API key (orb_...) or OIDC JWT Bearer token."
+      },
+      "ApiKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Orbit-Api-Key",
+        "description": "Optional API key header."
+      },
+      "TaskTokenAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Orbit-Task-Id",
+        "description": "Worker syscall authentication paired with X-Orbit-Attempt-Epoch."
+      }
+    },
+    "schemas": {
+      "ApiErrorResponse": {
+        "type": "object",
+        "required": ["code", "message", "retryable"],
+        "properties": {
+          "code": { "type": "string" },
+          "message": { "type": "string" },
+          "retryable": { "type": "boolean" },
+          "request_id": { "type": ["string", "null"], "format": "uuid" },
+          "details": { "type": ["object", "null"] }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "version", "sqlite_version", "wal_enabled"],
+        "properties": {
+          "status": { "type": "string" },
+          "version": { "type": "string" },
+          "sqlite_version": { "type": "string" },
+          "wal_enabled": { "type": "boolean" },
+          "active_concurrency": { "type": "integer" },
+          "queued_count": { "type": "integer" },
+          "auth_mode": { "type": ["string", "null"] },
+          "ui_enabled": { "type": ["boolean", "null"] }
+        }
+      },
+      "TaskDto": {
+        "type": "object",
+        "required": ["task_id", "workflow_id", "agent_id", "agent_version", "state", "attempt_epoch"],
+        "properties": {
+          "task_id": { "type": "string", "format": "uuid" },
+          "workflow_id": { "type": "string", "format": "uuid" },
+          "agent_id": { "type": "string", "format": "uuid" },
+          "agent_version": { "type": "string" },
+          "priority": { "type": "string" },
+          "state": { "type": "string" },
+          "attempt_epoch": { "type": "integer" },
+          "execution_mode": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "updated_at": { "type": "string", "format": "date-time" }
+        }
+      },
+      "WorkerDto": {
+        "type": "object",
+        "required": ["worker_id", "runtime", "status", "active_tasks", "max_concurrency"],
+        "properties": {
+          "worker_id": { "type": "string", "format": "uuid" },
+          "runtime": { "type": "string" },
+          "status": { "type": "string" },
+          "is_remote": { "type": "boolean" },
+          "draining": { "type": "boolean" },
+          "active_tasks": { "type": "integer" },
+          "max_concurrency": { "type": "integer" },
+          "capabilities_tags": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "EventItemDto": {
+        "type": "object",
+        "required": ["seq_id", "ts", "workflow_id", "execution_mode", "kind", "detail"],
+        "properties": {
+          "seq_id": { "type": "integer" },
+          "ts": { "type": "string", "format": "date-time" },
+          "workflow_id": { "type": "string", "format": "uuid" },
+          "task_id": { "type": ["string", "null"], "format": "uuid" },
+          "attempt_epoch": { "type": ["integer", "null"] },
+          "execution_mode": { "type": "string" },
+          "kind": { "type": "string" },
+          "detail": { "type": "object" }
+        }
+      },
+      "DashboardSummaryResponse": {
+        "type": "object",
+        "required": ["tenant_id", "auth_mode", "health", "metrics", "pending_approvals_count"],
+        "properties": {
+          "tenant_id": { "type": "string" },
+          "auth_mode": { "type": "string" },
+          "health": { "$ref": "#/components/schemas/HealthResponse" },
+          "metrics": { "type": "object" },
+          "active_tasks_count": { "type": "integer" },
+          "queued_tasks_count": { "type": "integer" },
+          "paused_tasks_count": { "type": "integer" },
+          "completed_tasks_count": { "type": "integer" },
+          "failed_tasks_count": { "type": "integer" },
+          "pending_approvals_count": { "type": "integer" },
+          "workers_online": { "type": "integer" },
+          "workers_draining": { "type": "integer" },
+          "workers_remote": { "type": "integer" },
+          "recent_events": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EventItemDto" }
+          }
+        }
+      },
+      "AuditExportResponse": {
+        "type": "object",
+        "required": ["tenant_id", "exported_at", "event_count", "bundle_digest", "events"],
+        "properties": {
+          "tenant_id": { "type": "string" },
+          "exported_at": { "type": "string", "format": "date-time" },
+          "event_count": { "type": "integer" },
+          "bundle_digest": { "type": "string" },
+          "events": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/EventItemDto" }
+          }
+        }
+      }
+    },
+    "responses": {
+      "ErrorResponse": {
+        "description": "Structured ORBIT kernel error",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ApiErrorResponse" }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    { "BearerAuth": [] },
+    { "ApiKeyHeader": [] }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "tags": ["Health & Ops"],
+        "summary": "Kernel health and subsystem diagnostics",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Healthy",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthResponse" } } }
+          },
+          "503": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "tags": ["Health & Ops"],
+        "summary": "Canonical OpenAPI 3.1.0 specification",
+        "security": [],
+        "responses": { "200": { "description": "OpenAPI JSON" } }
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "tags": ["Health & Ops"],
+        "summary": "Kernel metrics snapshot (measured vs estimated usage)",
+        "responses": {
+          "200": { "description": "Metrics snapshot" },
+          "401": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/dashboard/summary": {
+      "get": {
+        "tags": ["Streaming & Dashboard"],
+        "summary": "Consolidated tenant-scoped operator dashboard summary",
+        "responses": {
+          "200": {
+            "description": "Dashboard summary",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DashboardSummaryResponse" } } }
+          },
+          "401": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/approvals/pending": {
+      "get": {
+        "tags": ["Streaming & Dashboard"],
+        "summary": "Pending OUTCOME_UNKNOWN effects, plans, and quarantined tools",
+        "responses": {
+          "200": { "description": "Pending approvals" },
+          "401": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/events/stream": {
+      "get": {
+        "tags": ["Streaming & Dashboard"],
+        "summary": "Real-time tenant-scoped Server-Sent Events (SSE) stream",
+        "parameters": [
+          { "name": "workflow_id", "in": "query", "schema": { "type": "string", "format": "uuid" } },
+          { "name": "task_id", "in": "query", "schema": { "type": "string", "format": "uuid" } },
+          { "name": "after_seq_id", "in": "query", "schema": { "type": "integer" } },
+          { "name": "Last-Event-ID", "in": "header", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "text/event-stream", "content": { "text/event-stream": {} } },
+          "401": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/agents": {
+      "get": {
+        "tags": ["Agents & Tasks"],
+        "summary": "List registered agents for caller tenant",
+        "responses": { "200": { "description": "Agent list" }, "401": { "$ref": "#/components/responses/ErrorResponse" } }
+      },
+      "post": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Register an immutable agent blueprint",
+        "responses": { "201": { "description": "Agent registered" }, "409": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "tags": ["Agents & Tasks"],
+        "summary": "List tasks for caller tenant",
+        "responses": { "200": { "description": "Task list" }, "401": { "$ref": "#/components/responses/ErrorResponse" } }
+      },
+      "post": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Idempotently submit a task",
+        "responses": {
+          "201": { "description": "Task admitted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskDto" } } } },
+          "429": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/cancel": {
+      "post": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Cancel a queued or running task",
+        "parameters": [{ "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Task cancelled" }, "403": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
+    },
+    "/v1/tasks/{task_id}/preempt": {
+      "post": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Cooperatively preempt a running task",
+        "parameters": [{ "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Preemption requested" }, "409": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
+    },
+    "/v1/executions/{execution_id}/events": {
+      "get": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Get append-only causal event journal for an execution",
+        "parameters": [{ "name": "execution_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Execution events" } }
+      }
+    },
+    "/v1/executions/{execution_id}/replay": {
+      "post": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Trigger deterministic recorded replay or hybrid fork",
+        "parameters": [{ "name": "execution_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "201": { "description": "Replay task created" } }
+      }
+    },
+    "/v1/effects/{effect_id}/resolve": {
+      "post": {
+        "tags": ["Agents & Tasks"],
+        "summary": "Resolve an OUTCOME_UNKNOWN external side effect",
+        "parameters": [{ "name": "effect_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Effect resolved" } }
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": ["LLM & Tool Syscall Gateway"],
+        "summary": "OpenAI-compatible drop-in LLM gateway alias",
+        "security": [{ "TaskTokenAuth": [] }, { "BearerAuth": [] }],
+        "responses": {
+          "200": { "description": "Chat completion" },
+          "402": { "$ref": "#/components/responses/ErrorResponse" },
+          "409": { "$ref": "#/components/responses/ErrorResponse" }
+        }
+      }
+    },
+    "/v1/llm/chat/completions": {
+      "post": {
+        "tags": ["LLM & Tool Syscall Gateway"],
+        "summary": "Mandatory ORBIT LLM syscall gateway",
+        "security": [{ "TaskTokenAuth": [] }, { "BearerAuth": [] }],
+        "responses": { "200": { "description": "Chat completion" }, "402": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
+    },
+    "/v1/tools": {
+      "get": { "tags": ["LLM & Tool Syscall Gateway"], "summary": "List registered tools", "responses": { "200": { "description": "Tools list" } } },
+      "post": { "tags": ["LLM & Tool Syscall Gateway"], "summary": "Register a pinned tool", "responses": { "201": { "description": "Tool registered" } } }
+    },
+    "/v1/tools/invoke": {
+      "post": {
+        "tags": ["LLM & Tool Syscall Gateway"],
+        "summary": "Invoke a governed external tool or Wasm sandbox",
+        "responses": { "200": { "description": "Tool result" }, "403": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
+    },
+    "/v1/tools/{tool_id}/approve-pin": {
+      "post": {
+        "tags": ["LLM & Tool Syscall Gateway"],
+        "summary": "Approve updated tool definition pin and clear quarantine",
+        "parameters": [{ "name": "tool_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Pin approved" } }
+      }
+    },
+    "/v1/models": {
+      "get": { "tags": ["Planning & Verification"], "summary": "List registered LLM models", "responses": { "200": { "description": "Model catalog" } } },
+      "post": { "tags": ["Planning & Verification"], "summary": "Register an LLM model", "responses": { "201": { "description": "Model registered" } } }
+    },
+    "/v1/plans": {
+      "get": { "tags": ["Planning & Verification"], "summary": "List execution plans", "responses": { "200": { "description": "Plans list" } } },
+      "post": { "tags": ["Planning & Verification"], "summary": "Propose and validate a multi-model DAG plan", "responses": { "201": { "description": "Plan created" } } }
+    },
+    "/v1/plans/{plan_id}/approve": {
+      "post": {
+        "tags": ["Planning & Verification"],
+        "summary": "Approve a PAUSED_FOR_APPROVAL execution plan",
+        "parameters": [{ "name": "plan_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Plan approved" } }
+      }
+    },
+    "/v1/state/{scope}/{scope_id}/{key}": {
+      "get": {
+        "tags": ["DAGs & Coordination"],
+        "summary": "Read versioned shared blackboard entry",
+        "parameters": [
+          { "name": "scope", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "scope_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "State entry" } }
+      },
+      "put": {
+        "tags": ["DAGs & Coordination"],
+        "summary": "CAS write to versioned shared blackboard",
+        "parameters": [
+          { "name": "scope", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "scope_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "State updated" }, "409": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
+    },
+    "/v1/state/tx": {
+      "post": { "tags": ["DAGs & Coordination"], "summary": "Atomic multi-key blackboard transaction", "responses": { "200": { "description": "Transaction committed" } } }
+    },
+    "/v1/leases/acquire": {
+      "post": { "tags": ["DAGs & Coordination"], "summary": "Acquire a TTL resource lease", "responses": { "200": { "description": "Lease acquired" }, "409": { "$ref": "#/components/responses/ErrorResponse" } } }
+    },
+    "/v1/mailboxes/send": {
+      "post": { "tags": ["DAGs & Coordination"], "summary": "Send typed mailbox message", "responses": { "201": { "description": "Message queued" } } }
+    },
+    "/v1/workers": {
+      "get": {
+        "tags": ["Health & Ops"],
+        "summary": "List local and remote workers",
+        "responses": { "200": { "description": "Worker list" } }
+      }
+    },
+    "/v1/workers/{worker_id}/drain": {
+      "post": {
+        "tags": ["Health & Ops"],
+        "summary": "Drain or resume a worker node",
+        "parameters": [{ "name": "worker_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": { "200": { "description": "Worker updated" } }
+      }
+    },
+    "/v1/tenants": {
+      "get": { "tags": ["Multi-Tenancy & Governance"], "summary": "List visible tenants", "responses": { "200": { "description": "Tenants list" } } },
+      "post": { "tags": ["Multi-Tenancy & Governance"], "summary": "Create a tenant namespace", "responses": { "201": { "description": "Tenant created" } } }
+    },
+    "/v1/auth/keys": {
+      "get": { "tags": ["Multi-Tenancy & Governance"], "summary": "List non-secret API key metadata", "responses": { "200": { "description": "Key metadata" } } },
+      "post": { "tags": ["Multi-Tenancy & Governance"], "summary": "Issue a hashed API key", "responses": { "201": { "description": "Key issued" } } }
+    },
+    "/v1/audit/export": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Export tenant audit events with SHA-256 bundle digest",
+        "responses": {
+          "200": { "description": "Audit bundle", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditExportResponse" } } } }
+        }
+      }
+    }
+  }
+}

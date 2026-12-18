@@ -1,0 +1,8 @@
+ORBIT v1.0.0 deployed!
+
+Check kernel health:
+  kubectl port-forward svc/orbit-orbitd 8080:{{ .Values.service.httpPort }}
+  curl http://127.0.0.1:8080/v1/health
+
+OpenAPI 3.1.0 specification:
+  http://127.0.0.1:8080/v1/openapi.json

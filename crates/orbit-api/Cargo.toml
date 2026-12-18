@@ -1,0 +1,35 @@
+[package]
+name = "orbit-api"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+orbit-protocol = { path = "../orbit-protocol" }
+orbit-state = { path = "../orbit-state" }
+orbit-worker = { path = "../orbit-worker" }
+orbit-gateway = { path = "../orbit-gateway" }
+orbit-sandbox = { path = "../orbit-sandbox" }
+orbit-observability = { path = "../orbit-observability" }
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { version = "0.6", features = ["cors"] }
+tokio = { workspace = true }
+tokio-stream = "0.1"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+jsonwebtoken = "9"
+time = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio-util = { workspace = true }
+hyper = "1.13"
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1"
+reqwest = { workspace = true }
+tracing-subscriber = { workspace = true }

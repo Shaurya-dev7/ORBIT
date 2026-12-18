@@ -1,0 +1,21 @@
+{
+  "workflow_id": "00000000-0000-0000-0000-000000000020",
+  "agent_id": "00000000-0000-0000-0000-000000000010",
+  "agent_version": "1.0.0",
+  "idempotency_key": "submit-001",
+  "priority": "high",
+  "input": {
+    "repo": "orbit",
+    "mode": "audit"
+  },
+  "requested_capabilities": [
+    {
+      "grant_id": "00000000-0000-0000-0000-000000000002",
+      "capability": {
+        "kind": "fs_read",
+        "path_prefix": "/workspace/src/*"
+      },
+      "expires_at": "2027-01-01T00:00:00Z"
+    }
+  ]
+}

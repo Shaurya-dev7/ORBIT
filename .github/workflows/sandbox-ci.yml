@@ -1,0 +1,31 @@
+name: Sandbox Isolation CI
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'crates/orbit-core/src/sandbox.rs'
+      - 'crates/orbit-sandbox/**'
+      - 'crates/orbit-gateway/src/tool_gateway.rs'
+      - '.github/workflows/sandbox-ci.yml'
+  pull_request:
+    paths:
+      - 'crates/orbit-core/src/sandbox.rs'
+      - 'crates/orbit-sandbox/**'
+      - 'crates/orbit-gateway/src/tool_gateway.rs'
+      - '.github/workflows/sandbox-ci.yml'
+
+jobs:
+  sandbox-wasm-and-oci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Pull alpine:3.20 for live OCI container test
+        run: docker pull alpine:3.20
+      - name: Run orbit-core sandbox policy tests
+        run: cargo test -p orbit-core --test sandbox_props
+      - name: Run orbit-sandbox (Wasmtime + live Docker OCI) tests
+        run: cargo test -p orbit-sandbox --test sandbox_e2e
+      - name: Run orbit-gateway Wasm ToolGateway E2E
+        run: cargo test -p orbit-gateway --test tool_gateway_e2e

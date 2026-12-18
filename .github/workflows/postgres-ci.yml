@@ -1,0 +1,45 @@
+name: Postgres Backend Conformance CI
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/orbit-core/**"
+      - "crates/orbit-state/**"
+      - "crates/orbitd/**"
+      - ".github/workflows/postgres-ci.yml"
+  pull_request:
+    paths:
+      - "crates/orbit-state/**"
+      - "crates/orbitd/**"
+      - ".github/workflows/postgres-ci.yml"
+
+jobs:
+  postgres-conformance:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: orbit
+          POSTGRES_PASSWORD: orbit_ci_password
+          POSTGRES_DB: orbit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      ORBIT_TEST_POSTGRES_URL: postgres://orbit:orbit_ci_password@127.0.0.1:5432/orbit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Postgres unit tests
+        run: cargo test -p orbit-state --test postgres_unit -- --nocapture
+      - name: Run Postgres StateStore conformance + LISTEN/NOTIFY + SKIP LOCKED race
+        run: cargo test -p orbit-state --test store_conformance conformance_postgres -- --nocapture

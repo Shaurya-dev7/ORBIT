@@ -1,0 +1,33 @@
+[package]
+name = "orbit-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "orbit"
+path = "src/main.rs"
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+orbit-protocol = { path = "../orbit-protocol" }
+orbit-grpc = { path = "../orbit-grpc" }
+async-trait = { workspace = true }
+clap = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }
+anyhow = { workspace = true }
+ratatui = "0.29"
+crossterm = "0.28"
+
+[dev-dependencies]
+orbit-api = { path = "../orbit-api" }
+orbit-state = { path = "../orbit-state" }
+orbit-worker = { path = "../orbit-worker" }
+axum = { workspace = true }
+tokio-util = { workspace = true }
+tempfile = { workspace = true }

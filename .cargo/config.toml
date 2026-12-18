@@ -1,0 +1,11 @@
+# ORBIT Cargo configuration tuned for 16 GB RAM / Intel i5 local builds
+
+[build]
+incremental = true
+# Limit parallel rustc jobs if RAM pressure occurs on 16 GB machines
+# jobs = 4
+
+# lld was not detected during environment check.
+# Once LLVM lld-link (or rust-lld) is installed, uncomment for faster linking on Windows:
+# [target.x86_64-pc-windows-msvc]
+# linker = "lld-link"

@@ -1,0 +1,40 @@
+# Multi-stage production container for ORBIT v1.0.0 (`orbitd` + `orbit` + Web Ops UI)
+
+FROM rust:1.94-bookworm AS rust-builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY protocol ./protocol
+RUN cargo build --release --bin orbitd --bin orbit
+
+FROM node:22-alpine AS web-builder
+WORKDIR /web
+COPY web/package.json ./
+RUN npm install
+COPY web ./
+RUN npm run typecheck && npm run build
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 65532 orbit \
+    && useradd -u 65532 -g 65532 -s /usr/sbin/nologin -m orbit
+
+COPY --from=rust-builder /src/target/release/orbitd /usr/local/bin/orbitd
+COPY --from=rust-builder /src/target/release/orbit /usr/local/bin/orbit
+COPY --from=web-builder /web/dist /var/lib/orbit/ui
+
+RUN mkdir -p /var/lib/orbit/data && chown -R 65532:65532 /var/lib/orbit
+
+USER 65532:65532
+ENV ORBIT_BIND_ADDR=0.0.0.0:8080 \
+    ORBIT_GRPC_BIND=0.0.0.0:9090 \
+    ORBIT_DATA_DIR=/var/lib/orbit/data \
+    ORBIT_UI_DIR=/var/lib/orbit/ui
+
+EXPOSE 8080 9090
+
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8080/v1/health || exit 1
+
+ENTRYPOINT ["/usr/local/bin/orbitd"]

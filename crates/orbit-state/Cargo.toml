@@ -1,0 +1,24 @@
+[package]
+name = "orbit-state"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+sqlx = { workspace = true }
+object_store = { workspace = true }
+async-trait = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

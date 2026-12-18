@@ -1,0 +1,21 @@
+[package]
+name = "orbitd"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+orbit-api = { path = "../orbit-api" }
+orbit-gateway = { path = "../orbit-gateway" }
+orbit-state = { path = "../orbit-state" }
+orbit-worker = { path = "../orbit-worker" }
+orbit-grpc = { path = "../orbit-grpc" }
+orbit-observability = { path = "../orbit-observability" }
+axum = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }

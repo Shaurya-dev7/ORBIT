@@ -1,0 +1,499 @@
+//! Machine-readable domain errors and retryability classification for `orbit-core`.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::budget::{BudgetDimension, BudgetScope};
+use crate::effect::EffectStatus;
+use crate::ids::{
+    AgentId, AttemptEpoch, BarrierId, EffectId, GrantId, IdempotencyKey, ReservationId,
+    VerificationId,
+};
+use crate::task_fsm::TaskState;
+
+/// Canonical domain error type for `orbit-core`.
+///
+/// Every variant maps to a stable machine-readable error code (`code()`) and
+/// explicit retryability classification (`is_retryable()`), per PRD Section 28.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
+#[serde(tag = "error", rename_all = "snake_case")]
+pub enum CoreError {
+    /// Attempted a task state transition not permitted by the Section 27 FSM table.
+    #[error("invalid task state transition from {from:?} to {to:?}: {reason}")]
+    InvalidTransition {
+        from: TaskState,
+        to: TaskState,
+        reason: String,
+    },
+
+    /// Request carried an `attempt_epoch` older than the task's current epoch.
+    #[error("stale attempt epoch: expected {expected}, got {presented}")]
+    StaleEpoch {
+        expected: AttemptEpoch,
+        presented: AttemptEpoch,
+    },
+
+    /// Request carried an `attempt_epoch` greater than the task's current epoch.
+    #[error("invalid future attempt epoch: expected {expected}, got {presented}")]
+    InvalidEpoch {
+        expected: AttemptEpoch,
+        presented: AttemptEpoch,
+    },
+
+    /// Monotonic `attempt_epoch` exhausted `u64::MAX`.
+    #[error("attempt epoch overflow at {current}")]
+    EpochOverflow { current: AttemptEpoch },
+
+    /// Operation lacked a required capability grant.
+    #[error("capability denied: {reason}")]
+    CapabilityDenied { reason: String },
+
+    /// Capability string or scope failed fail-closed normalization/validation.
+    #[error("invalid capability: {reason}")]
+    InvalidCapability { reason: String },
+
+    /// Child delegation attempted to exceed parent capability scope or expiry.
+    #[error("capability escalation denied: {reason}")]
+    CapabilityEscalation { reason: String },
+
+    /// Matching capability grant has expired.
+    #[error("capability grant {grant_id} expired")]
+    CapabilityExpired { grant_id: GrantId },
+
+    /// Matching capability grant was explicitly revoked.
+    #[error("capability grant {grant_id} was revoked")]
+    CapabilityRevoked { grant_id: GrantId },
+
+    /// Operation would exceed an atomic Fleet, Workflow, or Task budget ceiling.
+    #[error(
+        "budget exceeded on {scope:?} {dimension:?}: requested {requested}, available {available}"
+    )]
+    BudgetExceeded {
+        scope: BudgetScope,
+        dimension: BudgetDimension,
+        requested: u64,
+        available: u64,
+    },
+
+    /// Referenced budget reservation ID does not exist.
+    #[error("budget reservation {reservation_id} not found")]
+    BudgetReservationNotFound { reservation_id: ReservationId },
+
+    /// Budget reservation ID collided or mismatched active reservation state.
+    #[error("budget reservation {reservation_id} mismatch: {reason}")]
+    BudgetReservationMismatch {
+        reservation_id: ReservationId,
+        reason: String,
+    },
+
+    /// Fixed-point budget arithmetic overflowed `i64::MAX` or `u64::MAX`.
+    #[error("budget arithmetic overflow: {reason}")]
+    BudgetOverflow { reason: String },
+
+    /// Invalid budget threshold or limit configuration.
+    #[error("invalid budget configuration: {reason}")]
+    InvalidBudgetConfig { reason: String },
+
+    /// Checkpoint schema version is incompatible with the current agent version.
+    #[error("checkpoint incompatible: {reason}")]
+    CheckpointIncompatible { reason: String },
+
+    /// Checkpoint failed integrity checksum or structural validation.
+    #[error("checkpoint corrupt: {reason}")]
+    CheckpointCorrupt { reason: String },
+
+    /// Optimistic concurrency version mismatch on shared state mutation.
+    #[error("conflict stale version: expected {expected}, actual {actual}")]
+    ConflictStaleVersion { expected: u64, actual: u64 },
+
+    /// Provider or gateway rate limit reached; caller may retry with backoff.
+    #[error("rate limited: {reason}")]
+    RateLimited { reason: String },
+
+    /// Queue or runtime watermark exceeded; caller may retry with backoff.
+    #[error("backpressure: queue depth {queue_depth} reached max {max_queue_depth}")]
+    Backpressure {
+        queue_depth: usize,
+        max_queue_depth: usize,
+    },
+
+    /// Transient persistence failure; caller may retry with backoff.
+    #[error("transient store error: {reason}")]
+    TransientStore { reason: String },
+
+    /// Re-registering an existing `(agent_id, version)` with a differing specification.
+    #[error("agent version conflict for {agent_id}@{version}")]
+    AgentVersionConflict { agent_id: AgentId, version: String },
+
+    /// Attempted to admit a task for an agent whose operational status is not `ACTIVE`.
+    #[error("agent {agent_id} is not active (status: {status})")]
+    AgentNotActive { agent_id: AgentId, status: String },
+
+    /// Task requested capabilities exceeding the agent blueprint's capability ceiling.
+    #[error("capability ceiling exceeded: {reason}")]
+    CapabilityCeilingExceeded { reason: String },
+
+    /// Reused an idempotency key with a differing request digest.
+    #[error("idempotency conflict for key '{key}'")]
+    IdempotencyConflict { key: IdempotencyKey },
+
+    /// Attempted an illegal transition in the external side-effect ledger.
+    #[error("invalid effect transition from {from:?} to {to:?}: {reason}")]
+    InvalidEffectTransition {
+        from: EffectStatus,
+        to: EffectStatus,
+        reason: String,
+    },
+
+    /// Attempted to directly re-execute an `OUTCOME_UNKNOWN` external side effect.
+    #[error("blind retry forbidden for OUTCOME_UNKNOWN effect {effect_id}")]
+    BlindRetryForbidden { effect_id: EffectId },
+
+    /// Malformed, empty, or oversized domain identifier or digest.
+    #[error("invalid identifier: {reason}")]
+    InvalidIdentifier { reason: String },
+
+    /// Recorded replay attempted a step or LLM call with no recorded checkpoint.
+    #[error("replay recording missing for step '{step_key}'")]
+    ReplayRecordingMissing { step_key: String },
+
+    /// Recorded replay observed a different request/input digest than recorded.
+    #[error("replay divergence at step '{step_key}': expected {expected_digest}, observed {observed_digest}")]
+    ReplayDivergence {
+        step_key: String,
+        expected_digest: String,
+        observed_digest: String,
+    },
+
+    /// Outbound network call attempted while in `recorded_replay` mode.
+    #[error("outbound network calls are forbidden in recorded_replay mode")]
+    ReplayNetworkForbidden,
+
+    /// Hybrid fork requested a `fork_after_step` that does not exist in source checkpoints.
+    #[error("replay fork point '{step_key}' not found in source task checkpoints")]
+    ReplayForkPointNotFound { step_key: String },
+
+    /// Requested tool is not registered in the kernel.
+    #[error("tool '{tool_name}' is not registered")]
+    ToolNotFound { tool_name: String },
+
+    /// Registered tool is quarantined due to definition drift or manual intervention.
+    #[error("tool '{tool_name}' is quarantined")]
+    ToolQuarantined { tool_name: String },
+
+    /// Tool definition/schema changed since registration ("rug-pull" detected).
+    #[error("tool '{tool_name}' definition drift: expected {expected}, observed {observed}")]
+    ToolDefinitionDrift {
+        tool_name: String,
+        expected: String,
+        observed: String,
+    },
+
+    /// Tool arguments failed input JSON schema validation.
+    #[error("tool '{tool_name}' schema validation failed: {reason}")]
+    ToolSchemaValidationFailed { tool_name: String, reason: String },
+
+    /// Dynamic taint policy blocked a tainted task from mutating or external egress.
+    #[error("taint policy blocked invocation of '{tool_name}': {taint_reason}")]
+    TaintPolicyBlocked {
+        tool_name: String,
+        taint_reason: String,
+    },
+
+    /// Tool execution exceeded its configured timeout.
+    #[error("tool '{tool_name}' timed out after {timeout_ms} ms")]
+    ToolTimeout { tool_name: String, timeout_ms: u64 },
+
+    /// Progress-aware velocity watchdog paused the task due to a spiral or zero-progress stall.
+    #[error("velocity watchdog tripped: {reason}")]
+    VelocityWatchdogTripped { reason: String },
+
+    /// Submitted DAG contains a self-loop or directed cycle.
+    #[error("DAG cycle detected: {reason}")]
+    DagCycleDetected { reason: String },
+
+    /// Submitted DAG edge references an unknown or invalid node key.
+    #[error("invalid DAG node reference: {reason}")]
+    DagInvalidReference { reason: String },
+
+    /// Referenced quorum barrier does not exist.
+    #[error("barrier {barrier_id} not found")]
+    BarrierNotFound { barrier_id: BarrierId },
+
+    /// Quorum barrier specification is invalid (e.g., quorum out of bounds).
+    #[error("invalid barrier quorum: {reason}")]
+    BarrierInvalidQuorum { reason: String },
+
+    /// Child task spawn attempted to escalate capabilities beyond parent grants (`INV-06`).
+    #[error("capability escalation denied: {reason}")]
+    CapabilityEscalationDenied { reason: String },
+
+    /// Referenced shared blackboard key does not exist or has expired.
+    #[error("state key '{key}' not found in scope '{scope}'")]
+    StateNotFound { scope: String, key: String },
+
+    /// Principal lacks read or write ACL permission for the shared state entry.
+    #[error("state access denied: {reason}")]
+    StateAccessDenied { reason: String },
+
+    /// Optimistic concurrency version mismatch or structured merge field collision.
+    #[error("state conflict: expected version {expected_version}, current version {current_version} ({reason})")]
+    StateConflict {
+        expected_version: u64,
+        current_version: u64,
+        reason: String,
+    },
+
+    /// Exclusive-lock write attempted without holding the active lease on the key.
+    #[error("active lease required for resource '{resource_key}'")]
+    LeaseRequired { resource_key: String },
+
+    /// Requested resource lease is currently held by another active task.
+    #[error(
+        "lease '{resource_key}' is currently held by task {holder_task_id} until {expires_at}"
+    )]
+    LeaseHeld {
+        resource_key: String,
+        holder_task_id: crate::ids::TaskId,
+        expires_at: time::OffsetDateTime,
+    },
+
+    /// Referenced resource lease does not exist.
+    #[error("lease '{resource_key}' not found")]
+    LeaseNotFound { resource_key: String },
+
+    /// Caller does not hold the lease (different task/epoch or already expired).
+    #[error("lease '{resource_key}' not held: {reason}")]
+    LeaseNotHeld {
+        resource_key: String,
+        reason: String,
+    },
+
+    /// Referenced mailbox message does not exist.
+    #[error("message {message_id} not found")]
+    MessageNotFound { message_id: crate::ids::MessageId },
+
+    /// Mailbox or pub-sub message payload failed JSON schema validation.
+    #[error("message payload failed schema validation: {reason}")]
+    MessageSchemaInvalid { reason: String },
+
+    /// Mailbox message is in a terminal or expired state and cannot be delivered/acked.
+    #[error("message {message_id} is not deliverable (status: {status})")]
+    MessageNotDeliverable {
+        message_id: crate::ids::MessageId,
+        status: String,
+    },
+
+    /// Recipient mailbox exceeded its configured sliding-window message rate limit.
+    #[error("mailbox '{mailbox}' rate limit exceeded ({limit} messages per {window_secs}s)")]
+    MailboxRateLimited {
+        mailbox: String,
+        limit: usize,
+        window_secs: i64,
+    },
+
+    /// Mailbox ID or topic name failed validation.
+    #[error("invalid topic or mailbox name '{name}': {reason}")]
+    InvalidTopicOrMailbox { name: String, reason: String },
+
+    /// Referenced LLM model is not registered in the model catalog.
+    #[error("model '{model_id}' not found")]
+    ModelNotFound { model_id: String },
+
+    /// No registered model satisfies the routing policy, capabilities, and health constraints.
+    #[error("no eligible model: {reason}")]
+    NoEligibleModel { reason: String },
+
+    /// Fallback policy forbids silently downgrading to a lower cost/quality tier.
+    #[error("silent quality downgrade forbidden from '{primary}' to '{candidate}'")]
+    SilentDowngradeForbidden { primary: String, candidate: String },
+
+    /// Referenced execution plan does not exist.
+    #[error("execution plan {plan_id} not found")]
+    PlanNotFound { plan_id: crate::ids::PlanId },
+
+    /// Planner LLM output could not be parsed into a valid `ExecutionPlan` or `ReplanProposal`.
+    #[error("plan schema invalid: {reason}")]
+    PlanSchemaInvalid { reason: String },
+
+    /// Untrusted plan failed structural or agent-registry validation.
+    #[error("plan validation failed: {reason}")]
+    PlanValidationFailed { reason: String },
+
+    /// Untrusted plan attempted to escalate capabilities beyond the caller's ceiling (`INV-06`).
+    #[error("plan capability escalation forbidden: {reason}")]
+    PlanCapabilityEscalation { reason: String },
+
+    /// Untrusted plan estimated cost exceeds the configured plan budget limit (`INV-04`).
+    #[error("plan estimated cost {estimated_nano_usd} exceeds limit {limit_nano_usd}")]
+    PlanBudgetExceeded {
+        estimated_nano_usd: u64,
+        limit_nano_usd: u64,
+    },
+
+    /// Bounded replanning limit exhausted (`replan_count >= max_replans`).
+    #[error("plan replan limit exceeded ({replan_count} >= {max_replans})")]
+    PlanReplanLimitExceeded { replan_count: u32, max_replans: u32 },
+
+    /// Plan operation is illegal in the plan's current lifecycle status.
+    #[error("invalid plan state: {reason}")]
+    PlanInvalidState { reason: String },
+
+    /// Verification run record not found.
+    #[error("verification '{verification_id}' not found")]
+    VerificationNotFound { verification_id: VerificationId },
+
+    /// Verification check or policy failed.
+    #[error("verification failed: {reason}")]
+    VerificationFailed { reason: String },
+
+    /// Cross-model context assembly failed.
+    #[error("context assembly failed: {reason}")]
+    ContextAssemblyFailed { reason: String },
+
+    /// Tier 2 sandbox policy or mount/env constraint violated.
+    #[error("sandbox policy violation: {reason}")]
+    SandboxPolicyViolation { reason: String },
+
+    /// Tier 2 sandbox exceeded its memory, fuel, PID, or wall-time quota.
+    #[error("sandbox quota exceeded: {reason}")]
+    SandboxQuotaExceeded { reason: String },
+
+    /// Requested Tier 2 sandbox runtime (e.g. Docker/Podman) is unavailable on this host.
+    #[error("sandbox unavailable: {reason}")]
+    SandboxUnavailable { reason: String },
+
+    /// Tier 2 sandbox execution trapped or exited with an error.
+    #[error("sandbox execution failed: {reason}")]
+    SandboxExecutionFailed { reason: String },
+
+    /// Caller lacks valid authentication credentials.
+    #[error("unauthenticated: {reason}")]
+    Unauthenticated { reason: String },
+
+    /// Caller's RBAC role does not permit the requested action.
+    #[error("permission denied for action '{action}'")]
+    PermissionDenied { action: String },
+
+    /// Referenced tenant does not exist.
+    #[error("tenant '{tenant_id}' not found")]
+    TenantNotFound { tenant_id: String },
+
+    /// Cross-tenant access attempted without authorization.
+    #[error("tenant access denied: principal tenant '{principal_tenant}' cannot access '{target_tenant}'")]
+    TenantAccessDenied {
+        principal_tenant: String,
+        target_tenant: String,
+    },
+
+    /// Tenant is suspended and cannot authenticate or execute work.
+    #[error("tenant '{tenant_id}' is suspended")]
+    TenantSuspended { tenant_id: String },
+
+    /// Presented API key is malformed, revoked, expired, or unknown.
+    #[error("api key invalid: {reason}")]
+    ApiKeyInvalid { reason: String },
+}
+
+impl CoreError {
+    /// Returns the stable, machine-readable error code defined by the ORBIT API contract.
+    #[must_use]
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidTransition { .. } => "INVALID_TRANSITION",
+            Self::StaleEpoch { .. } => "STALE_EPOCH",
+            Self::InvalidEpoch { .. } => "INVALID_EPOCH",
+            Self::EpochOverflow { .. } => "EPOCH_OVERFLOW",
+            Self::CapabilityDenied { .. } => "CAPABILITY_DENIED",
+            Self::InvalidCapability { .. } => "INVALID_CAPABILITY",
+            Self::CapabilityEscalation { .. } => "CAPABILITY_ESCALATION",
+            Self::CapabilityExpired { .. } => "CAPABILITY_EXPIRED",
+            Self::CapabilityRevoked { .. } => "CAPABILITY_REVOKED",
+            Self::BudgetExceeded { .. } => "BUDGET_EXCEEDED",
+            Self::BudgetReservationNotFound { .. } => "BUDGET_RESERVATION_NOT_FOUND",
+            Self::BudgetReservationMismatch { .. } => "BUDGET_RESERVATION_MISMATCH",
+            Self::BudgetOverflow { .. } => "BUDGET_OVERFLOW",
+            Self::InvalidBudgetConfig { .. } => "INVALID_BUDGET_CONFIG",
+            Self::CheckpointIncompatible { .. } => "CHECKPOINT_INCOMPATIBLE",
+            Self::CheckpointCorrupt { .. } => "CHECKPOINT_CORRUPT",
+            Self::ConflictStaleVersion { .. } => "CONFLICT_STALE_VERSION",
+            Self::RateLimited { .. } => "RATE_LIMITED",
+            Self::Backpressure { .. } => "BACKPRESSURE",
+            Self::TransientStore { .. } => "TRANSIENT_STORE",
+            Self::AgentVersionConflict { .. } => "AGENT_VERSION_CONFLICT",
+            Self::AgentNotActive { .. } => "AGENT_NOT_ACTIVE",
+            Self::CapabilityCeilingExceeded { .. } => "CAPABILITY_CEILING_EXCEEDED",
+            Self::IdempotencyConflict { .. } => "IDEMPOTENCY_CONFLICT",
+            Self::InvalidEffectTransition { .. } => "INVALID_EFFECT_TRANSITION",
+            Self::BlindRetryForbidden { .. } => "BLIND_RETRY_FORBIDDEN",
+            Self::InvalidIdentifier { .. } => "INVALID_IDENTIFIER",
+            Self::ReplayRecordingMissing { .. } => "REPLAY_RECORDING_MISSING",
+            Self::ReplayDivergence { .. } => "REPLAY_DIVERGENCE",
+            Self::ReplayNetworkForbidden => "REPLAY_NETWORK_FORBIDDEN",
+            Self::ReplayForkPointNotFound { .. } => "REPLAY_FORK_POINT_NOT_FOUND",
+            Self::ToolNotFound { .. } => "TOOL_NOT_FOUND",
+            Self::ToolQuarantined { .. } => "TOOL_QUARANTINED",
+            Self::ToolDefinitionDrift { .. } => "TOOL_DEFINITION_DRIFT",
+            Self::ToolSchemaValidationFailed { .. } => "TOOL_SCHEMA_VALIDATION_FAILED",
+            Self::TaintPolicyBlocked { .. } => "TAINT_POLICY_BLOCKED",
+            Self::ToolTimeout { .. } => "TOOL_TIMEOUT",
+            Self::VelocityWatchdogTripped { .. } => "VELOCITY_WATCHDOG_TRIPPED",
+            Self::DagCycleDetected { .. } => "DAG_CYCLE_DETECTED",
+            Self::DagInvalidReference { .. } => "DAG_INVALID_REFERENCE",
+            Self::BarrierNotFound { .. } => "BARRIER_NOT_FOUND",
+            Self::BarrierInvalidQuorum { .. } => "BARRIER_INVALID_QUORUM",
+            Self::CapabilityEscalationDenied { .. } => "CAPABILITY_ESCALATION_DENIED",
+            Self::StateNotFound { .. } => "STATE_NOT_FOUND",
+            Self::StateAccessDenied { .. } => "STATE_ACCESS_DENIED",
+            Self::StateConflict { .. } => "CONFLICT_STALE_VERSION",
+            Self::LeaseRequired { .. } => "LEASE_REQUIRED",
+            Self::LeaseHeld { .. } => "LEASE_HELD",
+            Self::LeaseNotFound { .. } => "LEASE_NOT_FOUND",
+            Self::LeaseNotHeld { .. } => "LEASE_NOT_HELD",
+            Self::MessageNotFound { .. } => "MESSAGE_NOT_FOUND",
+            Self::MessageSchemaInvalid { .. } => "MESSAGE_SCHEMA_INVALID",
+            Self::MessageNotDeliverable { .. } => "MESSAGE_NOT_DELIVERABLE",
+            Self::MailboxRateLimited { .. } => "MAILBOX_RATE_LIMITED",
+            Self::InvalidTopicOrMailbox { .. } => "INVALID_TOPIC_OR_MAILBOX",
+            Self::ModelNotFound { .. } => "MODEL_NOT_FOUND",
+            Self::NoEligibleModel { .. } => "NO_ELIGIBLE_MODEL",
+            Self::SilentDowngradeForbidden { .. } => "SILENT_DOWNGRADE_FORBIDDEN",
+            Self::PlanNotFound { .. } => "PLAN_NOT_FOUND",
+            Self::PlanSchemaInvalid { .. } => "PLAN_SCHEMA_INVALID",
+            Self::PlanValidationFailed { .. } => "PLAN_VALIDATION_FAILED",
+            Self::PlanCapabilityEscalation { .. } => "PLAN_CAPABILITY_ESCALATION",
+            Self::PlanBudgetExceeded { .. } => "PLAN_BUDGET_EXCEEDED",
+            Self::PlanReplanLimitExceeded { .. } => "PLAN_REPLAN_LIMIT_EXCEEDED",
+            Self::PlanInvalidState { .. } => "PLAN_INVALID_STATE",
+            Self::VerificationNotFound { .. } => "VERIFICATION_NOT_FOUND",
+            Self::VerificationFailed { .. } => "VERIFICATION_FAILED",
+            Self::ContextAssemblyFailed { .. } => "CONTEXT_ASSEMBLY_FAILED",
+            Self::SandboxPolicyViolation { .. } => "SANDBOX_POLICY_VIOLATION",
+            Self::SandboxQuotaExceeded { .. } => "SANDBOX_QUOTA_EXCEEDED",
+            Self::SandboxUnavailable { .. } => "SANDBOX_UNAVAILABLE",
+            Self::SandboxExecutionFailed { .. } => "SANDBOX_EXECUTION_FAILED",
+            Self::Unauthenticated { .. } => "UNAUTHENTICATED",
+            Self::PermissionDenied { .. } => "PERMISSION_DENIED",
+            Self::TenantNotFound { .. } => "TENANT_NOT_FOUND",
+            Self::TenantAccessDenied { .. } => "TENANT_ACCESS_DENIED",
+            Self::TenantSuspended { .. } => "TENANT_SUSPENDED",
+            Self::ApiKeyInvalid { .. } => "API_KEY_INVALID",
+        }
+    }
+
+    /// Returns `true` for transient/retryable infrastructure errors, `false` for
+    /// terminal, fencing, policy, or client contract errors.
+    #[must_use]
+    pub const fn is_retryable(&self) -> bool {
+        matches!(
+            self,
+            Self::RateLimited { .. }
+                | Self::Backpressure { .. }
+                | Self::TransientStore { .. }
+                | Self::StateConflict { .. }
+                | Self::LeaseRequired { .. }
+                | Self::LeaseHeld { .. }
+                | Self::MailboxRateLimited { .. }
+        )
+    }
+}

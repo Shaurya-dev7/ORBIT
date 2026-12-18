@@ -1,0 +1,838 @@
+"""Language-neutral v1 Pydantic models matching `orbit-protocol` & `protocol/schemas/v1/`."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class AgentStatus(StrEnum):
+    ACTIVE = "active"
+    PAUSED = "paused"
+    DEPRECATED = "deprecated"
+    DEREGISTERED = "deregistered"
+
+
+class TaskState(StrEnum):
+    CREATED = "created"
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_SYNC = "waiting_sync"
+    PAUSED = "paused"
+    RECOVERING = "recovering"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class TaskPriority(StrEnum):
+    LOW = "low"
+    NORMAL = "normal"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+
+class ExecutionMode(StrEnum):
+    LIVE = "live"
+    RECORDED_REPLAY = "recorded_replay"
+    HYBRID_FORK = "hybrid_fork"
+
+
+class DagFailurePolicy(StrEnum):
+    FAIL_FAST = "fail_fast"
+    CANCEL_DOWNSTREAM = "cancel_downstream"
+    CONTINUE_WITH_ERROR = "continue_with_error"
+
+
+class BarrierTimeoutPolicy(StrEnum):
+    FAIL = "fail"
+    PROCEED_WITH_COMPLETED = "proceed_with_completed"
+
+
+class BarrierStatus(StrEnum):
+    WAITING = "waiting"
+    SATISFIED = "satisfied"
+    FAILED = "failed"
+    TIMED_OUT = "timed_out"
+
+
+class CheckpointKind(StrEnum):
+    STEP = "step"
+    LLM_RESPONSE = "llm_response"
+    TOOL_RESPONSE = "tool_response"
+
+
+class ToolKind(StrEnum):
+    MCP = "mcp"
+    HTTP = "http"
+    FILESYSTEM = "filesystem"
+
+
+class ToolTrustLevel(StrEnum):
+    TRUSTED = "trusted"
+    CONFIDENTIAL_INTERNAL = "confidential_internal"
+    UNTRUSTED_EXTERNAL = "untrusted_external"
+
+
+class ToolSideEffectClass(StrEnum):
+    READ_ONLY = "read_only"
+    MUTATING = "mutating"
+
+
+class ToolReplayPolicy(StrEnum):
+    REPLAY = "replay"
+    BLOCK = "block"
+    LIVE = "live"
+
+
+class EffectStatus(StrEnum):
+    PENDING = "pending"
+    IN_FLIGHT = "in_flight"
+    SUCCEEDED = "succeeded"
+    FAILED_SAFE = "failed_safe"
+    OUTCOME_UNKNOWN = "outcome_unknown"
+
+
+class EffectOutcomeKind(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED_SAFE = "failed_safe"
+    OUTCOME_UNKNOWN = "outcome_unknown"
+
+
+class ResolvedEffectTarget(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED_SAFE = "failed_safe"
+
+
+class WorkerStatus(StrEnum):
+    HEALTHY = "healthy"
+    UNHEALTHY = "unhealthy"
+    DRAINING = "draining"
+    STOPPED = "stopped"
+
+
+class BudgetLimits(BaseModel):
+    cost_nano_usd: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    model_calls: int | None = None
+    tool_calls: int | None = None
+    runtime_seconds: int | None = None
+
+
+class BudgetDelta(BaseModel):
+    cost_nano_usd: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    model_calls: int = 0
+    tool_calls: int = 0
+    runtime_seconds: int = 0
+
+
+class Capability(BaseModel):
+    kind: str
+    model: str | None = None
+    server: str | None = None
+    tool: str | None = None
+    path_prefix: str | None = None
+    host: str | None = None
+    namespace: str | None = None
+
+
+class CapabilityGrantDto(BaseModel):
+    grant_id: UUID
+    capability: dict[str, Any]
+    expires_at: datetime
+
+
+class PayloadRefInline(BaseModel):
+    storage: Literal["inline"] = "inline"
+    media_type: str
+    body: str
+
+
+class PayloadRefBlob(BaseModel):
+    storage: Literal["blob"] = "blob"
+    digest: str
+    media_type: str
+    byte_len: int
+
+
+PayloadRef = PayloadRefInline | PayloadRefBlob
+
+
+class ApiErrorResponse(BaseModel):
+    code: str
+    message: str
+    retryable: bool
+    request_id: UUID | None = None
+    details: dict[str, Any] | None = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    version: str
+    sqlite_version: str
+    wal_enabled: bool
+    auth_mode: str | None = None
+    ui_enabled: bool | None = None
+
+
+class RegisterAgentRequest(BaseModel):
+    agent_id: UUID
+    version: str
+    name: str
+    runtime: str
+    entrypoint: str
+    capability_ceiling: list[CapabilityGrantDto] = Field(default_factory=list)
+    default_budget: BudgetLimits = Field(default_factory=BudgetLimits)
+    checkpoint_schema_version: int = 1
+
+
+class AgentResponse(BaseModel):
+    agent_id: UUID
+    version: str
+    name: str
+    runtime: str
+    entrypoint: str
+    checkpoint_schema_version: int
+    status: AgentStatus
+    created_at: datetime
+
+
+class ListAgentsResponse(BaseModel):
+    agents: list[AgentResponse]
+
+
+class SubmitTaskRequest(BaseModel):
+    workflow_id: UUID
+    agent_id: UUID
+    agent_version: str
+    idempotency_key: str
+    priority: TaskPriority = TaskPriority.NORMAL
+    input: Any
+    requested_capabilities: list[CapabilityGrantDto] = Field(default_factory=list)
+    budget_override: BudgetLimits | None = None
+    deadline_at: datetime | None = None
+    required_tags: list[str] = Field(default_factory=list)
+    supervision_policy: dict[str, Any] | None = None
+
+
+class TaskResponse(BaseModel):
+    task_id: UUID
+    workflow_id: UUID
+    agent_id: UUID
+    agent_version: str
+    state: TaskState
+    attempt_epoch: int
+    priority: TaskPriority
+    budget_usage: BudgetDelta
+    output: Any | None = None
+    deadline_at: datetime | None = None
+    required_tags: list[str] = Field(default_factory=list)
+    parent_task_id: UUID | None = None
+    dag_node_key: str | None = None
+    supervision_restarts: int = 0
+    created_at: datetime
+    updated_at: datetime
+
+
+class CancelTaskRequest(BaseModel):
+    reason: str
+    force: bool = False
+
+
+class ExecutionResponse(BaseModel):
+    execution_id: UUID
+    task_id: UUID
+    attempt_epoch: int
+    state: TaskState
+    execution_mode: ExecutionMode
+
+
+class EventItemDto(BaseModel):
+    seq_id: int
+    ts: datetime
+    workflow_id: UUID
+    task_id: UUID | None = None
+    attempt_epoch: int | None = None
+    execution_mode: ExecutionMode
+    kind: str
+    detail: Any
+
+
+class ExecutionEventsResponse(BaseModel):
+    execution_id: UUID
+    events: list[EventItemDto]
+
+
+class CheckpointDto(BaseModel):
+    task_id: UUID
+    step_key: str
+    attempt_epoch: int
+    schema_version: int
+    kind: CheckpointKind
+    payload_ref: PayloadRef
+    payload_digest: str
+    request_digest: str | None = None
+    cost_nano_usd: int
+    created_at: datetime
+
+
+class ReplayTaskRequest(BaseModel):
+    mode: ExecutionMode
+    fork_after_step: str | None = None
+    input_override: Any | None = None
+
+
+class ReplayTaskResponse(BaseModel):
+    replay_task_id: UUID
+    source_task_id: UUID
+    mode: ExecutionMode
+    status: TaskState
+
+
+class RegisterToolRequest(BaseModel):
+    tool_id: UUID | None = None
+    name: str
+    kind: ToolKind
+    description: str = ""
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    pinned_definition_digest: str | None = None
+    trust_level: ToolTrustLevel
+    side_effect_class: ToolSideEffectClass
+    default_replay_policy: ToolReplayPolicy = ToolReplayPolicy.REPLAY
+    endpoint_url: str | None = None
+    root_dir: str | None = None
+    timeout_ms: int = 10_000
+
+
+class ToolResponse(BaseModel):
+    tool_id: UUID
+    name: str
+    kind: ToolKind
+    description: str
+    input_schema: dict[str, Any]
+    pinned_definition_digest: str
+    trust_level: ToolTrustLevel
+    side_effect_class: ToolSideEffectClass
+    default_replay_policy: ToolReplayPolicy
+    endpoint_url: str | None = None
+    root_dir: str | None = None
+    quarantined: bool
+    timeout_ms: int
+    created_at: datetime
+
+
+class ListToolsResponse(BaseModel):
+    tools: list[ToolResponse]
+
+
+class InvokeToolRequest(BaseModel):
+    tool_name: str
+    step_key: str | None = None
+    idempotency_key: str | None = None
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    observed_definition_digest: str | None = None
+    approved_taint_override: bool = False
+
+
+class InvokeToolResponse(BaseModel):
+    status: str
+    output: Any
+    artifact_ref: str | None = None
+    paged: bool
+    replayed: bool
+    effect_id: UUID | None = None
+    task_taint: dict[str, Any]
+
+
+class ArtifactSliceResponse(BaseModel):
+    digest: str
+    offset: int
+    limit: int
+    total_bytes: int
+    content: str
+    eof: bool
+
+
+class EffectResponse(BaseModel):
+    effect_id: UUID
+    task_id: UUID
+    attempt_epoch: int
+    status: EffectStatus
+    idempotency_key: str
+    receipt_ref: PayloadRef | None = None
+    updated_at: datetime
+
+
+class WorkerDto(BaseModel):
+    worker_id: UUID
+    runtime: str
+    pid: int
+    status: WorkerStatus
+    capabilities_tags: list[str] = Field(default_factory=list)
+    last_heartbeat_at: datetime
+
+
+class ListWorkersResponse(BaseModel):
+    workers: list[WorkerDto]
+
+
+class IpcEnvelope(BaseModel):
+    protocol_version: str = "v1"
+    request_id: UUID
+    correlation_id: UUID
+    task_id: UUID | None = None
+    attempt_epoch: int | None = None
+    traceparent: str | None = None
+    sent_at: datetime
+    payload: dict[str, Any]
+
+
+class ModelMetricsDto(BaseModel):
+    model: str
+    calls_total: int
+    calls_replayed: int
+    measured_input_tokens: int
+    measured_output_tokens: int
+    measured_cost_nano_usd: int
+    estimated_input_tokens: int
+    estimated_output_tokens: int
+    estimated_cost_nano_usd: int
+
+
+class ToolMetricsDto(BaseModel):
+    tool_name: str
+    calls_total: int
+    calls_replayed: int
+    mean_latency_ms: float
+
+
+class PriorityCounts(BaseModel):
+    low: int = 0
+    normal: int = 0
+    high: int = 0
+    critical: int = 0
+
+
+class MetricsSnapshotResponse(BaseModel):
+    tasks_total: int
+    tasks_completed: int
+    tasks_failed: int
+    tasks_paused: int
+    task_success_rate: float
+    recoveries_total: int
+    recovery_success_rate: float
+    mean_recovery_time_ms: float
+    mean_queue_wait_ms: float
+    measured_input_tokens: int
+    measured_output_tokens: int
+    measured_cost_nano_usd: int
+    estimated_input_tokens: int
+    estimated_output_tokens: int
+    estimated_cost_nano_usd: int
+    tokens_per_successful_task: float
+    cost_per_successful_task_nano_usd: float
+    llm_calls_total: int
+    llm_calls_replayed: int
+    tool_calls_total: int
+    tool_calls_replayed: int
+    llm_calls_per_task: float
+    tool_calls_per_task: float
+    replay_avoided_cost_nano_usd: int
+    gateway_overhead_median_ms: float
+    gateway_overhead_p95_ms: float
+    by_model: list[ModelMetricsDto]
+    by_tool: list[ToolMetricsDto]
+    queue_depth: int = 0
+    backpressure_rejections_total: int = 0
+    active_workflows_running: int = 0
+    per_priority_queued: PriorityCounts = Field(default_factory=PriorityCounts)
+    llm_cache_hits_total: int = 0
+    cache_avoided_cost_nano_usd: int = 0
+    model_fallbacks_total: int = 0
+    budget_tier_restrictions_total: int = 0
+
+
+class DagNodeSpec(BaseModel):
+    node_key: str
+    agent_id: UUID
+    agent_version: str
+    priority: TaskPriority = TaskPriority.NORMAL
+    input: Any
+    depends_on: list[str] = Field(default_factory=list)
+    requested_capabilities: list[CapabilityGrantDto] = Field(default_factory=list)
+    budget_override: BudgetLimits | None = None
+    deadline_at: datetime | None = None
+    required_tags: list[str] = Field(default_factory=list)
+
+
+class SubmitDagRequest(BaseModel):
+    workflow_id: UUID
+    failure_policy: DagFailurePolicy = DagFailurePolicy.FAIL_FAST
+    supervision_policy: dict[str, Any] | None = None
+    nodes: list[DagNodeSpec]
+
+
+class SubmitDagResponse(BaseModel):
+    workflow_id: UUID
+    task_ids_by_node: dict[str, UUID]
+    root_task_ids: list[UUID]
+    waiting_task_ids: list[UUID]
+
+
+class DagEdgeDto(BaseModel):
+    task_id: UUID
+    depends_on_task_id: UUID
+
+
+class SpawnChildTaskRequest(BaseModel):
+    agent_id: UUID
+    agent_version: str
+    idempotency_key: str
+    priority: TaskPriority = TaskPriority.NORMAL
+    input: Any
+    requested_capabilities: list[CapabilityGrantDto] = Field(default_factory=list)
+    budget_override: BudgetLimits | None = None
+    deadline_at: datetime | None = None
+    required_tags: list[str] = Field(default_factory=list)
+
+
+class CreateBarrierRequest(BaseModel):
+    barrier_key: str | None = None
+    watched_task_ids: list[UUID]
+    quorum_count: int
+    on_timeout: BarrierTimeoutPolicy = BarrierTimeoutPolicy.FAIL
+    timeout_at: datetime | None = None
+
+
+class BarrierResponse(BaseModel):
+    barrier_id: UUID
+    workflow_id: UUID
+    owner_task_id: UUID
+    barrier_key: str | None = None
+    watched_task_ids: list[UUID]
+    quorum_count: int
+    on_timeout: BarrierTimeoutPolicy
+    timeout_at: datetime | None = None
+    status: BarrierStatus
+    result: dict[str, Any] | None = None
+    created_at: datetime
+    resolved_at: datetime | None = None
+
+
+class WorkflowSummaryResponse(BaseModel):
+    workflow_id: UUID
+    failure_policy: DagFailurePolicy
+    supervision_policy: dict[str, Any] | None = None
+    tasks: list[TaskResponse]
+    dependencies: list[DagEdgeDto]
+    barriers: list[BarrierResponse]
+
+
+class StateScope(StrEnum):
+    PRIVATE_AGENT = "private_agent"
+    TASK = "task"
+    WORKFLOW = "workflow"
+    SHARED_PROJECT = "shared_project"
+
+
+class ConflictPolicy(StrEnum):
+    REJECT_STALE = "reject_stale"
+    SERIALIZE_QUEUE = "serialize_queue"
+    EXCLUSIVE_LOCK = "exclusive_lock"
+    STRUCTURED_MERGE = "structured_merge"
+    ESCALATE = "escalate"
+
+
+class StateAcl(BaseModel):
+    owner: str
+    readers: list[str] = Field(default_factory=list)
+    writers: list[str] = Field(default_factory=list)
+
+
+class StateEntryResponse(BaseModel):
+    scope: StateScope
+    scope_id: str
+    key: str
+    version: int
+    value: Any
+    acl: StateAcl
+    conflict_policy: ConflictPolicy
+    taint_state: dict[str, Any]
+    offloaded: bool
+    payload_ref: PayloadRef | None = None
+    expires_at: datetime | None = None
+    updated_by_task_id: UUID | None = None
+    updated_at: datetime
+
+
+class StateSummaryDto(BaseModel):
+    scope: StateScope
+    scope_id: str
+    key: str
+    version: int
+    conflict_policy: ConflictPolicy
+    offloaded: bool
+    expires_at: datetime | None = None
+    updated_at: datetime
+
+
+class StateTxResponse(BaseModel):
+    results: list[StateEntryResponse]
+    deleted_keys: list[str]
+
+
+class StateConflictRecordDto(BaseModel):
+    conflict_id: UUID
+    workflow_id: UUID
+    task_id: UUID
+    attempt_epoch: int
+    scope: StateScope
+    scope_id: str
+    key: str
+    policy: ConflictPolicy
+    expected_version: int
+    current_version: int
+    resolution_status: str
+    detail: dict[str, Any]
+    created_at: datetime
+
+
+class LeaseResponse(BaseModel):
+    resource_key: str
+    workflow_id: UUID
+    holder_task_id: UUID
+    attempt_epoch: int
+    fencing_token: int
+    acquired_at: datetime
+    expires_at: datetime
+
+
+class MessageStatus(StrEnum):
+    PENDING = "pending"
+    DELIVERED = "delivered"
+    ACKED = "acked"
+    DEAD_LETTERED = "dead_lettered"
+    EXPIRED = "expired"
+
+
+class TopicSubscriptionDto(BaseModel):
+    workflow_id: UUID
+    topic: str
+    mailbox_id: str
+    created_at: datetime
+
+
+class PublishTopicResponse(BaseModel):
+    topic: str
+    published_count: int
+    message_ids: list[UUID]
+
+
+class MailboxMessageResponse(BaseModel):
+    message_id: UUID
+    workflow_id: UUID
+    sender_task_id: UUID
+    recipient_mailbox: str
+    topic: str | None = None
+    message_type: str
+    schema_version: int
+    payload: Any
+    taint_state: dict[str, Any]
+    offloaded: bool
+    delivery_attempts: int
+    max_deliveries: int
+    status: MessageStatus
+    dlq_reason: str | None = None
+    created_at: datetime
+    expires_at: datetime | None = None
+    acked_at: datetime | None = None
+
+
+class ReceiveMailboxResponse(BaseModel):
+    mailbox_id: str
+    messages: list[MailboxMessageResponse]
+
+
+class ModelCapability(StrEnum):
+    REASONING = "reasoning"
+    CODING = "coding"
+    TOOL_CALLING = "tool_calling"
+    STRUCTURED_OUTPUT = "structured_output"
+    LONG_CONTEXT = "long_context"
+    FAST_CHEAP = "fast_cheap"
+
+
+class ModelCostTier(StrEnum):
+    ECONOMY = "economy"
+    STANDARD = "standard"
+    PREMIUM = "premium"
+
+
+class ModelHealthStatus(StrEnum):
+    HEALTHY = "healthy"
+    DEGRADED = "degraded"
+    UNAVAILABLE = "unavailable"
+
+
+class RoutingPreference(StrEnum):
+    LOWEST_COST = "lowest_cost"
+    LOWEST_LATENCY = "lowest_latency"
+    HIGHEST_QUALITY = "highest_quality"
+
+
+class ModelResponse(BaseModel):
+    model_id: str
+    provider: str
+    display_name: str
+    capabilities: list[ModelCapability]
+    context_window_tokens: int
+    cost_tier: ModelCostTier
+    input_nano_usd_per_token: int
+    output_nano_usd_per_token: int
+    expected_latency_ms: int
+    health: ModelHealthStatus
+    enabled: bool
+    updated_at: datetime
+
+
+class SkippedModelReason(BaseModel):
+    model_id: str
+    reason: str
+
+
+class RoutingDecisionResponse(BaseModel):
+    selected_model_id: str
+    provider: str
+    cost_tier: ModelCostTier
+    fallback_used: bool
+    budget_tier_restricted: bool
+    reason: str
+    skipped_models: list[SkippedModelReason] = Field(default_factory=list)
+    candidate_chain: list[str] = Field(default_factory=list)
+
+
+class PlanStatus(StrEnum):
+    DRAFT = "draft"
+    VALIDATED = "validated"
+    REJECTED = "rejected"
+    PAUSED_FOR_APPROVAL = "paused_for_approval"
+    EXECUTING = "executing"
+    REPLANNING = "replanning"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class PlannerConfig(BaseModel):
+    routing_mode: dict[str, Any] = Field(default_factory=dict)
+    max_plan_tasks: int = 20
+    max_replans: int = 2
+    require_human_approval: bool = False
+    budget_limit_nano_usd: int | None = None
+
+
+class PlannedTaskSpec(BaseModel):
+    node_key: str
+    agent_id: str
+    description: str
+    input: Any = Field(default_factory=dict)
+    depends_on: list[str] = Field(default_factory=list)
+    required_capabilities: list[dict[str, Any]] = Field(default_factory=list)
+    routing_mode: dict[str, Any] | None = None
+    priority: TaskPriority = TaskPriority.NORMAL
+    estimated_cost_nano_usd: int = 0
+    acceptance_criteria: list[str] = Field(default_factory=list)
+
+
+class ExecutionPlan(BaseModel):
+    plan_id: UUID
+    workflow_id: UUID
+    goal: str
+    plan_version: int
+    schema_version: int
+    planner_model_id: str
+    tasks: list[PlannedTaskSpec] = Field(default_factory=list)
+    failure_policy: DagFailurePolicy = DagFailurePolicy.FAIL_FAST
+    supervision_policy: dict[str, Any] = Field(default_factory=dict)
+    status: PlanStatus
+    replan_count: int = 0
+    rejection_reason: str | None = None
+    created_at: datetime
+
+
+class PlanRevisionDto(BaseModel):
+    revision_id: UUID
+    plan_id: UUID
+    plan_version: int
+    planner_model_id: str
+    status: PlanStatus
+    plan: ExecutionPlan
+    reason: str | None = None
+    created_at: datetime
+
+
+class ExecutionPlanResponse(BaseModel):
+    plan: ExecutionPlan
+    revisions: list[PlanRevisionDto] = Field(default_factory=list)
+    submitted_task_ids_by_node: dict[str, UUID] = Field(default_factory=dict)
+
+
+class ListPlansResponse(BaseModel):
+    plans: list[ExecutionPlan] = Field(default_factory=list)
+
+
+class ContextBundle(BaseModel):
+    bundle_id: UUID
+    workflow_id: UUID
+    target_task_id: UUID
+    target_model_id: str | None = None
+    items: list[dict[str, Any]] = Field(default_factory=list)
+    merged_taint: dict[str, Any] = Field(default_factory=dict)
+    total_inline_bytes: int
+    omitted_raw_history_bytes: int
+    context_digest: str
+    created_at: datetime
+
+
+class ContextBundleResponse(BaseModel):
+    bundle: ContextBundle
+
+
+class ListContextBundlesResponse(BaseModel):
+    bundles: list[ContextBundle] = Field(default_factory=list)
+
+
+class VerificationVerdict(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    REMEDIATE_REPLAN = "remediate_replan"
+    ESCALATED_FOR_HUMAN = "escalated_for_human"
+
+
+class VerificationRecordDto(BaseModel):
+    verification_id: UUID
+    workflow_id: UUID
+    plan_id: UUID | None = None
+    task_id: UUID | None = None
+    verdict: VerificationVerdict
+    policy: dict[str, Any] = Field(default_factory=dict)
+    outcomes: list[dict[str, Any]] = Field(default_factory=list)
+    remediation_count: int = 0
+    verifier_model_id: str | None = None
+    detail: str
+    created_at: datetime
+
+
+class VerificationResponse(BaseModel):
+    verification: VerificationRecordDto
+    replan_triggered_plan: ExecutionPlanResponse | None = None
+
+
+class ListVerificationsResponse(BaseModel):
+    verifications: list[VerificationRecordDto] = Field(default_factory=list)

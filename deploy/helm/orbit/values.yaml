@@ -1,0 +1,52 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/orbit-kernel/orbit
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+service:
+  httpPort: 8080
+  grpcPort: 9090
+
+orbitd:
+  authMode: hybrid
+  maxConcurrency: 16
+  uiEnabled: true
+  corsOrigins: ""
+  existingSecret: orbit-secrets
+
+worker:
+  replicaCount: 2
+  runtime: python
+  maxConcurrent: 8
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 75
+
+resources:
+  orbitd:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  worker:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+ingress:
+  enabled: false
+  className: nginx
+  host: orbit.example.com
+  tlsSecretName: orbit-tls
+
+networkPolicy:
+  enabled: true

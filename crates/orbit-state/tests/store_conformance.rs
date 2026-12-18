@@ -1,0 +1,741 @@
+//! Backend-agnostic `StateStore` conformance suite verifying Phase 1–4 kernel invariants
+//! across `SqliteStore` (always executed) and `PostgresStore` (executed when
+//! `ORBIT_TEST_POSTGRES_URL` is configured, e.g., in CI or local Docker Compose).
+
+use std::sync::Arc;
+
+use orbit_core::{
+    AgentId, AgentSpec, AgentStatus, AttemptEpoch, BudgetDelta, BudgetLimits, Capability,
+    CapabilityGrant, CapabilitySet, ConflictPolicy, ContentDigest, CoreError, EffectId,
+    EffectRecord, EffectStatus, GrantId, IdempotencyKey, ModelCapability, ModelCostTier,
+    ModelHealthStatus, ModelSpec, NanoUsd, StateAcl, StateScope, TaintState, TaskId, TaskState,
+    TaskTransitionTrigger, ToolId, ToolKind, ToolReplayPolicy, ToolSideEffectClass, ToolSpec,
+    ToolTrustLevel, WildcardPolicy, WorkflowId,
+};
+use orbit_state::{
+    AcquireLeaseParams, CreateBarrierParams, DagNodeInsertParams, DeleteStateParams,
+    PostgresConfig, PostgresStore, ReadStateParams, ReceiveMailboxParams, SendMailboxMessageParams,
+    SqliteConfig, SqliteStore, StateCallerContext, StateError, StateStore, StateTxOperation,
+    StateTxParams, SubmitDagParams, SubmitTaskParams, SubscribeTopicParams, WriteStateParams,
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use time::{Duration as TimeDuration, OffsetDateTime};
+use uuid::Uuid;
+
+fn digest(label: &str) -> ContentDigest {
+    ContentDigest::new(hex::encode(Sha256::digest(label.as_bytes()))).unwrap()
+}
+
+fn test_agent(now: OffsetDateTime) -> AgentSpec {
+    let mut ceiling = CapabilitySet::new();
+    ceiling
+        .insert(CapabilityGrant {
+            id: GrantId::from_uuid(Uuid::new_v4()),
+            capability: Capability::llm("*", WildcardPolicy::AllowExplicit).unwrap(),
+            expires_at: now + TimeDuration::days(365),
+            revoked: false,
+        })
+        .unwrap();
+    ceiling
+        .insert(CapabilityGrant {
+            id: GrantId::from_uuid(Uuid::new_v4()),
+            capability: Capability::state_read("workflow.*", WildcardPolicy::AllowExplicit)
+                .unwrap(),
+            expires_at: now + TimeDuration::days(365),
+            revoked: false,
+        })
+        .unwrap();
+    ceiling
+        .insert(CapabilityGrant {
+            id: GrantId::from_uuid(Uuid::new_v4()),
+            capability: Capability::state_write("workflow.*", WildcardPolicy::AllowExplicit)
+                .unwrap(),
+            expires_at: now + TimeDuration::days(365),
+            revoked: false,
+        })
+        .unwrap();
+    AgentSpec {
+        agent_id: AgentId::from_uuid(Uuid::new_v4()),
+        version: "1.0.0".to_string(),
+        name: "conformance-agent".to_string(),
+        runtime: "mock".to_string(),
+        entrypoint: "mock".to_string(),
+        capability_ceiling: ceiling,
+        default_budget: BudgetLimits::default(),
+        checkpoint_schema_version: 1,
+        status: AgentStatus::Active,
+        created_at: now,
+    }
+}
+
+async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let agent = test_agent(now);
+
+    // 1. Agent registration + idempotent task submit + INV-02 zombie fencing
+    store.register_agent(&agent).await.unwrap();
+    assert!(store
+        .get_agent(agent.agent_id, "1.0.0")
+        .await
+        .unwrap()
+        .is_some());
+
+    store
+        .ensure_workflow(
+            wf,
+            &BudgetLimits {
+                cost_nano_usd: Some(NanoUsd::try_from_u64(1_000_000).unwrap()),
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+    let t1_id = TaskId::from_uuid(Uuid::new_v4());
+    let idem = IdempotencyKey::new("conf-task-1").unwrap();
+    let req_dig = digest("conf-task-1");
+    let t1 = store
+        .submit_task(SubmitTaskParams {
+            task_id: t1_id,
+            workflow_id: wf,
+            agent_id: agent.agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "high".to_string(),
+            idempotency_key: idem.clone(),
+            request_digest: req_dig.clone(),
+            input_json: json!({ "ok": true }),
+            requested_caps: CapabilitySet::new(),
+            budget_limits: BudgetLimits::default(),
+            deadline_at: None,
+            required_tags: vec![],
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(t1.record.state, TaskState::Created);
+    assert_eq!(t1.record.attempt_epoch, AttemptEpoch::new(0));
+
+    // Re-submit idempotently returns the same task_id
+    let t1_dup = store
+        .submit_task(SubmitTaskParams {
+            task_id: TaskId::from_uuid(Uuid::new_v4()),
+            workflow_id: wf,
+            agent_id: agent.agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "high".to_string(),
+            idempotency_key: idem,
+            request_digest: req_dig,
+            input_json: json!({ "ok": true }),
+            requested_caps: CapabilitySet::new(),
+            budget_limits: BudgetLimits::default(),
+            deadline_at: None,
+            required_tags: vec![],
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(t1_dup.record.id, t1_id);
+
+    // Created -> Queued -> Running increments epoch to 1
+    let queued = store
+        .transition_task(t1_id, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    assert_eq!(queued.state, TaskState::Queued);
+    let running = store
+        .transition_task(t1_id, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+    assert_eq!(running.attempt_epoch, AttemptEpoch::new(1));
+
+    // Stale epoch 0 rejected
+    let stale_err = store
+        .complete_task_fenced(t1_id, AttemptEpoch::new(0), json!({}), now)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        stale_err,
+        StateError::Core(CoreError::StaleEpoch { .. })
+    ));
+
+    // 2. INV-05: IN_FLIGHT -> OUTCOME_UNKNOWN reconciliation
+    let eff = EffectRecord {
+        effect_id: EffectId::from_uuid(Uuid::new_v4()),
+        task_id: t1_id,
+        attempt_epoch: AttemptEpoch::new(1),
+        capability: Capability::net_egress("api.example.com", WildcardPolicy::Deny).unwrap(),
+        idempotency_key: IdempotencyKey::new(format!("eff-{t1_id}")).unwrap(),
+        request_digest: digest("eff-req"),
+        status: EffectStatus::Pending,
+        receipt_ref: None,
+        resolution_source: None,
+        updated_at: now,
+    };
+    store.begin_effect(&eff, now).await.unwrap();
+    let rec = store.reconcile_on_startup(now).await.unwrap();
+    assert!(rec.effects_marked_unknown >= 1);
+    assert!(store
+        .workflow_outcome_unknown_effect(wf)
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        store.get_task(t1_id).await.unwrap().unwrap().record.state,
+        TaskState::Paused
+    );
+
+    // 3. DAG + Barrier + Lease
+    let n1 = TaskId::from_uuid(Uuid::new_v4());
+    let n2 = TaskId::from_uuid(Uuid::new_v4());
+    let dag = store
+        .submit_dag(SubmitDagParams {
+            workflow_id: wf,
+            failure_policy: orbit_core::DagFailurePolicy::FailFast,
+            nodes: vec![
+                DagNodeInsertParams {
+                    task_id: n1,
+                    node_key: "root".to_string(),
+                    agent_id: agent.agent_id,
+                    agent_version: "1.0.0".to_string(),
+                    priority: "normal".to_string(),
+                    idempotency_key: IdempotencyKey::new(format!("dag-n1-{n1}")).unwrap(),
+                    request_digest: digest("n1"),
+                    input_json: json!({}),
+                    depends_on: vec![],
+                    requested_caps: CapabilitySet::new(),
+                    budget_limits: BudgetLimits::default(),
+                    deadline_at: None,
+                    required_tags: vec![],
+                },
+                DagNodeInsertParams {
+                    task_id: n2,
+                    node_key: "child".to_string(),
+                    agent_id: agent.agent_id,
+                    agent_version: "1.0.0".to_string(),
+                    priority: "normal".to_string(),
+                    idempotency_key: IdempotencyKey::new(format!("dag-n2-{n2}")).unwrap(),
+                    request_digest: digest("n2"),
+                    input_json: json!({}),
+                    depends_on: vec!["root".to_string()],
+                    requested_caps: {
+                        let mut caps = CapabilitySet::new();
+                        caps.insert(CapabilityGrant {
+                            id: GrantId::from_uuid(Uuid::new_v4()),
+                            capability: Capability::state_read(
+                                "workflow.*",
+                                WildcardPolicy::AllowExplicit,
+                            )
+                            .unwrap(),
+                            expires_at: now + TimeDuration::days(1),
+                            revoked: false,
+                        })
+                        .unwrap();
+                        caps.insert(CapabilityGrant {
+                            id: GrantId::from_uuid(Uuid::new_v4()),
+                            capability: Capability::state_write(
+                                "workflow.*",
+                                WildcardPolicy::AllowExplicit,
+                            )
+                            .unwrap(),
+                            expires_at: now + TimeDuration::days(1),
+                            revoked: false,
+                        })
+                        .unwrap();
+                        caps
+                    },
+                    budget_limits: BudgetLimits::default(),
+                    deadline_at: None,
+                    required_tags: vec![],
+                },
+            ],
+            traceparent: None,
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(dag.root_task_ids, vec![n1]);
+    assert_eq!(dag.waiting_task_ids, vec![n2]);
+
+    let n1_run = store
+        .transition_task(n1, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+    store
+        .complete_task_fenced(n1, n1_run.attempt_epoch, json!({ "done": 1 }), now)
+        .await
+        .unwrap();
+    let sync_rep = store.reconcile_dag_and_barriers(now).await.unwrap();
+    assert!(sync_rep.tasks_unblocked >= 1);
+    assert_eq!(
+        store.get_task(n2).await.unwrap().unwrap().record.state,
+        TaskState::Queued
+    );
+
+    let n2_run = store
+        .transition_task(n2, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    let lease = store
+        .acquire_lease(AcquireLeaseParams {
+            resource_key: format!("res-{wf}"),
+            task_id: n2,
+            attempt_epoch: n2_run.attempt_epoch,
+            ttl_seconds: 30,
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(lease.fencing_token, 1);
+
+    let barrier = store
+        .create_barrier(CreateBarrierParams {
+            barrier_id: orbit_core::BarrierId::from_uuid(Uuid::new_v4()),
+            owner_task_id: n2,
+            owner_epoch: n2_run.attempt_epoch,
+            barrier_key: Some("b1".to_string()),
+            watched_task_ids: vec![n1],
+            quorum_count: 1,
+            on_timeout: orbit_core::BarrierTimeoutPolicy::ProceedWithCompleted,
+            timeout_at: None,
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(barrier.quorum_count, 1);
+    let _ = store.reconcile_dag_and_barriers(now).await.unwrap();
+    let n2_after_b = store.get_task(n2).await.unwrap().unwrap();
+    let n2_active = if n2_after_b.record.state == TaskState::Queued {
+        store
+            .transition_task(n2, TaskTransitionTrigger::Dispatched, None, now)
+            .await
+            .unwrap()
+    } else {
+        n2_after_b.record
+    };
+
+    // 4. 16-writer concurrent shared_state CAS race (0 silent clobbers) + state_tx rollback
+    let caller = StateCallerContext {
+        task_id: Some(n2),
+        attempt_epoch: Some(n2_active.attempt_epoch),
+        principals: vec!["*".to_string()],
+    };
+    let acl = StateAcl {
+        owner: "*".to_string(),
+        readers: vec!["*".to_string()],
+        writers: vec!["*".to_string()],
+    };
+    store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "counter".to_string(),
+            value: json!({ "count": 0 }),
+            expected_version: 0,
+            conflict_policy: Some(ConflictPolicy::RejectStale),
+            acl: Some(acl.clone()),
+            base_value: None,
+            ttl_seconds: None,
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap();
+
+    let mut handles = Vec::new();
+    for _ in 0..16 {
+        let s = Arc::clone(&store);
+        let c = caller.clone();
+        let a = acl.clone();
+        handles.push(tokio::spawn(async move {
+            loop {
+                let cur = s
+                    .read_shared_state(ReadStateParams {
+                        scope: StateScope::Workflow,
+                        scope_id: wf.as_uuid().to_string(),
+                        key: "counter".to_string(),
+                        caller: c.clone(),
+                        now,
+                    })
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let count = cur.value["count"].as_u64().unwrap_or(0);
+                let res = s
+                    .write_shared_state(WriteStateParams {
+                        scope: StateScope::Workflow,
+                        scope_id: wf.as_uuid().to_string(),
+                        key: "counter".to_string(),
+                        value: json!({ "count": count + 1 }),
+                        expected_version: cur.version,
+                        conflict_policy: Some(ConflictPolicy::RejectStale),
+                        acl: Some(a.clone()),
+                        base_value: None,
+                        ttl_seconds: None,
+                        caller: c.clone(),
+                        now,
+                    })
+                    .await;
+                if res.is_ok() {
+                    break;
+                }
+            }
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+    let final_cnt = store
+        .read_shared_state(ReadStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "counter".to_string(),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(final_cnt.value["count"], json!(16));
+
+    // state_tx rollback on stale second operation
+    let tx_err = store
+        .commit_state_transaction(StateTxParams {
+            operations: vec![
+                StateTxOperation::Put {
+                    scope: StateScope::Workflow,
+                    scope_id: wf.as_uuid().to_string(),
+                    key: "rollback_probe".to_string(),
+                    value: json!({ "bad": true }),
+                    expected_version: 0,
+                    conflict_policy: Some(ConflictPolicy::RejectStale),
+                    acl: Some(acl),
+                    base_value: None,
+                    ttl_seconds: None,
+                },
+                StateTxOperation::Delete {
+                    scope: StateScope::Workflow,
+                    scope_id: wf.as_uuid().to_string(),
+                    key: "counter".to_string(),
+                    expected_version: Some(9999),
+                },
+            ],
+            caller: caller.clone(),
+            now,
+        })
+        .await;
+    assert!(tx_err.is_err());
+    assert!(store
+        .read_shared_state(ReadStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "rollback_probe".to_string(),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap()
+        .is_none());
+    store
+        .delete_shared_state(DeleteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "counter".to_string(),
+            expected_version: None,
+            caller,
+            now,
+        })
+        .await
+        .unwrap();
+
+    // 5. Mailbox + Pub-Sub + Tool + Model + Cache
+    store
+        .subscribe_topic(SubscribeTopicParams {
+            workflow_id: Some(wf),
+            task_id: Some(n2),
+            attempt_epoch: Some(n2_active.attempt_epoch),
+            topic: "events.test".to_string(),
+            mailbox_id: "inbox_a".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    let msg = store
+        .send_mailbox_message(SendMailboxMessageParams {
+            sender_task_id: n2,
+            sender_epoch: n2_active.attempt_epoch,
+            recipient_mailbox: "inbox_a".to_string(),
+            message_type: "ping".to_string(),
+            schema_version: 1,
+            payload: json!({ "hello": "world" }),
+            payload_schema: None,
+            idempotency_key: None,
+            max_deliveries: 2,
+            ttl_seconds: Some(60),
+            now,
+        })
+        .await
+        .unwrap();
+    let recv = store
+        .receive_mailbox_messages(ReceiveMailboxParams {
+            reader_task_id: n2,
+            reader_epoch: n2_active.attempt_epoch,
+            workflow_id: Some(wf),
+            mailbox_id: "inbox_a".to_string(),
+            limit: 10,
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(recv.len(), 1);
+    store
+        .ack_mailbox_message(msg.message_id, n2, n2_active.attempt_epoch, now)
+        .await
+        .unwrap();
+
+    let tool = ToolSpec {
+        tool_id: ToolId::from_uuid(Uuid::new_v4()),
+        name: format!("tool-{wf}"),
+        kind: ToolKind::Mcp,
+        description: "conformance tool".to_string(),
+        input_schema_json: json!({ "type": "object" }).to_string(),
+        pinned_definition_digest: digest("tool-v1"),
+        trust_level: ToolTrustLevel::Trusted,
+        side_effect_class: ToolSideEffectClass::ReadOnly,
+        default_replay_policy: ToolReplayPolicy::Replay,
+        endpoint_url: Some("http://127.0.0.1:9999/mcp".to_string()),
+        root_dir: None,
+        quarantined: false,
+        timeout_ms: 1000,
+        sandbox_policy: None,
+        wasm_artifact_ref: None,
+        created_at: now,
+    };
+    store.register_tool(&tool).await.unwrap();
+    store.quarantine_tool(tool.tool_id, now).await.unwrap();
+    assert!(
+        store
+            .get_tool_by_id(tool.tool_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quarantined
+    );
+    store
+        .approve_tool_pin(tool.tool_id, &digest("tool-v2"), now)
+        .await
+        .unwrap();
+    assert!(
+        !store
+            .get_tool_by_id(tool.tool_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quarantined
+    );
+
+    store
+        .update_task_taint(
+            n1,
+            &TaintState::Tainted {
+                sources: vec!["untrusted".to_string()],
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    assert!(store
+        .get_task(n1)
+        .await
+        .unwrap()
+        .unwrap()
+        .taint_state
+        .is_tainted());
+
+    let model = ModelSpec {
+        model_id: format!("model-{wf}"),
+        provider: "mock".to_string(),
+        display_name: "Conformance Model".to_string(),
+        capabilities: vec![ModelCapability::Coding],
+        context_window_tokens: 32_768,
+        cost_tier: ModelCostTier::Standard,
+        input_nano_usd_per_token: 100,
+        output_nano_usd_per_token: 200,
+        expected_latency_ms: 50,
+        health: ModelHealthStatus::Healthy,
+        enabled: true,
+    };
+    store.register_model(&model, now).await.unwrap();
+    assert!(store.get_model(&model.model_id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn conformance_sqlite() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("conformance.db");
+    let store = Arc::new(
+        SqliteStore::connect_with_config(&db, SqliteConfig::default())
+            .await
+            .unwrap(),
+    );
+    run_full_conformance(store).await;
+}
+
+#[tokio::test]
+async fn conformance_postgres() {
+    let Ok(url) = std::env::var("ORBIT_TEST_POSTGRES_URL") else {
+        println!("SKIPPED conformance_postgres: ORBIT_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    let store = Arc::new(
+        PostgresStore::connect(PostgresConfig::from_url(url.clone()))
+            .await
+            .expect("connect to postgres"),
+    );
+
+    // Full Phase 1–4 invariant conformance
+    run_full_conformance(Arc::clone(&store)).await;
+
+    // Health check reports backend == "postgres"
+    let health = store.check_health(true).await;
+    assert_eq!(health.backend.as_deref(), Some("postgres"));
+    assert!(health.reader_pool_ok && health.writer_pool_ok);
+
+    // LISTEN/NOTIFY wakeup round-trip
+    let mut wakeups = store.subscribe_wakeups().await.unwrap();
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    store.notify_wakeup("conformance_ping", Some(wf)).await;
+    let payload = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wakeups.next_notification(),
+    )
+    .await
+    .expect("wakeup timeout")
+    .expect("wakeup recv");
+    assert!(payload.contains("conformance_ping"));
+
+    // Concurrent atomic budget pre-reservation race (20 parallel tasks, tight cap -> $0.00 overshoot)
+    let now = OffsetDateTime::now_utc();
+    let agent = test_agent(now);
+    store.register_agent(&agent).await.unwrap();
+    store
+        .ensure_workflow(
+            wf,
+            &BudgetLimits {
+                cost_nano_usd: Some(NanoUsd::try_from_u64(500).unwrap()),
+                ..Default::default()
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    store
+        .submit_task(SubmitTaskParams {
+            task_id,
+            workflow_id: wf,
+            agent_id: agent.agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "normal".to_string(),
+            idempotency_key: IdempotencyKey::new(format!("pg-budget-{task_id}")).unwrap(),
+            request_digest: digest("pg-budget"),
+            input_json: json!({}),
+            requested_caps: CapabilitySet::new(),
+            budget_limits: BudgetLimits::default(),
+            deadline_at: None,
+            required_tags: vec![],
+            now,
+        })
+        .await
+        .unwrap();
+
+    let mut handles = Vec::new();
+    for _ in 0..20 {
+        let s = Arc::clone(&store);
+        handles.push(tokio::spawn(async move {
+            s.reserve_budget_atomic(
+                wf,
+                task_id,
+                orbit_core::ReservationId::from_uuid(Uuid::new_v4()),
+                &BudgetDelta {
+                    cost_nano_usd: NanoUsd::try_from_u64(100).unwrap(),
+                    ..Default::default()
+                },
+                now,
+            )
+            .await
+            .is_ok()
+        }));
+    }
+    let mut granted = 0usize;
+    for h in handles {
+        if h.await.unwrap() {
+            granted += 1;
+        }
+    }
+    assert_eq!(
+        granted, 5,
+        "exactly 5x100 should fit in 500 nano-USD cap ($0.00 overshoot)"
+    );
+
+    // 2-pool FOR UPDATE SKIP LOCKED claim race (16 concurrent claimers, 4 queued tasks -> 0 double-claims)
+    let store2 = Arc::new(
+        PostgresStore::connect(PostgresConfig::from_url(url))
+            .await
+            .unwrap(),
+    );
+    let mut queued_ids = Vec::new();
+    for i in 0..4 {
+        let tid = TaskId::from_uuid(Uuid::new_v4());
+        store
+            .submit_task(SubmitTaskParams {
+                task_id: tid,
+                workflow_id: wf,
+                agent_id: agent.agent_id,
+                agent_version: "1.0.0".to_string(),
+                priority: "normal".to_string(),
+                idempotency_key: IdempotencyKey::new(format!("skip-lock-{i}-{tid}")).unwrap(),
+                request_digest: digest(&format!("sl-{i}")),
+                input_json: json!({}),
+                requested_caps: CapabilitySet::new(),
+                budget_limits: BudgetLimits::default(),
+                deadline_at: None,
+                required_tags: vec![],
+                now,
+            })
+            .await
+            .unwrap();
+        store
+            .transition_task(tid, TaskTransitionTrigger::Admitted, None, now)
+            .await
+            .unwrap();
+        queued_ids.push(tid);
+    }
+    let mut claim_handles = Vec::new();
+    for idx in 0..16 {
+        let s = if idx % 2 == 0 {
+            Arc::clone(&store)
+        } else {
+            Arc::clone(&store2)
+        };
+        claim_handles.push(tokio::spawn(async move {
+            s.claim_next_queued_task(&[], now)
+                .await
+                .unwrap()
+                .map(|t| t.record.id)
+        }));
+    }
+    let mut claimed = std::collections::HashSet::new();
+    for ch in claim_handles {
+        if let Some(cid) = ch.await.unwrap() {
+            assert!(claimed.insert(cid), "double-claimed task {cid}!");
+        }
+    }
+    assert!(
+        claimed.len() >= 4,
+        "all 4 queued tasks should be claimed without duplicates"
+    );
+}

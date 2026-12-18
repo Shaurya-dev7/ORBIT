@@ -1,0 +1,70 @@
+# ORBIT v1.0.0 Release Readiness Report
+
+**Release Tag:** `v1.0.0`  
+**Generated:** `2026-12-19`  
+**Host OS:** Windows (`x86_64`)
+
+---
+
+## 1. Local Verification Gate Results (Observed)
+
+| Gate | Command | Result |
+|---|---|---|
+| Rust Formatting | `cargo fmt --all -- --check` | **PASS** (`0` diffs) |
+| Rust Static Analysis | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** (`0` warnings) |
+| Rust Workspace Tests | `cargo test --workspace` | **PASS** (`164 passed, 0 failed, 0 ignored` across `68` suites) |
+| Release Binaries | `cargo build --release --bin orbitd --bin orbit` | **PASS** (`51.92s`) |
+| Distributed Chaos Bench | `cargo run --release -p orbit-grpc --example orbit_phase5_distributed_bench` | **PASS** (`4` nodes, `61` submitted / `60` completed + `1` `OUTCOME_UNKNOWN` paused, `100.0%` GPU/Wasm placement accuracy, `183 ms` abrupt failover, `668 ms` silent partition failover, Wasm `p50=2.18 ms`, `p95=4.76 ms`, `4,695 ms` total) |
+| Python SDK Lint | `uv run --directory sdk/python ruff check .` | **PASS** (`All checks passed!`) |
+| Python SDK E2E Suite | `uv run --directory sdk/python pytest -v` | **PASS** (`16 passed` in `53.23s`) |
+
+---
+
+## 2. Optional Local Tooling & CI Enforcement
+
+The following tools are **not installed** on this local Windows host and were **not** executed locally; each is enforced in GitHub Actions CI:
+
+| Tool / Target | Local Status | Enforcing CI Workflow |
+|---|---|---|
+| `cargo-audit` | Not installed | `.github/workflows/ci.yml` (`security-audit` -> `rustsec/audit-check@v2`) |
+| `node` / `npm` (`web/` & `sdk/typescript`) | Not installed | `.github/workflows/web-ci.yml`, `.github/workflows/ci.yml` |
+| `docker` (Compose & OCI containers) | Not installed | `.github/workflows/ci.yml`, `.github/workflows/sandbox-ci.yml` |
+| `helm` | Not installed | `deploy/helm/orbit/` validated structurally via `release_assets_check.rs` |
+| Live PostgreSQL / Live S3 | Deferred to CI | `.github/workflows/postgres-ci.yml`, `.github/workflows/s3-ci.yml` |
+
+---
+
+## 3. Kernel Invariants Sign-Off (`INV-01` – `INV-06`)
+
+| Invariant | Verification Evidence | Status |
+|---|---|---|
+| `INV-01` Durable-First | `sqlite_durability`, `storage_hardening`, `store_conformance`, `chaos_100` (`120/120` seeded scenarios) | **VERIFIED** |
+| `INV-02` Monotonic Fencing (`attempt_epoch`) | `worker_supervision`, `grpc_transport_e2e`, `openai_gateway_alias_e2e` (`409 STALE_EPOCH`) | **VERIFIED** |
+| `INV-03` Mandatory Syscall Boundary & `SecretVault` | `gateway_e2e`, `tool_gateway_e2e`, `test_e2e_python_kernel`, `test_framework_adapters_e2e` | **VERIFIED** |
+| `INV-04` Atomic Zero-Overshoot Budgets | `budget_capability_props`, `atomic_zero_overshoot_budget_race_20_concurrent`, `openai_gateway_alias_e2e` | **VERIFIED** |
+| `INV-05` No Blind Retry on `OUTCOME_UNKNOWN` | `mid_effect_crash_transitions_to_paused_outcome_unknown`, `chaos_100`, `dashboard_sse_spa_e2e` | **VERIFIED** |
+| `INV-06` Capability Attenuation | `dag_and_barriers_e2e`, `dag_and_barriers_http`, `test_framework_adapters_e2e` (`CAPABILITY_ESCALATION_DENIED`) | **VERIFIED** |
+
+---
+
+## 4. PRD Capabilities Sign-Off (`CAP-001` – `CAP-011`)
+
+| Capability | Description | Status |
+|---|---|---|
+| `CAP-001` | Immutable Agent Registry & Task Lifecycle FSM (`orbit-core`, `orbit-state`) | **COMPLETE** |
+| `CAP-002` | Crash Recovery, Checkpointing & `OUTCOME_UNKNOWN` Ledger (`orbit-worker`, `chaos_100`) | **COMPLETE** |
+| `CAP-003` | Deterministic Zero-Network `RecordedReplay` & `HybridFork` (`replay_e2e`, `test_replay_e2e`) | **COMPLETE** |
+| `CAP-004` | Mandatory LLM & Tool/MCP Syscall Gateway, Pinning & Taint Lattice (`orbit-gateway`) | **COMPLETE** |
+| `CAP-005` | Atomic Hierarchical Budgets & Global RPM/TPM Shaping (`budget_capability_props`, `gateway_e2e`) | **COMPLETE** |
+| `CAP-006` | Fair-Share DRR Scheduler, DAGs, Quorum Barriers & Preemption (`orbit-core`, `orbit-worker`) | **COMPLETE** |
+| `CAP-007` | Versioned Shared Blackboard, CAS Conflicts, Transactions & Leases (`blackboard_and_leases_e2e`) | **COMPLETE** |
+| `CAP-008` | Typed Mailboxes, Pub-Sub Topics, DLQs & Subtree Supervision (`mailboxes_and_supervision_e2e`) | **COMPLETE** |
+| `CAP-009` | Observability, OTel GenAI Tracing, Metrics & Velocity Watchdog (`observability_e2e`) | **COMPLETE** |
+| `CAP-010` | Distributed Postgres, S3 Artifacts, mTLS gRPC & Tier 2 Wasm/OCI Sandboxes (`orbit-grpc`, `orbit-sandbox`) | **COMPLETE** |
+| `CAP-011` | Multi-Tenancy, OIDC/RBAC, OpenAI/LangGraph/CrewAI Adapters, SSE/Web Ops UI & OpenAPI 3.1 | **COMPLETE** |
+
+---
+
+## 5. Final v1.0.0 Release Verdict
+
+**GO FOR RELEASE (`v1.0.0`)** — All local Rust (`164/164` tests, `0` clippy warnings), Python (`16/16` tests, `0` ruff issues), release binary builds, and distributed chaos benchmarks (`61` tasks across `4` mTLS gRPC nodes) pass cleanly.

@@ -1,0 +1,30 @@
+services:
+  orbitd:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: orbitd
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      ORBIT_BIND_ADDR: "0.0.0.0:8080"
+      ORBIT_DATA_DIR: "/data"
+      ORBIT_LOG_FORMAT: "json"
+      ORBIT_MAX_CONCURRENCY: "8"
+      # Optional: point to an OTLP HTTP collector when using the observability profile
+      # OTEL_EXPORTER_OTLP_ENDPOINT: "http://jaeger:4318/v1/traces"
+    volumes:
+      - orbit_data:/data
+    restart: unless-stopped
+
+  # Optional local OpenTelemetry / Jaeger trace viewer:
+  #   docker compose -f deploy/docker-compose.yml --profile observability up
+  # jaeger:
+  #   image: jaegertracing/all-in-one:1.60
+  #   profiles: ["observability"]
+  #   ports:
+  #     - "127.0.0.1:16686:16686"
+  #     - "127.0.0.1:4318:4318"
+
+volumes:
+  orbit_data:

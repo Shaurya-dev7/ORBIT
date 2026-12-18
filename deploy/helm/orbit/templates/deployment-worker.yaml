@@ -1,0 +1,46 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-worker
+  labels:
+    app.kubernetes.io/name: orbit-worker
+spec:
+  replicas: {{ .Values.worker.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orbit-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orbit-worker
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+      containers:
+        - name: worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/usr/local/bin/orbit"]
+          args:
+            - worker
+            - connect
+            - "http://orbit-orbitd:{{ .Values.service.grpcPort }}"
+            - --runtime
+            - "{{ .Values.worker.runtime }}"
+            - --max-concurrent
+            - "{{ .Values.worker.maxConcurrent }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.resources.worker | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

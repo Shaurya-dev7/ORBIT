@@ -1,0 +1,333 @@
+"""5-minute drop-in OpenAI gateway wedge (`POST /v1/chat/completions`)."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from orbit_sdk.context import TaskContext
+from orbit_sdk.errors import OrbitError, error_from_api
+from orbit_sdk.models import ApiErrorResponse
+
+
+def _gateway_base_url(ctx: TaskContext, gateway_url: str | None = None) -> str:
+    raw = (
+        gateway_url
+        or getattr(ctx, "gateway_url", None)
+        or os.environ.get("ORBIT_GATEWAY_URL", "")
+    )
+    base = str(raw).strip().rstrip("/")
+    if not base:
+        raise OrbitError(
+            code="GATEWAY_UNCONFIGURED",
+            message="ORBIT_GATEWAY_URL is not set",
+            retryable=False,
+        )
+    return base
+
+
+def orbit_openai_client_kwargs(
+    ctx: TaskContext,
+    *,
+    step_key_prefix: str = "openai",
+    routing_policy: dict[str, Any] | None = None,
+    cache_policy: dict[str, Any] | None = None,
+    gateway_url: str | None = None,
+) -> dict[str, Any]:
+    """Returns drop-in kwargs for `openai.OpenAI(**kwargs)` / `openai.AsyncOpenAI(**kwargs)`."""
+    base = _gateway_base_url(ctx, gateway_url)
+    headers: dict[str, str] = {
+        "X-Orbit-Task-Id": str(ctx.task_id),
+        "X-Orbit-Attempt-Epoch": str(ctx.attempt_epoch),
+        "X-Orbit-Step-Key-Prefix": step_key_prefix,
+    }
+    if ctx.traceparent:
+        headers["traceparent"] = ctx.traceparent
+
+    extra_body: dict[str, Any] = {}
+    if routing_policy is not None:
+        extra_body["routing_policy"] = routing_policy
+    if cache_policy is not None:
+        extra_body["cache_policy"] = cache_policy
+
+    kwargs: dict[str, Any] = {
+        "base_url": f"{base}/v1",
+        "api_key": os.environ.get("ORBIT_TASK_TOKEN", "orbit-managed"),
+        "default_headers": headers,
+    }
+    if extra_body:
+        kwargs["default_query"] = {}
+    return kwargs
+
+
+@dataclass
+class OrbitChatMessage:
+    role: str
+    content: str | None
+    tool_calls: list[dict[str, Any]] | None = None
+
+
+@dataclass
+class OrbitChatChoice:
+    index: int
+    message: OrbitChatMessage
+    finish_reason: str | None = None
+
+
+@dataclass
+class OrbitCompletionUsage:
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+
+
+@dataclass
+class OrbitChatCompletion:
+    id: str
+    model: str
+    choices: list[OrbitChatChoice]
+    usage: OrbitCompletionUsage
+    orbit_replayed: bool
+    orbit_cache_hit: bool
+    orbit_cost_nano_usd: int
+    raw: dict[str, Any]
+
+
+def _parse_completion(
+    data: dict[str, Any], headers: httpx.Headers | None = None
+) -> OrbitChatCompletion:
+    raw_choices = data.get("choices") or []
+    choices: list[OrbitChatChoice] = []
+    for idx, ch in enumerate(raw_choices):
+        msg = ch.get("message") or {}
+        choices.append(
+            OrbitChatChoice(
+                index=int(ch.get("index", idx)),
+                message=OrbitChatMessage(
+                    role=str(msg.get("role", "assistant")),
+                    content=msg.get("content"),
+                    tool_calls=msg.get("tool_calls"),
+                ),
+                finish_reason=ch.get("finish_reason"),
+            )
+        )
+    usage_raw = data.get("usage") or {}
+    prompt_tok = int(usage_raw.get("prompt_tokens", 0))
+    comp_tok = int(usage_raw.get("completion_tokens", 0))
+    total_tok = int(usage_raw.get("total_tokens", prompt_tok + comp_tok))
+    replayed = bool(
+        data.get("orbit_replayed", False)
+        or (headers is not None and headers.get("x-orbit-replayed", "").lower() == "true")
+    )
+    cache_hit = bool(
+        data.get("orbit_cache_hit", False)
+        or (headers is not None and headers.get("x-orbit-cache-hit", "").lower() == "true")
+    )
+    cost_nano = int(data.get("orbit_cost_nano_usd", 0))
+    return OrbitChatCompletion(
+        id=str(data.get("id", "")),
+        model=str(data.get("model", "")),
+        choices=choices,
+        usage=OrbitCompletionUsage(
+            prompt_tokens=prompt_tok,
+            completion_tokens=comp_tok,
+            total_tokens=total_tok,
+        ),
+        orbit_replayed=replayed,
+        orbit_cache_hit=cache_hit,
+        orbit_cost_nano_usd=cost_nano,
+        raw=data,
+    )
+
+
+def _raise_gateway_error(resp: httpx.Response) -> None:
+    if resp.is_success:
+        return
+    try:
+        api_err = ApiErrorResponse.model_validate(resp.json())
+        raise error_from_api(api_err)
+    except OrbitError:
+        raise
+    except Exception as exc:
+        raise OrbitError(
+            code=f"HTTP_{resp.status_code}",
+            message=resp.text,
+            retryable=resp.status_code >= 500 or resp.status_code == 429,
+        ) from exc
+
+
+class _SyncCompletions:
+    def __init__(self, parent: OrbitOpenAIClient) -> None:
+        self._parent = parent
+
+    def create(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        temperature: float | None = None,
+        max_tokens: int = 256,
+        step_key: str | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        cache_policy: dict[str, Any] | None = None,
+        **extra: Any,
+    ) -> OrbitChatCompletion:
+        resolved_key = step_key or self._parent._next_step_key()
+        headers = {
+            "Authorization": f"Bearer {self._parent._token}",
+            "X-Orbit-Task-Id": str(self._parent._ctx.task_id),
+            "X-Orbit-Attempt-Epoch": str(self._parent._ctx.attempt_epoch),
+            "X-Orbit-Step-Key": resolved_key,
+        }
+        if self._parent._ctx.traceparent:
+            headers["traceparent"] = self._parent._ctx.traceparent
+
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            **extra,
+        }
+        if temperature is not None:
+            body["temperature"] = temperature
+        rp = routing_policy if routing_policy is not None else self._parent._routing_policy
+        if rp is not None:
+            body["routing_policy"] = rp
+        cp = cache_policy if cache_policy is not None else self._parent._cache_policy
+        if cp is not None:
+            body["cache_policy"] = cp
+
+        resp = self._parent._http.post(
+            f"{self._parent._base}/v1/chat/completions",
+            headers=headers,
+            json=body,
+            timeout=self._parent._timeout,
+        )
+        _raise_gateway_error(resp)
+        return _parse_completion(resp.json(), resp.headers)
+
+
+class _SyncChat:
+    def __init__(self, parent: OrbitOpenAIClient) -> None:
+        self.completions = _SyncCompletions(parent)
+
+
+class OrbitOpenAIClient:
+    """Zero-dependency OpenAI-compatible client routed through ORBIT's `/v1/chat/completions`."""
+
+    def __init__(
+        self,
+        ctx: TaskContext,
+        *,
+        step_key_prefix: str = "openai",
+        routing_policy: dict[str, Any] | None = None,
+        cache_policy: dict[str, Any] | None = None,
+        gateway_url: str | None = None,
+        timeout: float = 240.0,
+    ) -> None:
+        self._ctx = ctx
+        self._base = _gateway_base_url(ctx, gateway_url)
+        self._token = os.environ.get("ORBIT_TASK_TOKEN", "orbit-managed")
+        self._prefix = step_key_prefix
+        self._seq = 0
+        self._routing_policy = routing_policy
+        self._cache_policy = cache_policy
+        self._timeout = timeout
+        self._http = ctx._http if ctx._http is not None else httpx.Client(timeout=timeout)
+        self._owns_http = ctx._http is None
+        self.chat = _SyncChat(self)
+
+    def _next_step_key(self) -> str:
+        self._seq += 1
+        return f"{self._prefix}:chat:{self._seq}"
+
+    def close(self) -> None:
+        if self._owns_http:
+            self._http.close()
+
+
+class _AsyncCompletions:
+    def __init__(self, parent: AsyncOrbitOpenAIClient) -> None:
+        self._parent = parent
+
+    async def create(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        temperature: float | None = None,
+        max_tokens: int = 256,
+        step_key: str | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        cache_policy: dict[str, Any] | None = None,
+        **extra: Any,
+    ) -> OrbitChatCompletion:
+        resolved_key = step_key or self._parent._next_step_key()
+        headers = {
+            "Authorization": f"Bearer {self._parent._token}",
+            "X-Orbit-Task-Id": str(self._parent._ctx.task_id),
+            "X-Orbit-Attempt-Epoch": str(self._parent._ctx.attempt_epoch),
+            "X-Orbit-Step-Key": resolved_key,
+        }
+        if self._parent._ctx.traceparent:
+            headers["traceparent"] = self._parent._ctx.traceparent
+
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            **extra,
+        }
+        if temperature is not None:
+            body["temperature"] = temperature
+        rp = routing_policy if routing_policy is not None else self._parent._routing_policy
+        if rp is not None:
+            body["routing_policy"] = rp
+        cp = cache_policy if cache_policy is not None else self._parent._cache_policy
+        if cp is not None:
+            body["cache_policy"] = cp
+
+        async with httpx.AsyncClient(timeout=self._parent._timeout) as client:
+            resp = await client.post(
+                f"{self._parent._base}/v1/chat/completions",
+                headers=headers,
+                json=body,
+            )
+        _raise_gateway_error(resp)
+        return _parse_completion(resp.json(), resp.headers)
+
+
+class _AsyncChat:
+    def __init__(self, parent: AsyncOrbitOpenAIClient) -> None:
+        self.completions = _AsyncCompletions(parent)
+
+
+class AsyncOrbitOpenAIClient:
+    """Async OpenAI-compatible client routed through ORBIT's `/v1/chat/completions`."""
+
+    def __init__(
+        self,
+        ctx: TaskContext,
+        *,
+        step_key_prefix: str = "openai",
+        routing_policy: dict[str, Any] | None = None,
+        cache_policy: dict[str, Any] | None = None,
+        gateway_url: str | None = None,
+        timeout: float = 240.0,
+    ) -> None:
+        self._ctx = ctx
+        self._base = _gateway_base_url(ctx, gateway_url)
+        self._token = os.environ.get("ORBIT_TASK_TOKEN", "orbit-managed")
+        self._prefix = step_key_prefix
+        self._seq = 0
+        self._routing_policy = routing_policy
+        self._cache_policy = cache_policy
+        self._timeout = timeout
+        self.chat = _AsyncChat(self)
+
+    def _next_step_key(self) -> str:
+        self._seq += 1
+        return f"{self._prefix}:chat:{self._seq}"

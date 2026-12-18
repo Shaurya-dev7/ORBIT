@@ -1,0 +1,1331 @@
+//! Backend-agnostic `StateStore` trait so SQLite (local) and PostgreSQL (cloud)
+//! share the exact same kernel persistence contract.
+
+use std::collections::BTreeMap;
+
+use orbit_core::{
+    AgentId, AgentSpec, AttemptEpoch, BarrierId, BarrierStatus, BarrierTimeoutPolicy, BudgetDelta,
+    BudgetLimits, Capability, CapabilityGrant, CapabilitySet, CheckpointRecord, ConflictPolicy,
+    ContentDigest, ContextBundle, ContextBundleId, DagFailurePolicy, EffectId, EffectRecord,
+    EffectTransition, EventKind, EventRecord, ExecutionMode, ExecutionPlan, GrantId,
+    IdempotencyKey, MessageId, MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef,
+    PlanId, PlanStatus, PlannerConfig, PriorityCounts, ReservationId, Role, StateAcl, StateScope,
+    SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState,
+    TaskTransitionTrigger, TenantId, TenantRecord, TenantStatus, ThresholdCrossed, ToolId,
+    ToolSpec, UsageSource, VerificationCheckOutcome, VerificationId, VerificationPolicy,
+    VerificationVerdict, WorkflowId,
+};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::artifact::ArtifactStore;
+use crate::error::StateError;
+
+/// Parameters required to submit a task idempotently.
+#[derive(Debug, Clone)]
+pub struct SubmitTaskParams {
+    pub task_id: TaskId,
+    pub workflow_id: WorkflowId,
+    pub agent_id: AgentId,
+    pub agent_version: String,
+    pub priority: String,
+    pub idempotency_key: IdempotencyKey,
+    pub request_digest: ContentDigest,
+    pub input_json: serde_json::Value,
+    pub requested_caps: CapabilitySet,
+    pub budget_limits: BudgetLimits,
+    pub deadline_at: Option<OffsetDateTime>,
+    pub required_tags: Vec<String>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters required to create a deterministic replay or hybrid-fork task.
+#[derive(Debug, Clone)]
+pub struct CreateReplayTaskParams {
+    pub replay_task_id: TaskId,
+    pub source_task_id: TaskId,
+    pub mode: ExecutionMode,
+    pub fork_after_step: Option<String>,
+    pub input_override: Option<serde_json::Value>,
+    pub idempotency_key: IdempotencyKey,
+    pub request_digest: ContentDigest,
+    pub now: OffsetDateTime,
+}
+
+/// Stored task view returned by `StateStore`.
+#[derive(Debug, Clone)]
+pub struct StoredTask {
+    pub record: TaskRecord,
+    pub agent_version: String,
+    pub priority: String,
+    pub idempotency_key: IdempotencyKey,
+    pub request_digest: ContentDigest,
+    pub input_json: serde_json::Value,
+    pub output_json: Option<serde_json::Value>,
+    pub budget_limits: BudgetLimits,
+    pub budget_usage: BudgetDelta,
+    pub execution_mode: ExecutionMode,
+    pub source_task_id: Option<TaskId>,
+    pub fork_after_step: Option<String>,
+    pub taint_state: TaintState,
+    pub traceparent: Option<String>,
+    pub deadline_at: Option<OffsetDateTime>,
+    pub required_tags: Vec<String>,
+    pub parent_task_id: Option<TaskId>,
+    pub dag_node_key: Option<String>,
+    pub dag_failure_policy: DagFailurePolicy,
+    pub supervision_restarts: u32,
+}
+
+/// Directed DAG edge (`depends_on_task_id -> task_id`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DagEdge {
+    pub task_id: TaskId,
+    pub depends_on_task_id: TaskId,
+}
+
+/// Per-node parameters inside [`SubmitDagParams`].
+#[derive(Debug, Clone)]
+pub struct DagNodeInsertParams {
+    pub task_id: TaskId,
+    pub node_key: String,
+    pub agent_id: AgentId,
+    pub agent_version: String,
+    pub priority: String,
+    pub idempotency_key: IdempotencyKey,
+    pub request_digest: ContentDigest,
+    pub input_json: serde_json::Value,
+    pub depends_on: Vec<String>,
+    pub requested_caps: CapabilitySet,
+    pub budget_limits: BudgetLimits,
+    pub deadline_at: Option<OffsetDateTime>,
+    pub required_tags: Vec<String>,
+}
+
+/// Atomic DAG submission parameters.
+#[derive(Debug, Clone)]
+pub struct SubmitDagParams {
+    pub workflow_id: WorkflowId,
+    pub failure_policy: DagFailurePolicy,
+    pub nodes: Vec<DagNodeInsertParams>,
+    pub traceparent: Option<String>,
+    pub now: OffsetDateTime,
+}
+
+/// Atomic DAG submission result.
+#[derive(Debug, Clone)]
+pub struct SubmitDagResult {
+    pub workflow_id: WorkflowId,
+    pub task_ids_by_node: BTreeMap<String, TaskId>,
+    pub root_task_ids: Vec<TaskId>,
+    pub waiting_task_ids: Vec<TaskId>,
+}
+
+/// Dynamic child task spawn parameters with capability attenuation & taint inheritance (`INV-06`).
+#[derive(Debug, Clone)]
+pub struct SpawnChildParams {
+    pub child_task_id: TaskId,
+    pub parent_task_id: TaskId,
+    pub parent_epoch: AttemptEpoch,
+    pub agent_id: AgentId,
+    pub agent_version: String,
+    pub priority: String,
+    pub idempotency_key: IdempotencyKey,
+    pub request_digest: ContentDigest,
+    pub input_json: serde_json::Value,
+    pub requested_grant_specs: Vec<(GrantId, Capability, OffsetDateTime)>,
+    pub budget_limits: BudgetLimits,
+    pub deadline_at: Option<OffsetDateTime>,
+    pub required_tags: Vec<String>,
+    pub traceparent: Option<String>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for creating a fan-out / fan-in quorum barrier.
+#[derive(Debug, Clone)]
+pub struct CreateBarrierParams {
+    pub barrier_id: BarrierId,
+    pub owner_task_id: TaskId,
+    pub owner_epoch: AttemptEpoch,
+    pub barrier_key: Option<String>,
+    pub watched_task_ids: Vec<TaskId>,
+    pub quorum_count: u32,
+    pub on_timeout: BarrierTimeoutPolicy,
+    pub timeout_at: Option<OffsetDateTime>,
+    pub now: OffsetDateTime,
+}
+
+/// Stored quorum barrier record.
+#[derive(Debug, Clone)]
+pub struct StoredBarrier {
+    pub barrier_id: BarrierId,
+    pub workflow_id: WorkflowId,
+    pub owner_task_id: TaskId,
+    pub barrier_key: Option<String>,
+    pub watched_task_ids: Vec<TaskId>,
+    pub quorum_count: u32,
+    pub on_timeout: BarrierTimeoutPolicy,
+    pub timeout_at: Option<OffsetDateTime>,
+    pub status: BarrierStatus,
+    pub result_json: Option<serde_json::Value>,
+    pub created_at: OffsetDateTime,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+/// Complete workflow DAG & barrier view returned by `StateStore::get_workflow_summary`.
+#[derive(Debug, Clone)]
+pub struct WorkflowSummaryData {
+    pub workflow_id: WorkflowId,
+    pub failure_policy: DagFailurePolicy,
+    pub supervision_policy: SupervisionPolicy,
+    pub tasks: Vec<StoredTask>,
+    pub dependencies: Vec<DagEdge>,
+    pub barriers: Vec<StoredBarrier>,
+}
+
+/// Summary of DAG & barrier sync engine reconciliations performed.
+#[derive(Debug, Clone, Default)]
+pub struct SyncReconcileReport {
+    pub barriers_resolved: usize,
+    pub tasks_unblocked: usize,
+    pub tasks_cancelled: usize,
+}
+
+/// Parameters for persisting a metered LLM or Tool usage record.
+#[derive(Debug, Clone)]
+pub struct UsageRecordParams {
+    pub record_id: Uuid,
+    pub workflow_id: WorkflowId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub operation_kind: String,
+    pub provider: String,
+    pub target_name: String,
+    pub usage_source: UsageSource,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cost_nano_usd: NanoUsd,
+    pub replayed: bool,
+    pub kernel_overhead_us: u64,
+    pub upstream_latency_ms: u64,
+    pub cache_hit: bool,
+    pub fallback_used: bool,
+    pub created_at: OffsetDateTime,
+}
+
+/// Per-model aggregated metrics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelMetrics {
+    pub model: String,
+    pub calls_total: u64,
+    pub calls_replayed: u64,
+    pub measured_input_tokens: u64,
+    pub measured_output_tokens: u64,
+    pub measured_cost_nano_usd: u64,
+    pub estimated_input_tokens: u64,
+    pub estimated_output_tokens: u64,
+    pub estimated_cost_nano_usd: u64,
+}
+
+/// Per-tool aggregated metrics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolMetrics {
+    pub tool_name: String,
+    pub calls_total: u64,
+    pub calls_replayed: u64,
+    pub mean_latency_ms: f64,
+}
+
+/// Aggregated reliability, efficiency, and overhead snapshot.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MetricsSnapshot {
+    pub tasks_total: u64,
+    pub tasks_completed: u64,
+    pub tasks_failed: u64,
+    pub tasks_paused: u64,
+    pub task_success_rate: f64,
+    pub recoveries_total: u64,
+    pub recovery_success_rate: f64,
+    pub mean_recovery_time_ms: f64,
+    pub mean_queue_wait_ms: f64,
+    pub measured_input_tokens: u64,
+    pub measured_output_tokens: u64,
+    pub measured_cost_nano_usd: u64,
+    pub estimated_input_tokens: u64,
+    pub estimated_output_tokens: u64,
+    pub estimated_cost_nano_usd: u64,
+    pub tokens_per_successful_task: f64,
+    pub cost_per_successful_task_nano_usd: f64,
+    pub llm_calls_total: u64,
+    pub llm_calls_replayed: u64,
+    pub tool_calls_total: u64,
+    pub tool_calls_replayed: u64,
+    pub llm_calls_per_task: f64,
+    pub tool_calls_per_task: f64,
+    pub replay_avoided_cost_nano_usd: u64,
+    pub gateway_overhead_median_ms: f64,
+    pub gateway_overhead_p95_ms: f64,
+    pub by_model: Vec<ModelMetrics>,
+    pub by_tool: Vec<ToolMetrics>,
+    pub queue_depth: u64,
+    pub active_workflows_running: u64,
+    pub per_priority_queued: PriorityCounts,
+    pub llm_cache_hits_total: u64,
+    pub cache_avoided_cost_nano_usd: u64,
+    pub model_fallbacks_total: u64,
+    pub budget_tier_restrictions_total: u64,
+}
+
+/// Parameters for appending a causal event via [`StateStore::record_event`].
+#[derive(Debug, Clone)]
+pub struct RecordEventParams {
+    pub ts: OffsetDateTime,
+    pub workflow_id: WorkflowId,
+    pub task_id: Option<TaskId>,
+    pub attempt_epoch: Option<AttemptEpoch>,
+    pub execution_mode: ExecutionMode,
+    pub kind: EventKind,
+    pub detail: serde_json::Value,
+}
+
+/// Parameters for atomic single-transaction post-LLM-call settlement (`INV-01`, `INV-04`).
+#[derive(Debug, Clone)]
+pub struct SettleLlmCallParams {
+    pub workflow_id: WorkflowId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub execution_mode: ExecutionMode,
+    pub reservation_id: ReservationId,
+    pub actual_delta: BudgetDelta,
+    pub refunded_nano_usd: u64,
+    pub raw_usage: serde_json::Value,
+    pub thresholds: Vec<ThresholdCrossed>,
+    pub usage: UsageRecordParams,
+    pub checkpoint: Option<CheckpointRecord>,
+    pub ts: OffsetDateTime,
+}
+
+/// Summary of atomic startup crash-reconciliation actions (`orbitd` boot).
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct StartupReconciliationReport {
+    pub tasks_marked_recovering: usize,
+    pub effects_marked_unknown: usize,
+    pub tasks_paused_for_unknown_effect: usize,
+    pub orphaned_reservations_released: usize,
+    pub workers_marked_offline: usize,
+}
+
+/// Storage & artifact subsystem health diagnostics.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StorageHealth {
+    pub status: String,
+    pub sqlite_version: String,
+    pub journal_mode: String,
+    pub reader_pool_ok: bool,
+    pub writer_pool_ok: bool,
+    pub integrity_ok: bool,
+    pub artifact_store_ok: bool,
+    pub synchronous_mode: Option<String>,
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_backend: Option<String>,
+}
+
+/// Stored worker summary returned by `StateStore`.
+#[derive(Debug, Clone)]
+pub struct StoredWorker {
+    pub worker_id: Uuid,
+    pub runtime: String,
+    pub pid: u32,
+    pub status: String,
+    pub capabilities_tags: Vec<String>,
+    pub last_heartbeat_at: OffsetDateTime,
+    pub registered_at: OffsetDateTime,
+    pub is_remote: bool,
+    pub hostname: Option<String>,
+    pub labels: BTreeMap<String, String>,
+    pub max_concurrency: u32,
+    pub active_tasks: u32,
+    pub cpu_load_pct: Option<f32>,
+    pub memory_rss_bytes: Option<u64>,
+    pub draining: bool,
+}
+
+/// Full worker registration payload including multi-node placement labels and capacity.
+#[derive(Debug, Clone)]
+pub struct WorkerRegistrationParams {
+    pub worker_id: Uuid,
+    pub runtime: String,
+    pub pid: u32,
+    pub status: String,
+    pub capabilities_tags: Vec<String>,
+    pub is_remote: bool,
+    pub hostname: Option<String>,
+    pub labels: BTreeMap<String, String>,
+    pub max_concurrency: u32,
+    pub active_tasks: u32,
+    pub cpu_load_pct: Option<f32>,
+    pub memory_rss_bytes: Option<u64>,
+    pub draining: bool,
+    pub now: OffsetDateTime,
+}
+
+/// Heartbeat telemetry update payload for a connected worker.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WorkerTelemetryUpdate {
+    pub active_tasks: u32,
+    pub cpu_load_pct: Option<f32>,
+    pub memory_rss_bytes: Option<u64>,
+}
+
+/// Backend-agnostic persistence interface for the ORBIT execution kernel.
+#[async_trait::async_trait]
+pub trait StateStore: Send + Sync {
+    fn set_mailbox_rate_limit(&self, _max_messages: usize, _window_secs: i64) {}
+
+    async fn check_health(&self, artifacts: &dyn ArtifactStore) -> StorageHealth;
+
+    async fn register_agent(&self, spec: &AgentSpec) -> Result<(), StateError>;
+
+    async fn get_agent(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+    ) -> Result<Option<AgentSpec>, StateError>;
+
+    async fn get_agents_by_id(&self, agent_id: AgentId) -> Result<Vec<AgentSpec>, StateError>;
+
+    async fn list_agents(&self) -> Result<Vec<AgentSpec>, StateError>;
+
+    async fn ensure_workflow(
+        &self,
+        workflow_id: WorkflowId,
+        limits: &BudgetLimits,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn submit_task(&self, params: SubmitTaskParams) -> Result<StoredTask, StateError>;
+
+    async fn create_replay_task(
+        &self,
+        params: CreateReplayTaskParams,
+    ) -> Result<StoredTask, StateError>;
+
+    async fn get_task(&self, task_id: TaskId) -> Result<Option<StoredTask>, StateError>;
+
+    async fn list_tasks_by_state(&self, state: TaskState) -> Result<Vec<StoredTask>, StateError>;
+
+    async fn list_tasks(&self, state: Option<TaskState>) -> Result<Vec<StoredTask>, StateError>;
+
+    async fn transition_task(
+        &self,
+        task_id: TaskId,
+        trigger: TaskTransitionTrigger,
+        presented_epoch: Option<AttemptEpoch>,
+        now: OffsetDateTime,
+    ) -> Result<TaskRecord, StateError>;
+
+    async fn complete_task_fenced(
+        &self,
+        task_id: TaskId,
+        presented_epoch: AttemptEpoch,
+        output_json: serde_json::Value,
+        now: OffsetDateTime,
+    ) -> Result<TaskRecord, StateError>;
+
+    async fn commit_checkpoint(
+        &self,
+        checkpoint: &CheckpointRecord,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn list_checkpoints(&self, task_id: TaskId) -> Result<Vec<CheckpointRecord>, StateError>;
+
+    async fn begin_effect(
+        &self,
+        effect: &EffectRecord,
+        now: OffsetDateTime,
+    ) -> Result<EffectRecord, StateError>;
+
+    async fn transition_effect(
+        &self,
+        effect_id: EffectId,
+        presented_epoch: Option<AttemptEpoch>,
+        trigger: EffectTransition,
+        now: OffsetDateTime,
+    ) -> Result<EffectRecord, StateError>;
+
+    async fn get_effect(&self, effect_id: EffectId) -> Result<Option<EffectRecord>, StateError>;
+
+    async fn list_effects_for_task(&self, task_id: TaskId)
+        -> Result<Vec<EffectRecord>, StateError>;
+
+    async fn list_events_for_task(&self, task_id: TaskId) -> Result<Vec<EventRecord>, StateError>;
+
+    async fn upsert_worker(
+        &self,
+        worker_id: Uuid,
+        runtime: &str,
+        pid: u32,
+        status: &str,
+        capabilities_tags: &[String],
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn heartbeat_worker(
+        &self,
+        worker_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn list_workers(&self) -> Result<Vec<StoredWorker>, StateError>;
+
+    async fn upsert_worker_full(&self, params: &WorkerRegistrationParams)
+        -> Result<(), StateError>;
+
+    async fn update_worker_heartbeat(
+        &self,
+        worker_id: Uuid,
+        telemetry: &WorkerTelemetryUpdate,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn set_worker_draining(
+        &self,
+        worker_id: Uuid,
+        draining: bool,
+        now: OffsetDateTime,
+    ) -> Result<StoredWorker, StateError>;
+
+    async fn task_has_inflight_effect(&self, task_id: TaskId) -> Result<bool, StateError>;
+
+    async fn preempt_task(
+        &self,
+        task_id: TaskId,
+        expected_epoch: AttemptEpoch,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<TaskRecord, StateError>;
+
+    async fn list_capability_grants(&self, task_id: TaskId) -> Result<CapabilitySet, StateError>;
+
+    async fn revoke_capability_grant(
+        &self,
+        task_id: TaskId,
+        grant_id: GrantId,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn get_workflow_limits(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<BudgetLimits>, StateError>;
+
+    async fn record_event(&self, params: RecordEventParams) -> Result<(), StateError>;
+
+    async fn reconcile_on_startup(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<StartupReconciliationReport, StateError>;
+
+    async fn register_tool(&self, spec: &ToolSpec) -> Result<(), StateError>;
+
+    async fn get_tool_by_name(&self, name: &str) -> Result<Option<ToolSpec>, StateError>;
+
+    async fn get_tool_by_id(&self, tool_id: ToolId) -> Result<Option<ToolSpec>, StateError>;
+
+    async fn list_tools(&self) -> Result<Vec<ToolSpec>, StateError>;
+
+    async fn quarantine_tool(&self, tool_id: ToolId, now: OffsetDateTime)
+        -> Result<(), StateError>;
+
+    async fn approve_tool_pin(
+        &self,
+        tool_id: ToolId,
+        new_digest: &ContentDigest,
+        now: OffsetDateTime,
+    ) -> Result<ToolSpec, StateError>;
+
+    async fn update_task_taint(
+        &self,
+        task_id: TaskId,
+        taint: &TaintState,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn set_task_traceparent(
+        &self,
+        task_id: TaskId,
+        traceparent: Option<String>,
+    ) -> Result<(), StateError>;
+
+    async fn record_usage(&self, params: UsageRecordParams) -> Result<(), StateError>;
+
+    async fn record_events_batch(&self, events: Vec<RecordEventParams>) -> Result<(), StateError>;
+
+    async fn settle_llm_call_atomic(&self, params: SettleLlmCallParams) -> Result<(), StateError>;
+
+    async fn compute_metrics_snapshot(&self) -> Result<MetricsSnapshot, StateError>;
+
+    async fn submit_dag(&self, params: SubmitDagParams) -> Result<SubmitDagResult, StateError>;
+
+    async fn spawn_child_task(&self, params: SpawnChildParams) -> Result<StoredTask, StateError>;
+
+    async fn create_barrier(
+        &self,
+        params: CreateBarrierParams,
+    ) -> Result<StoredBarrier, StateError>;
+
+    async fn get_barrier(&self, barrier_id: BarrierId)
+        -> Result<Option<StoredBarrier>, StateError>;
+
+    async fn get_workflow_summary(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<WorkflowSummaryData>, StateError>;
+
+    async fn get_dependency_outputs(
+        &self,
+        task_id: TaskId,
+    ) -> Result<serde_json::Value, StateError>;
+
+    async fn get_barrier_results_for_task(
+        &self,
+        owner_task_id: TaskId,
+    ) -> Result<serde_json::Value, StateError>;
+
+    async fn reconcile_dag_and_barriers(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<SyncReconcileReport, StateError>;
+
+    async fn read_shared_state(
+        &self,
+        params: ReadStateParams,
+    ) -> Result<Option<StoredStateEntry>, StateError>;
+
+    async fn list_shared_state(
+        &self,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError>;
+
+    async fn write_shared_state(
+        &self,
+        params: WriteStateParams,
+    ) -> Result<StoredStateEntry, StateError>;
+
+    async fn delete_shared_state(&self, params: DeleteStateParams) -> Result<(), StateError>;
+
+    async fn commit_state_transaction(
+        &self,
+        params: StateTxParams,
+    ) -> Result<StateTxResult, StateError>;
+
+    async fn list_state_conflicts(
+        &self,
+        workflow_id: Option<WorkflowId>,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        key: Option<String>,
+    ) -> Result<Vec<StoredStateConflict>, StateError>;
+
+    async fn acquire_lease(&self, params: AcquireLeaseParams) -> Result<StoredLease, StateError>;
+
+    async fn renew_lease(&self, params: RenewLeaseParams) -> Result<StoredLease, StateError>;
+
+    async fn release_lease(&self, params: ReleaseLeaseParams) -> Result<(), StateError>;
+
+    async fn list_leases(&self) -> Result<Vec<StoredLease>, StateError>;
+
+    async fn reap_expired_and_dead_leases(&self, now: OffsetDateTime) -> Result<usize, StateError>;
+
+    async fn send_mailbox_message(
+        &self,
+        params: SendMailboxMessageParams,
+    ) -> Result<StoredMailboxMessage, StateError>;
+
+    async fn subscribe_topic(
+        &self,
+        params: SubscribeTopicParams,
+    ) -> Result<StoredTopicSubscription, StateError>;
+
+    async fn unsubscribe_topic(
+        &self,
+        workflow_id: WorkflowId,
+        topic: String,
+        mailbox_id: String,
+    ) -> Result<(), StateError>;
+
+    async fn list_topic_subscriptions(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Vec<StoredTopicSubscription>, StateError>;
+
+    async fn publish_topic_message(
+        &self,
+        params: PublishTopicMessageParams,
+    ) -> Result<Vec<MessageId>, StateError>;
+
+    async fn receive_mailbox_messages(
+        &self,
+        params: ReceiveMailboxParams,
+    ) -> Result<Vec<StoredMailboxMessage>, StateError>;
+
+    async fn ack_mailbox_message(
+        &self,
+        message_id: MessageId,
+        task_id: TaskId,
+        attempt_epoch: AttemptEpoch,
+        now: OffsetDateTime,
+    ) -> Result<StoredMailboxMessage, StateError>;
+
+    async fn nack_mailbox_message(
+        &self,
+        message_id: MessageId,
+        task_id: TaskId,
+        attempt_epoch: AttemptEpoch,
+        reason: String,
+        now: OffsetDateTime,
+    ) -> Result<StoredMailboxMessage, StateError>;
+
+    async fn list_dlq_messages(
+        &self,
+        workflow_id: Option<WorkflowId>,
+        mailbox_id: Option<String>,
+    ) -> Result<Vec<StoredMailboxMessage>, StateError>;
+
+    async fn reap_expired_messages(&self, now: OffsetDateTime) -> Result<usize, StateError>;
+
+    async fn set_workflow_supervision_policy(
+        &self,
+        workflow_id: WorkflowId,
+        policy: SupervisionPolicy,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn apply_task_failure_supervision(
+        &self,
+        failed_task_id: TaskId,
+        presented_epoch: Option<AttemptEpoch>,
+        failure_reason: String,
+        now: OffsetDateTime,
+    ) -> Result<SupervisionOutcome, StateError>;
+
+    async fn register_model(
+        &self,
+        spec: &ModelSpec,
+        now: OffsetDateTime,
+    ) -> Result<StoredModel, StateError>;
+
+    async fn list_models(&self) -> Result<Vec<StoredModel>, StateError>;
+
+    async fn get_model(&self, model_id: &str) -> Result<Option<StoredModel>, StateError>;
+
+    async fn set_model_health(
+        &self,
+        model_id: &str,
+        health: ModelHealthStatus,
+        now: OffsetDateTime,
+    ) -> Result<StoredModel, StateError>;
+
+    async fn get_cached_llm_response(
+        &self,
+        cache_key: &ContentDigest,
+        now: OffsetDateTime,
+    ) -> Result<Option<CachedLlmResponse>, StateError>;
+
+    async fn put_cached_llm_response(&self, params: PutCachedLlmParams) -> Result<(), StateError>;
+
+    async fn save_execution_plan(
+        &self,
+        params: SaveExecutionPlanParams,
+    ) -> Result<StoredExecutionPlan, StateError>;
+
+    async fn record_plan_revision(
+        &self,
+        params: RecordPlanRevisionParams,
+    ) -> Result<StoredPlanRevision, StateError>;
+
+    async fn get_execution_plan(
+        &self,
+        plan_id: PlanId,
+    ) -> Result<Option<StoredExecutionPlan>, StateError>;
+
+    async fn list_execution_plans(&self) -> Result<Vec<StoredExecutionPlan>, StateError>;
+
+    async fn update_execution_plan(
+        &self,
+        params: UpdateExecutionPlanParams,
+    ) -> Result<StoredExecutionPlan, StateError>;
+
+    async fn list_plan_revisions(
+        &self,
+        plan_id: PlanId,
+    ) -> Result<Vec<StoredPlanRevision>, StateError>;
+
+    async fn workflow_outcome_unknown_effect(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<EffectId>, StateError>;
+
+    async fn save_context_bundle(
+        &self,
+        params: SaveContextBundleParams,
+    ) -> Result<ContextBundle, StateError>;
+
+    async fn get_context_bundle(
+        &self,
+        bundle_id: ContextBundleId,
+    ) -> Result<Option<ContextBundle>, StateError>;
+
+    async fn list_context_bundles_for_workflow(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Vec<ContextBundle>, StateError>;
+
+    async fn record_verification(
+        &self,
+        params: RecordVerificationParams,
+    ) -> Result<StoredVerification, StateError>;
+
+    async fn get_verification(
+        &self,
+        verification_id: VerificationId,
+    ) -> Result<Option<StoredVerification>, StateError>;
+
+    async fn list_verifications_for_workflow(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Vec<StoredVerification>, StateError>;
+
+    // ── Phase 6 Step 6.1: Multi-Tenancy, Hashed API Keys & Audit Export ────────
+
+    async fn create_tenant(&self, tenant: &TenantRecord) -> Result<TenantRecord, StateError>;
+
+    async fn get_tenant(&self, tenant_id: &TenantId) -> Result<Option<TenantRecord>, StateError>;
+
+    async fn list_tenants(&self) -> Result<Vec<TenantRecord>, StateError>;
+
+    async fn update_tenant_status(
+        &self,
+        tenant_id: &TenantId,
+        status: TenantStatus,
+    ) -> Result<TenantRecord, StateError>;
+
+    async fn create_api_key(&self, params: CreateApiKeyParams) -> Result<StoredApiKey, StateError>;
+
+    async fn lookup_api_key_by_hash(
+        &self,
+        key_hash_sha256: &str,
+    ) -> Result<Option<StoredApiKey>, StateError>;
+
+    async fn list_api_keys(&self, tenant_id: &TenantId) -> Result<Vec<StoredApiKey>, StateError>;
+
+    async fn revoke_api_key(
+        &self,
+        tenant_id: &TenantId,
+        key_id: Uuid,
+        revoked_at: OffsetDateTime,
+    ) -> Result<StoredApiKey, StateError>;
+
+    async fn set_agent_tenant(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+        tenant_id: &TenantId,
+    ) -> Result<(), StateError>;
+
+    async fn get_agent_tenant(&self, agent_id: AgentId) -> Result<Option<TenantId>, StateError>;
+
+    async fn list_agents_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<AgentSpec>, StateError>;
+
+    async fn set_workflow_tenant(
+        &self,
+        workflow_id: WorkflowId,
+        tenant_id: &TenantId,
+    ) -> Result<(), StateError>;
+
+    async fn set_task_tenant(
+        &self,
+        task_id: TaskId,
+        tenant_id: &TenantId,
+    ) -> Result<(), StateError>;
+
+    async fn get_task_tenant(&self, task_id: TaskId) -> Result<Option<TenantId>, StateError>;
+
+    async fn list_tasks_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        status: Option<TaskState>,
+        limit: u32,
+    ) -> Result<Vec<StoredTask>, StateError>;
+
+    async fn set_plan_tenant(
+        &self,
+        plan_id: PlanId,
+        tenant_id: &TenantId,
+    ) -> Result<(), StateError>;
+
+    async fn set_tool_tenant(
+        &self,
+        tool_id: ToolId,
+        tenant_id: &TenantId,
+    ) -> Result<(), StateError>;
+
+    async fn list_tools_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<ToolSpec>, StateError>;
+
+    async fn record_tenant_event(
+        &self,
+        tenant_id: &TenantId,
+        params: RecordEventParams,
+    ) -> Result<(), StateError>;
+
+    async fn export_audit_events(
+        &self,
+        tenant_id: &TenantId,
+        since: Option<OffsetDateTime>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError>;
+
+    async fn list_events_after_seq(
+        &self,
+        tenant_id: &TenantId,
+        after_seq_id: i64,
+        workflow_id: Option<WorkflowId>,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError>;
+
+    async fn list_pending_outcome_unknown_effects_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<EffectRecord>, StateError>;
+}
+
+/// Caller identity & epoch context for shared blackboard / lease operations.
+#[derive(Debug, Clone)]
+pub struct StateCallerContext {
+    pub task_id: Option<TaskId>,
+    pub attempt_epoch: Option<AttemptEpoch>,
+    pub principals: Vec<String>,
+}
+
+/// Parameters for [`StateStore::read_shared_state`].
+#[derive(Debug, Clone)]
+pub struct ReadStateParams {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub caller: StateCallerContext,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for writing a single blackboard key.
+#[derive(Debug, Clone)]
+pub struct WriteStateParams {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub value: serde_json::Value,
+    pub expected_version: u64,
+    pub conflict_policy: Option<ConflictPolicy>,
+    pub acl: Option<StateAcl>,
+    pub base_value: Option<serde_json::Value>,
+    pub ttl_seconds: Option<u64>,
+    pub caller: StateCallerContext,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for deleting a blackboard key.
+#[derive(Debug, Clone)]
+pub struct DeleteStateParams {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub expected_version: Option<u64>,
+    pub caller: StateCallerContext,
+    pub now: OffsetDateTime,
+}
+
+/// Single operation within an atomic multi-key state transaction.
+#[derive(Debug, Clone)]
+pub enum StateTxOperation {
+    Put {
+        scope: StateScope,
+        scope_id: String,
+        key: String,
+        value: serde_json::Value,
+        expected_version: u64,
+        conflict_policy: Option<ConflictPolicy>,
+        acl: Option<StateAcl>,
+        base_value: Option<serde_json::Value>,
+        ttl_seconds: Option<u64>,
+    },
+    Delete {
+        scope: StateScope,
+        scope_id: String,
+        key: String,
+        expected_version: Option<u64>,
+    },
+}
+
+/// Parameters for [`StateStore::commit_state_transaction`].
+#[derive(Debug, Clone)]
+pub struct StateTxParams {
+    pub operations: Vec<StateTxOperation>,
+    pub caller: StateCallerContext,
+    pub now: OffsetDateTime,
+}
+
+/// Result returned by [`StateStore::commit_state_transaction`].
+#[derive(Debug, Clone)]
+pub struct StateTxResult {
+    pub results: Vec<StoredStateEntry>,
+    pub deleted_keys: Vec<String>,
+}
+
+/// Materialized shared blackboard entry returned by [`StateStore`].
+#[derive(Debug, Clone)]
+pub struct StoredStateEntry {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub version: u64,
+    pub value: serde_json::Value,
+    pub acl: StateAcl,
+    pub conflict_policy: ConflictPolicy,
+    pub taint_state: TaintState,
+    pub offloaded: bool,
+    pub payload_ref: Option<PayloadRef>,
+    pub expires_at: Option<OffsetDateTime>,
+    pub updated_by_task_id: Option<TaskId>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Metadata summary returned by [`StateStore::list_shared_state`].
+#[derive(Debug, Clone)]
+pub struct StoredStateSummary {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub version: u64,
+    pub conflict_policy: ConflictPolicy,
+    pub offloaded: bool,
+    pub expires_at: Option<OffsetDateTime>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Stored state conflict audit record.
+#[derive(Debug, Clone)]
+pub struct StoredStateConflict {
+    pub conflict_id: Uuid,
+    pub workflow_id: WorkflowId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub policy: ConflictPolicy,
+    pub expected_version: u64,
+    pub current_version: u64,
+    pub resolution_status: String,
+    pub detail: serde_json::Value,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for acquiring a TTL resource lease.
+#[derive(Debug, Clone)]
+pub struct AcquireLeaseParams {
+    pub resource_key: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub ttl_seconds: u64,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for persisting a new execution plan (`CAP-012` Step 4.2).
+#[derive(Debug, Clone)]
+pub struct SaveExecutionPlanParams {
+    pub plan: ExecutionPlan,
+    pub planner_config: PlannerConfig,
+    pub capability_ceiling: Vec<CapabilityGrant>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for appending an immutable plan revision audit record.
+#[derive(Debug, Clone)]
+pub struct RecordPlanRevisionParams {
+    pub revision_id: Uuid,
+    pub plan_id: PlanId,
+    pub plan_version: u32,
+    pub planner_model_id: String,
+    pub status: PlanStatus,
+    pub plan: ExecutionPlan,
+    pub reason: Option<String>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for updating an execution plan's status/version/tasks after validation, approval, or replanning.
+#[derive(Debug, Clone)]
+pub struct UpdateExecutionPlanParams {
+    pub plan: ExecutionPlan,
+    pub now: OffsetDateTime,
+}
+
+/// Stored execution plan record.
+#[derive(Debug, Clone)]
+pub struct StoredExecutionPlan {
+    pub plan: ExecutionPlan,
+    pub planner_config: PlannerConfig,
+    pub capability_ceiling: Vec<CapabilityGrant>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Stored append-only plan revision record.
+#[derive(Debug, Clone)]
+pub struct StoredPlanRevision {
+    pub revision_id: Uuid,
+    pub plan_id: PlanId,
+    pub plan_version: u32,
+    pub planner_model_id: String,
+    pub status: PlanStatus,
+    pub plan: ExecutionPlan,
+    pub reason: Option<String>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for renewing an active TTL resource lease.
+#[derive(Debug, Clone)]
+pub struct RenewLeaseParams {
+    pub resource_key: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub ttl_seconds: u64,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for releasing an active TTL resource lease.
+#[derive(Debug, Clone)]
+pub struct ReleaseLeaseParams {
+    pub resource_key: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub now: OffsetDateTime,
+}
+
+/// Stored TTL resource lease record.
+#[derive(Debug, Clone)]
+pub struct StoredLease {
+    pub resource_key: String,
+    pub workflow_id: WorkflowId,
+    pub holder_task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub fencing_token: u64,
+    pub acquired_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+
+/// Parameters for sending a direct typed mailbox message.
+#[derive(Debug, Clone)]
+pub struct SendMailboxMessageParams {
+    pub sender_task_id: TaskId,
+    pub sender_epoch: AttemptEpoch,
+    pub recipient_mailbox: String,
+    pub message_type: String,
+    pub schema_version: u32,
+    pub payload: serde_json::Value,
+    pub payload_schema: Option<serde_json::Value>,
+    pub idempotency_key: Option<IdempotencyKey>,
+    pub max_deliveries: u32,
+    pub ttl_seconds: Option<u64>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for subscribing a mailbox to a pub-sub topic within a workflow.
+#[derive(Debug, Clone)]
+pub struct SubscribeTopicParams {
+    pub workflow_id: Option<WorkflowId>,
+    pub task_id: Option<TaskId>,
+    pub attempt_epoch: Option<AttemptEpoch>,
+    pub topic: String,
+    pub mailbox_id: String,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for publishing a message to all mailboxes subscribed to a topic in the sender's workflow.
+#[derive(Debug, Clone)]
+pub struct PublishTopicMessageParams {
+    pub sender_task_id: TaskId,
+    pub sender_epoch: AttemptEpoch,
+    pub topic: String,
+    pub message_type: String,
+    pub schema_version: u32,
+    pub payload: serde_json::Value,
+    pub payload_schema: Option<serde_json::Value>,
+    pub max_deliveries: u32,
+    pub ttl_seconds: Option<u64>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for claiming and receiving pending mailbox messages.
+#[derive(Debug, Clone)]
+pub struct ReceiveMailboxParams {
+    pub reader_task_id: TaskId,
+    pub reader_epoch: AttemptEpoch,
+    pub workflow_id: Option<WorkflowId>,
+    pub mailbox_id: String,
+    pub limit: u32,
+    pub now: OffsetDateTime,
+}
+
+/// Stored topic subscription record.
+#[derive(Debug, Clone)]
+pub struct StoredTopicSubscription {
+    pub workflow_id: WorkflowId,
+    pub topic: String,
+    pub mailbox_id: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// Stored mailbox, pub-sub, or DLQ message record with resolved payload.
+#[derive(Debug, Clone)]
+pub struct StoredMailboxMessage {
+    pub message_id: MessageId,
+    pub workflow_id: WorkflowId,
+    pub sender_task_id: TaskId,
+    pub recipient_mailbox: String,
+    pub topic: Option<String>,
+    pub message_type: String,
+    pub schema_version: u32,
+    pub payload: serde_json::Value,
+    pub taint_state: TaintState,
+    pub offloaded: bool,
+    pub delivery_attempts: u32,
+    pub max_deliveries: u32,
+    pub status: MessageStatus,
+    pub dlq_reason: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub expires_at: Option<OffsetDateTime>,
+    pub acked_at: Option<OffsetDateTime>,
+}
+
+/// Outcome returned by [`StateStore::apply_task_failure_supervision`].
+#[derive(Debug, Clone)]
+pub struct SupervisionOutcome {
+    pub decision: SupervisionDecision,
+    pub workflow_id: WorkflowId,
+    pub task_final_state: TaskState,
+}
+
+/// Stored registered LLM model record.
+#[derive(Debug, Clone)]
+pub struct StoredModel {
+    pub spec: ModelSpec,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Cached exact-key LLM response record.
+#[derive(Debug, Clone)]
+pub struct CachedLlmResponse {
+    pub cache_key: ContentDigest,
+    pub model_id: String,
+    pub provider: String,
+    pub response_json: serde_json::Value,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub saved_cost_nano_usd: u64,
+    pub hit_count: u64,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+
+/// Parameters for storing an exact-key cached LLM response.
+#[derive(Debug, Clone)]
+pub struct PutCachedLlmParams {
+    pub cache_key: ContentDigest,
+    pub model_id: String,
+    pub provider: String,
+    pub response_json: serde_json::Value,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub saved_cost_nano_usd: u64,
+    pub ttl_seconds: u64,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for persisting a cross-model context bundle (`CAP-012` Step 4.3).
+#[derive(Debug, Clone)]
+pub struct SaveContextBundleParams {
+    pub bundle: ContextBundle,
+}
+
+/// Parameters for recording a verification engine evaluation (`CAP-012` Step 4.3).
+#[derive(Debug, Clone)]
+pub struct RecordVerificationParams {
+    pub verification_id: VerificationId,
+    pub workflow_id: WorkflowId,
+    pub plan_id: Option<PlanId>,
+    pub task_id: Option<TaskId>,
+    pub verdict: VerificationVerdict,
+    pub policy: VerificationPolicy,
+    pub outcomes: Vec<VerificationCheckOutcome>,
+    pub remediation_count: u32,
+    pub verifier_model_id: Option<String>,
+    pub detail: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// Stored verification record.
+#[derive(Debug, Clone)]
+pub struct StoredVerification {
+    pub verification_id: VerificationId,
+    pub workflow_id: WorkflowId,
+    pub plan_id: Option<PlanId>,
+    pub task_id: Option<TaskId>,
+    pub verdict: VerificationVerdict,
+    pub policy: VerificationPolicy,
+    pub outcomes: Vec<VerificationCheckOutcome>,
+    pub remediation_count: u32,
+    pub verifier_model_id: Option<String>,
+    pub detail: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for creating a hashed API key (never stores the raw secret).
+#[derive(Debug, Clone)]
+pub struct CreateApiKeyParams {
+    pub key_id: Uuid,
+    pub tenant_id: TenantId,
+    pub name: String,
+    pub key_prefix: String,
+    pub key_hash_sha256: String,
+    pub roles: Vec<Role>,
+    pub expires_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persisted hashed API key metadata.
+#[derive(Debug, Clone)]
+pub struct StoredApiKey {
+    pub key_id: Uuid,
+    pub tenant_id: TenantId,
+    pub name: String,
+    pub key_prefix: String,
+    pub key_hash_sha256: String,
+    pub roles: Vec<Role>,
+    pub expires_at: Option<OffsetDateTime>,
+    pub revoked_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+}

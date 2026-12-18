@@ -1,0 +1,13 @@
+[package]
+name = "orbit-protocol"
+version.workspace = true
+edition.workspace = true
+
+# Zero network I/O: pure language-neutral v1 HTTP/JSON and Local IPC contracts.
+[dependencies]
+orbit-core = { path = "../orbit-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }

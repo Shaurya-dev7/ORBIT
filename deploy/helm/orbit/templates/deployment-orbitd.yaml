@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orbit.fullname" . | default "orbit" }}-orbitd
+  labels:
+    app.kubernetes.io/name: orbitd
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orbitd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orbitd
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+      containers:
+        - name: orbitd
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.httpPort }}
+            - name: grpc
+              containerPort: {{ .Values.service.grpcPort }}
+          env:
+            - name: ORBIT_BIND_ADDR
+              value: "0.0.0.0:{{ .Values.service.httpPort }}"
+            - name: ORBIT_GRPC_BIND
+              value: "0.0.0.0:{{ .Values.service.grpcPort }}"
+            - name: ORBIT_AUTH_MODE
+              value: "{{ .Values.orbitd.authMode }}"
+            - name: ORBIT_MAX_CONCURRENCY
+              value: "{{ .Values.orbitd.maxConcurrency }}"
+            - name: ORBIT_UI_DIR
+              value: {{ if .Values.orbitd.uiEnabled }}"/var/lib/orbit/ui"{{ else }}""{{ end }}
+            - name: ORBIT_CORS_ORIGINS
+              value: "{{ .Values.orbitd.corsOrigins }}"
+          envFrom:
+            - secretRef:
+                name: {{ .Values.orbitd.existingSecret }}
+                optional: true
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources.orbitd | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: data
+              mountPath: /var/lib/orbit/data
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: data
+          emptyDir: {}

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: orbit
+description: ORBIT — Rust-based userspace execution kernel for autonomous AI agents
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
