@@ -333,6 +333,7 @@ async fn main() {
             expected_latency_ms: 4,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "standard-coder".to_string(),
@@ -350,6 +351,7 @@ async fn main() {
             expected_latency_ms: 10,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "standard-backup".to_string(),
@@ -367,6 +369,7 @@ async fn main() {
             expected_latency_ms: 10,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "premium-reasoner".to_string(),
@@ -386,6 +389,7 @@ async fn main() {
             expected_latency_ms: 25,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
     ];
     for m in &catalog {

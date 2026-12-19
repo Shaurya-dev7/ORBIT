@@ -30,6 +30,7 @@ fn catalog() -> Vec<ModelSpec> {
             expected_latency_ms: 80,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "standard-coder".into(),
@@ -47,6 +48,7 @@ fn catalog() -> Vec<ModelSpec> {
             expected_latency_ms: 250,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "premium-reasoner".into(),
@@ -65,6 +67,7 @@ fn catalog() -> Vec<ModelSpec> {
             expected_latency_ms: 500,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
     ]
 }

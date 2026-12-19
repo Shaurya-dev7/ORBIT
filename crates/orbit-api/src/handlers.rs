@@ -317,6 +317,13 @@ pub async fn health(
         StatusCode::OK
     };
 
+    let configured_providers = if let Some(ref gw) = state.gateway {
+        let providers = gw.effective_providers().await;
+        Some(gw.vault().configured_provider_ids(&providers))
+    } else {
+        None
+    };
+
     let resp = HealthResponse {
         status: if storage.status == "unhealthy" {
             "unhealthy".to_string()
@@ -352,6 +359,7 @@ pub async fn health(
         ),
         auth_mode: Some(state.auth_config.mode.as_str().to_string()),
         ui_enabled: Some(state.ui_dir.is_some()),
+        configured_providers,
     };
 
     (http_status, Json(resp))
@@ -2524,6 +2532,7 @@ fn model_to_dto(m: StoredModel) -> ModelResponse {
         expected_latency_ms: m.spec.expected_latency_ms,
         health: m.spec.health,
         enabled: m.spec.enabled,
+        upstream_model_id: m.spec.upstream_model_id,
         updated_at: m.updated_at,
     }
 }
@@ -2547,6 +2556,7 @@ pub async fn register_model(
         expected_latency_ms: req.expected_latency_ms,
         health: req.health,
         enabled: req.enabled,
+        upstream_model_id: req.upstream_model_id,
     };
     let stored = state
         .store
@@ -2570,6 +2580,165 @@ pub async fn list_models(
     Ok(Json(orbit_protocol::ListModelsResponse {
         models: models.into_iter().map(model_to_dto).collect(),
     }))
+}
+
+fn provider_to_dto(
+    spec: orbit_core::ProviderSpec,
+    gateway: Option<&Arc<orbit_gateway::LlmGateway<dyn orbit_state::StateStore>>>,
+) -> orbit_protocol::ProviderResponse {
+    let configured = gateway.is_some_and(|gw| gw.vault().is_provider_configured(&spec));
+    orbit_protocol::ProviderResponse {
+        provider_id: spec.provider_id,
+        display_name: spec.display_name,
+        protocol: spec.protocol,
+        base_url: spec.base_url,
+        env_api_key_names: spec.env_api_key_names,
+        auth_scheme: spec.auth_scheme,
+        default_headers: spec.default_headers,
+        quirks: spec.quirks,
+        default_rpm: spec.default_rpm,
+        default_tpm: spec.default_tpm,
+        enabled: spec.enabled,
+        builtin: spec.builtin,
+        configured,
+    }
+}
+
+/// `GET /v1/providers` — List built-in and custom LLM providers (without raw API keys).
+pub async fn list_providers(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<Json<orbit_protocol::ListProvidersResponse>, ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ReadState,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+    let providers = if let Some(ref gw) = state.gateway {
+        gw.effective_providers().await
+    } else {
+        orbit_core::builtin_provider_presets()
+            .into_iter()
+            .map(orbit_gateway::resolve_provider_env)
+            .collect()
+    };
+    let gw_ref = state.gateway.as_ref();
+    Ok(Json(orbit_protocol::ListProvidersResponse {
+        providers: providers
+            .into_iter()
+            .map(|p| provider_to_dto(p, gw_ref))
+            .collect(),
+    }))
+}
+
+/// `GET /v1/providers/{provider_id}` — Fetch a single provider specification.
+pub async fn get_provider(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+) -> Result<Json<orbit_protocol::ProviderResponse>, ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ReadState,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+    let providers = if let Some(ref gw) = state.gateway {
+        gw.effective_providers().await
+    } else {
+        orbit_core::builtin_provider_presets()
+            .into_iter()
+            .map(orbit_gateway::resolve_provider_env)
+            .collect()
+    };
+    let spec = providers
+        .into_iter()
+        .find(|p| p.provider_id == provider_id)
+        .ok_or_else(|| {
+            ApiError::from_state(
+                orbit_state::StateError::NotFound(format!("provider '{provider_id}' not found")),
+                rid,
+            )
+        })?;
+    Ok(Json(provider_to_dto(spec, state.gateway.as_ref())))
+}
+
+/// `POST /v1/providers` — Register or override a provider (raw API keys are never stored in DB).
+pub async fn register_provider(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<orbit_protocol::RegisterProviderRequest>,
+) -> Result<(StatusCode, Json<orbit_protocol::ProviderResponse>), ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ManageTool,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+
+    let builtin_preset = orbit_core::builtin_provider_presets()
+        .into_iter()
+        .find(|p| p.provider_id == req.provider_id);
+
+    let spec = orbit_core::ProviderSpec {
+        provider_id: req.provider_id,
+        display_name: req.display_name,
+        protocol: req.protocol,
+        base_url: req.base_url,
+        env_api_key_names: builtin_preset
+            .as_ref()
+            .map(|p| p.env_api_key_names.clone())
+            .unwrap_or_default(),
+        secret_prefixes: builtin_preset
+            .as_ref()
+            .map(|p| p.secret_prefixes.clone())
+            .unwrap_or_default(),
+        auth_scheme: req.auth_scheme,
+        default_headers: req.default_headers,
+        quirks: req.quirks,
+        default_rpm: req.default_rpm,
+        default_tpm: req.default_tpm,
+        enabled: req.enabled,
+        builtin: builtin_preset.is_some(),
+    };
+    orbit_core::validate_provider_spec(&spec).map_err(|e| ApiError::from_state(e.into(), rid))?;
+
+    let now = OffsetDateTime::now_utc();
+    let stored = state
+        .store
+        .upsert_provider(&principal.tenant_id, &spec, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    if let Some(ref gw) = state.gateway {
+        if stored.spec.default_rpm.is_some() || stored.spec.default_tpm.is_some() {
+            gw.shaper().set_provider_limit(
+                &stored.spec.provider_id,
+                orbit_gateway::RateLimitConfig {
+                    rpm: stored.spec.default_rpm.unwrap_or(600),
+                    tpm: stored.spec.default_tpm.unwrap_or(1_000_000),
+                    window: std::time::Duration::from_secs(60),
+                },
+            );
+        }
+    }
+
+    let mut out_spec = stored.spec;
+    if let Some(b) = builtin_preset {
+        out_spec.env_api_key_names = b.env_api_key_names;
+        out_spec.secret_prefixes = b.secret_prefixes;
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(provider_to_dto(out_spec, state.gateway.as_ref())),
+    ))
 }
 
 /// `POST /v1/models/{model_id}/health` — Update a model's runtime health status.
@@ -3693,4 +3862,379 @@ pub async fn serve_spa_or_404(State(state): State<AppState>, uri: Uri) -> Respon
         )
             .into_response(),
     }
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ListWorkflowsQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/workflows` — Tenant-scoped live workflow progress, honest ETA, and savings.
+pub async fn list_workflows(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+    Query(q): Query<ListWorkflowsQuery>,
+) -> Result<Json<orbit_protocol::ListWorkflowsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ReadState,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let rows = state
+        .store
+        .list_workflow_progress(&principal.tenant_id, limit)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let workflows = rows
+        .into_iter()
+        .map(|w| orbit_protocol::WorkflowProgressDto {
+            workflow_id: w.workflow_id,
+            status: w.status,
+            total_tasks: w.total_tasks,
+            completed_tasks: w.completed_tasks,
+            running_tasks: w.running_tasks,
+            paused_tasks: w.paused_tasks,
+            failed_tasks: w.failed_tasks,
+            progress_pct: w.progress_pct,
+            started_at: w.started_at,
+            elapsed_ms: w.elapsed_ms,
+            eta_ms: w.eta_ms,
+            active_agents: w
+                .active_agents
+                .into_iter()
+                .map(|a| orbit_protocol::ActiveAgentRunDto {
+                    task_id: a.task_id,
+                    agent_id: a.agent_id,
+                    worker_id: a.worker_id,
+                    attempt_epoch: a.attempt_epoch,
+                    provider: a.provider,
+                    model: a.model,
+                    current_step: a.current_step,
+                    state: a.state,
+                    elapsed_ms: a.elapsed_ms,
+                })
+                .collect(),
+            spent_nano_usd: w.spent_nano_usd,
+            saved_nano_usd: w.saved_nano_usd,
+            input_tokens: w.input_tokens,
+            output_tokens: w.output_tokens,
+            replayed_calls: w.replayed_calls,
+            cache_hits: w.cache_hits,
+        })
+        .collect();
+    Ok(Json(orbit_protocol::ListWorkflowsResponse { workflows }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct AnalyticsRangeQuery {
+    #[serde(default)]
+    pub range: Option<String>,
+}
+
+/// `GET /v1/analytics/timeseries?range=1h|24h|7d` — Tenant-scoped spend, savings, and Safety Shield analytics.
+pub async fn get_analytics_timeseries(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+    Query(q): Query<AnalyticsRangeQuery>,
+) -> Result<Json<orbit_protocol::AnalyticsTimeseriesResponse>, ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ReadState,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+    let range = q.range.as_deref().unwrap_or("24h");
+    let data = state
+        .store
+        .get_analytics_timeseries(&principal.tenant_id, range)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(orbit_protocol::AnalyticsTimeseriesResponse {
+        range: data.range,
+        totals: orbit_protocol::AnalyticsTotalsDto {
+            spent_measured_nano_usd: data.totals.spent_measured_nano_usd,
+            spent_estimated_nano_usd: data.totals.spent_estimated_nano_usd,
+            saved_replay_nano_usd: data.totals.saved_replay_nano_usd,
+            saved_cache_nano_usd: data.totals.saved_cache_nano_usd,
+            total_saved_nano_usd: data.totals.total_saved_nano_usd,
+            input_tokens: data.totals.input_tokens,
+            output_tokens: data.totals.output_tokens,
+            cached_tokens: data.totals.cached_tokens,
+            tokens_per_sec_recent: data.totals.tokens_per_sec_recent,
+            cost_per_completed_task_nano_usd: data.totals.cost_per_completed_task_nano_usd,
+            context_offloaded_bytes: data.totals.context_offloaded_bytes,
+            tasks_completed: data.totals.tasks_completed,
+            tasks_failed: data.totals.tasks_failed,
+        },
+        safety_shield: orbit_protocol::SafetyShieldDto {
+            crashes_recovered: data.safety_shield.crashes_recovered,
+            outcome_unknown_paused: data.safety_shield.outcome_unknown_paused,
+            watchdog_loops_stopped: data.safety_shield.watchdog_loops_stopped,
+            taint_blocks: data.safety_shield.taint_blocks,
+            mcp_rugpulls_quarantined: data.safety_shield.mcp_rugpulls_quarantined,
+            capability_denials: data.safety_shield.capability_denials,
+            provider_failovers: data.safety_shield.provider_failovers,
+        },
+        buckets: data
+            .buckets
+            .into_iter()
+            .map(|b| orbit_protocol::AnalyticsBucketDto {
+                bucket_start: b.bucket_start,
+                spent_nano_usd: b.spent_nano_usd,
+                saved_nano_usd: b.saved_nano_usd,
+                input_tokens: b.input_tokens,
+                output_tokens: b.output_tokens,
+                tasks_completed: b.tasks_completed,
+                tasks_failed: b.tasks_failed,
+            })
+            .collect(),
+        by_provider: data
+            .by_provider
+            .into_iter()
+            .map(|p| orbit_protocol::ProviderUsageDto {
+                provider: p.provider,
+                calls: p.calls,
+                fallbacks: p.fallbacks,
+                input_tokens: p.input_tokens,
+                output_tokens: p.output_tokens,
+                spent_nano_usd: p.spent_nano_usd,
+                avg_latency_ms: p.avg_latency_ms,
+            })
+            .collect(),
+        by_model: data
+            .by_model
+            .into_iter()
+            .map(|m| orbit_protocol::ModelUsageDto {
+                model: m.model,
+                provider: m.provider,
+                calls: m.calls,
+                input_tokens: m.input_tokens,
+                output_tokens: m.output_tokens,
+                spent_nano_usd: m.spent_nano_usd,
+                cache_hits: m.cache_hits,
+                replayed_calls: m.replayed_calls,
+            })
+            .collect(),
+    }))
+}
+
+/// `POST /v1/demo/simulate` — Spawns a self-contained `$0` mock multi-agent workflow
+/// demonstrating crash recovery, replay savings, and an `OUTCOME_UNKNOWN` approval gate.
+pub async fn simulate_demo(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<orbit_protocol::DemoSimulationResponse>), ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::SubmitTask,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+
+    let now = OffsetDateTime::now_utc();
+    let wf_id = WorkflowId::from_uuid(Uuid::new_v4());
+    let agent_id = AgentId::from_uuid(Uuid::new_v4());
+    let exp = now + time::Duration::hours(24);
+
+    let mut ceiling = CapabilitySet::new();
+    ceiling
+        .insert(CapabilityGrant {
+            id: GrantId::from_uuid(Uuid::new_v4()),
+            capability: orbit_core::Capability::mcp_tool(
+                "stripe",
+                "charge",
+                orbit_core::WildcardPolicy::Deny,
+            )
+            .map_err(|e| ApiError::from_state(e.into(), rid))?,
+            expires_at: exp,
+            revoked: false,
+        })
+        .map_err(|e| ApiError::from_state(e.into(), rid))?;
+
+    state
+        .store
+        .register_agent(&AgentSpec {
+            agent_id,
+            version: "1.0.0".to_string(),
+            name: "orbit-demo-swarm".to_string(),
+            runtime: "mock".to_string(),
+            entrypoint: "orbit_mock_worker".to_string(),
+            capability_ceiling: ceiling.clone(),
+            default_budget: BudgetLimits::default(),
+            checkpoint_schema_version: 1,
+            status: AgentStatus::Active,
+            created_at: now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
+        .store
+        .set_agent_tenant(agent_id, "1.0.0", &principal.tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    state
+        .store
+        .ensure_workflow(wf_id, &BudgetLimits::default(), now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
+        .store
+        .set_workflow_tenant(wf_id, &principal.tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    let specs = [
+        (
+            "architect",
+            serde_json::json!({ "mode": "complete", "role": "architect" }),
+            false,
+        ),
+        (
+            "coder",
+            serde_json::json!({ "mode": "crash_once", "role": "coder" }),
+            false,
+        ),
+        (
+            "reviewer",
+            serde_json::json!({ "mode": "complete", "role": "reviewer" }),
+            false,
+        ),
+        (
+            "billing_hook",
+            serde_json::json!({ "mode": "effect_in_flight_then_crash", "role": "billing_hook" }),
+            true,
+        ),
+    ];
+
+    let mut task_ids = Vec::with_capacity(specs.len());
+    for (idx, (role, input_json, needs_mcp)) in specs.into_iter().enumerate() {
+        let tid = TaskId::from_uuid(Uuid::new_v4());
+        let caps = if needs_mcp {
+            ceiling.clone()
+        } else {
+            CapabilitySet::new()
+        };
+        let body_bytes = serde_json::to_vec(&input_json).unwrap_or_default();
+        let req_digest = ContentDigest::new(orbit_core::sha256_hex(&body_bytes))
+            .map_err(|e| ApiError::from_state(e.into(), rid))?;
+        state
+            .store
+            .submit_task(SubmitTaskParams {
+                task_id: tid,
+                workflow_id: wf_id,
+                agent_id,
+                agent_version: "1.0.0".to_string(),
+                priority: "normal".to_string(),
+                idempotency_key: orbit_core::IdempotencyKey::new(format!(
+                    "demo-{wf_id}-{role}-{idx}"
+                ))
+                .map_err(|e| ApiError::from_state(e.into(), rid))?,
+                request_digest: req_digest,
+                input_json,
+                requested_caps: caps,
+                budget_limits: BudgetLimits::default(),
+                deadline_at: None,
+                required_tags: vec![],
+                now,
+            })
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        state
+            .store
+            .set_task_tenant(tid, &principal.tenant_id)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        state
+            .store
+            .transition_task(tid, TaskTransitionTrigger::Admitted, None, now)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        task_ids.push(tid);
+    }
+
+    // Record realistic $0 mock telemetry (1 measured call + 1 $0 replay savings + 1 failover event)
+    if let Some(&first_tid) = task_ids.first() {
+        let _ = state
+            .store
+            .record_usage(orbit_state::UsageRecordParams {
+                record_id: Uuid::new_v4(),
+                workflow_id: wf_id,
+                task_id: first_tid,
+                attempt_epoch: orbit_core::AttemptEpoch::new(1),
+                operation_kind: "llm".to_string(),
+                provider: "nvidia".to_string(),
+                target_name: "nvidia/nemotron-3.5-lightning-30b-a3b".to_string(),
+                usage_source: orbit_core::UsageSource::Measured,
+                input_tokens: 1_240,
+                output_tokens: 480,
+                cost_nano_usd: orbit_core::NanoUsd::new(180_000).unwrap(),
+                replayed: false,
+                kernel_overhead_us: 1_850,
+                upstream_latency_ms: 42,
+                cache_hit: false,
+                fallback_used: false,
+                created_at: now,
+            })
+            .await;
+        let _ = state
+            .store
+            .record_usage(orbit_state::UsageRecordParams {
+                record_id: Uuid::new_v4(),
+                workflow_id: wf_id,
+                task_id: first_tid,
+                attempt_epoch: orbit_core::AttemptEpoch::new(1),
+                operation_kind: "llm".to_string(),
+                provider: "anthropic".to_string(),
+                target_name: "claude-sonnet-4-5".to_string(),
+                usage_source: orbit_core::UsageSource::Measured,
+                input_tokens: 1_850,
+                output_tokens: 620,
+                cost_nano_usd: orbit_core::NanoUsd::ZERO,
+                replayed: true,
+                kernel_overhead_us: 410,
+                upstream_latency_ms: 0,
+                cache_hit: false,
+                fallback_used: false,
+                created_at: now,
+            })
+            .await;
+        let _ = state
+            .store
+            .record_tenant_event(
+                &principal.tenant_id,
+                RecordEventParams {
+                    ts: now,
+                    workflow_id: wf_id,
+                    task_id: Some(first_tid),
+                    attempt_epoch: Some(orbit_core::AttemptEpoch::new(1)),
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::ModelFallbackTriggered,
+                    detail: serde_json::json!({
+                        "failed_primary": "groq:openai/gpt-oss-120b",
+                        "fallback_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+                        "demo": true
+                    }),
+                },
+            )
+            .await;
+    }
+
+    Ok((
+        StatusCode::CREATED,
+        Json(orbit_protocol::DemoSimulationResponse {
+            workflow_id: wf_id.as_uuid().to_string(),
+            task_ids: task_ids.into_iter().map(|t| t.as_uuid().to_string()).collect(),
+            message: "Spawned 4-task $0 demo swarm (architect, crash-recovering coder, reviewer, and OUTCOME_UNKNOWN billing hook)".to_string(),
+        }),
+    ))
 }

@@ -228,8 +228,8 @@ async fn main() -> anyhow::Result<()> {
     let actual_addr = listener.local_addr()?;
     let gateway_url = format!("http://{actual_addr}");
 
-    // Configure LLM Gateway (Vault + TPM/RPM Shaper + Fleet Budget)
-    let vault = Arc::new(SecretVault::from_env());
+    // Configure LLM Gateway (Vault + Per-Provider TPM/RPM Shaper + Fleet Budget)
+    let vault = Arc::new(SecretVault::from_env_all_providers());
     let rpm: u32 = std::env::var("ORBIT_LLM_RPM")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -238,11 +238,23 @@ async fn main() -> anyhow::Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1_000_000);
-    let shaper = Arc::new(RateLimitShaper::new(RateLimitConfig {
-        rpm,
-        tpm,
-        window: Duration::from_secs(60),
-    }));
+    let resolved_presets: Vec<orbit_core::ProviderSpec> = orbit_core::builtin_provider_presets()
+        .into_iter()
+        .map(orbit_gateway::resolve_provider_env)
+        .collect();
+    let configured_ids = vault.configured_provider_ids(&resolved_presets);
+    info!(
+        configured_providers = ?configured_ids,
+        "initialized SecretVault and multi-provider preset catalog"
+    );
+    let shaper = Arc::new(RateLimitShaper::from_env_with_providers(
+        RateLimitConfig {
+            rpm,
+            tpm,
+            window: Duration::from_secs(60),
+        },
+        &resolved_presets,
+    ));
 
     let fleet_cap_nano = std::env::var("ORBIT_FLEET_BUDGET_NANO_USD")
         .ok()

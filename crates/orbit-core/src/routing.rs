@@ -58,6 +58,8 @@ pub struct ModelSpec {
     pub expected_latency_ms: u32,
     pub health: ModelHealthStatus,
     pub enabled: bool,
+    #[serde(default)]
+    pub upstream_model_id: Option<String>,
 }
 
 /// Optimization objective for [`RoutingMode::Automatic`].

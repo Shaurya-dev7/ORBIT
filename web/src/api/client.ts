@@ -1,99 +1,149 @@
 import type {
+  AgentDto,
+  AnalyticsTimeseriesResponse,
   ApiKeyDto,
   AuditExportResponse,
+  CheckpointDto,
   DashboardSummaryResponse,
+  DemoSimulationResponse,
   EffectResponse,
   EventItemDto,
+  ListWorkflowsResponse,
+  ModelResponse,
   PendingApprovalsResponse,
+  ProviderResponse,
   TaskDto,
   TenantDto,
   WorkerDto,
 } from "./types";
 
-const TOKEN_KEY = "orbit_ops_token";
-
-export class ApiError extends Error {
-  readonly code: string;
-  readonly retryable: boolean;
-  readonly status: number;
-
-  constructor(code: string, message: string, retryable: boolean, status: number) {
-    super(`[${code}] ${message}`);
-    this.code = code;
-    this.retryable = retryable;
-    this.status = status;
-  }
-}
+const STORAGE_TOKEN_KEY = "orbit_api_token";
 
 export function getApiBaseUrl(): string {
-  const envUrl = import.meta.env.VITE_ORBIT_API_URL as string | undefined;
-  return envUrl ? envUrl.replace(/\/$/, "") : "";
+  const configured = import.meta.env.VITE_ORBIT_API_BASE as string | undefined;
+  if (configured && configured.trim().length > 0) {
+    return configured.replace(/\/$/, "");
+  }
+  return "";
 }
 
 export function getStoredToken(): string {
-  return sessionStorage.getItem(TOKEN_KEY) ?? "";
+  if (typeof window === "undefined") return "";
+  try {
+    if (typeof window.localStorage?.getItem !== "function") return "";
+    return window.localStorage.getItem(STORAGE_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
 }
 
 export function setStoredToken(token: string): void {
-  const trimmed = token.trim();
-  if (trimmed) {
-    sessionStorage.setItem(TOKEN_KEY, trimmed);
-  } else {
-    sessionStorage.removeItem(TOKEN_KEY);
+  if (typeof window === "undefined") return;
+  try {
+    if (typeof window.localStorage?.setItem !== "function") return;
+    if (token.trim().length === 0) {
+      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+    } else {
+      window.localStorage.setItem(STORAGE_TOKEN_KEY, token.trim());
+    }
+  } catch {
+    // Ignore storage errors in restricted contexts
   }
 }
 
 export function authHeaders(): Record<string, string> {
   const token = getStoredToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  if (!token) return {};
+  return { Authorization: `Bearer ${token}` };
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...authHeaders(),
-      ...(init?.headers ?? {}),
-    },
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    try {
-      const parsed = JSON.parse(text) as {
-        code?: string;
-        message?: string;
-        retryable?: boolean;
-      };
-      throw new ApiError(
-        parsed.code ?? `HTTP_${res.status}`,
-        parsed.message ?? text,
-        Boolean(parsed.retryable),
-        res.status
-      );
-    } catch (e) {
-      if (e instanceof ApiError) throw e;
-      throw new ApiError(`HTTP_${res.status}`, text, res.status >= 500, res.status);
-    }
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
   }
-  return (await res.json()) as T;
+}
+
+async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...authHeaders(),
+    ...((init.headers as Record<string, string>) ?? {}),
+  };
+
+  const resp = await fetch(`${getApiBaseUrl()}${path}`, {
+    ...init,
+    headers,
+  });
+
+  if (!resp.ok) {
+    let code = `HTTP_${resp.status}`;
+    let message = resp.statusText;
+    try {
+      const errBody = (await resp.json()) as { code?: string; message?: string };
+      if (errBody.code) code = errBody.code;
+      if (errBody.message) message = errBody.message;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new ApiError(resp.status, code, message);
+  }
+
+  return (await resp.json()) as T;
 }
 
 export const orbitApi = {
   dashboardSummary: () => requestJson<DashboardSummaryResponse>("/v1/dashboard/summary"),
+  listWorkflows: (limit = 50) =>
+    requestJson<ListWorkflowsResponse>(`/v1/workflows?limit=${limit}`),
+  getAnalyticsTimeseries: (range: "1h" | "24h" | "7d" = "24h") =>
+    requestJson<AnalyticsTimeseriesResponse>(`/v1/analytics/timeseries?range=${range}`),
+  simulateDemo: () =>
+    requestJson<DemoSimulationResponse>("/v1/demo/simulate", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  listAgents: () => requestJson<{ agents: AgentDto[] }>("/v1/agents"),
   listTasks: (status?: string) =>
     requestJson<{ tasks: TaskDto[] }>(
       status ? `/v1/tasks?status=${encodeURIComponent(status)}` : "/v1/tasks"
     ),
   getTask: (taskId: string) => requestJson<TaskDto>(`/v1/tasks/${taskId}`),
+  submitTask: (payload: {
+    agent_id: string;
+    agent_version: string;
+    workflow_id?: string;
+    input?: Record<string, unknown>;
+    priority?: string;
+  }) =>
+    requestJson<TaskDto>("/v1/tasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getExecutionEvents: (taskId: string) =>
     requestJson<{ events: EventItemDto[] }>(`/v1/executions/${taskId}/events`),
   getExecutionEffects: (taskId: string) =>
     requestJson<{ effects: EffectResponse[] }>(`/v1/executions/${taskId}/effects`),
+  getTaskCheckpoints: (taskId: string) =>
+    requestJson<{ checkpoints: CheckpointDto[] }>(`/v1/tasks/${taskId}/checkpoints`),
   cancelTask: (taskId: string, reason: string) =>
     requestJson<TaskDto>(`/v1/tasks/${taskId}/cancel`, {
       method: "POST",
       body: JSON.stringify({ reason }),
+    }),
+  preemptTask: (taskId: string, reason = "operator_preempt") =>
+    requestJson<TaskDto>(`/v1/tasks/${taskId}/preempt`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    }),
+  replayTask: (taskId: string, mode: "recorded_replay" | "hybrid_fork" = "recorded_replay") =>
+    requestJson<TaskDto>(`/v1/tasks/${taskId}/replay`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
     }),
   pendingApprovals: () => requestJson<PendingApprovalsResponse>("/v1/approvals/pending"),
   resolveEffect: (effectId: string, target: "succeeded" | "failed", actor: string, note: string) =>
@@ -114,7 +164,26 @@ export const orbitApi = {
       method: "POST",
       body: JSON.stringify({ draining }),
     }),
+  listProviders: () => requestJson<{ providers: ProviderResponse[] }>("/v1/providers"),
+  registerProvider: (payload: {
+    provider_id: string;
+    display_name: string;
+    protocol: string;
+    base_url: string;
+    default_rpm?: number;
+    default_tpm?: number;
+  }) =>
+    requestJson<ProviderResponse>("/v1/providers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listModels: () => requestJson<{ models: ModelResponse[] }>("/v1/models"),
   listTenants: () => requestJson<{ tenants: TenantDto[] }>("/v1/tenants"),
+  createTenant: (tenantId: string, displayName: string) =>
+    requestJson<TenantDto>("/v1/tenants", {
+      method: "POST",
+      body: JSON.stringify({ tenant_id: tenantId, display_name: displayName }),
+    }),
   listApiKeys: () => requestJson<{ keys: ApiKeyDto[] }>("/v1/auth/keys"),
   createApiKey: (tenantId: string, name: string, roles: string[]) =>
     requestJson<{ key: ApiKeyDto; plaintext_key: string }>("/v1/auth/keys", {

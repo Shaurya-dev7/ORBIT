@@ -904,6 +904,10 @@ fn row_to_model(row: &PgRow) -> Result<StoredModel, StateError> {
             expected_latency_ms: row.try_get::<i32, _>("expected_latency_ms")? as u32,
             health: str_to_model_health(&row.try_get::<String, _>("health")?)?,
             enabled: row.try_get::<i32, _>("enabled")? != 0,
+            upstream_model_id: row
+                .try_get::<Option<String>, _>("upstream_model_id")
+                .ok()
+                .flatten(),
         },
         updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
     })
@@ -4198,8 +4202,8 @@ impl StateStore for PostgresStore {
             "INSERT INTO models \
              (model_id, provider, display_name, capabilities_json, context_window_tokens, \
               cost_tier, input_nano_usd_per_token, output_nano_usd_per_token, expected_latency_ms, \
-              health, enabled, updated_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) \
+              health, enabled, upstream_model_id, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
              ON CONFLICT (model_id) DO UPDATE SET \
                provider = EXCLUDED.provider, \
                display_name = EXCLUDED.display_name, \
@@ -4211,6 +4215,7 @@ impl StateStore for PostgresStore {
                expected_latency_ms = EXCLUDED.expected_latency_ms, \
                health = EXCLUDED.health, \
                enabled = EXCLUDED.enabled, \
+               upstream_model_id = EXCLUDED.upstream_model_id, \
                updated_at = EXCLUDED.updated_at",
         )
         .bind(&spec.model_id)
@@ -4224,6 +4229,7 @@ impl StateStore for PostgresStore {
         .bind(spec.expected_latency_ms as i32)
         .bind(model_health_to_str(spec.health))
         .bind(i32::from(spec.enabled))
+        .bind(&spec.upstream_model_id)
         .bind(&now_str)
         .execute(&self.pool)
         .await?;
@@ -5107,6 +5113,347 @@ impl StateStore for PostgresStore {
         .await?;
         rows.iter().map(row_to_effect).collect()
     }
+
+    async fn upsert_provider(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        spec: &orbit_core::ProviderSpec,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredProvider, StateError> {
+        orbit_core::validate_provider_spec(spec)?;
+        let now_str = format_ts(now)?;
+        let auth_json = serde_json::to_string(&spec.auth_scheme)?;
+        let headers_json = serde_json::to_string(&spec.default_headers)?;
+        let quirks_json = serde_json::to_string(&spec.quirks)?;
+        let protocol_str = serde_json::to_value(spec.protocol)?
+            .as_str()
+            .unwrap_or("open_ai_compatible")
+            .to_string();
+
+        sqlx::query(
+            "INSERT INTO providers \
+             (provider_id, tenant_id, display_name, protocol, base_url, \
+              auth_scheme_json, default_headers_json, quirks_json, \
+              default_rpm, default_tpm, enabled, builtin, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
+             ON CONFLICT (provider_id) DO UPDATE SET \
+               tenant_id = EXCLUDED.tenant_id, \
+               display_name = EXCLUDED.display_name, \
+               protocol = EXCLUDED.protocol, \
+               base_url = EXCLUDED.base_url, \
+               auth_scheme_json = EXCLUDED.auth_scheme_json, \
+               default_headers_json = EXCLUDED.default_headers_json, \
+               quirks_json = EXCLUDED.quirks_json, \
+               default_rpm = EXCLUDED.default_rpm, \
+               default_tpm = EXCLUDED.default_tpm, \
+               enabled = EXCLUDED.enabled, \
+               updated_at = EXCLUDED.updated_at",
+        )
+        .bind(&spec.provider_id)
+        .bind(tenant_id.as_str())
+        .bind(&spec.display_name)
+        .bind(&protocol_str)
+        .bind(&spec.base_url)
+        .bind(&auth_json)
+        .bind(&headers_json)
+        .bind(&quirks_json)
+        .bind(spec.default_rpm.map(|v| v as i32))
+        .bind(spec.default_tpm.map(|v| v as i32))
+        .bind(i32::from(spec.enabled))
+        .bind(i32::from(spec.builtin))
+        .bind(&now_str)
+        .bind(&now_str)
+        .execute(&self.pool)
+        .await?;
+
+        self.get_provider(&spec.provider_id)
+            .await?
+            .ok_or_else(|| StateError::NotFound(format!("provider '{}' missing", spec.provider_id)))
+    }
+
+    async fn get_provider(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<crate::store::StoredProvider>, StateError> {
+        let row = sqlx::query("SELECT * FROM providers WHERE provider_id = $1")
+            .bind(provider_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.as_ref().map(row_to_provider).transpose()
+    }
+
+    async fn list_providers(
+        &self,
+        tenant_id: Option<&orbit_core::TenantId>,
+    ) -> Result<Vec<crate::store::StoredProvider>, StateError> {
+        let rows = match tenant_id {
+            Some(tid) => {
+                sqlx::query("SELECT * FROM providers WHERE tenant_id = $1 ORDER BY provider_id ASC")
+                    .bind(tid.as_str())
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+            None => {
+                sqlx::query("SELECT * FROM providers ORDER BY provider_id ASC")
+                    .fetch_all(&self.pool)
+                    .await?
+            }
+        };
+        rows.iter().map(row_to_provider).collect()
+    }
+
+    async fn delete_provider(&self, provider_id: &str) -> Result<bool, StateError> {
+        let existing = self.get_provider(provider_id).await?;
+        let Some(p) = existing else {
+            return Ok(false);
+        };
+        if p.spec.builtin {
+            return Err(StateError::InvalidState(format!(
+                "cannot delete built-in provider '{provider_id}'; disable it instead"
+            )));
+        }
+        let res = sqlx::query("DELETE FROM providers WHERE provider_id = $1 AND builtin = 0")
+            .bind(provider_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    async fn list_workflow_progress(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: usize,
+    ) -> Result<Vec<crate::store::WorkflowProgressRecord>, StateError> {
+        let task_rows = sqlx::query(
+            "SELECT t.task_id, t.workflow_id, t.agent_id, t.status, t.attempt_epoch, \
+                    t.created_at, t.updated_at, \
+                    (SELECT c.step_key FROM checkpoints c WHERE c.task_id = t.task_id \
+                     ORDER BY c.created_at DESC LIMIT 1) AS latest_step \
+             FROM tasks t WHERE t.tenant_id = $1 ORDER BY t.updated_at DESC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tasks = Vec::with_capacity(task_rows.len());
+        for row in &task_rows {
+            tasks.push(crate::analytics::RawTaskRow {
+                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("workflow_id")?,
+                )?),
+                agent_id: AgentId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("agent_id")?,
+                )?),
+                state: str_to_state(&row.try_get::<String, _>("status")?)?,
+                attempt_epoch: AttemptEpoch::new(
+                    row.try_get::<i64, _>("attempt_epoch")?.max(0) as u64
+                ),
+                worker_id: None,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+                updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+                latest_step: row.try_get("latest_step")?,
+            });
+        }
+
+        let usage_rows = sqlx::query(
+            "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name, \
+                    u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd, \
+                    u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at \
+             FROM usage_records u INNER JOIN tasks t ON t.task_id = u.task_id \
+             WHERE t.tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut usage = Vec::with_capacity(usage_rows.len());
+        for row in &usage_rows {
+            let src = match row.try_get::<String, _>("usage_source")?.as_str() {
+                "measured" => orbit_core::UsageSource::Measured,
+                _ => orbit_core::UsageSource::Estimated,
+            };
+            usage.push(crate::analytics::RawUsageRow {
+                workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("workflow_id")?,
+                )?),
+                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                operation_kind: row.try_get("operation_kind")?,
+                provider: row.try_get("provider")?,
+                target_name: row.try_get("target_name")?,
+                usage_source: src,
+                input_tokens: row.try_get::<i64, _>("input_tokens")?.max(0) as u64,
+                output_tokens: row.try_get::<i64, _>("output_tokens")?.max(0) as u64,
+                cost_nano_usd: row.try_get::<i64, _>("cost_nano_usd")?.max(0) as u64,
+                replayed: row.try_get::<i32, _>("replayed")? != 0,
+                cache_hit: row.try_get::<i32, _>("cache_hit")? != 0,
+                fallback_used: row.try_get::<i32, _>("fallback_used")? != 0,
+                upstream_latency_ms: row.try_get::<i64, _>("upstream_latency_ms")?.max(0) as u64,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+            });
+        }
+
+        Ok(crate::analytics::build_workflow_progress(
+            &tasks,
+            &usage,
+            limit,
+            OffsetDateTime::now_utc(),
+        ))
+    }
+
+    async fn get_analytics_timeseries(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        range: &str,
+    ) -> Result<crate::store::AnalyticsTimeseriesData, StateError> {
+        let task_rows = sqlx::query(
+            "SELECT task_id, workflow_id, agent_id, status, attempt_epoch, \
+                    created_at, updated_at FROM tasks WHERE tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tasks = Vec::with_capacity(task_rows.len());
+        for row in &task_rows {
+            tasks.push(crate::analytics::RawTaskRow {
+                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("workflow_id")?,
+                )?),
+                agent_id: AgentId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("agent_id")?,
+                )?),
+                state: str_to_state(&row.try_get::<String, _>("status")?)?,
+                attempt_epoch: AttemptEpoch::new(
+                    row.try_get::<i64, _>("attempt_epoch")?.max(0) as u64
+                ),
+                worker_id: None,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+                updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+                latest_step: None,
+            });
+        }
+
+        let usage_rows = sqlx::query(
+            "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name, \
+                    u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd, \
+                    u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at \
+             FROM usage_records u INNER JOIN tasks t ON t.task_id = u.task_id \
+             WHERE t.tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut usage = Vec::with_capacity(usage_rows.len());
+        for row in &usage_rows {
+            let src = match row.try_get::<String, _>("usage_source")?.as_str() {
+                "measured" => orbit_core::UsageSource::Measured,
+                _ => orbit_core::UsageSource::Estimated,
+            };
+            usage.push(crate::analytics::RawUsageRow {
+                workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("workflow_id")?,
+                )?),
+                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                operation_kind: row.try_get("operation_kind")?,
+                provider: row.try_get("provider")?,
+                target_name: row.try_get("target_name")?,
+                usage_source: src,
+                input_tokens: row.try_get::<i64, _>("input_tokens")?.max(0) as u64,
+                output_tokens: row.try_get::<i64, _>("output_tokens")?.max(0) as u64,
+                cost_nano_usd: row.try_get::<i64, _>("cost_nano_usd")?.max(0) as u64,
+                replayed: row.try_get::<i32, _>("replayed")? != 0,
+                cache_hit: row.try_get::<i32, _>("cache_hit")? != 0,
+                fallback_used: row.try_get::<i32, _>("fallback_used")? != 0,
+                upstream_latency_ms: row.try_get::<i64, _>("upstream_latency_ms")?.max(0) as u64,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+            });
+        }
+
+        let event_rows =
+            sqlx::query("SELECT event_kind, ts, detail_json FROM events WHERE tenant_id = $1")
+                .bind(tenant_id.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+        let mut events = Vec::with_capacity(event_rows.len());
+        for row in &event_rows {
+            events.push(crate::analytics::RawEventRow {
+                kind: serde_json::from_value(serde_json::Value::String(
+                    row.try_get("event_kind")?,
+                ))?,
+                ts: parse_ts(&row.try_get::<String, _>("ts")?)?,
+                detail_json: row.try_get("detail_json")?,
+            });
+        }
+
+        let cache_row = sqlx::query(
+            "SELECT COALESCE(SUM(saved_cost_nano_usd * hit_count), 0)::BIGINT AS saved_cost, \
+                    COALESCE(SUM((input_tokens + output_tokens) * hit_count), 0)::BIGINT AS saved_tokens \
+             FROM llm_response_cache",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let cache_saved_nano_usd = cache_row.try_get::<i64, _>("saved_cost")?.max(0) as u64;
+        let cache_saved_tokens = cache_row.try_get::<i64, _>("saved_tokens")?.max(0) as u64;
+
+        let ctx_row = sqlx::query(
+            "SELECT COALESCE(SUM(cb.omitted_bytes), 0)::BIGINT AS omitted \
+             FROM context_bundles cb INNER JOIN tasks t ON t.task_id = cb.target_task_id \
+             WHERE t.tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        let context_offloaded_bytes = ctx_row.try_get::<i64, _>("omitted")?.max(0) as u64;
+
+        Ok(crate::analytics::build_analytics_timeseries(
+            range,
+            &tasks,
+            &usage,
+            &events,
+            cache_saved_nano_usd,
+            cache_saved_tokens,
+            context_offloaded_bytes,
+            OffsetDateTime::now_utc(),
+        ))
+    }
+}
+
+fn row_to_provider(row: &PgRow) -> Result<crate::store::StoredProvider, StateError> {
+    let protocol_str: String = row.try_get("protocol")?;
+    let protocol: orbit_core::ProviderProtocol =
+        serde_json::from_value(serde_json::Value::String(protocol_str))?;
+    let auth_scheme: orbit_core::ProviderAuthScheme =
+        serde_json::from_str(&row.try_get::<String, _>("auth_scheme_json")?)?;
+    let default_headers = serde_json::from_str(&row.try_get::<String, _>("default_headers_json")?)?;
+    let quirks: orbit_core::ProviderQuirks =
+        serde_json::from_str(&row.try_get::<String, _>("quirks_json")?)?;
+    Ok(crate::store::StoredProvider {
+        spec: orbit_core::ProviderSpec {
+            provider_id: row.try_get("provider_id")?,
+            display_name: row.try_get("display_name")?,
+            protocol,
+            base_url: row.try_get("base_url")?,
+            env_api_key_names: Vec::new(),
+            secret_prefixes: Vec::new(),
+            auth_scheme,
+            default_headers,
+            quirks,
+            default_rpm: row
+                .try_get::<Option<i32>, _>("default_rpm")?
+                .and_then(|v| u32::try_from(v).ok()),
+            default_tpm: row
+                .try_get::<Option<i32>, _>("default_tpm")?
+                .and_then(|v| u32::try_from(v).ok()),
+            enabled: row.try_get::<i32, _>("enabled")? != 0,
+            builtin: row.try_get::<i32, _>("builtin")? != 0,
+        },
+        tenant_id: orbit_core::TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+        updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+    })
 }
 
 fn row_to_pg_tenant(r: &sqlx::postgres::PgRow) -> Result<orbit_core::TenantRecord, StateError> {

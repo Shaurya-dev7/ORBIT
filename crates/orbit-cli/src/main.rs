@@ -188,6 +188,40 @@ enum Commands {
         #[command(subcommand)]
         action: AuditAction,
     },
+    /// Inspect and register multi-provider LLM endpoints.
+    Providers {
+        #[command(subcommand)]
+        action: ProvidersAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProvidersAction {
+    /// List built-in and custom LLM providers.
+    List {
+        #[arg(long)]
+        configured: bool,
+    },
+    /// Register or override an LLM provider endpoint (keys live in env/SecretVault).
+    Add {
+        provider_id: String,
+        #[arg(long)]
+        base_url: String,
+        #[arg(long, default_value = "openai")]
+        protocol: ProviderProtocolArg,
+        #[arg(long)]
+        display_name: Option<String>,
+        #[arg(long)]
+        rpm: Option<u32>,
+        #[arg(long)]
+        tpm: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ProviderProtocolArg {
+    Openai,
+    Anthropic,
 }
 
 #[derive(Subcommand)]
@@ -1312,6 +1346,78 @@ async fn run() -> anyhow::Result<()> {
                     println!(
                         "tenant={} events={} digest={}",
                         res.tenant_id, res.event_count, res.bundle_digest
+                    );
+                }
+            }
+        },
+        Commands::Providers { action } => match action {
+            ProvidersAction::List { configured } => {
+                let mut res = client.list_providers().await?;
+                if configured {
+                    res.providers.retain(|p| p.configured);
+                }
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "{:<14}  {:<18}  {:<10}  {:<10}  BASE_URL",
+                        "PROVIDER", "PROTOCOL", "CONFIGURED", "BUILTIN"
+                    );
+                    for p in res.providers {
+                        let proto = match p.protocol {
+                            orbit_core::ProviderProtocol::OpenAiCompatible => "openai_compatible",
+                            orbit_core::ProviderProtocol::AnthropicMessages => "anthropic_messages",
+                        };
+                        println!(
+                            "{:<14}  {:<18}  {:<10}  {:<10}  {}",
+                            p.provider_id, proto, p.configured, p.builtin, p.base_url
+                        );
+                    }
+                }
+            }
+            ProvidersAction::Add {
+                provider_id,
+                base_url,
+                protocol,
+                display_name,
+                rpm,
+                tpm,
+            } => {
+                let proto = match protocol {
+                    ProviderProtocolArg::Openai => orbit_core::ProviderProtocol::OpenAiCompatible,
+                    ProviderProtocolArg::Anthropic => {
+                        orbit_core::ProviderProtocol::AnthropicMessages
+                    }
+                };
+                let auth_scheme = match proto {
+                    orbit_core::ProviderProtocol::OpenAiCompatible => {
+                        orbit_core::ProviderAuthScheme::Bearer
+                    }
+                    orbit_core::ProviderProtocol::AnthropicMessages => {
+                        orbit_core::ProviderAuthScheme::ApiKeyHeader {
+                            header_name: "x-api-key".to_string(),
+                        }
+                    }
+                };
+                let req = orbit_protocol::RegisterProviderRequest {
+                    provider_id: provider_id.clone(),
+                    display_name: display_name.unwrap_or(provider_id),
+                    protocol: proto,
+                    base_url,
+                    auth_scheme,
+                    default_headers: std::collections::BTreeMap::new(),
+                    quirks: orbit_core::ProviderQuirks::default(),
+                    default_rpm: rpm,
+                    default_tpm: tpm,
+                    enabled: true,
+                };
+                let res = client.register_provider(&req).await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "Registered provider '{}' ({}) configured={}",
+                        res.provider_id, res.base_url, res.configured
                     );
                 }
             }

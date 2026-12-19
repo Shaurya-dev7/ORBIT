@@ -1,5 +1,6 @@
 //! ORBIT Mandatory LLM Syscall Gateway, Secret Vault, TPM/RPM Shaper & Loop Breaker.
 
+pub mod anthropic;
 pub mod breaker;
 pub mod context_builder;
 pub mod planner;
@@ -15,7 +16,8 @@ pub use context_builder::ContextBuilderService;
 pub use planner::PlanningEngine;
 pub use pricing::{ModelRate, NormalizedUsage, PricingTable};
 pub use proxy::{
-    BudgetCoordinator, GatewayConfig, GatewayError, LlmGateway, LlmProxyRequest, LlmProxyResponse,
+    resolve_provider_env, BudgetCoordinator, GatewayConfig, GatewayError, LlmGateway,
+    LlmProxyRequest, LlmProxyResponse,
 };
 pub use shaper::{RateLimitConfig, RateLimitShaper};
 pub use tool_gateway::{

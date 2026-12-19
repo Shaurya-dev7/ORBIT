@@ -9,8 +9,8 @@ use orbit_core::{
     ContentDigest, ContextBundle, ContextBundleId, DagFailurePolicy, EffectId, EffectRecord,
     EffectTransition, EventKind, EventRecord, ExecutionMode, ExecutionPlan, GrantId,
     IdempotencyKey, MessageId, MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef,
-    PlanId, PlanStatus, PlannerConfig, PriorityCounts, ReservationId, Role, StateAcl, StateScope,
-    SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState,
+    PlanId, PlanStatus, PlannerConfig, PriorityCounts, ProviderSpec, ReservationId, Role, StateAcl,
+    StateScope, SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState,
     TaskTransitionTrigger, TenantId, TenantRecord, TenantStatus, ThresholdCrossed, ToolId,
     ToolSpec, UsageSource, VerificationCheckOutcome, VerificationId, VerificationPolicy,
     VerificationVerdict, WorkflowId,
@@ -912,6 +912,38 @@ pub trait StateStore: Send + Sync {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Vec<EffectRecord>, StateError>;
+
+    // ── Universal Multi-Provider LLM Gateway ──────────────────────────────────
+
+    async fn upsert_provider(
+        &self,
+        tenant_id: &TenantId,
+        spec: &ProviderSpec,
+        now: OffsetDateTime,
+    ) -> Result<StoredProvider, StateError>;
+
+    async fn get_provider(&self, provider_id: &str) -> Result<Option<StoredProvider>, StateError>;
+
+    async fn list_providers(
+        &self,
+        tenant_id: Option<&TenantId>,
+    ) -> Result<Vec<StoredProvider>, StateError>;
+
+    async fn delete_provider(&self, provider_id: &str) -> Result<bool, StateError>;
+
+    // ── Real-Time Workflow Progress, ETA & Analytics Timeseries ───────────────
+
+    async fn list_workflow_progress(
+        &self,
+        tenant_id: &TenantId,
+        limit: usize,
+    ) -> Result<Vec<WorkflowProgressRecord>, StateError>;
+
+    async fn get_analytics_timeseries(
+        &self,
+        tenant_id: &TenantId,
+        range: &str,
+    ) -> Result<AnalyticsTimeseriesData, StateError>;
 }
 
 /// Caller identity & epoch context for shared blackboard / lease operations.
@@ -1328,4 +1360,120 @@ pub struct StoredApiKey {
     pub expires_at: Option<OffsetDateTime>,
     pub revoked_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
+}
+
+/// Persisted LLM provider specification (never stores raw API keys).
+#[derive(Debug, Clone)]
+pub struct StoredProvider {
+    pub spec: ProviderSpec,
+    pub tenant_id: TenantId,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveAgentRunRecord {
+    pub task_id: TaskId,
+    pub agent_id: AgentId,
+    pub worker_id: Option<Uuid>,
+    pub attempt_epoch: AttemptEpoch,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub current_step: Option<String>,
+    pub state: TaskState,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct WorkflowProgressRecord {
+    pub workflow_id: WorkflowId,
+    pub status: String,
+    pub total_tasks: u64,
+    pub completed_tasks: u64,
+    pub running_tasks: u64,
+    pub paused_tasks: u64,
+    pub failed_tasks: u64,
+    pub progress_pct: f64,
+    pub started_at: OffsetDateTime,
+    pub elapsed_ms: u64,
+    pub eta_ms: Option<u64>,
+    pub active_agents: Vec<ActiveAgentRunRecord>,
+    pub spent_nano_usd: u64,
+    pub saved_nano_usd: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub replayed_calls: u64,
+    pub cache_hits: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnalyticsTotalsData {
+    pub spent_measured_nano_usd: u64,
+    pub spent_estimated_nano_usd: u64,
+    pub saved_replay_nano_usd: u64,
+    pub saved_cache_nano_usd: u64,
+    pub total_saved_nano_usd: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub tokens_per_sec_recent: f64,
+    pub cost_per_completed_task_nano_usd: u64,
+    pub context_offloaded_bytes: u64,
+    pub tasks_completed: u64,
+    pub tasks_failed: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SafetyShieldData {
+    pub crashes_recovered: u64,
+    pub outcome_unknown_paused: u64,
+    pub watchdog_loops_stopped: u64,
+    pub taint_blocks: u64,
+    pub mcp_rugpulls_quarantined: u64,
+    pub capability_denials: u64,
+    pub provider_failovers: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnalyticsBucketData {
+    pub bucket_start: OffsetDateTime,
+    pub spent_nano_usd: u64,
+    pub saved_nano_usd: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub tasks_completed: u64,
+    pub tasks_failed: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProviderUsageData {
+    pub provider: String,
+    pub calls: u64,
+    pub fallbacks: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub spent_nano_usd: u64,
+    pub avg_latency_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelUsageData {
+    pub model: String,
+    pub provider: String,
+    pub calls: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub spent_nano_usd: u64,
+    pub cache_hits: u64,
+    pub replayed_calls: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnalyticsTimeseriesData {
+    pub range: String,
+    pub totals: AnalyticsTotalsData,
+    pub safety_shield: SafetyShieldData,
+    pub buckets: Vec<AnalyticsBucketData>,
+    pub by_provider: Vec<ProviderUsageData>,
+    pub by_model: Vec<ModelUsageData>,
 }

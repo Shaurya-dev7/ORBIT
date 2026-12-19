@@ -2,26 +2,32 @@ interface StatusBadgeProps {
   status: string;
 }
 
-const STYLES: Record<string, string> = {
-  completed: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  succeeded: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  active: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  online: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  running: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  queued: "bg-slate-500/20 text-slate-300 border-slate-500/30",
-  paused: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  outcome_unknown: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  draining: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  failed: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  suspended: "bg-rose-500/15 text-rose-300 border-rose-500/30",
-  cancelled: "bg-slate-600/20 text-slate-400 border-slate-600/30",
+const STATUS_MAP: Record<string, string> = {
+  completed: "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]",
+  succeeded: "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]",
+  healthy: "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]",
+  active: "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]",
+  running: "border-[#3B82F6]/30 bg-[#3B82F6]/10 text-[#60A5FA]",
+  queued: "border-[#3B82F6]/25 bg-[#3B82F6]/10 text-[#93C5FD]",
+  recovering: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
+  paused: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
+  outcome_unknown: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
+  draining: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
+  failed: "border-[#F43F5E]/30 bg-[#F43F5E]/10 text-[#FB7185]",
+  cancelled: "border-[#64748B]/30 bg-[#64748B]/10 text-[#94A3B8]",
+  offline: "border-[#64748B]/30 bg-[#64748B]/10 text-[#94A3B8]",
 };
 
 export function StatusBadge({ status }: StatusBadgeProps) {
   const key = status.toLowerCase();
-  const cls = STYLES[key] ?? "bg-violet-500/15 text-violet-300 border-violet-500/30";
+  const cls =
+    STATUS_MAP[key] ?? "border-[#1F2633] bg-[#161B26] text-[#94A3B8]";
+
   return (
-    <span className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${cls}`}>
+    <span
+      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] font-medium uppercase tracking-wide ${cls}`}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-current" />
       {status}
     </span>
   );

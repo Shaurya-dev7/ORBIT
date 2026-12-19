@@ -836,3 +836,28 @@ class VerificationResponse(BaseModel):
 
 class ListVerificationsResponse(BaseModel):
     verifications: list[VerificationRecordDto] = Field(default_factory=list)
+
+
+class ProviderProtocol(StrEnum):
+    OPEN_AI_COMPATIBLE = "open_ai_compatible"
+    ANTHROPIC_MESSAGES = "anthropic_messages"
+
+
+class ProviderResponse(BaseModel):
+    provider_id: str
+    display_name: str
+    protocol: ProviderProtocol = ProviderProtocol.OPEN_AI_COMPATIBLE
+    base_url: str
+    env_api_key_names: list[str] = Field(default_factory=list)
+    auth_scheme: dict[str, Any] = Field(default_factory=dict)
+    default_headers: dict[str, str] = Field(default_factory=dict)
+    quirks: dict[str, Any] = Field(default_factory=dict)
+    default_rpm: int | None = None
+    default_tpm: int | None = None
+    enabled: bool = True
+    builtin: bool = False
+    configured: bool = False
+
+
+class ListProvidersResponse(BaseModel):
+    providers: list[ProviderResponse] = Field(default_factory=list)

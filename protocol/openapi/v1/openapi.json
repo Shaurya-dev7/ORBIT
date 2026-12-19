@@ -200,6 +200,20 @@
         }
       }
     },
+    "/v1/workflows": {
+      "get": { "tags": ["DAGs & Coordination"], "summary": "List tenant-scoped workflows with real-time progress, honest ETA, and savings", "responses": { "200": { "description": "Workflow progress list" } } }
+    },
+    "/v1/analytics/timeseries": {
+      "get": {
+        "tags": ["Streaming & Dashboard"],
+        "summary": "Tenant-scoped spend, savings, token mix, and Safety Shield timeseries analytics",
+        "parameters": [{ "name": "range", "in": "query", "schema": { "type": "string", "enum": ["1h", "24h", "7d"] } }],
+        "responses": { "200": { "description": "Analytics timeseries" } }
+      }
+    },
+    "/v1/demo/simulate": {
+      "post": { "tags": ["Agents & Tasks"], "summary": "Spawn a $0 mock demo swarm with crash recovery, replay savings, and OUTCOME_UNKNOWN approval", "responses": { "201": { "description": "Demo simulation started" } } }
+    },
     "/v1/dashboard/summary": {
       "get": {
         "tags": ["Streaming & Dashboard"],
@@ -348,6 +362,18 @@
     "/v1/models": {
       "get": { "tags": ["Planning & Verification"], "summary": "List registered LLM models", "responses": { "200": { "description": "Model catalog" } } },
       "post": { "tags": ["Planning & Verification"], "summary": "Register an LLM model", "responses": { "201": { "description": "Model registered" } } }
+    },
+    "/v1/providers": {
+      "get": { "tags": ["Planning & Verification"], "summary": "List built-in and custom LLM providers (without secrets)", "responses": { "200": { "description": "Provider catalog" } } },
+      "post": { "tags": ["Planning & Verification"], "summary": "Register or override an LLM provider (no raw API keys stored)", "responses": { "201": { "description": "Provider registered" }, "400": { "$ref": "#/components/responses/ErrorResponse" } } }
+    },
+    "/v1/providers/{provider_id}": {
+      "get": {
+        "tags": ["Planning & Verification"],
+        "summary": "Get an LLM provider specification and credential readiness",
+        "parameters": [{ "name": "provider_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Provider specification" }, "404": { "$ref": "#/components/responses/ErrorResponse" } }
+      }
     },
     "/v1/plans": {
       "get": { "tags": ["Planning & Verification"], "summary": "List execution plans", "responses": { "200": { "description": "Plans list" } } },

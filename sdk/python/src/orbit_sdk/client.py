@@ -33,6 +33,7 @@ from orbit_sdk.models import (
     ListAgentsResponse,
     ListContextBundlesResponse,
     ListPlansResponse,
+    ListProvidersResponse,
     ListToolsResponse,
     ListVerificationsResponse,
     ListWorkersResponse,
@@ -43,6 +44,8 @@ from orbit_sdk.models import (
     ModelHealthStatus,
     ModelResponse,
     PayloadRef,
+    ProviderProtocol,
+    ProviderResponse,
     RegisterAgentRequest,
     RegisterToolRequest,
     ReplayTaskRequest,
@@ -489,6 +492,47 @@ class OrbitClient:
         resp = self._client.get("/v1/models")
         _raise_for_orbit_error(resp)
         return [ModelResponse.model_validate(m) for m in resp.json()["models"]]
+
+    def list_providers(self) -> list[ProviderResponse]:
+        resp = self._client.get("/v1/providers")
+        _raise_for_orbit_error(resp)
+        return ListProvidersResponse.model_validate(resp.json()).providers
+
+    def register_provider(
+        self,
+        *,
+        provider_id: str,
+        display_name: str,
+        base_url: str,
+        protocol: ProviderProtocol | str = ProviderProtocol.OPEN_AI_COMPATIBLE,
+        auth_scheme: dict[str, Any] | None = None,
+        default_headers: dict[str, str] | None = None,
+        quirks: dict[str, Any] | None = None,
+        default_rpm: int | None = None,
+        default_tpm: int | None = None,
+        enabled: bool = True,
+    ) -> ProviderResponse:
+        proto_val = protocol.value if isinstance(protocol, ProviderProtocol) else str(protocol)
+        payload: dict[str, Any] = {
+            "provider_id": provider_id,
+            "display_name": display_name,
+            "protocol": proto_val,
+            "base_url": base_url,
+            "enabled": enabled,
+        }
+        if auth_scheme is not None:
+            payload["auth_scheme"] = auth_scheme
+        if default_headers is not None:
+            payload["default_headers"] = default_headers
+        if quirks is not None:
+            payload["quirks"] = quirks
+        if default_rpm is not None:
+            payload["default_rpm"] = default_rpm
+        if default_tpm is not None:
+            payload["default_tpm"] = default_tpm
+        resp = self._client.post("/v1/providers", json=payload)
+        _raise_for_orbit_error(resp)
+        return ProviderResponse.model_validate(resp.json())
 
     def set_model_health(
         self, model_id: str, health: ModelHealthStatus | str
@@ -1050,3 +1094,44 @@ class AsyncOrbitClient:
         resp = await self._client.get(f"/v1/workflows/{workflow_id}/verifications")
         _raise_for_orbit_error(resp)
         return ListVerificationsResponse.model_validate(resp.json())
+
+    async def list_providers(self) -> list[ProviderResponse]:
+        resp = await self._client.get("/v1/providers")
+        _raise_for_orbit_error(resp)
+        return ListProvidersResponse.model_validate(resp.json()).providers
+
+    async def register_provider(
+        self,
+        *,
+        provider_id: str,
+        display_name: str,
+        base_url: str,
+        protocol: ProviderProtocol | str = ProviderProtocol.OPEN_AI_COMPATIBLE,
+        auth_scheme: dict[str, Any] | None = None,
+        default_headers: dict[str, str] | None = None,
+        quirks: dict[str, Any] | None = None,
+        default_rpm: int | None = None,
+        default_tpm: int | None = None,
+        enabled: bool = True,
+    ) -> ProviderResponse:
+        proto_val = protocol.value if isinstance(protocol, ProviderProtocol) else str(protocol)
+        payload: dict[str, Any] = {
+            "provider_id": provider_id,
+            "display_name": display_name,
+            "protocol": proto_val,
+            "base_url": base_url,
+            "enabled": enabled,
+        }
+        if auth_scheme is not None:
+            payload["auth_scheme"] = auth_scheme
+        if default_headers is not None:
+            payload["default_headers"] = default_headers
+        if quirks is not None:
+            payload["quirks"] = quirks
+        if default_rpm is not None:
+            payload["default_rpm"] = default_rpm
+        if default_tpm is not None:
+            payload["default_tpm"] = default_tpm
+        resp = await self._client.post("/v1/providers", json=payload)
+        _raise_for_orbit_error(resp)
+        return ProviderResponse.model_validate(resp.json())

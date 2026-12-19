@@ -5,13 +5,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orbit_core::{
-    compute_llm_cache_key, evaluate_budget_pressure, is_cache_eligible, select_model, BudgetDelta,
-    BudgetLimits, BudgetPolicyThresholds, BudgetPressureState, BudgetScope, BudgetThresholds,
-    BudgetTier, CallFingerprint, Capability, CheckpointKind, CheckpointRecord, ContentDigest,
-    CoreError, EventKind, ExecutionMode, ModelSpec, NanoUsd, PayloadRef, ReservationId,
-    RoutingDecision, RoutingMode, RoutingPreference, StepKey, TaskId, TaskState,
-    TaskTransitionTrigger, ThresholdCrossed, UsageSource, WatchdogConfig, WatchdogOperationKind,
-    WatchdogVerdict, WildcardPolicy, WorkflowId,
+    builtin_provider_presets, compute_llm_cache_key, evaluate_budget_pressure, is_cache_eligible,
+    resolve_provider_and_model, select_model, BudgetDelta, BudgetLimits, BudgetPolicyThresholds,
+    BudgetPressureState, BudgetScope, BudgetThresholds, BudgetTier, CallFingerprint, Capability,
+    CheckpointKind, CheckpointRecord, ContentDigest, CoreError, EventKind, ExecutionMode,
+    ModelSpec, NanoUsd, PayloadRef, ProviderAuthScheme, ProviderProtocol, ProviderQuirks,
+    ProviderSpec, ReservationId, RoutingDecision, RoutingMode, RoutingPreference, StepKey, TaskId,
+    TaskState, TaskTransitionTrigger, ThresholdCrossed, UsageSource, WatchdogConfig,
+    WatchdogOperationKind, WatchdogVerdict, WildcardPolicy, WorkflowId,
 };
 use orbit_protocol::{LlmCachePolicy, TaskPriority};
 use orbit_state::{
@@ -356,6 +357,64 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
     #[must_use]
     pub fn upstream_url(&self) -> &str {
         &self.config.upstream_url
+    }
+
+    #[must_use]
+    pub fn vault(&self) -> &Arc<SecretVault> {
+        &self.vault
+    }
+
+    #[must_use]
+    pub fn shaper(&self) -> &Arc<RateLimitShaper> {
+        &self.shaper
+    }
+
+    /// Returns all built-in provider presets merged with DB overrides/custom providers
+    /// and environment variable overrides (`ORBIT_PROVIDER_<ID>_BASE_URL`, etc.).
+    pub async fn effective_providers(&self) -> Vec<ProviderSpec> {
+        let mut merged = builtin_provider_presets();
+        if let Ok(db_providers) = self.store.list_providers(None).await {
+            for stored in db_providers {
+                if let Some(existing) = merged
+                    .iter_mut()
+                    .find(|p| p.provider_id == stored.spec.provider_id)
+                {
+                    let env_keys = existing.env_api_key_names.clone();
+                    let prefixes = existing.secret_prefixes.clone();
+                    *existing = stored.spec;
+                    existing.env_api_key_names = env_keys;
+                    existing.secret_prefixes = prefixes;
+                    existing.builtin = true;
+                } else {
+                    merged.push(stored.spec);
+                }
+            }
+        }
+        let mut resolved: Vec<ProviderSpec> =
+            merged.into_iter().map(resolve_provider_env).collect();
+        // Preserve backwards compatibility for local mock/test GatewayConfig { upstream_url: "http://127.0.0.1:..." }
+        // when calling unprefixed OpenAI-family models like "gpt-4o-mini" without explicit DB/env override.
+        let is_loopback_cfg = self.config.upstream_url.starts_with("http://127.0.0.1")
+            || self.config.upstream_url.starts_with("http://localhost");
+        if is_loopback_cfg
+            && std::env::var("ORBIT_PROVIDER_OPENAI_BASE_URL")
+                .ok()
+                .is_none_or(|v| v.is_empty())
+        {
+            let db_has_openai = self
+                .store
+                .get_provider("openai")
+                .await
+                .ok()
+                .flatten()
+                .is_some();
+            if !db_has_openai {
+                if let Some(oai) = resolved.iter_mut().find(|p| p.provider_id == "openai") {
+                    oai.base_url = self.config.upstream_url.clone();
+                }
+            }
+        }
+        resolved
     }
 
     /// Returns `true` when internal JSON-only calls (`PlanningEngine`, `VerificationEngine`)
@@ -1106,20 +1165,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         }
         self.store.record_events_batch(pre_events).await?;
 
-        // 6. Global TPM/RPM Shaping
+        // 6. Per-Provider TPM/RPM Shaping + 7. Outbound Dispatch & Secret Injection
         let est_total_tokens = u32::try_from(est_in_tokens + max_out_tokens).unwrap_or(u32::MAX);
-        self.shaper
-            .acquire(&selected_provider, &model, req.priority, est_total_tokens)
-            .await;
-
-        // 7. Outbound Dispatch & Secret Injection (with Policy-Compliant Fallback Chain)
+        let providers = self.effective_providers().await;
         let clamp_zero_temp =
             std::env::var("ORBIT_LLM_CLAMP_ZERO_TEMP").ok().as_deref() == Some("1");
-        sanitize_upstream_body(
-            &mut upstream_body,
-            &self.config.upstream_url,
-            clamp_zero_temp,
-        );
 
         let candidate_chain: Vec<String> = routing_decision
             .as_ref()
@@ -1127,34 +1177,109 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| vec![model.clone()]);
 
-        let upstream_url = format!(
-            "{}/chat/completions",
-            self.config.upstream_url.trim_end_matches('/')
-        );
         let mut active_model = model.clone();
+        let mut active_provider = selected_provider.clone();
         let mut raw_text_opt: Option<String> = None;
         let mut latency_ms = 0u64;
         let mut last_err: Option<(u16, String, bool)> = None;
 
         for (idx, candidate_model) in candidate_chain.iter().enumerate() {
-            if idx > 0 {
-                if let Some(obj) = upstream_body.as_object_mut() {
-                    obj.insert(
-                        "model".to_string(),
-                        serde_json::Value::String(candidate_model.clone()),
+            active_model = candidate_model.clone();
+            let reg_model = catalog_models
+                .iter()
+                .find(|m| m.model_id == *candidate_model);
+            let (cand_provider, cand_upstream_model) =
+                resolve_provider_and_model(candidate_model, reg_model, &providers);
+            active_provider = cand_provider.clone();
+
+            let cand_spec = providers.iter().find(|p| p.provider_id == cand_provider);
+            let (cand_base_url, cand_protocol, cand_auth, cand_headers, cand_quirks) =
+                if let Some(p) = cand_spec {
+                    (
+                        p.base_url.clone(),
+                        p.protocol,
+                        p.auth_scheme.clone(),
+                        p.default_headers.clone(),
+                        p.quirks.clone(),
+                    )
+                } else {
+                    (
+                        self.config.upstream_url.clone(),
+                        ProviderProtocol::OpenAiCompatible,
+                        ProviderAuthScheme::Bearer,
+                        std::collections::BTreeMap::new(),
+                        ProviderQuirks::default(),
+                    )
+                };
+
+            // Acquire independent per-provider RPM/TPM permit for this candidate
+            self.shaper
+                .acquire(
+                    &cand_provider,
+                    &cand_upstream_model,
+                    req.priority,
+                    est_total_tokens,
+                )
+                .await;
+
+            let (target_url, outbound_body) = match cand_protocol {
+                ProviderProtocol::AnthropicMessages => {
+                    let anthropic_ver = cand_headers
+                        .get("anthropic-version")
+                        .map(String::as_str)
+                        .unwrap_or("2023-06-01");
+                    let translated = crate::anthropic::openai_to_anthropic_request(
+                        &req.body,
+                        &cand_upstream_model,
+                        anthropic_ver,
+                        cand_quirks.strip_sampling_params,
                     );
+                    (
+                        format!("{}/messages", cand_base_url.trim_end_matches('/')),
+                        translated,
+                    )
                 }
-                active_model = candidate_model.clone();
-            }
+                ProviderProtocol::OpenAiCompatible => {
+                    let mut b = upstream_body.clone();
+                    if let Some(obj) = b.as_object_mut() {
+                        obj.insert(
+                            "model".to_string(),
+                            serde_json::Value::String(cand_upstream_model.clone()),
+                        );
+                    }
+                    sanitize_upstream_body(
+                        &mut b,
+                        &cand_base_url,
+                        clamp_zero_temp || cand_quirks.clamp_zero_temp_to.is_some(),
+                    );
+                    (
+                        format!("{}/chat/completions", cand_base_url.trim_end_matches('/')),
+                        b,
+                    )
+                }
+            };
 
             let has_more_fallbacks = idx + 1 < candidate_chain.len();
             let max_attempts = if has_more_fallbacks { 1 } else { 3 };
 
             for attempt in 0..max_attempts {
                 let start = Instant::now();
-                let mut http_req = self.http.post(&upstream_url).json(&upstream_body);
-                if let Some(secret) = self.vault.get(&selected_provider) {
-                    http_req = http_req.bearer_auth(secret);
+                let mut http_req = self.http.post(&target_url).json(&outbound_body);
+                for (hk, hv) in &cand_headers {
+                    http_req = http_req.header(hk.as_str(), hv.as_str());
+                }
+                match &cand_auth {
+                    ProviderAuthScheme::None => {}
+                    ProviderAuthScheme::Bearer => {
+                        if let Some(secret) = self.vault.get(&cand_provider) {
+                            http_req = http_req.bearer_auth(secret);
+                        }
+                    }
+                    ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                        if let Some(secret) = self.vault.get(&cand_provider) {
+                            http_req = http_req.header(header_name.as_str(), secret);
+                        }
+                    }
                 }
                 let resp_res = http_req.send().await;
                 latency_ms = start.elapsed().as_millis() as u64;
@@ -1162,6 +1287,22 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 match resp_res {
                     Ok(r) if r.status().is_success() => match r.text().await {
                         Ok(t) => {
+                            let normalized_text = match cand_protocol {
+                                ProviderProtocol::AnthropicMessages => {
+                                    match serde_json::from_str::<serde_json::Value>(&t) {
+                                        Ok(anth_val) => {
+                                            let oai =
+                                                crate::anthropic::anthropic_to_openai_response(
+                                                    &anth_val,
+                                                    &cand_upstream_model,
+                                                );
+                                            serde_json::to_string(&oai).unwrap_or(t)
+                                        }
+                                        Err(_) => t,
+                                    }
+                                }
+                                ProviderProtocol::OpenAiCompatible => t,
+                            };
                             if idx > 0 {
                                 decision_fallback_used = true;
                                 let _ = self
@@ -1176,11 +1317,12 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                         detail: serde_json::json!({
                                             "failed_primary": candidate_chain[0],
                                             "fallback_model": active_model,
+                                            "fallback_provider": active_provider,
                                         }),
                                     })
                                     .await;
                             }
-                            raw_text_opt = Some(t);
+                            raw_text_opt = Some(normalized_text);
                             break;
                         }
                         Err(e) => {
@@ -1369,7 +1511,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     task_id: req.task_id,
                     attempt_epoch: req.attempt_epoch,
                     operation_kind: "llm".to_string(),
-                    provider: selected_provider.clone(),
+                    provider: active_provider.clone(),
                     target_name: active_model.clone(),
                     usage_source: usage.usage_source,
                     input_tokens: usage.input_tokens,
@@ -1479,4 +1621,72 @@ fn truncate_str(s: &str, max_chars: usize) -> String {
     }
     let prefix: String = s.chars().take(max_chars).collect();
     format!("{prefix}...")
+}
+
+/// Applies environment-variable templates and overrides to a [`ProviderSpec`]:
+/// - `{account_id}` -> `CLOUDFLARE_ACCOUNT_ID`
+/// - `{region}` -> `AWS_REGION` / `AWS_DEFAULT_REGION` (default `us-east-1`)
+/// - `{resource}` -> `AZURE_OPENAI_RESOURCE` (or full `AZURE_OPENAI_ENDPOINT`)
+/// - `ORBIT_PROVIDER_<ID>_BASE_URL`, `ORBIT_PROVIDER_<ID>_RPM`, `ORBIT_PROVIDER_<ID>_TPM`
+/// - `ORBIT_ANTHROPIC_VERSION` (for `anthropic`)
+#[must_use]
+pub fn resolve_provider_env(mut spec: ProviderSpec) -> ProviderSpec {
+    if spec.base_url.contains("{account_id}") {
+        if let Ok(acc) = std::env::var("CLOUDFLARE_ACCOUNT_ID") {
+            if !acc.is_empty() {
+                spec.base_url = spec.base_url.replace("{account_id}", &acc);
+            }
+        }
+    }
+    if spec.base_url.contains("{region}") {
+        let region = std::env::var("AWS_REGION")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("AWS_DEFAULT_REGION")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "us-east-1".to_string());
+        spec.base_url = spec.base_url.replace("{region}", &region);
+    }
+    if spec.provider_id == "azure_openai" {
+        if let Ok(endpoint) = std::env::var("AZURE_OPENAI_ENDPOINT") {
+            if !endpoint.is_empty() {
+                spec.base_url = format!("{}/openai/v1", endpoint.trim_end_matches('/'));
+            }
+        } else if spec.base_url.contains("{resource}") {
+            if let Ok(res) = std::env::var("AZURE_OPENAI_RESOURCE") {
+                if !res.is_empty() {
+                    spec.base_url = spec.base_url.replace("{resource}", &res);
+                }
+            }
+        }
+    }
+    if spec.provider_id == "anthropic" {
+        if let Ok(ver) = std::env::var("ORBIT_ANTHROPIC_VERSION") {
+            if !ver.is_empty() {
+                spec.default_headers
+                    .insert("anthropic-version".to_string(), ver);
+            }
+        }
+    }
+
+    let env_id = spec.provider_id.to_ascii_uppercase().replace('-', "_");
+    if let Ok(url) = std::env::var(format!("ORBIT_PROVIDER_{env_id}_BASE_URL")) {
+        if !url.is_empty() {
+            spec.base_url = url;
+        }
+    }
+    if let Ok(rpm) = std::env::var(format!("ORBIT_PROVIDER_{env_id}_RPM")) {
+        if let Ok(val) = rpm.parse::<u32>() {
+            spec.default_rpm = Some(val);
+        }
+    }
+    if let Ok(tpm) = std::env::var(format!("ORBIT_PROVIDER_{env_id}_TPM")) {
+        if let Ok(val) = tpm.parse::<u32>() {
+            spec.default_tpm = Some(val);
+        }
+    }
+    spec
 }

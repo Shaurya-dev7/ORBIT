@@ -316,6 +316,19 @@ impl OrbitHttpClient {
             .await
     }
 
+    pub async fn list_providers(&self) -> anyhow::Result<orbit_protocol::ListProvidersResponse> {
+        self.request_json::<(), _>(Method::GET, "/v1/providers", None)
+            .await
+    }
+
+    pub async fn register_provider(
+        &self,
+        req: &orbit_protocol::RegisterProviderRequest,
+    ) -> anyhow::Result<orbit_protocol::ProviderResponse> {
+        self.request_json(Method::POST, "/v1/providers", Some(req))
+            .await
+    }
+
     pub async fn set_model_health(
         &self,
         model_id: &str,

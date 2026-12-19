@@ -567,9 +567,50 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
         expected_latency_ms: 50,
         health: ModelHealthStatus::Healthy,
         enabled: true,
+        upstream_model_id: Some("upstream-slug".to_string()),
     };
-    store.register_model(&model, now).await.unwrap();
+    let stored_model = store.register_model(&model, now).await.unwrap();
+    assert_eq!(
+        stored_model.spec.upstream_model_id.as_deref(),
+        Some("upstream-slug")
+    );
     assert!(store.get_model(&model.model_id).await.unwrap().is_some());
+
+    // Provider CRUD + built-in deletion guard
+    let tenant = orbit_core::TenantId::default_tenant();
+    let custom_provider = orbit_core::ProviderSpec {
+        provider_id: "custom-local".to_string(),
+        display_name: "Custom Local".to_string(),
+        protocol: orbit_core::ProviderProtocol::OpenAiCompatible,
+        base_url: "http://127.0.0.1:9999/v1".to_string(),
+        env_api_key_names: vec![],
+        secret_prefixes: vec![],
+        auth_scheme: orbit_core::ProviderAuthScheme::None,
+        default_headers: std::collections::BTreeMap::new(),
+        quirks: orbit_core::ProviderQuirks::default(),
+        default_rpm: Some(120),
+        default_tpm: Some(250_000),
+        enabled: true,
+        builtin: false,
+    };
+    store
+        .upsert_provider(&tenant, &custom_provider, now)
+        .await
+        .unwrap();
+    let fetched = store
+        .get_provider("custom-local")
+        .await
+        .unwrap()
+        .expect("provider persisted");
+    assert_eq!(fetched.spec.base_url, "http://127.0.0.1:9999/v1");
+    assert_eq!(fetched.spec.default_rpm, Some(120));
+    assert!(!store
+        .list_providers(Some(&tenant))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(store.delete_provider("custom-local").await.unwrap());
+    assert!(store.get_provider("custom-local").await.unwrap().is_none());
 }
 
 #[tokio::test]

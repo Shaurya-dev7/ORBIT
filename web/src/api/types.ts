@@ -72,6 +72,112 @@ export interface DashboardSummaryResponse {
   recent_events: EventItemDto[];
 }
 
+export interface ActiveAgentRunDto {
+  task_id: string;
+  agent_id: string;
+  worker_id?: string | null;
+  attempt_epoch: number;
+  provider?: string | null;
+  model?: string | null;
+  current_step?: string | null;
+  state: string;
+  elapsed_ms: number;
+}
+
+export interface WorkflowProgressDto {
+  workflow_id: string;
+  status: "running" | "paused" | "completed" | "failed" | "queued" | string;
+  total_tasks: number;
+  completed_tasks: number;
+  running_tasks: number;
+  paused_tasks: number;
+  failed_tasks: number;
+  progress_pct: number;
+  started_at: string;
+  elapsed_ms: number;
+  eta_ms?: number | null;
+  active_agents: ActiveAgentRunDto[];
+  spent_nano_usd: number;
+  saved_nano_usd: number;
+  tokens_total: number;
+}
+
+export interface ListWorkflowsResponse {
+  workflows: WorkflowProgressDto[];
+}
+
+export interface AnalyticsTotalsDto {
+  spent_measured_nano_usd: number;
+  spent_estimated_nano_usd: number;
+  saved_replay_nano_usd: number;
+  saved_cache_nano_usd: number;
+  total_saved_nano_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  tokens_per_sec_recent: number;
+  cost_per_completed_task_nano_usd: number;
+  context_offloaded_bytes: number;
+  tasks_completed: number;
+  tasks_failed: number;
+}
+
+export interface SafetyShieldDto {
+  crashes_recovered: number;
+  outcome_unknown_paused: number;
+  watchdog_loops_stopped: number;
+  taint_blocks: number;
+  mcp_rugpulls_quarantined: number;
+  capability_denials: number;
+  provider_failovers: number;
+}
+
+export interface AnalyticsBucketDto {
+  bucket_start: string;
+  spent_nano_usd: number;
+  saved_nano_usd: number;
+  input_tokens: number;
+  output_tokens: number;
+  tasks_completed: number;
+  tasks_failed: number;
+}
+
+export interface ProviderUsageDto {
+  provider: string;
+  calls: number;
+  fallbacks: number;
+  input_tokens: number;
+  output_tokens: number;
+  spent_nano_usd: number;
+  avg_latency_ms: number;
+}
+
+export interface ModelUsageDto {
+  model: string;
+  provider: string;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  spent_nano_usd: number;
+  cache_hits: number;
+  replayed_calls: number;
+}
+
+export interface AnalyticsTimeseriesResponse {
+  range: string;
+  totals: AnalyticsTotalsDto;
+  safety_shield: SafetyShieldDto;
+  buckets: AnalyticsBucketDto[];
+  by_provider: ProviderUsageDto[];
+  by_model: ModelUsageDto[];
+}
+
+export interface DemoSimulationResponse {
+  workflow_id: string;
+  task_ids: string[];
+  message: string;
+}
+
 export interface TaskDto {
   task_id: string;
   workflow_id: string;
@@ -85,6 +191,16 @@ export interface TaskDto {
   created_at: string;
   updated_at: string;
   output?: unknown;
+}
+
+export interface CheckpointDto {
+  checkpoint_id: string;
+  task_id: string;
+  attempt_epoch: number;
+  step_key: string;
+  schema_version: number;
+  state_json: unknown;
+  created_at: string;
 }
 
 export interface EffectResponse {
@@ -129,6 +245,49 @@ export interface WorkerDto {
   max_concurrency: number;
   capabilities_tags: string[];
   last_heartbeat_at: string;
+}
+
+export interface ProviderAuthSchemeDto {
+  type: "bearer" | "api_key_header" | "none" | string;
+  header_name?: string;
+}
+
+export interface ProviderResponse {
+  provider_id: string;
+  display_name: string;
+  protocol: "open_ai_compatible" | "anthropic_messages" | string;
+  base_url: string;
+  env_api_key_names: string[];
+  auth_scheme: ProviderAuthSchemeDto;
+  default_headers: Record<string, string>;
+  default_rpm?: number | null;
+  default_tpm?: number | null;
+  enabled: boolean;
+  builtin: boolean;
+  credential_configured: boolean;
+}
+
+export interface ModelResponse {
+  model_id: string;
+  provider: string;
+  display_name: string;
+  capabilities: string[];
+  context_window_tokens: number;
+  cost_tier: string;
+  input_nano_usd_per_token: number;
+  output_nano_usd_per_token: number;
+  expected_latency_ms: number;
+  health: string;
+  enabled: boolean;
+}
+
+export interface AgentDto {
+  agent_id: string;
+  version: string;
+  name: string;
+  runtime: string;
+  entrypoint: string;
+  status: string;
 }
 
 export interface TenantDto {

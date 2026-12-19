@@ -7,6 +7,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::RwLock;
 
+use orbit_core::{builtin_provider_presets, ProviderAuthScheme, ProviderSpec};
+
 /// Kernel-only secret store that never prints plaintext secrets in `Debug`.
 #[derive(Default)]
 pub struct SecretVault {
@@ -28,27 +30,56 @@ impl SecretVault {
         Self::default()
     }
 
-    /// Loads common provider keys from `orbitd`'s own process environment.
+    /// Loads common provider keys from `orbitd`'s own process environment,
+    /// scanning all 24 built-in presets plus `ORBIT_PROVIDER_<ID>_API_KEY`.
     #[must_use]
     pub fn from_env() -> Self {
+        Self::from_env_all_providers()
+    }
+
+    /// Auto-discovers credentials for all 24 built-in provider presets, `ORBIT_LLM_API_KEY`,
+    /// and any custom `ORBIT_PROVIDER_<ID>_API_KEY` environment variables.
+    #[must_use]
+    pub fn from_env_all_providers() -> Self {
         let vault = Self::new();
-        for (env_var, provider) in [
-            ("ORBIT_LLM_API_KEY", "default"),
-            ("OPENAI_API_KEY", "openai"),
-            ("ANTHROPIC_API_KEY", "anthropic"),
-            ("GEMINI_API_KEY", "gemini"),
-            ("NVIDIA_API_KEY", "nvidia"),
-        ] {
-            if let Ok(val) = std::env::var(env_var) {
-                if !val.is_empty() {
-                    vault.register(provider, val);
+        if let Ok(val) = std::env::var("ORBIT_LLM_API_KEY") {
+            if !val.is_empty() {
+                vault.register("default", val);
+            }
+        }
+
+        for preset in builtin_provider_presets() {
+            for env_var in &preset.env_api_key_names {
+                if let Ok(val) = std::env::var(env_var) {
+                    if !val.is_empty() {
+                        vault.register(&preset.provider_id, val);
+                        break;
+                    }
                 }
             }
         }
-        // If ORBIT_LLM_API_KEY is unset but NVIDIA_API_KEY is present, also set it as "default"
-        // so models registered with arbitrary provider labels can still authenticate out-of-band.
-        if vault.get("default").is_none() {
-            if let Some(nv) = vault.get("nvidia") {
+
+        for (k, v) in std::env::vars() {
+            if v.is_empty() {
+                continue;
+            }
+            if let Some(rest) = k.strip_prefix("ORBIT_PROVIDER_") {
+                if let Some(raw_id) = rest.strip_suffix("_API_KEY") {
+                    if !raw_id.is_empty() {
+                        let pid = raw_id.to_ascii_lowercase();
+                        vault.register(&pid, v.clone());
+                        if pid.contains('_') {
+                            vault.register(pid.replace('_', "-"), v);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Backwards compatibility: if ORBIT_LLM_API_KEY is unset but NVIDIA_API_KEY is present,
+        // also register it as "default" so unprefixed models against ORBIT_LLM_BASE_URL work.
+        if vault.get_exact("default").is_none() {
+            if let Some(nv) = vault.get_exact("nvidia") {
                 vault.register("default", nv);
             }
         }
@@ -62,6 +93,21 @@ impl SecretVault {
         }
     }
 
+    /// Returns `true` if a credential is explicitly registered for `provider` (no `"default"` fallback).
+    #[must_use]
+    pub fn has_secret(&self, provider: &str) -> bool {
+        self.secrets
+            .read()
+            .ok()
+            .is_some_and(|g| g.contains_key(provider))
+    }
+
+    /// Retrieves an exact secret for `provider` without falling back to `"default"`.
+    #[must_use]
+    pub fn get_exact(&self, provider: &str) -> Option<String> {
+        self.secrets.read().ok()?.get(provider).cloned()
+    }
+
     /// Retrieves a secret for outbound header injection (falls back to `"default"`).
     #[must_use]
     pub fn get(&self, provider: &str) -> Option<String> {
@@ -72,7 +118,35 @@ impl SecretVault {
             .cloned()
     }
 
-    /// Redacts all registered secrets (length >= 4) and common key prefixes (`sk-`, `AIza`)
+    /// Returns whether `provider` is configured with credentials (or `AuthScheme::None`).
+    #[must_use]
+    pub fn is_provider_configured(&self, spec: &ProviderSpec) -> bool {
+        if !spec.enabled {
+            return false;
+        }
+        match spec.auth_scheme {
+            ProviderAuthScheme::None => true,
+            ProviderAuthScheme::Bearer | ProviderAuthScheme::ApiKeyHeader { .. } => {
+                self.has_secret(&spec.provider_id)
+            }
+        }
+    }
+
+    /// Returns sorted `provider_id`s that are enabled and configured.
+    #[must_use]
+    pub fn configured_provider_ids(&self, providers: &[ProviderSpec]) -> Vec<String> {
+        let mut out: Vec<String> = providers
+            .iter()
+            .filter(|p| self.is_provider_configured(p))
+            .map(|p| p.provider_id.clone())
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Redacts all registered secrets (length >= 4) and common key prefixes (`sk-`, `sk-ant-`,
+    /// `nvapi-`, `sk-or-`, `gsk_`, `csk-`, `fw_`, `pplx-`, `hf_`, `xai-`, `AIza`, `AKIA`, `orb_`)
     /// from any text returned to workers or written to logs.
     #[must_use]
     pub fn redact(&self, input: &str) -> String {
@@ -105,7 +179,10 @@ fn redact_prefixed_tokens(input: &str) -> String {
 }
 
 fn find_secret_prefix(s: &str) -> Option<usize> {
-    let prefixes = ["sk-ant-", "nvapi-", "orb_", "sk-", "AIza", "AKIA"];
+    let prefixes = [
+        "sk-ant-", "nvapi-", "sk-or-", "orb_", "gsk_", "csk-", "fw_", "pplx-", "hf_", "xai-",
+        "sk-", "AIza", "AKIA",
+    ];
     let mut best: Option<usize> = None;
     for p in prefixes {
         if let Some(idx) = s.find(p) {

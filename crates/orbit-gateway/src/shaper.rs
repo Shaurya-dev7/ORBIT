@@ -4,7 +4,7 @@
 //! priority order (`critical > high > normal > low`) to prevent `429` burst storms.
 
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use orbit_protocol::TaskPriority;
@@ -102,10 +102,15 @@ impl TokenBucket {
 
 type BucketMap = HashMap<(String, String), Arc<Mutex<TokenBucket>>>;
 
-/// Centralized multi-model RPM/TPM rate-limit shaper.
+/// Centralized multi-provider, multi-model RPM/TPM rate-limit shaper.
+///
+/// Maintains independent token buckets per provider (`(provider_id, "*")`) or
+/// per `(provider_id, model)` override so a tight free-tier provider (e.g. Groq)
+/// never blocks calls routed to another provider (e.g. NVIDIA, OpenRouter, Ollama).
 pub struct RateLimitShaper {
     default_config: RateLimitConfig,
-    overrides: HashMap<(String, String), RateLimitConfig>,
+    provider_defaults: RwLock<HashMap<String, RateLimitConfig>>,
+    overrides: RwLock<HashMap<(String, String), RateLimitConfig>>,
     buckets: Mutex<BucketMap>,
 }
 
@@ -114,31 +119,84 @@ impl RateLimitShaper {
     pub fn new(default_config: RateLimitConfig) -> Self {
         Self {
             default_config,
-            overrides: HashMap::new(),
+            provider_defaults: RwLock::new(HashMap::new()),
+            overrides: RwLock::new(HashMap::new()),
             buckets: Mutex::new(HashMap::new()),
         }
     }
 
+    /// Configures independent per-provider RPM/TPM defaults from `ProviderSpec`s
+    /// and `ORBIT_PROVIDER_<ID>_RPM` / `ORBIT_PROVIDER_<ID>_TPM` env vars.
+    #[must_use]
+    pub fn from_env_with_providers(
+        default_config: RateLimitConfig,
+        providers: &[orbit_core::ProviderSpec],
+    ) -> Self {
+        let shaper = Self::new(default_config);
+        for spec in providers {
+            let env_key = spec.provider_id.to_ascii_uppercase().replace('-', "_");
+            let rpm = std::env::var(format!("ORBIT_PROVIDER_{env_key}_RPM"))
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .or(spec.default_rpm);
+            let tpm = std::env::var(format!("ORBIT_PROVIDER_{env_key}_TPM"))
+                .ok()
+                .and_then(|v| v.parse::<u32>().ok())
+                .or(spec.default_tpm);
+            if rpm.is_some() || tpm.is_some() {
+                shaper.set_provider_limit(
+                    &spec.provider_id,
+                    RateLimitConfig {
+                        rpm: rpm.unwrap_or(default_config.rpm),
+                        tpm: tpm.unwrap_or(default_config.tpm),
+                        window: default_config.window,
+                    },
+                );
+            }
+        }
+        shaper
+    }
+
+    pub fn set_provider_limit(&self, provider: impl Into<String>, cfg: RateLimitConfig) {
+        if let Ok(mut guard) = self.provider_defaults.write() {
+            guard.insert(provider.into(), cfg);
+        }
+    }
+
     pub fn set_limit(
-        &mut self,
+        &self,
         provider: impl Into<String>,
         model: impl Into<String>,
         cfg: RateLimitConfig,
     ) {
-        self.overrides.insert((provider.into(), model.into()), cfg);
+        if let Ok(mut guard) = self.overrides.write() {
+            guard.insert((provider.into(), model.into()), cfg);
+        }
     }
 
     async fn bucket_for(&self, provider: &str, model: &str) -> Arc<Mutex<TokenBucket>> {
-        let key = (provider.to_string(), model.to_string());
+        let exact_override = self
+            .overrides
+            .read()
+            .ok()
+            .and_then(|g| g.get(&(provider.to_string(), model.to_string())).copied());
+
+        let (key, cfg) = if let Some(ov) = exact_override {
+            ((provider.to_string(), model.to_string()), ov)
+        } else {
+            let prov_cfg = self
+                .provider_defaults
+                .read()
+                .ok()
+                .and_then(|g| g.get(provider).copied())
+                .unwrap_or(self.default_config);
+            ((provider.to_string(), "*".to_string()), prov_cfg)
+        };
+
         let mut guard = self.buckets.lock().await;
         if let Some(b) = guard.get(&key) {
             return Arc::clone(b);
         }
-        let cfg = self
-            .overrides
-            .get(&key)
-            .copied()
-            .unwrap_or(self.default_config);
         let b = Arc::new(Mutex::new(TokenBucket::new(cfg)));
         guard.insert(key, Arc::clone(&b));
         b

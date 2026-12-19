@@ -1,42 +1,108 @@
+import { lazy, Suspense } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
-import { Layout } from "./components/Layout";
-import { ApprovalsPage } from "./pages/ApprovalsPage";
-import { AuditPage } from "./pages/AuditPage";
-import { AuthPage } from "./pages/AuthPage";
-import { OverviewPage } from "./pages/OverviewPage";
-import { TaskDetailPage } from "./pages/TaskDetailPage";
-import { TasksPage } from "./pages/TasksPage";
-import { WorkersPage } from "./pages/WorkersPage";
+import { LazyMotion, MotionConfig, domAnimation } from "motion/react";
+import { AppShell } from "./components/AppShell";
+import OverviewPage from "./pages/OverviewPage";
 
-export function createAppQueryClient() {
-  return new QueryClient({
-    defaultOptions: {
-      queries: {
-        retry: 1,
-        staleTime: 2000,
-      },
+const WorkflowsPage = lazy(() => import("./pages/WorkflowsPage"));
+const TaskDetailPage = lazy(() => import("./pages/TaskDetailPage"));
+const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
+const ProvidersPage = lazy(() => import("./pages/ProvidersPage"));
+const ApprovalsPage = lazy(() => import("./pages/ApprovalsPage"));
+const WorkersPage = lazy(() => import("./pages/WorkersPage"));
+const GovernancePage = lazy(() => import("./pages/GovernancePage"));
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 2000,
+      retry: 1,
     },
-  });
+  },
+});
+
+function PageLoader() {
+  return (
+    <div className="flex h-48 items-center justify-center text-xs text-[#64748B]">
+      Loading view...
+    </div>
+  );
 }
 
-export function App({ queryClient }: { queryClient?: QueryClient }) {
-  const qc = queryClient ?? createAppQueryClient();
+export function App() {
   return (
-    <QueryClientProvider client={qc}>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<Layout />}>
-            <Route path="/" element={<OverviewPage />} />
-            <Route path="/tasks" element={<TasksPage />} />
-            <Route path="/tasks/:taskId" element={<TaskDetailPage />} />
-            <Route path="/approvals" element={<ApprovalsPage />} />
-            <Route path="/workers" element={<WorkersPage />} />
-            <Route path="/auth" element={<AuthPage />} />
-            <Route path="/audit" element={<AuditPage />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
+    <QueryClientProvider client={queryClient}>
+      <LazyMotion features={domAnimation} strict>
+        <MotionConfig reducedMotion="user">
+          <BrowserRouter>
+            <Routes>
+              <Route element={<AppShell />}>
+                <Route path="/" element={<OverviewPage />} />
+                <Route
+                  path="/workflows"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <WorkflowsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/tasks/:taskId"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <TaskDetailPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/analytics"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <AnalyticsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/providers"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <ProvidersPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/approvals"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <ApprovalsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/workers"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <WorkersPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/governance"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <GovernancePage />
+                    </Suspense>
+                  }
+                />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Route>
+            </Routes>
+          </BrowserRouter>
+        </MotionConfig>
+      </LazyMotion>
     </QueryClientProvider>
   );
 }
+
+export default App;

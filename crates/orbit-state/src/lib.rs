@@ -1,5 +1,6 @@
 //! ORBIT durable persistence (`SqliteStore` WAL, `PostgresStore`) and SHA-256 `LocalArtifactStore`.
 
+pub(crate) mod analytics;
 pub mod artifact;
 pub mod config;
 pub mod error;
@@ -21,17 +22,20 @@ pub use sqlite::{
     MIN_SQLITE_VERSION,
 };
 pub use store::{
-    AcquireLeaseParams, CachedLlmResponse, CreateApiKeyParams, CreateBarrierParams,
+    AcquireLeaseParams, ActiveAgentRunRecord, AnalyticsBucketData, AnalyticsTimeseriesData,
+    AnalyticsTotalsData, CachedLlmResponse, CreateApiKeyParams, CreateBarrierParams,
     CreateReplayTaskParams, DagEdge, DagNodeInsertParams, DeleteStateParams, MetricsSnapshot,
-    ModelMetrics, PublishTopicMessageParams, PutCachedLlmParams, ReadStateParams,
-    ReceiveMailboxParams, RecordEventParams, RecordPlanRevisionParams, RecordVerificationParams,
-    ReleaseLeaseParams, RenewLeaseParams, SaveContextBundleParams, SaveExecutionPlanParams,
-    SendMailboxMessageParams, SettleLlmCallParams, SpawnChildParams, StartupReconciliationReport,
-    StateCallerContext, StateStore, StateTxOperation, StateTxParams, StateTxResult, StorageHealth,
-    StoredApiKey, StoredBarrier, StoredExecutionPlan, StoredLease, StoredMailboxMessage,
-    StoredModel, StoredPlanRevision, StoredStateConflict, StoredStateEntry, StoredStateSummary,
+    ModelMetrics, ModelUsageData, ProviderUsageData, PublishTopicMessageParams, PutCachedLlmParams,
+    ReadStateParams, ReceiveMailboxParams, RecordEventParams, RecordPlanRevisionParams,
+    RecordVerificationParams, ReleaseLeaseParams, RenewLeaseParams, SafetyShieldData,
+    SaveContextBundleParams, SaveExecutionPlanParams, SendMailboxMessageParams,
+    SettleLlmCallParams, SpawnChildParams, StartupReconciliationReport, StateCallerContext,
+    StateStore, StateTxOperation, StateTxParams, StateTxResult, StorageHealth, StoredApiKey,
+    StoredBarrier, StoredExecutionPlan, StoredLease, StoredMailboxMessage, StoredModel,
+    StoredPlanRevision, StoredProvider, StoredStateConflict, StoredStateEntry, StoredStateSummary,
     StoredTask, StoredTopicSubscription, StoredVerification, StoredWorker, SubmitDagParams,
     SubmitDagResult, SubmitTaskParams, SubscribeTopicParams, SupervisionOutcome,
     SyncReconcileReport, ToolMetrics, UpdateExecutionPlanParams, UsageRecordParams,
-    WorkerRegistrationParams, WorkerTelemetryUpdate, WorkflowSummaryData, WriteStateParams,
+    WorkerRegistrationParams, WorkerTelemetryUpdate, WorkflowProgressRecord, WorkflowSummaryData,
+    WriteStateParams,
 };

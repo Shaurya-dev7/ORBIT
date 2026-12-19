@@ -1,135 +1,187 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, ShieldAlert, X } from "lucide-react";
 import { orbitApi } from "../api/client";
 import { StatusBadge } from "../components/StatusBadge";
+import { formatTimestamp, shortId } from "../lib/format";
 
-export function ApprovalsPage() {
-  const qc = useQueryClient();
-  const { data, isLoading } = useQuery({
-    queryKey: ["pending-approvals"],
+export default function ApprovalsPage() {
+  const queryClient = useQueryClient();
+
+  const approvalsQuery = useQuery({
+    queryKey: ["pendingApprovals"],
     queryFn: orbitApi.pendingApprovals,
-    refetchInterval: 4000,
+    refetchInterval: 3000,
   });
 
-  const resolveMut = useMutation({
-    mutationFn: ({ effectId, target }: { effectId: string; target: "succeeded" | "failed" }) =>
-      orbitApi.resolveEffect(effectId, target, "ops-ui", "Resolved from ORBIT Ops UI"),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["pending-approvals"] });
-      void qc.invalidateQueries({ queryKey: ["dashboard-summary"] });
-    },
+  const resolveEffect = useMutation({
+    mutationFn: ({
+      effectId,
+      target,
+    }: {
+      effectId: string;
+      target: "succeeded" | "failed";
+    }) =>
+      orbitApi.resolveEffect(
+        effectId,
+        target,
+        "web_operator",
+        `Resolved as ${target} from Approvals Queue`
+      ),
+    onSuccess: () => void queryClient.invalidateQueries(),
   });
 
-  const approvePlanMut = useMutation({
+  const approvePlan = useMutation({
     mutationFn: (planId: string) => orbitApi.approvePlan(planId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["pending-approvals"] }),
+    onSuccess: () => void queryClient.invalidateQueries(),
   });
 
-  const approveToolMut = useMutation({
+  const approveToolPin = useMutation({
     mutationFn: (toolId: string) => orbitApi.approveToolPin(toolId),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["pending-approvals"] }),
+    onSuccess: () => void queryClient.invalidateQueries(),
   });
 
-  if (isLoading) {
-    return <div className="text-sm text-slate-400">Loading pending approvals...</div>;
-  }
+  const data = approvalsQuery.data;
+  const effects = data?.outcome_unknown_effects ?? [];
+  const plans = data?.pending_plans ?? [];
+  const tools = data?.quarantined_tools ?? [];
+  const total = effects.length + plans.length + tools.length;
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold text-white">Human-in-the-Loop Approvals</h1>
+      <div>
+        <h1 className="text-lg font-semibold text-white">
+          Approvals & Safety Queue ({total})
+        </h1>
+        <p className="mt-0.5 text-xs text-[#94A3B8]">
+          Human-in-the-loop resolution for OUTCOME_UNKNOWN external effects, gated execution plans, and quarantined MCP tool pins.
+        </p>
+      </div>
 
-      <section className="rounded-xl border border-slate-800 bg-[#151922] p-4">
-        <h2 className="mb-3 text-sm font-semibold text-white">
-          OUTCOME_UNKNOWN Effects (INV-05)
-        </h2>
-        <div className="space-y-2">
-          {(data?.outcome_unknown_effects ?? []).map((eff) => (
+      {/* OUTCOME_UNKNOWN Effects */}
+      <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5">
+        <div className="mb-3 flex items-center gap-2">
+          <ShieldAlert className="h-4 w-4 text-[#FBBF24]" />
+          <h2 className="text-sm font-semibold text-white">
+            Ambiguous External Effects (OUTCOME_UNKNOWN) ({effects.length})
+          </h2>
+        </div>
+
+        <div className="space-y-2.5">
+          {effects.map((ef) => (
             <div
-              key={eff.effect_id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#0B0D12] p-3 text-xs"
+              key={ef.effect_id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F59E0B]/30 bg-[#0D1017] p-3.5"
             >
-              <div>
-                <div className="font-mono text-slate-200">{eff.effect_id}</div>
-                <div className="text-slate-400">
-                  Task {eff.task_id} · Epoch {eff.attempt_epoch} · Key {eff.idempotency_key}
+              <div className="font-mono text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-white">{ef.idempotency_key}</span>
+                  <StatusBadge status={ef.status} />
                 </div>
+                <p className="mt-1 text-[11px] text-[#94A3B8]">
+                  effect {shortId(ef.effect_id, 12)} · task {shortId(ef.task_id, 12)} · e
+                  {ef.attempt_epoch} · {formatTimestamp(ef.updated_at)}
+                </p>
               </div>
               <div className="flex items-center gap-2">
-                <StatusBadge status={eff.status} />
                 <button
                   type="button"
-                  onClick={() => resolveMut.mutate({ effectId: eff.effect_id, target: "succeeded" })}
-                  className="rounded bg-emerald-500/20 px-2.5 py-1 text-emerald-300 hover:bg-emerald-500/30"
+                  onClick={() =>
+                    resolveEffect.mutate({ effectId: ef.effect_id, target: "succeeded" })
+                  }
+                  disabled={resolveEffect.isPending}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-medium text-[#0B0D12] hover:bg-[#34D399]"
                 >
-                  Mark Succeeded
+                  <Check className="h-3.5 w-3.5" />
+                  Confirm Succeeded
                 </button>
                 <button
                   type="button"
-                  onClick={() => resolveMut.mutate({ effectId: eff.effect_id, target: "failed" })}
-                  className="rounded bg-rose-500/20 px-2.5 py-1 text-rose-300 hover:bg-rose-500/30"
+                  onClick={() =>
+                    resolveEffect.mutate({ effectId: ef.effect_id, target: "failed" })
+                  }
+                  disabled={resolveEffect.isPending}
+                  className="inline-flex items-center gap-1 rounded-md border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3 py-1.5 text-xs font-medium text-[#FB7185] hover:bg-[#F43F5E]/20"
                 >
+                  <X className="h-3.5 w-3.5" />
                   Mark Failed
                 </button>
               </div>
             </div>
           ))}
-          {(data?.outcome_unknown_effects ?? []).length === 0 && (
-            <div className="text-xs text-slate-500">No OUTCOME_UNKNOWN effects awaiting approval.</div>
+          {effects.length === 0 && (
+            <p className="py-4 text-xs text-[#64748B]">
+              No OUTCOME_UNKNOWN side effects awaiting resolution.
+            </p>
           )}
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-[#151922] p-4">
-        <h2 className="mb-3 text-sm font-semibold text-white">Pending Execution Plans</h2>
-        <div className="space-y-2">
-          {(data?.pending_plans ?? []).map((p) => (
+      {/* Pending Plans */}
+      <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5">
+        <h2 className="mb-3 text-sm font-semibold text-white">
+          Pending Execution Plans ({plans.length})
+        </h2>
+        <div className="space-y-2.5">
+          {plans.map((pl) => (
             <div
-              key={p.plan_id}
-              className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0B0D12] p-3 text-xs"
+              key={pl.plan_id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#1F2633] bg-[#0D1017] p-3.5"
             >
               <div>
-                <div className="font-medium text-slate-200">{p.goal}</div>
-                <div className="font-mono text-slate-500">{p.plan_id}</div>
+                <p className="text-sm font-medium text-white">{pl.goal}</p>
+                <p className="mt-1 font-mono text-[11px] text-[#64748B]">
+                  plan {shortId(pl.plan_id, 12)} · workflow {shortId(pl.workflow_id, 10)}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => approvePlanMut.mutate(p.plan_id)}
-                className="rounded bg-[#38BDF8]/20 px-3 py-1 text-[#38BDF8] hover:bg-[#38BDF8]/30"
+                onClick={() => approvePlan.mutate(pl.plan_id)}
+                disabled={approvePlan.isPending}
+                className="rounded-md bg-[#3B82F6] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2563EB]"
               >
                 Approve Plan
               </button>
             </div>
           ))}
-          {(data?.pending_plans ?? []).length === 0 && (
-            <div className="text-xs text-slate-500">No plans awaiting approval.</div>
+          {plans.length === 0 && (
+            <p className="py-4 text-xs text-[#64748B]">
+              No execution plans waiting for approval.
+            </p>
           )}
         </div>
       </section>
 
-      <section className="rounded-xl border border-slate-800 bg-[#151922] p-4">
-        <h2 className="mb-3 text-sm font-semibold text-white">Quarantined MCP Tools</h2>
-        <div className="space-y-2">
-          {(data?.quarantined_tools ?? []).map((t) => (
+      {/* Quarantined MCP Tools */}
+      <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5">
+        <h2 className="mb-3 text-sm font-semibold text-white">
+          Quarantined MCP Tools (Pin Drift) ({tools.length})
+        </h2>
+        <div className="space-y-2.5">
+          {tools.map((t) => (
             <div
               key={t.tool_id}
-              className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#0B0D12] p-3 text-xs"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F43F5E]/30 bg-[#0D1017] p-3.5"
             >
-              <div>
-                <div className="font-medium text-slate-200">{t.name}</div>
-                <div className="text-slate-500">
-                  {t.kind} · {t.trust_level}
-                </div>
+              <div className="font-mono text-xs">
+                <p className="font-semibold text-white">{t.name}</p>
+                <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                  {t.kind} · {t.trust_level} · {t.side_effect_class}
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => approveToolMut.mutate(t.tool_id)}
-                className="rounded bg-[#8B5CF6]/20 px-3 py-1 text-[#8B5CF6] hover:bg-[#8B5CF6]/30"
+                onClick={() => approveToolPin.mutate(t.tool_id)}
+                disabled={approveToolPin.isPending}
+                className="rounded-md border border-[#1F2633] bg-[#161B26] px-3 py-1.5 text-xs font-medium text-white hover:border-[#3B82F6]"
               >
-                Approve Pin
+                Approve Updated Pin
               </button>
             </div>
           ))}
-          {(data?.quarantined_tools ?? []).length === 0 && (
-            <div className="text-xs text-slate-500">No quarantined tools.</div>
+          {tools.length === 0 && (
+            <p className="py-4 text-xs text-[#64748B]">
+              No quarantined tools detected.
+            </p>
           )}
         </div>
       </section>

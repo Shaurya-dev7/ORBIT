@@ -162,6 +162,11 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/models/route", post(handlers::route_model))
         .route(
+            "/v1/providers",
+            post(handlers::register_provider).get(handlers::list_providers),
+        )
+        .route("/v1/providers/{provider_id}", get(handlers::get_provider))
+        .route(
             "/v1/plans",
             post(handlers::create_plan).get(handlers::list_plans),
         )
@@ -197,6 +202,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/auth/keys/{key_id}", delete(handlers::revoke_api_key))
         .route("/v1/audit/export", get(handlers::export_audit))
         .route("/v1/dashboard/summary", get(handlers::dashboard_summary))
+        .route("/v1/workflows", get(handlers::list_workflows))
+        .route(
+            "/v1/analytics/timeseries",
+            get(handlers::get_analytics_timeseries),
+        )
+        .route("/v1/demo/simulate", post(handlers::simulate_demo))
         .route("/v1/approvals/pending", get(handlers::pending_approvals))
         .route("/v1/events/stream", get(handlers::stream_events))
         .fallback(handlers::serve_spa_or_404)

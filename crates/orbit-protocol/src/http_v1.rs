@@ -12,9 +12,10 @@ pub use orbit_core::{
     BarrierStatus, BarrierTimeoutPolicy, BudgetPolicyThresholds, BudgetPressureState,
     ConflictPolicy, ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
     ExecutionPlan, MessageDeliveryKind, MessageStatus, ModelCapability, ModelCostTier,
-    ModelHealthStatus, ModelSpec, PlanStatus, PlannedTaskSpec, PlannerConfig, ReplanProposal,
-    RoutingDecision, RoutingMode, RoutingPreference, SandboxPolicy, SkippedModelReason, StateAcl,
-    StateScope, SupervisionDecision, SupervisionPolicy, TaskPriority, VerificationCheckOutcome,
+    ModelHealthStatus, ModelSpec, PlanStatus, PlannedTaskSpec, PlannerConfig, ProviderAuthScheme,
+    ProviderProtocol, ProviderQuirks, ReplanProposal, RoutingDecision, RoutingMode,
+    RoutingPreference, SandboxPolicy, SkippedModelReason, StateAcl, StateScope,
+    SupervisionDecision, SupervisionPolicy, TaskPriority, VerificationCheckOutcome,
     VerificationCheckSpec, VerificationFailureAction, VerificationPolicy, VerificationVerdict,
 };
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,8 @@ pub struct HealthResponse {
     pub auth_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_providers: Option<Vec<String>>,
 }
 
 /// `POST /v1/agents` request.
@@ -1061,6 +1064,8 @@ pub struct RegisterModelRequest {
     pub health: ModelHealthStatus,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_model_id: Option<String>,
 }
 
 const fn default_true() -> bool {
@@ -1081,8 +1086,62 @@ pub struct ModelResponse {
     pub expected_latency_ms: u32,
     pub health: ModelHealthStatus,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_model_id: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+/// Request body for `POST /v1/providers`.
+///
+/// Raw API keys are NEVER stored in the database; credentials live strictly
+/// in `SecretVault` / environment variables (`ORBIT_PROVIDER_<ID>_API_KEY`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegisterProviderRequest {
+    pub provider_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub protocol: ProviderProtocol,
+    pub base_url: String,
+    #[serde(default)]
+    pub auth_scheme: ProviderAuthScheme,
+    #[serde(default)]
+    pub default_headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub quirks: ProviderQuirks,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_rpm: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tpm: Option<u32>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+/// Provider metadata DTO (`GET /v1/providers`, `POST /v1/providers`, `GET /v1/providers/{id}`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderResponse {
+    pub provider_id: String,
+    pub display_name: String,
+    pub protocol: ProviderProtocol,
+    pub base_url: String,
+    pub env_api_key_names: Vec<String>,
+    pub auth_scheme: ProviderAuthScheme,
+    pub default_headers: BTreeMap<String, String>,
+    pub quirks: ProviderQuirks,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_rpm: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_tpm: Option<u32>,
+    pub enabled: bool,
+    pub builtin: bool,
+    /// True when `SecretVault` holds a credential for this provider or `auth_scheme` is `none`.
+    pub configured: bool,
+}
+
+/// `GET /v1/providers` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListProvidersResponse {
+    pub providers: Vec<ProviderResponse>,
 }
 
 /// `GET /v1/models` response.
@@ -1392,4 +1451,140 @@ pub struct PendingApprovalsResponse {
     pub outcome_unknown_effects: Vec<EffectResponse>,
     pub pending_plans: Vec<ExecutionPlan>,
     pub quarantined_tools: Vec<ToolResponse>,
+}
+
+/// Active agent run inside a workflow (`GET /v1/workflows`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActiveAgentRunDto {
+    pub task_id: TaskId,
+    pub agent_id: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<Uuid>,
+    pub attempt_epoch: AttemptEpoch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_step: Option<String>,
+    pub state: TaskState,
+    pub elapsed_ms: u64,
+}
+
+/// Per-workflow real-time progress, honest ETA, and savings summary (`GET /v1/workflows`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkflowProgressDto {
+    pub workflow_id: WorkflowId,
+    pub status: String,
+    pub total_tasks: u64,
+    pub completed_tasks: u64,
+    pub running_tasks: u64,
+    pub paused_tasks: u64,
+    pub failed_tasks: u64,
+    pub progress_pct: f64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub started_at: OffsetDateTime,
+    pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eta_ms: Option<u64>,
+    pub active_agents: Vec<ActiveAgentRunDto>,
+    pub spent_nano_usd: u64,
+    pub saved_nano_usd: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub replayed_calls: u64,
+    pub cache_hits: u64,
+}
+
+/// `GET /v1/workflows` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListWorkflowsResponse {
+    pub workflows: Vec<WorkflowProgressDto>,
+}
+
+/// Aggregate spend, token, and savings totals (`GET /v1/analytics/timeseries`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsTotalsDto {
+    pub spent_measured_nano_usd: u64,
+    pub spent_estimated_nano_usd: u64,
+    pub saved_replay_nano_usd: u64,
+    pub saved_cache_nano_usd: u64,
+    pub total_saved_nano_usd: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_tokens: u64,
+    pub tokens_per_sec_recent: f64,
+    pub cost_per_completed_task_nano_usd: u64,
+    pub context_offloaded_bytes: u64,
+    pub tasks_completed: u64,
+    pub tasks_failed: u64,
+}
+
+/// Safety & resilience events blocked or recovered by ORBIT (`GET /v1/analytics/timeseries`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SafetyShieldDto {
+    pub crashes_recovered: u64,
+    pub outcome_unknown_paused: u64,
+    pub watchdog_loops_stopped: u64,
+    pub taint_blocks: u64,
+    pub mcp_rugpulls_quarantined: u64,
+    pub capability_denials: u64,
+    pub provider_failovers: u64,
+}
+
+/// Time-bucketed spend, savings, tokens, and task outcomes (`GET /v1/analytics/timeseries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalyticsBucketDto {
+    #[serde(with = "time::serde::rfc3339")]
+    pub bucket_start: OffsetDateTime,
+    pub spent_nano_usd: u64,
+    pub saved_nano_usd: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub tasks_completed: u64,
+    pub tasks_failed: u64,
+}
+
+/// Per-provider usage & latency breakdown (`GET /v1/analytics/timeseries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderUsageDto {
+    pub provider: String,
+    pub calls: u64,
+    pub fallbacks: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub spent_nano_usd: u64,
+    pub avg_latency_ms: u64,
+}
+
+/// Per-model usage & savings breakdown (`GET /v1/analytics/timeseries`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsageDto {
+    pub model: String,
+    pub provider: String,
+    pub calls: u64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub spent_nano_usd: u64,
+    pub cache_hits: u64,
+    pub replayed_calls: u64,
+}
+
+/// `GET /v1/analytics/timeseries` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnalyticsTimeseriesResponse {
+    pub range: String,
+    pub totals: AnalyticsTotalsDto,
+    pub safety_shield: SafetyShieldDto,
+    pub buckets: Vec<AnalyticsBucketDto>,
+    pub by_provider: Vec<ProviderUsageDto>,
+    pub by_model: Vec<ModelUsageDto>,
+}
+
+/// `POST /v1/demo/simulate` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DemoSimulationResponse {
+    pub workflow_id: String,
+    pub task_ids: Vec<String>,
+    pub message: String,
 }

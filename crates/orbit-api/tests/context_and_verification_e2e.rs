@@ -265,6 +265,7 @@ impl TestHarness {
                     expected_latency_ms: 50,
                     health: ModelHealthStatus::Healthy,
                     enabled: true,
+                    upstream_model_id: None,
                 },
                 now,
             )

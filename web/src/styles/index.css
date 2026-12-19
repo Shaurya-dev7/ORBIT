@@ -2,8 +2,45 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
-  background-color: #0b0d12;
-  color: #f1f5f9;
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+:root {
+  color-scheme: dark;
+  --orbit-bg: #0B0D12;
+  --orbit-surface: #11151E;
+  --orbit-elevated: #161B26;
+  --orbit-border: #1F2633;
+  --orbit-text: #F1F5F9;
+  --orbit-muted: #94A3B8;
+  --orbit-subtle: #64748B;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--orbit-bg);
+    color: var(--orbit-text);
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for dense operational tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0B0D12;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1F2633;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
 }

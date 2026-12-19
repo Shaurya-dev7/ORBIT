@@ -232,6 +232,7 @@ async fn registered_model_pricing_overrides_static_and_planner_retries_on_length
                 expected_latency_ms: 80,
                 health: ModelHealthStatus::Healthy,
                 enabled: true,
+                upstream_model_id: None,
             },
             now,
         )
@@ -254,11 +255,21 @@ async fn registered_model_pricing_overrides_static_and_planner_retries_on_length
                 expected_latency_ms: 400,
                 health: ModelHealthStatus::Healthy,
                 enabled: true,
+                upstream_model_id: None,
             },
             now,
         )
         .await
         .expect("register ultra");
+    let mut nv_spec = orbit_core::builtin_provider_presets()
+        .into_iter()
+        .find(|p| p.provider_id == "nvidia")
+        .unwrap();
+    nv_spec.base_url = format!("http://{addr}/v1");
+    store
+        .upsert_provider(&orbit_core::TenantId::default_tenant(), &nv_spec, now)
+        .await
+        .expect("override nvidia mock url");
 
     let mut ceiling = CapabilitySet::new();
     let mut ceiling_dtos = Vec::new();

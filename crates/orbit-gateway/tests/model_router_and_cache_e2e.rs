@@ -82,6 +82,7 @@ async fn register_three_models(store: &SqliteStore, now: OffsetDateTime) {
             expected_latency_ms: 80,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "standard-coder".into(),
@@ -99,6 +100,7 @@ async fn register_three_models(store: &SqliteStore, now: OffsetDateTime) {
             expected_latency_ms: 200,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
         ModelSpec {
             model_id: "premium-reasoner".into(),
@@ -117,6 +119,7 @@ async fn register_three_models(store: &SqliteStore, now: OffsetDateTime) {
             expected_latency_ms: 450,
             health: ModelHealthStatus::Healthy,
             enabled: true,
+            upstream_model_id: None,
         },
     ];
     for s in &specs {

@@ -16,6 +16,7 @@ pub mod error;
 pub mod event;
 pub mod ids;
 pub mod planning;
+pub mod provider;
 pub mod routing;
 pub mod sandbox;
 pub mod scheduler;
@@ -66,6 +67,10 @@ pub use ids::{
 pub use planning::{
     validate_replan_eligibility, validate_untrusted_plan, ExecutionPlan, PlanStatus,
     PlannedTaskSpec, PlannerConfig, ReplanProposal,
+};
+pub use provider::{
+    builtin_provider_presets, resolve_provider_and_model, validate_provider_id,
+    validate_provider_spec, ProviderAuthScheme, ProviderProtocol, ProviderQuirks, ProviderSpec,
 };
 pub use routing::{
     compute_llm_cache_key, evaluate_budget_pressure, is_cache_eligible, select_model,

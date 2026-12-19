@@ -436,3 +436,154 @@ async fn sse_stream_is_tenant_scoped_and_resumes_via_last_event_id() {
         "tenant-b event leaked to tenant-a SSE stream"
     );
 }
+
+#[tokio::test]
+async fn workflows_analytics_and_demo_simulate_are_tenant_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(
+        SqliteStore::connect(&dir.path().join("wf.db"), false)
+            .await
+            .unwrap(),
+    );
+    let artifacts = Arc::new(LocalArtifactStore::new(dir.path()));
+    let sup_cfg = SupervisorConfig::new(
+        "orbit_mock_worker".into(),
+        default_ipc_address(dir.path(), Uuid::new_v4()),
+    );
+    let sup = Supervisor::new(
+        Arc::clone(&store) as Arc<dyn orbit_state::StateStore>,
+        sup_cfg,
+    );
+
+    let now = OffsetDateTime::now_utc();
+    for tid in ["tenant-a", "tenant-b"] {
+        store
+            .create_tenant(&TenantRecord {
+                tenant_id: TenantId::new(tid).unwrap(),
+                display_name: tid.into(),
+                status: TenantStatus::Active,
+                quota: Default::default(),
+                created_at: now,
+            })
+            .await
+            .unwrap();
+    }
+    let (key_a, pfx_a, hash_a) = orbit_api::auth::generate_orbit_api_key();
+    store
+        .create_api_key(CreateApiKeyParams {
+            key_id: Uuid::new_v4(),
+            tenant_id: TenantId::new("tenant-a").unwrap(),
+            name: "a-admin".into(),
+            key_prefix: pfx_a,
+            key_hash_sha256: hash_a,
+            roles: vec![Role::Admin],
+            expires_at: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let (key_b, pfx_b, hash_b) = orbit_api::auth::generate_orbit_api_key();
+    store
+        .create_api_key(CreateApiKeyParams {
+            key_id: Uuid::new_v4(),
+            tenant_id: TenantId::new("tenant-b").unwrap(),
+            name: "b-viewer".into(),
+            key_prefix: pfx_b,
+            key_hash_sha256: hash_b,
+            roles: vec![Role::Viewer],
+            expires_at: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+
+    let app = build_router(AppState {
+        store: Arc::clone(&store) as Arc<dyn orbit_state::StateStore>,
+        artifacts,
+        supervisor: sup.handle(),
+        gateway: None,
+        tool_gateway: None,
+        planner: None,
+        context_builder: None,
+        verifier: None,
+        api_key: None,
+        auth_config: AuthConfig {
+            mode: AuthMode::ApiKey,
+            ..Default::default()
+        },
+        ui_dir: None,
+        cors_origins: vec![],
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    // 1. tenant-a triggers POST /v1/demo/simulate
+    let sim_resp = http
+        .post(format!("{base}/v1/demo/simulate"))
+        .bearer_auth(&key_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sim_resp.status(), StatusCode::CREATED);
+    let sim_json: orbit_protocol::DemoSimulationResponse = sim_resp.json().await.unwrap();
+    assert_eq!(sim_json.task_ids.len(), 4);
+
+    // 2. tenant-a sees its workflow + analytics + safety shield failover
+    let wf_resp: orbit_protocol::ListWorkflowsResponse = http
+        .get(format!("{base}/v1/workflows"))
+        .bearer_auth(&key_a)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(wf_resp.workflows.len(), 1);
+    assert_eq!(wf_resp.workflows[0].total_tasks, 4);
+    assert!(wf_resp.workflows[0].saved_nano_usd > 0);
+    assert!(wf_resp.workflows[0].eta_ms.is_none()); // < 1 completed task => honest None ETA
+
+    let ts_resp: orbit_protocol::AnalyticsTimeseriesResponse = http
+        .get(format!("{base}/v1/analytics/timeseries?range=24h"))
+        .bearer_auth(&key_a)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ts_resp.range, "24h");
+    assert_eq!(ts_resp.buckets.len(), 24);
+    assert!(ts_resp.totals.spent_measured_nano_usd > 0);
+    assert!(ts_resp.totals.saved_replay_nano_usd > 0);
+    assert_eq!(ts_resp.safety_shield.provider_failovers, 1);
+
+    // 3. tenant-b sees ZERO workflows and ZERO spend/savings
+    let wf_b: orbit_protocol::ListWorkflowsResponse = http
+        .get(format!("{base}/v1/workflows"))
+        .bearer_auth(&key_b)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(wf_b.workflows.is_empty());
+
+    let ts_b: orbit_protocol::AnalyticsTimeseriesResponse = http
+        .get(format!("{base}/v1/analytics/timeseries?range=24h"))
+        .bearer_auth(&key_b)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ts_b.totals.spent_measured_nano_usd, 0);
+    assert_eq!(ts_b.totals.total_saved_nano_usd, 0);
+}
