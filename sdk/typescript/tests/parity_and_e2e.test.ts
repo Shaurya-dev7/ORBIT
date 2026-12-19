@@ -69,17 +69,24 @@ async function waitCompleted(
   client: OrbitClient,
   taskId: string,
   timeoutMs = 20_000,
+  logPath?: string,
 ): Promise<TaskResponse> {
   const deadline = Date.now() + timeoutMs;
+  let lastState = "unknown";
   while (Date.now() < deadline) {
     const dto = await client.getTask(taskId);
+    lastState = dto.state;
     if (dto.state === "completed") return dto;
     if (dto.state === "failed" || dto.state === "cancelled") {
       throw new Error(`task ${taskId} ended in ${dto.state}: ${JSON.stringify(dto.output)}`);
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  throw new Error(`timed out waiting for task ${taskId}`);
+  const logTail =
+    logPath && fs.existsSync(logPath)
+      ? `\n--- orbitd.log ---\n${fs.readFileSync(logPath, "utf8").slice(-4000)}`
+      : "";
+  throw new Error(`timed out waiting for task ${taskId} (lastState=${lastState})${logTail}`);
 }
 
 test("golden v1 schema fixtures parity and IPC frame limits", () => {
@@ -281,7 +288,7 @@ def py_dag_consumer(ctx: TaskContext) -> dict:
       idempotency_key: "ts-crash-1",
       input: { markerFile },
     });
-    const doneCrash = await waitCompleted(client, tCrash.task_id);
+    const doneCrash = await waitCompleted(client, tCrash.task_id, 20_000, logPath);
     assert.equal(doneCrash.attempt_epoch, 2);
     assert.deepEqual(doneCrash.output, {
       step1: { prepared: true, marker: "ok" },
@@ -352,11 +359,21 @@ def py_dag_consumer(ctx: TaskContext) -> dict:
       failure_policy: "fail_fast",
       nodes,
     });
-    const tsDone = await waitCompleted(client, dagResp.task_ids_by_node.ts_consume_alias!);
+    const tsDone = await waitCompleted(
+      client,
+      dagResp.task_ids_by_node.ts_consume_alias!,
+      20_000,
+      logPath,
+    );
     assert.deepEqual(tsDone.output, { receivedFrom: "typescript", total: 42 });
 
     if (dagResp.task_ids_by_node.py_consume) {
-      const pyDone = await waitCompleted(client, dagResp.task_ids_by_node.py_consume);
+      const pyDone = await waitCompleted(
+        client,
+        dagResp.task_ids_by_node.py_consume,
+        20_000,
+        logPath,
+      );
       assert.deepEqual(pyDone.output, { consumer: "python", from: "typescript", answer: 42 });
     }
   } finally {
