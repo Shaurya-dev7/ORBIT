@@ -142,9 +142,28 @@ async fn artifact_conformance_s3_live() {
         bucket,
         endpoint: Some(endpoint),
         allow_http: true,
-        multipart_threshold_bytes: 64 * 1024,
+        // AWS S3 requires non-final multipart parts to be >= 5 MiB.
+        multipart_threshold_bytes: 5 * 1024 * 1024,
         ..Default::default()
     };
     let store = Arc::new(ObjectArtifactStore::from_s3_config(&cfg).expect("connect s3"));
-    run_artifact_conformance(store, None).await;
+    run_artifact_conformance(store.clone(), None).await;
+
+    // Also exercise real 2-part S3 multipart upload (5 MiB + 1 KiB).
+    let multipart_data: Vec<u8> = (0..(5 * 1024 * 1024 + 1024))
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let mp_ref = store
+        .put_bytes(&multipart_data)
+        .await
+        .expect("5MiB+1KiB s3 multipart put ok");
+    let mp_loaded = store
+        .get_bytes(&mp_ref)
+        .await
+        .expect("5MiB+1KiB s3 multipart get ok");
+    assert_eq!(mp_loaded.len(), multipart_data.len());
+    assert_eq!(mp_loaded, multipart_data);
+    if let PayloadRef::Blob { digest, .. } = mp_ref {
+        assert!(store.delete(&digest).await.unwrap());
+    }
 }
