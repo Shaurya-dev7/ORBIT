@@ -41,18 +41,20 @@ fn find_mock_worker_bin() -> String {
         "orbit_mock_worker"
     };
     let cur = std::env::current_exe().unwrap();
-    let dir = cur.parent().unwrap();
-    let candidate = dir.join(name);
-    if candidate.exists() {
-        return candidate.to_string_lossy().to_string();
-    }
-    if let Some(parent) = dir.parent() {
-        let p2: PathBuf = parent.join(name);
-        if p2.exists() {
-            return p2.to_string_lossy().to_string();
+    for ancestor in cur.ancestors() {
+        let candidate = ancestor.join(name);
+        if candidate.exists() {
+            return candidate.to_string_lossy().to_string();
         }
     }
-    name.to_string()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("target")
+        .join("debug")
+        .join(name)
+        .to_string_lossy()
+        .to_string()
 }
 
 #[derive(Clone)]

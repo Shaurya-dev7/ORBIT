@@ -24,7 +24,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build orbitd, orbit, and orbit_mock_worker binaries
-        run: cargo build --bin orbitd --bin orbit --bin orbit_mock_worker
+        run: |
+          cargo build --bin orbitd --bin orbit --bin orbit_mock_worker
+          echo "${{ github.workspace }}/target/debug" >> $GITHUB_PATH
 
       - name: Rust tests
         run: cargo test --workspace
