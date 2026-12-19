@@ -1086,7 +1086,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                     .cmp(&b.capabilities_tags.len())
                     .then_with(|| a.worker_id.cmp(&b.worker_id))
             });
-            for rt in ["mock", "python"] {
+            for rt in ["mock", "python", "node", "typescript"] {
                 slots.push(WorkerSlot {
                     worker_id: None,
                     runtime_key: rt.to_string(),
