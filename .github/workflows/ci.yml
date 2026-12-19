@@ -42,6 +42,8 @@ jobs:
         run: uv run --directory sdk/python ruff check .
 
       - name: Python pytest
+        env:
+          ORBIT_PYTHON_BIN: ${{ github.workspace }}/sdk/python/.venv/bin/python
         run: uv run --directory sdk/python pytest -v
 
       - uses: actions/setup-node@v4

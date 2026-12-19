@@ -37,10 +37,22 @@ pub fn default_ipc_address(data_dir: &Path, id: Uuid) -> String {
     }
     #[cfg(unix)]
     {
-        data_dir
-            .join(format!("orbit-{id}.sock"))
-            .to_string_lossy()
-            .into_owned()
+        let short = id.simple().to_string();
+        let sock_name = format!("o-{}.sock", &short[..12]);
+        let candidate = data_dir.join(&sock_name);
+        let candidate_str = candidate.to_string_lossy().into_owned();
+        // Unix domain socket paths are capped at SUN_LEN (104 bytes on macOS, 108 on Linux).
+        if candidate_str.len() <= 96 {
+            candidate_str
+        } else {
+            let tmp_candidate = std::env::temp_dir().join(&sock_name);
+            let tmp_str = tmp_candidate.to_string_lossy().into_owned();
+            if tmp_str.len() <= 96 {
+                tmp_str
+            } else {
+                format!("/tmp/{sock_name}")
+            }
+        }
     }
 }
 
