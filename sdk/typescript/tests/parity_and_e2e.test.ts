@@ -73,20 +73,30 @@ async function waitCompleted(
 ): Promise<TaskResponse> {
   const deadline = Date.now() + timeoutMs;
   let lastState = "unknown";
+  let lastEpoch = -1;
   while (Date.now() < deadline) {
     const dto = await client.getTask(taskId);
     lastState = dto.state;
+    lastEpoch = dto.attempt_epoch;
     if (dto.state === "completed") return dto;
     if (dto.state === "failed" || dto.state === "cancelled") {
       throw new Error(`task ${taskId} ended in ${dto.state}: ${JSON.stringify(dto.output)}`);
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  const logTail =
-    logPath && fs.existsSync(logPath)
-      ? `\n--- orbitd.log ---\n${fs.readFileSync(logPath, "utf8").slice(-4000)}`
-      : "";
-  throw new Error(`timed out waiting for task ${taskId} (lastState=${lastState})${logTail}`);
+  let logInfo = "";
+  if (logPath && fs.existsSync(logPath)) {
+    const nonHttp = fs
+      .readFileSync(logPath, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => line.trim().length > 0 && !line.includes("http request"))
+      .slice(-60)
+      .join("\n");
+    logInfo = `\n--- orbitd.log (non-http) ---\n${nonHttp}`;
+  }
+  throw new Error(
+    `timed out waiting for task ${taskId} (lastState=${lastState}, epoch=${lastEpoch})${logInfo}`,
+  );
 }
 
 test("golden v1 schema fixtures parity and IPC frame limits", () => {
