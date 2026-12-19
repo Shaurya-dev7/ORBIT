@@ -26,7 +26,7 @@ The following tools are **not installed** on this local Windows host and were **
 
 | Tool / Target | Local Status | Enforcing CI Workflow |
 |---|---|---|
-| `cargo-audit` | Not installed | `.github/workflows/ci.yml` (`security-audit` -> `rustsec/audit-check@v2`) |
+| `cargo-audit` | Not installed | `.github/workflows/ci.yml` (`security-audit` -> `taiki-e/install-action@cargo-audit` + `cargo audit`) |
 | `node` / `npm` (`web/` & `sdk/typescript`) | Not installed | `.github/workflows/web-ci.yml`, `.github/workflows/ci.yml` |
 | `docker` (Compose & OCI containers) | Not installed | `.github/workflows/ci.yml`, `.github/workflows/sandbox-ci.yml` |
 | `helm` | Not installed | `deploy/helm/orbit/` validated structurally via `release_assets_check.rs` |
@@ -65,6 +65,20 @@ The following tools are **not installed** on this local Windows host and were **
 
 ---
 
-## 5. Final v1.0.0 Release Verdict
+## 5. GitHub Actions Linux Full-Matrix Verification (`ubuntu-latest`)
 
-**GO FOR RELEASE (`v1.0.0`)** — All local Rust (`164/164` tests, `0` clippy warnings), Python (`16/16` tests, `0` ruff issues), release binary builds, and distributed chaos benchmarks (`61` tasks across `4` mTLS gRPC nodes) pass cleanly.
+All 5 GitHub Actions workflows passed on `ubuntu-latest` against `https://github.com/Shaurya-dev7/ORBIT`:
+
+| Workflow | File | Run ID | Commit | Duration | Status | Scope Verified |
+|---|---|---|---|---|---|---|
+| `CI` | `.github/workflows/ci.yml` | `50434235054` | `4f784e5` | `20m53s` | **PASS** | `cargo audit`, `cargo fmt --check`, `cargo clippy -- -D warnings`, binary builds, `cargo test --workspace`, `ruff`, `pytest` (`16/16`), TypeScript SDK build + mixed-language E2E, Docker Compose validation |
+| `Postgres Backend Conformance CI` | `.github/workflows/postgres-ci.yml` | `50415332782` | `479afff` | `1m13s` | **PASS** | Live PostgreSQL 16 service container, `store_conformance_postgres_live`, SQLite vs. Postgres parity |
+| `S3 Artifact Store Conformance CI` | `.github/workflows/s3-ci.yml` | `50415332734` | `479afff` | `9m42s` | **PASS** | Live S3-compatible `moto_server`, `s3_artifact_unit`, `artifact_conformance_s3_live` (including `5 MiB + 1 KiB` multipart upload) |
+| `Sandbox Isolation CI` | `.github/workflows/sandbox-ci.yml` | `50407814879` | `bdebe36` | `18m42s` | **PASS** | `orbit-sandbox` Wasmtime 48 + live Docker OCI container isolation tests |
+| `Web Ops UI CI` | `.github/workflows/web-ci.yml` | `50412379944` | `6588fc6` | `51s` | **PASS** | `web/` Node 22 `npm install`, `typecheck`, `vitest`, Vite production `build` |
+
+---
+
+## 6. Final v1.0.0 Release Verdict
+
+**GO FOR RELEASE (`v1.0.0`)** — All local Windows gates (`164/164` Rust tests, `0` clippy warnings, `16/16` Python tests, `0` ruff issues, `4`-node mTLS distributed chaos benchmark) AND all 5 Linux GitHub Actions CI workflows (`CI`, `Postgres Backend Conformance CI`, `S3 Artifact Store Conformance CI`, `Sandbox Isolation CI`, `Web Ops UI CI`) passed cleanly.
