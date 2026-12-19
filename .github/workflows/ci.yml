@@ -23,11 +23,11 @@ jobs:
       - name: Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Rust tests
-        run: cargo test --workspace
-
       - name: Build orbitd, orbit, and orbit_mock_worker binaries
         run: cargo build --bin orbitd --bin orbit --bin orbit_mock_worker
+
+      - name: Rust tests
+        run: cargo test --workspace
 
       - uses: astral-sh/setup-uv@v5
         with:
