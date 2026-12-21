@@ -785,7 +785,7 @@ impl PostgresStore {
         let rows = sqlx::query(
             "SELECT directive_id, tenant_id, task_id, source, actor, message, status, persistent, created_at, consumed_at, consumed_attempt_epoch
              FROM task_steering_directives
-             WHERE task_id = $1
+             WHERE task_id = $1 AND status != 'cleared'
              ORDER BY created_at ASC",
         )
         .bind(task_id.as_uuid().to_string())
