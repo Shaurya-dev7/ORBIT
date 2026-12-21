@@ -8,8 +8,15 @@ on:
 jobs:
   rust-and-python:
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL && df -h
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -29,7 +36,9 @@ jobs:
           echo "${{ github.workspace }}/target/release" >> $GITHUB_PATH
 
       - name: Rust tests
-        run: cargo test --workspace
+        run: |
+          df -h
+          cargo test --workspace
 
       - uses: astral-sh/setup-uv@v5
         with:

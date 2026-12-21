@@ -20,36 +20,51 @@ on:
 jobs:
   s3-conformance:
     runs-on: ubuntu-latest
-    services:
-      rustfs:
-        image: rustfs/rustfs:latest
-        env:
-          RUSTFS_ACCESS_KEY: test
-          RUSTFS_SECRET_KEY: test
-        ports:
-          - 9000:9000
     env:
       ORBIT_TEST_S3_BUCKET: orbit-ci-artifacts
       ORBIT_TEST_S3_ENDPOINT: http://127.0.0.1:9000
       ORBIT_S3_REGION: us-east-1
-      ORBIT_S3_ACCESS_KEY_ID: test
-      ORBIT_S3_SECRET_ACCESS_KEY: test
+      ORBIT_S3_ACCESS_KEY_ID: orbitciadmin
+      ORBIT_S3_SECRET_ACCESS_KEY: orbitcisecret123
       ORBIT_S3_ALLOW_HTTP: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Wait for RustFS and create test bucket
+      - name: Start RustFS S3 server and create test bucket
         run: |
-          for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:9000/health >/dev/null 2>&1 || curl -s -o /dev/null http://127.0.0.1:9000/; then
+          docker volume create rustfs-data
+          docker run -d --name rustfs \
+            -p 9000:9000 -p 9001:9001 \
+            -v rustfs-data:/data \
+            -e RUSTFS_ACCESS_KEY=orbitciadmin \
+            -e RUSTFS_SECRET_KEY=orbitcisecret123 \
+            -e RUSTFS_ADDRESS=:9000 \
+            rustfs/rustfs:latest /data
+          healthy=0
+          for i in $(seq 1 45); do
+            if curl --fail --silent http://127.0.0.1:9000/health >/dev/null 2>&1; then
+              healthy=1
               break
             fi
             sleep 1
           done
-          AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test AWS_DEFAULT_REGION=us-east-1 \
-            aws --endpoint-url=http://127.0.0.1:9000 s3 mb s3://orbit-ci-artifacts
+          if [ "$healthy" -ne 1 ]; then
+            docker ps -a
+            docker logs rustfs || true
+            exit 1
+          fi
+          AWS_ACCESS_KEY_ID=orbitciadmin AWS_SECRET_ACCESS_KEY=orbitcisecret123 AWS_DEFAULT_REGION=us-east-1 \
+            aws --endpoint-url http://127.0.0.1:9000 s3 mb s3://orbit-ci-artifacts
       - name: Run S3 unit tests
         run: cargo test -p orbit-state --test s3_artifact_unit -- --nocapture
       - name: Run live S3 ArtifactStore conformance suite
         run: cargo test -p orbit-state --test artifact_conformance artifact_conformance_s3_live -- --nocapture
+      - name: Cleanup RustFS container
+        if: always()
+        run: |
+          if [ "${{ job.status }}" != "success" ]; then
+            docker logs rustfs || true
+          fi
+          docker rm -f rustfs >/dev/null 2>&1 || true
+          docker volume rm -f rustfs-data >/dev/null 2>&1 || true

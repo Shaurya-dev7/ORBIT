@@ -15,9 +15,11 @@ services:
 
   rustfs:
     image: rustfs/rustfs:latest
+    command: ["/data"]
     environment:
       RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-change_me_s3_user}
       RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-change_me_s3_password}
+      RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ENABLE: "true"
     volumes:
       - orbit_rustfs_data:/data

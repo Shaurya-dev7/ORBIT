@@ -1099,6 +1099,27 @@ impl PostgresStore {
             .bind(&now_str)
             .execute(&mut *tx)
             .await?;
+
+            let tid_str = n.task_id.as_uuid().to_string();
+            for g in n.requested_caps.grants() {
+                let bound_json = if g.bound_params.is_empty() {
+                    None
+                } else {
+                    Some(serde_json::to_string(&g.bound_params)?)
+                };
+                sqlx::query(
+                    "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, created_at) \
+                     VALUES ($1, $2, $3, $4, $5, $6)",
+                )
+                .bind(g.id.as_uuid().to_string())
+                .bind(&tid_str)
+                .bind(serde_json::to_string(&g.capability)?)
+                .bind(bound_json)
+                .bind(format_ts(g.expires_at)?)
+                .bind(&now_str)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
         for n in &params.nodes {
