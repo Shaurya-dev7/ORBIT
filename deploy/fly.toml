@@ -24,7 +24,7 @@ primary_region = "iad"
     timeout = "3s"
     grace_period = "10s"
     method = "GET"
-    path = "/v1/health"
+    path = "/v1/health/ready"
 
 [[vm]]
   memory = "512mb"

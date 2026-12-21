@@ -1,0 +1,4 @@
+extend = "../../sdk/python/pyproject.toml"
+
+[lint]
+extend-ignore = ["E501"]

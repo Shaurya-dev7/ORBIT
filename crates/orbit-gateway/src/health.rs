@@ -1,0 +1,347 @@
+//! Thread-safe kernel-wide `ProviderHealthRegistry` with RAII `DispatchGuard`
+//! backed by `orbit_core::provider_health` (`Peak-EWMA` + 3-state circuit breaker).
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use orbit_core::{
+    rank_candidates_by_health, rank_candidates_with_affinity, CircuitState, CircuitTransition,
+    DispatchPermit, EffectiveCircuitState, ModelCostTier, OrbitClock, ParsedRateLimitHint,
+    ProviderCooldownSignal, ProviderHealthConfig, ProviderHealthState, RankedCandidates,
+    UpstreamErrorKind,
+};
+use orbit_state::SystemClock;
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+pub type CooldownPublisher = Arc<dyn Fn(ProviderCooldownSignal) + Send + Sync>;
+
+/// Read-only point-in-time health snapshot for a single provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderHealthSnapshot {
+    pub provider_id: String,
+    pub circuit_state: String,
+    pub ewma_latency_ms: f64,
+    pub ewma_ttft_ms: f64,
+    pub ewma_tpot_ms: f64,
+    pub error_rate: f64,
+    pub in_flight: u32,
+    pub cooldown_remaining_secs: u64,
+    pub remaining_requests: Option<u64>,
+    pub remaining_tokens: Option<u64>,
+    pub total_requests: u64,
+    pub total_failures: u64,
+    pub total_rate_limits: u64,
+    pub peak_ewma_score: f64,
+}
+
+/// Thread-safe kernel-wide provider health registry shared across all concurrent tasks.
+pub struct ProviderHealthRegistry {
+    instance_id: String,
+    cfg: ProviderHealthConfig,
+    states: Arc<RwLock<BTreeMap<String, ProviderHealthState>>>,
+    publisher: RwLock<Option<CooldownPublisher>>,
+    clock: Arc<dyn OrbitClock>,
+}
+
+impl Default for ProviderHealthRegistry {
+    fn default() -> Self {
+        Self::new(ProviderHealthConfig::default())
+    }
+}
+
+impl ProviderHealthRegistry {
+    #[must_use]
+    pub fn new(cfg: ProviderHealthConfig) -> Self {
+        Self::with_instance_id(Uuid::new_v4().to_string(), cfg)
+    }
+
+    #[must_use]
+    pub fn with_instance_id(instance_id: impl Into<String>, cfg: ProviderHealthConfig) -> Self {
+        Self {
+            instance_id: instance_id.into(),
+            cfg,
+            states: Arc::new(RwLock::new(BTreeMap::new())),
+            publisher: RwLock::new(None),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn OrbitClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn OrbitClock> {
+        &self.clock
+    }
+
+    #[must_use]
+    pub fn instance_id(&self) -> &str {
+        &self.instance_id
+    }
+
+    pub fn set_cooldown_publisher(&self, publisher: CooldownPublisher) {
+        if let Ok(mut guard) = self.publisher.write() {
+            *guard = Some(publisher);
+        }
+    }
+
+    /// Applies a remote [`ProviderCooldownSignal`], ignoring self-echoes and never shortening
+    /// an existing longer cooldown.
+    pub fn apply_remote_cooldown(
+        &self,
+        signal: &ProviderCooldownSignal,
+        now: OffsetDateTime,
+    ) -> bool {
+        if signal.origin_instance_id == self.instance_id {
+            return false;
+        }
+        let Ok(cooldown_until) =
+            OffsetDateTime::from_unix_timestamp(signal.cooldown_until_unix_secs)
+        else {
+            return false;
+        };
+        let mut guard = self.states.write().expect("provider health lock poisoned");
+        let entry = guard
+            .entry(signal.provider_id.clone())
+            .or_insert_with(|| ProviderHealthState::new(&signal.provider_id, &self.cfg));
+        entry.apply_remote_cooldown(cooldown_until, &signal.reason, now)
+    }
+
+    #[must_use]
+    pub fn config(&self) -> ProviderHealthConfig {
+        self.cfg
+    }
+
+    /// Attempts to acquire a dispatch permit for `provider_id`, returning an RAII [`DispatchGuard`].
+    pub fn try_acquire(
+        &self,
+        provider_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<DispatchGuard, DispatchPermit> {
+        let mut guard = self.states.write().expect("provider health lock poisoned");
+        let entry = guard
+            .entry(provider_id.to_string())
+            .or_insert_with(|| ProviderHealthState::new(provider_id, &self.cfg));
+        match entry.try_acquire_dispatch(now) {
+            permit @ (DispatchPermit::Allowed | DispatchPermit::HalfOpenProbe) => {
+                let pub_cb = self.publisher.read().ok().and_then(|g| g.clone());
+                Ok(DispatchGuard {
+                    provider_id: provider_id.to_string(),
+                    instance_id: self.instance_id.clone(),
+                    is_half_open_probe: permit == DispatchPermit::HalfOpenProbe,
+                    cfg: self.cfg,
+                    states: Arc::clone(&self.states),
+                    publisher: pub_cb,
+                    finished: false,
+                })
+            }
+            blocked => Err(blocked),
+        }
+    }
+
+    /// Re-ranks eligible `(original_index, provider_id, cost_tier)` candidates by Peak-EWMA health.
+    #[must_use]
+    pub fn rank_candidates(
+        &self,
+        candidates: &[(usize, String, ModelCostTier)],
+        now: OffsetDateTime,
+        preserve_tier_order: bool,
+    ) -> RankedCandidates {
+        let borrowed: Vec<(usize, &str, ModelCostTier)> = candidates
+            .iter()
+            .map(|(idx, pid, tier)| (*idx, pid.as_str(), *tier))
+            .collect();
+        let guard = self.states.read().expect("provider health lock poisoned");
+        rank_candidates_by_health(&borrowed, &guard, now, preserve_tier_order)
+    }
+
+    /// Re-ranks eligible candidates with bounded prefix-affinity sticky routing.
+    #[must_use]
+    pub fn rank_candidates_with_affinity(
+        &self,
+        candidates: &[(usize, String, ModelCostTier)],
+        now: OffsetDateTime,
+        preserve_tier_order: bool,
+        preferred_provider: Option<&str>,
+        sticky_bonus_factor: f64,
+        max_sticky_in_flight: u32,
+    ) -> RankedCandidates {
+        let borrowed: Vec<(usize, &str, ModelCostTier)> = candidates
+            .iter()
+            .map(|(idx, pid, tier)| (*idx, pid.as_str(), *tier))
+            .collect();
+        let guard = self.states.read().expect("provider health lock poisoned");
+        rank_candidates_with_affinity(
+            &borrowed,
+            &guard,
+            now,
+            preserve_tier_order,
+            preferred_provider,
+            sticky_bonus_factor,
+            max_sticky_in_flight,
+        )
+    }
+
+    /// Returns a point-in-time health snapshot for `provider_id`.
+    #[must_use]
+    pub fn snapshot_provider(
+        &self,
+        provider_id: &str,
+        now: OffsetDateTime,
+    ) -> ProviderHealthSnapshot {
+        let guard = self.states.read().expect("provider health lock poisoned");
+        if let Some(st) = guard.get(provider_id) {
+            state_to_snapshot(st, now)
+        } else {
+            let fresh = ProviderHealthState::new(provider_id, &self.cfg);
+            state_to_snapshot(&fresh, now)
+        }
+    }
+
+    /// Returns point-in-time health snapshots for all tracked providers.
+    #[must_use]
+    pub fn snapshot_all(&self, now: OffsetDateTime) -> BTreeMap<String, ProviderHealthSnapshot> {
+        let guard = self.states.read().expect("provider health lock poisoned");
+        guard
+            .iter()
+            .map(|(k, st)| (k.clone(), state_to_snapshot(st, now)))
+            .collect()
+    }
+}
+
+/// RAII dispatch guard ensuring `in_flight` and `HalfOpen` probe slots never leak on drop/cancel.
+pub struct DispatchGuard {
+    provider_id: String,
+    instance_id: String,
+    is_half_open_probe: bool,
+    cfg: ProviderHealthConfig,
+    states: Arc<RwLock<BTreeMap<String, ProviderHealthState>>>,
+    publisher: Option<CooldownPublisher>,
+    finished: bool,
+}
+
+impl DispatchGuard {
+    /// Marks the upstream call as successful and updates EWMA latency + proactive cooldowns.
+    pub fn finish_success(
+        self,
+        latency_ms: f64,
+        headers: &ParsedRateLimitHint,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
+        self.finish_success_with_metrics(latency_ms, None, None, headers, now)
+    }
+
+    /// Marks the upstream call as successful with optional TTFT and completion token count
+    /// to update rolling EWMA TTFT and TPOT alongside total latency.
+    pub fn finish_success_with_metrics(
+        mut self,
+        latency_ms: f64,
+        ttft_ms: Option<f64>,
+        completion_tokens: Option<u64>,
+        headers: &ParsedRateLimitHint,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
+        self.finished = true;
+        let mut guard = self.states.write().expect("provider health lock poisoned");
+        let entry = guard
+            .entry(self.provider_id.clone())
+            .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
+        entry.record_success_with_metrics(
+            latency_ms,
+            ttft_ms,
+            completion_tokens,
+            headers,
+            &self.cfg,
+            now,
+        )
+    }
+
+    /// Marks the upstream call as failed and updates circuit state if `err.is_provider_fault()`.
+    pub fn finish_failure(
+        mut self,
+        err: UpstreamErrorKind,
+        headers: &ParsedRateLimitHint,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
+        self.finished = true;
+        let (transition, cooldown_signal) = {
+            let mut guard = self.states.write().expect("provider health lock poisoned");
+            let entry = guard
+                .entry(self.provider_id.clone())
+                .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
+            let tr = entry.record_failure(err, headers, &self.cfg, now);
+            let sig = if let Some(ref t) = tr {
+                if t.to == EffectiveCircuitState::Open {
+                    if let CircuitState::Open { cooldown_until, .. } = &entry.circuit {
+                        Some(ProviderCooldownSignal {
+                            origin_instance_id: self.instance_id.clone(),
+                            provider_id: self.provider_id.clone(),
+                            cooldown_until_unix_secs: cooldown_until.unix_timestamp(),
+                            reason: format!("{:?}", t.reason),
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            (tr, sig)
+        };
+        if let (Some(sig), Some(pub_cb)) = (cooldown_signal, self.publisher.as_ref()) {
+            pub_cb(sig);
+        }
+        transition
+    }
+}
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        if let Ok(mut guard) = self.states.write() {
+            if let Some(entry) = guard.get_mut(&self.provider_id) {
+                entry.in_flight = entry.in_flight.saturating_sub(1);
+                if self.is_half_open_probe {
+                    if let CircuitState::HalfOpen { probe_in_flight } = &mut entry.circuit {
+                        *probe_in_flight = false;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn state_to_snapshot(st: &ProviderHealthState, now: OffsetDateTime) -> ProviderHealthSnapshot {
+    let circuit_state = match st.effective_state(now) {
+        EffectiveCircuitState::Closed => "closed",
+        EffectiveCircuitState::Open => "open",
+        EffectiveCircuitState::HalfOpen => "half_open",
+    }
+    .to_string();
+
+    ProviderHealthSnapshot {
+        provider_id: st.provider_id.clone(),
+        circuit_state,
+        ewma_latency_ms: st.ewma_latency_ms,
+        ewma_ttft_ms: st.ewma_ttft_ms,
+        ewma_tpot_ms: st.ewma_tpot_ms,
+        error_rate: st.error_rate(),
+        in_flight: st.in_flight,
+        cooldown_remaining_secs: st.cooldown_remaining_secs(now),
+        remaining_requests: st.remaining_requests,
+        remaining_tokens: st.remaining_tokens,
+        total_requests: st.total_requests,
+        total_failures: st.total_failures,
+        total_rate_limits: st.total_rate_limits,
+        peak_ewma_score: st.peak_ewma_score(),
+    }
+}

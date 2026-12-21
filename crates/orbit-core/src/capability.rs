@@ -385,13 +385,72 @@ fn namespace_subsumes(parent: &str, child: &str) -> bool {
     child_base == parent_base || child_base.starts_with(&format!("{parent_base}."))
 }
 
-/// An explicit, expiring, revocable capability grant.
+/// An explicit, expiring, revocable capability grant, with optional frozen parameter bindings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CapabilityGrant {
     pub id: GrantId,
     pub capability: Capability,
     pub expires_at: OffsetDateTime,
     pub revoked: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bound_params: BTreeMap<String, serde_json::Value>,
+}
+
+impl CapabilityGrant {
+    #[must_use]
+    pub fn new(id: GrantId, capability: Capability, expires_at: OffsetDateTime) -> Self {
+        Self {
+            id,
+            capability,
+            expires_at,
+            revoked: false,
+            bound_params: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_bound_params(mut self, bound_params: BTreeMap<String, serde_json::Value>) -> Self {
+        self.bound_params = bound_params;
+        self
+    }
+}
+
+/// Verifies that `actual_args` matches every frozen key/value pair in `grant.bound_params`.
+pub fn verify_bound_params(
+    grant: &CapabilityGrant,
+    actual_args: &serde_json::Value,
+) -> Result<(), CoreError> {
+    if grant.bound_params.is_empty() {
+        return Ok(());
+    }
+    let Some(obj) = actual_args.as_object() else {
+        return Err(CoreError::ParameterBindingViolation {
+            reason: "tool arguments must be a JSON object when capability has bound_params"
+                .to_string(),
+        });
+    };
+    for (k, expected) in &grant.bound_params {
+        match obj.get(k) {
+            Some(actual) if actual == expected => {}
+            Some(actual) => {
+                return Err(CoreError::ParameterBindingViolation {
+                    reason: format!(
+                        "parameter '{k}' is bound to {expected} by capability grant {}, got {actual}",
+                        grant.id
+                    ),
+                });
+            }
+            None => {
+                return Err(CoreError::ParameterBindingViolation {
+                    reason: format!(
+                        "missing bound parameter '{k}' required by capability grant {}",
+                        grant.id
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Structured audit verdict returned by [`CapabilitySet::authorize`].
@@ -507,20 +566,50 @@ impl CapabilitySet {
         }
     }
 
+    /// Returns the first active, non-revoked, non-expired grant subsuming `request`.
+    #[must_use]
+    pub fn matching_grant(
+        &self,
+        request: &Capability,
+        now: OffsetDateTime,
+    ) -> Option<&CapabilityGrant> {
+        self.grants
+            .values()
+            .find(|g| g.capability.subsumes(request) && !g.revoked && now < g.expires_at)
+    }
+
     /// Attenuated child delegation (`REQ-SEC-004`, Invariant 6).
     ///
     /// Succeeds iff every `(child_grant_id, child_cap)` is subsumed by an active, non-revoked
     /// parent grant at `now` AND `child_expires_at <= matching_parent.expires_at`.
+    /// Preserves all parent `bound_params` on delegated child grants.
     pub fn delegate(
         &self,
         requested_caps: &[(GrantId, Capability)],
         child_expires_at: OffsetDateTime,
         now: OffsetDateTime,
     ) -> Result<Self, CoreError> {
+        let with_bindings: Vec<(GrantId, Capability, BTreeMap<String, serde_json::Value>)> =
+            requested_caps
+                .iter()
+                .map(|(id, cap)| (*id, cap.clone(), BTreeMap::new()))
+                .collect();
+        self.delegate_with_bindings(&with_bindings, child_expires_at, now)
+    }
+
+    /// Attenuated child delegation enforcing strict `bound_params` preservation:
+    /// a child grant MUST preserve every parent `bound_params` entry with the exact same value
+    /// (and may add stricter bindings, never drop or alter parent bindings).
+    pub fn delegate_with_bindings(
+        &self,
+        requested_caps: &[(GrantId, Capability, BTreeMap<String, serde_json::Value>)],
+        child_expires_at: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> Result<Self, CoreError> {
         let mut child_set = Self::new();
 
-        for (child_id, child_cap) in requested_caps {
-            let mut matched_valid = false;
+        for (child_id, child_cap, extra_bindings) in requested_caps {
+            let mut matched_parent: Option<&CapabilityGrant> = None;
             let mut matched_subsumed = false;
 
             for parent in self.grants.values() {
@@ -532,12 +621,12 @@ impl CapabilitySet {
                     continue;
                 }
                 if child_expires_at <= parent.expires_at {
-                    matched_valid = true;
+                    matched_parent = Some(parent);
                     break;
                 }
             }
 
-            if !matched_valid {
+            let Some(parent) = matched_parent else {
                 let reason = if matched_subsumed {
                     format!(
                         "delegation for {} rejected: parent grant revoked/expired or child expiry exceeds parent",
@@ -550,6 +639,21 @@ impl CapabilitySet {
                     )
                 };
                 return Err(CoreError::CapabilityEscalation { reason });
+            };
+
+            let mut merged_bindings = parent.bound_params.clone();
+            for (k, v) in extra_bindings {
+                if let Some(parent_v) = parent.bound_params.get(k) {
+                    if parent_v != v {
+                        return Err(CoreError::CapabilityEscalation {
+                            reason: format!(
+                                "delegation for {} cannot alter parent bound parameter '{k}'",
+                                child_cap.canonical()
+                            ),
+                        });
+                    }
+                }
+                merged_bindings.insert(k.clone(), v.clone());
             }
 
             child_set.insert(CapabilityGrant {
@@ -557,6 +661,7 @@ impl CapabilitySet {
                 capability: child_cap.clone(),
                 expires_at: child_expires_at,
                 revoked: false,
+                bound_params: merged_bindings,
             })?;
         }
 

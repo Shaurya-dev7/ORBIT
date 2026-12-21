@@ -91,6 +91,8 @@ impl OidcConfig {
 pub struct AuthConfig {
     pub mode: AuthMode,
     pub oidc: OidcConfig,
+    /// Shared daemon worker credential used to authenticate worker LLM/tool syscalls.
+    pub worker_secret: Option<String>,
 }
 
 impl AuthConfig {
@@ -103,6 +105,9 @@ impl AuthConfig {
         Self {
             mode,
             oidc: OidcConfig::from_env(),
+            worker_secret: std::env::var("ORBIT_WORKER_AUTH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
         }
     }
 }
@@ -122,7 +127,7 @@ pub fn hash_api_key(plaintext: &str) -> String {
     hex::encode(Sha256::digest(plaintext.as_bytes()))
 }
 
-fn extract_token(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn extract_token(headers: &HeaderMap) -> Option<&str> {
     if let Some(auth_val) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())

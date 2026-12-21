@@ -132,6 +132,7 @@ async fn setup_task(
             capability: Capability::llm(model, WildcardPolicy::Deny).unwrap(),
             expires_at: now + time::Duration::hours(1),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
 
@@ -488,4 +489,74 @@ async fn capability_denial_live_revocation_loop_breaker_and_secret_redaction() {
         revoked_err,
         GatewayError::Core(CoreError::CapabilityDenied { .. })
     ));
+}
+
+#[tokio::test]
+async fn gateway_preserves_task_specific_prose_while_redacting_real_keys() {
+    let dir = TempDir::new().unwrap();
+    let store = Arc::new(
+        SqliteStore::connect(&dir.path().join("vault_prose.db"), false)
+            .await
+            .unwrap(),
+    );
+    let (_, task_id, _) = setup_task(&store, BudgetLimits::default(), "gpt-4o-mini").await;
+
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            Json(serde_json::json!({
+                "id": "chatcmpl-prose-1",
+                "model": "gpt-4o-mini",
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "Use task-specific, risk-adjusted thresholds; never leak sk-proj-realtestkey123456."
+                    },
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 20, "completion_tokens": 15, "total_tokens": 35}
+            }))
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let vault = Arc::new(SecretVault::new());
+    vault.register("openai", "sk-live-vault-secret-9999");
+    let gw = LlmGateway::new(
+        Arc::clone(&store),
+        GatewayConfig {
+            upstream_url: format!("http://{addr}"),
+            provider_name: "openai".into(),
+            ..Default::default()
+        },
+        vault,
+        Arc::new(RateLimitShaper::new(RateLimitConfig::default())),
+        PricingTable::default(),
+    )
+    .unwrap();
+
+    let resp = gw
+        .chat_completions(LlmProxyRequest {
+            task_id,
+            attempt_epoch: AttemptEpoch::new(1),
+            step_key: None,
+            priority: TaskPriority::Normal,
+            body: serde_json::json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": "explain routing"}],
+            }),
+        })
+        .await
+        .unwrap();
+    let content = resp.body["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap();
+    assert!(content.contains("task-specific, risk-adjusted"));
+    assert!(!content.contains("sk-proj-realtestkey123456"));
+    assert!(content.contains("[REDACTED_KEY]"));
 }

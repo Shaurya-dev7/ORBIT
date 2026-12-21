@@ -728,6 +728,7 @@ impl RemoteDispatcher for RemoteWorkerRegistry {
             fork_after_step,
             dependency_outputs,
             barrier_results,
+            task_token: _,
         } = envelope.payload
         else {
             return Ok(false);

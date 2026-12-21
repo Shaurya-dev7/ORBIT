@@ -35,6 +35,6 @@ ENV ORBIT_BIND_ADDR=0.0.0.0:8080 \
 EXPOSE 8080 9090
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8080/v1/health || exit 1
+    CMD curl -fsS http://127.0.0.1:8080/v1/health/live || exit 1
 
 ENTRYPOINT ["/usr/local/bin/orbitd"]

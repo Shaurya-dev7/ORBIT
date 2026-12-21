@@ -43,4 +43,12 @@ All notable changes to **ORBIT** are documented in this file.
 - Multi-tenancy, SHA-256 hashed `orb_...` API keys, HS256/RS256 OIDC JWT auth, pure RBAC, PostgreSQL RLS, and tamper-evident audit export.
 - Drop-in `POST /v1/chat/completions` OpenAI gateway alias plus `orbit_sdk.adapters` (`OpenAI`, `LangGraph`, `CrewAI`).
 - Real-time tenant-scoped SSE event stream (`/v1/events/stream`), CORS, `--ui-dir` SPA hosting, and React/TypeScript Web Ops Dashboard (`web/`).
+
+### Phases O2–O4 & U1–U5 — Production Hardening, SOTA Kernel Upgrades & Commercial Packaging
+- **Smart Shared-Memory & Hybrid Retrieval (`U2`):** SQLite FTS5 / PostgreSQL `tsvector` search (`POST /v1/state/search`) with 1-RTT `hydrate_top_k` progressive disclosure and BM25 + dense vector RRF fusion.
+- **Self-Healing, Streaming & Adaptive Routing (`O4.2`, `U2`):** True SSE LLM pass-through with tee-to-checkpoint, Peak-EWMA + TTFT/TPOT prefix-affinity routing, and semantic SimHash/trigram loop immunity.
+- **Atomic Claim Verification (`U1`):** `InventoryGrounding` deterministic pre-check, binary evidence entailment, cross-family judging, and contract-bounded surgical span repair.
+- **Zero-Trust Security & Privacy (`U3`):** `QuarantinedReader` (`Q-LLM`), parameter-bound capabilities, disclosed-tool surface lock, and Luhn/IBAN/Verhoeff PII guardrails.
+- **Determinism & Ecosystem Parity (`U4`):** `VirtualClock` time-skipping, cluster-wide tenant fairness, serverless `http_push` worker dispatch, full `sdk/typescript` parity, and Web Ops Console upgrades.
+- **Commercial Packaging (`U5`):** Offline zero-phone-home Ed25519 license verification (`orbit-core::license`, `orbit license verify`, `HealthResponse.license`), `1.0.0` version alignment across all 6 manifests, and refreshed `deploy/` probes & Prometheus annotations.
 - Canonical OpenAPI `3.1.0` contract (`GET /v1/openapi.json`) and hardened production deployment stack (`deploy/`).

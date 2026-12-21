@@ -52,7 +52,7 @@ fn release_assets_exist_non_empty_hardened_and_secret_free() {
 
     let dockerfile = std::fs::read_to_string(root.join("deploy/Dockerfile.prod")).unwrap();
     assert!(dockerfile.contains("USER 65532:65532"));
-    assert!(dockerfile.contains("/v1/health"));
+    assert!(dockerfile.contains("/v1/health/live"));
 
     let helm_dep =
         std::fs::read_to_string(root.join("deploy/helm/orbit/templates/deployment-orbitd.yaml"))
@@ -60,4 +60,26 @@ fn release_assets_exist_non_empty_hardened_and_secret_free() {
     assert!(helm_dep.contains("runAsUser: 65532"));
     assert!(helm_dep.contains("allowPrivilegeEscalation: false"));
     assert!(helm_dep.contains("readOnlyRootFilesystem: true"));
+    assert!(helm_dep.contains("/v1/health/live"));
+    assert!(helm_dep.contains("/v1/health/ready"));
+    assert!(helm_dep.contains("prometheus.io/scrape"));
+
+    let fly_toml = std::fs::read_to_string(root.join("deploy/fly.toml")).unwrap();
+    assert!(fly_toml.contains("/v1/health/ready"));
+
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(cargo_toml.contains("version = \"1.0.0\""));
+    let py_toml = std::fs::read_to_string(root.join("sdk/python/pyproject.toml")).unwrap();
+    assert!(py_toml.contains("version = \"1.0.0\""));
+    let py_init =
+        std::fs::read_to_string(root.join("sdk/python/src/orbit_sdk/__init__.py")).unwrap();
+    assert!(py_init.contains("__version__ = \"1.0.0\""));
+    let ts_pkg = std::fs::read_to_string(root.join("sdk/typescript/package.json")).unwrap();
+    assert!(ts_pkg.contains("\"version\": \"1.0.0\""));
+    let web_pkg = std::fs::read_to_string(root.join("web/package.json")).unwrap();
+    assert!(web_pkg.contains("\"version\": \"1.0.0\""));
+    let openapi = std::fs::read_to_string(root.join("protocol/openapi/v1/openapi.json")).unwrap();
+    assert!(openapi.contains("\"version\": \"1.0.0\""));
+    let chart = std::fs::read_to_string(root.join("deploy/helm/orbit/Chart.yaml")).unwrap();
+    assert!(chart.contains("version: 1.0.0"));
 }

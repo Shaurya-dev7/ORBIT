@@ -2,18 +2,27 @@ import type {
   AgentDto,
   AnalyticsTimeseriesResponse,
   ApiKeyDto,
+  ApproveToolPinRequest,
   AuditExportResponse,
   CheckpointDto,
   DashboardSummaryResponse,
   DemoSimulationResponse,
   EffectResponse,
   EventItemDto,
+  ListSteeringResponse,
   ListWorkflowsResponse,
   ModelResponse,
+  PayloadRef,
   PendingApprovalsResponse,
   ProviderResponse,
+  ReplayTaskResponse,
+  ResolveEffectRequest,
+  ResolvedEffectTarget,
+  SteeringDirectiveDto,
+  SubmitTaskPayload,
   TaskDto,
   TenantDto,
+  ToolResponse,
   WorkerDto,
 } from "./types";
 
@@ -46,6 +55,7 @@ export function setStoredToken(token: string): void {
     } else {
       window.localStorage.setItem(STORAGE_TOKEN_KEY, token.trim());
     }
+    window.dispatchEvent(new Event("orbit-auth-changed"));
   } catch {
     // Ignore storage errors in restricted contexts
   }
@@ -113,23 +123,33 @@ export const orbitApi = {
       status ? `/v1/tasks?status=${encodeURIComponent(status)}` : "/v1/tasks"
     ),
   getTask: (taskId: string) => requestJson<TaskDto>(`/v1/tasks/${taskId}`),
-  submitTask: (payload: {
-    agent_id: string;
-    agent_version: string;
-    workflow_id?: string;
-    input?: Record<string, unknown>;
-    priority?: string;
-  }) =>
-    requestJson<TaskDto>("/v1/tasks", {
+  submitTask: (payload: SubmitTaskPayload) => {
+    const body = {
+      workflow_id:
+        payload.workflow_id && payload.workflow_id.trim().length > 0
+          ? payload.workflow_id.trim()
+          : crypto.randomUUID(),
+      agent_id: payload.agent_id,
+      agent_version: payload.agent_version,
+      idempotency_key:
+        payload.idempotency_key && payload.idempotency_key.trim().length > 0
+          ? payload.idempotency_key.trim()
+          : `web-${crypto.randomUUID()}`,
+      priority: payload.priority ?? "normal",
+      input: payload.input ?? {},
+      requested_capabilities: payload.requested_capabilities ?? [],
+    };
+    return requestJson<TaskDto>("/v1/tasks", {
       method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  getExecutionEvents: (taskId: string) =>
-    requestJson<{ events: EventItemDto[] }>(`/v1/executions/${taskId}/events`),
-  getExecutionEffects: (taskId: string) =>
-    requestJson<{ effects: EffectResponse[] }>(`/v1/executions/${taskId}/effects`),
-  getTaskCheckpoints: (taskId: string) =>
-    requestJson<{ checkpoints: CheckpointDto[] }>(`/v1/tasks/${taskId}/checkpoints`),
+      body: JSON.stringify(body),
+    });
+  },
+  getExecutionEvents: (executionId: string) =>
+    requestJson<{ events: EventItemDto[] }>(`/v1/executions/${executionId}/events`),
+  getExecutionEffects: (executionId: string) =>
+    requestJson<{ effects: EffectResponse[] }>(`/v1/executions/${executionId}/effects`),
+  getTaskCheckpoints: (executionId: string) =>
+    requestJson<CheckpointDto[]>(`/v1/executions/${executionId}/checkpoints`),
   cancelTask: (taskId: string, reason: string) =>
     requestJson<TaskDto>(`/v1/tasks/${taskId}/cancel`, {
       method: "POST",
@@ -140,24 +160,47 @@ export const orbitApi = {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
-  replayTask: (taskId: string, mode: "recorded_replay" | "hybrid_fork" = "recorded_replay") =>
-    requestJson<TaskDto>(`/v1/tasks/${taskId}/replay`, {
+  replayTask: (executionId: string, mode: "recorded_replay" | "hybrid_fork" = "recorded_replay") =>
+    requestJson<ReplayTaskResponse>(`/v1/executions/${executionId}/replay`, {
       method: "POST",
       body: JSON.stringify({ mode }),
     }),
-  pendingApprovals: () => requestJson<PendingApprovalsResponse>("/v1/approvals/pending"),
-  resolveEffect: (effectId: string, target: "succeeded" | "failed", actor: string, note: string) =>
-    requestJson<EffectResponse>(`/v1/effects/${effectId}/resolve`, {
+  steerTask: (taskId: string, message: string) =>
+    requestJson<SteeringDirectiveDto>(`/v1/tasks/${taskId}/steer`, {
       method: "POST",
-      body: JSON.stringify({ target, actor, note }),
+      body: JSON.stringify({ message }),
     }),
+  listSteering: (taskId: string) =>
+    requestJson<ListSteeringResponse>(`/v1/tasks/${taskId}/steering`),
+  pendingApprovals: () => requestJson<PendingApprovalsResponse>("/v1/approvals/pending"),
+  resolveEffect: (
+    effectId: string,
+    resolvedStatus: ResolvedEffectTarget,
+    actor: string,
+    note: string,
+    receiptRef?: PayloadRef
+  ) => {
+    const body: ResolveEffectRequest = {
+      source: { source: "human_approval", actor, note },
+      resolved_status: resolvedStatus,
+      ...(receiptRef ? { receipt_ref: receiptRef } : {}),
+    };
+    return requestJson<EffectResponse>(`/v1/effects/${effectId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  },
   approvePlan: (planId: string) =>
     requestJson<unknown>(`/v1/plans/${planId}/approve`, { method: "POST" }),
-  approveToolPin: (toolId: string) =>
-    requestJson<unknown>(`/v1/tools/${toolId}/approve-pin`, {
+  approveToolPin: (toolId: string, pinnedDefinitionDigest: string) => {
+    const body: ApproveToolPinRequest = {
+      pinned_definition_digest: pinnedDefinitionDigest,
+    };
+    return requestJson<ToolResponse>(`/v1/tools/${toolId}/approve-pin`, {
       method: "POST",
-      body: JSON.stringify({}),
-    }),
+      body: JSON.stringify(body),
+    });
+  },
   listWorkers: () => requestJson<{ workers: WorkerDto[] }>("/v1/workers"),
   drainWorker: (workerId: string, draining: boolean) =>
     requestJson<WorkerDto>(`/v1/workers/${workerId}/drain`, {
@@ -194,4 +237,9 @@ export const orbitApi = {
     requestJson<ApiKeyDto>(`/v1/auth/keys/${keyId}`, { method: "DELETE" }),
   exportAudit: (limit = 200) =>
     requestJson<AuditExportResponse>(`/v1/audit/export?limit=${limit}`),
+  searchState: (req: import("./types").SearchStateRequest) =>
+    requestJson<import("./types").SearchStateResponse>("/v1/state/search", {
+      method: "POST",
+      body: JSON.stringify(req),
+    }),
 };

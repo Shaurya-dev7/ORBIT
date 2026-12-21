@@ -16,7 +16,7 @@ use object_store::{Error as ObjectStoreError, ObjectStore, ObjectStoreExt, PutPa
 use orbit_core::{ContentDigest, CoreError, PayloadRef};
 use sha2::{Digest, Sha256};
 
-use crate::artifact::{ArtifactHealth, ArtifactStore};
+use crate::artifact::{ArtifactHealth, ArtifactMeta, ArtifactStore};
 use crate::config::{redact_artifact_config, S3ArtifactConfig};
 use crate::error::StateError;
 
@@ -282,6 +282,44 @@ impl ArtifactStore for ObjectArtifactStore {
                 "object store delete failed: {err}"
             ))),
         }
+    }
+
+    async fn list_artifact_metadata(&self) -> Result<Vec<ArtifactMeta>, StateError> {
+        let list_prefix = if self.prefix.is_empty() {
+            ObjectPath::from("sha256")
+        } else {
+            ObjectPath::from(format!("{}/sha256", self.prefix))
+        };
+        let root_listing = self
+            .store
+            .list_with_delimiter(Some(&list_prefix))
+            .await
+            .map_err(|e| StateError::InvalidState(format!("object store list failed: {e}")))?;
+        let mut out = Vec::new();
+        for shard_prefix in root_listing.common_prefixes {
+            let shard_listing = self
+                .store
+                .list_with_delimiter(Some(&shard_prefix))
+                .await
+                .map_err(|e| StateError::InvalidState(format!("object store list failed: {e}")))?;
+            for meta in shard_listing.objects {
+                let Some(file_name) = meta.location.filename() else {
+                    continue;
+                };
+                let Ok(digest) = ContentDigest::new(file_name.to_string()) else {
+                    continue;
+                };
+                let modified_at =
+                    time::OffsetDateTime::from_unix_timestamp(meta.last_modified.timestamp())
+                        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+                out.push(ArtifactMeta {
+                    digest,
+                    byte_len: meta.size,
+                    modified_at,
+                });
+            }
+        }
+        Ok(out)
     }
 
     async fn health_check(&self) -> Result<ArtifactHealth, StateError> {

@@ -33,6 +33,7 @@ fn sample_agent(status: AgentStatus) -> AgentSpec {
             capability: Capability::fs_read("/workspace/*", WildcardPolicy::Deny).unwrap(),
             expires_at: ts(1_000),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
 
@@ -89,6 +90,7 @@ fn agent_registration_immutability_and_task_admission() {
             capability: Capability::fs_read("/workspace/src/*", WildcardPolicy::Deny).unwrap(),
             expires_at: ts(500),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     assert!(validate_task_admission(&spec, &req_caps, ts(100)).is_ok());
@@ -107,6 +109,7 @@ fn agent_registration_immutability_and_task_admission() {
             capability: Capability::fs_write("/workspace/src/*", WildcardPolicy::Deny).unwrap(),
             expires_at: ts(500),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     let err_ceil = validate_task_admission(&spec, &over_caps, ts(100)).unwrap_err();

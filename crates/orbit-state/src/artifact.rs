@@ -12,9 +12,19 @@ use async_trait::async_trait;
 use orbit_core::{ContentDigest, CoreError, PayloadRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::error::StateError;
+
+/// Metadata for an immutable content-addressed artifact blob.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactMeta {
+    pub digest: ContentDigest,
+    pub byte_len: u64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub modified_at: OffsetDateTime,
+}
 
 /// Health diagnostic returned by [`ArtifactStore::health_check`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +54,14 @@ pub trait ArtifactStore: Send + Sync {
 
     /// Deletes a blob if present, returning `Ok(false)` cleanly when absent.
     async fn delete(&self, digest: &ContentDigest) -> Result<bool, StateError>;
+
+    /// Lists metadata for all persisted blobs in the store.
+    async fn list_artifact_metadata(&self) -> Result<Vec<ArtifactMeta>, StateError>;
+
+    /// Deletes an artifact by digest (alias for `delete`).
+    async fn delete_artifact(&self, digest: &ContentDigest) -> Result<bool, StateError> {
+        self.delete(digest).await
+    }
 
     /// Probes store reachability and returns redacted health diagnostics.
     async fn health_check(&self) -> Result<ArtifactHealth, StateError>;
@@ -270,6 +288,50 @@ impl ArtifactStore for LocalArtifactStore {
         }
         fs::remove_file(&path)?;
         Ok(true)
+    }
+
+    async fn list_artifact_metadata(&self) -> Result<Vec<ArtifactMeta>, StateError> {
+        let root_dir = self.root_dir.clone();
+        tokio::task::spawn_blocking(move || -> Result<Vec<ArtifactMeta>, StateError> {
+            if !root_dir.exists() {
+                return Ok(Vec::new());
+            }
+            let mut out = Vec::new();
+            for entry in fs::read_dir(&root_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                for sub in fs::read_dir(&path)? {
+                    let sub = sub?;
+                    let sub_path = sub.path();
+                    if !sub_path.is_file() || is_temp_artifact_file(&sub_path) {
+                        continue;
+                    }
+                    let Some(name) = sub_path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let Ok(digest) = ContentDigest::new(name.to_string()) else {
+                        continue;
+                    };
+                    let meta = fs::metadata(&sub_path)?;
+                    let modified_at = meta
+                        .modified()
+                        .ok()
+                        .map(OffsetDateTime::from)
+                        .unwrap_or(OffsetDateTime::UNIX_EPOCH);
+                    out.push(ArtifactMeta {
+                        digest,
+                        byte_len: meta.len(),
+                        modified_at,
+                    });
+                }
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| StateError::InvalidState(format!("artifact list task failed: {e}")))?
     }
 
     async fn health_check(&self) -> Result<ArtifactHealth, StateError> {

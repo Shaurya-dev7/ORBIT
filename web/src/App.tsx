@@ -12,6 +12,7 @@ const ProvidersPage = lazy(() => import("./pages/ProvidersPage"));
 const ApprovalsPage = lazy(() => import("./pages/ApprovalsPage"));
 const WorkersPage = lazy(() => import("./pages/WorkersPage"));
 const GovernancePage = lazy(() => import("./pages/GovernancePage"));
+const MemoryPage = lazy(() => import("./pages/MemoryPage"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -92,6 +93,14 @@ export function App() {
                   element={
                     <Suspense fallback={<PageLoader />}>
                       <GovernancePage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/memory"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <MemoryPage />
                     </Suspense>
                   }
                 />

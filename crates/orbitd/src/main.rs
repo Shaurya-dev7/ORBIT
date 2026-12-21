@@ -81,9 +81,14 @@ async fn main() -> anyhow::Result<()> {
         .transpose()
         .map_err(|e| anyhow::anyhow!(e))?
         .unwrap_or(AuthMode::Local);
+    let worker_secret = std::env::var("ORBIT_WORKER_AUTH_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("orb_wrk_{}", Uuid::new_v4().simple()));
     let auth_config = AuthConfig {
         mode: auth_mode,
         oidc: OidcConfig::from_env(),
+        worker_secret: Some(worker_secret.clone()),
     };
     let bootstrap_admin_key = cli_args
         .windows(2)
@@ -130,62 +135,81 @@ async fn main() -> anyhow::Result<()> {
             .filter(|s| !s.is_empty())
     });
 
-    let store: Arc<dyn StateStore> = match db_url.as_deref().map(parse_database_url).transpose()? {
-        Some(DatabaseBackend::Postgres(pg_cfg)) => {
-            let redacted = redact_database_url(&pg_cfg.url);
-            info!(
-                database_url = %redacted,
-                max_connections = pg_cfg.max_connections,
-                pgbouncer_compatible = pg_cfg.pgbouncer_compatible,
-                "initializing PostgreSQL store"
-            );
-            let pg_store = Arc::new(PostgresStore::connect(pg_cfg).await?);
-            if let Ok(mut wakeups) = pg_store.subscribe_wakeups().await {
-                tokio::spawn(async move {
-                    while let Ok(payload) = wakeups.next_notification().await {
-                        tracing::debug!(payload = %payload, "pg wakeup");
-                    }
-                });
-            }
-            info!(
-                database_url = %redacted,
-                "PostgreSQL migrations and wakeup listener initialized"
-            );
-            pg_store
-        }
-        Some(DatabaseBackend::Sqlite { path, config }) => {
-            let sync_mode = SqliteSynchronousMode::from_env();
-            let mut cfg = config;
-            cfg.synchronous_mode = sync_mode;
-            let sqlite_store =
-                Arc::new(SqliteStore::connect_with_config(std::path::Path::new(&path), cfg).await?);
-            info!(
-                path = %path,
-                synchronous_mode = sync_mode.as_str(),
-                "initialized SQLite WAL store"
-            );
-            sqlite_store
-        }
-        None => {
-            let db_path = data_dir.join("orbit.db");
-            let sync_mode = SqliteSynchronousMode::from_env();
-            let sqlite_store = Arc::new(
-                SqliteStore::connect_with_config(
-                    &db_path,
-                    SqliteConfig {
-                        synchronous_mode: sync_mode,
-                        ..Default::default()
-                    },
+    type StoreHandles = (
+        Arc<dyn StateStore>,
+        Option<Arc<SqliteStore>>,
+        Option<Arc<PostgresStore>>,
+    );
+    let (store, sqlite_store_opt, pg_store_opt): StoreHandles =
+        match db_url.as_deref().map(parse_database_url).transpose()? {
+            Some(DatabaseBackend::Postgres(pg_cfg)) => {
+                let redacted = redact_database_url(&pg_cfg.url);
+                info!(
+                    database_url = %redacted,
+                    max_connections = pg_cfg.max_connections,
+                    pgbouncer_compatible = pg_cfg.pgbouncer_compatible,
+                    "initializing PostgreSQL store"
+                );
+                let pg_store = Arc::new(PostgresStore::connect(pg_cfg).await?);
+                if let Ok(mut wakeups) = pg_store.subscribe_wakeups().await {
+                    tokio::spawn(async move {
+                        while let Ok(payload) = wakeups.next_notification().await {
+                            tracing::debug!(payload = %payload, "pg wakeup");
+                        }
+                    });
+                }
+                info!(
+                    database_url = %redacted,
+                    "PostgreSQL migrations and wakeup listener initialized"
+                );
+                (
+                    Arc::clone(&pg_store) as Arc<dyn StateStore>,
+                    None,
+                    Some(pg_store),
                 )
-                .await?,
-            );
-            info!(
-                synchronous_mode = sync_mode.as_str(),
-                "initialized SQLite WAL store"
-            );
-            sqlite_store
-        }
-    };
+            }
+            Some(DatabaseBackend::Sqlite { path, config }) => {
+                let sync_mode = SqliteSynchronousMode::from_env();
+                let mut cfg = config;
+                cfg.synchronous_mode = sync_mode;
+                let sqlite_store = Arc::new(
+                    SqliteStore::connect_with_config(std::path::Path::new(&path), cfg).await?,
+                );
+                info!(
+                    path = %path,
+                    synchronous_mode = sync_mode.as_str(),
+                    "initialized SQLite WAL store"
+                );
+                (
+                    Arc::clone(&sqlite_store) as Arc<dyn StateStore>,
+                    Some(sqlite_store),
+                    None,
+                )
+            }
+            None => {
+                let db_path = data_dir.join("orbit.db");
+                let sync_mode = SqliteSynchronousMode::from_env();
+                let sqlite_store = Arc::new(
+                    SqliteStore::connect_with_config(
+                        &db_path,
+                        SqliteConfig {
+                            synchronous_mode: sync_mode,
+                            ..Default::default()
+                        },
+                    )
+                    .await?,
+                );
+                info!(
+                    synchronous_mode = sync_mode.as_str(),
+                    "initialized SQLite WAL store"
+                );
+                (
+                    Arc::clone(&sqlite_store) as Arc<dyn StateStore>,
+                    Some(sqlite_store),
+                    None,
+                )
+            }
+        };
     let cli_artifact_url = cli_args
         .windows(2)
         .find(|w| w[0] == "--artifact-store-url")
@@ -297,8 +321,38 @@ async fn main() -> anyhow::Result<()> {
             shaper,
             PricingTable::default(),
         )?
-        .with_watchdog(Arc::clone(&watchdog)),
+        .with_watchdog(Arc::clone(&watchdog))
+        .with_artifacts(Arc::clone(&artifacts)),
     );
+
+    if let Some(ref pg_store) = pg_store_opt {
+        let pub_store = Arc::clone(&store);
+        gateway
+            .health_registry()
+            .set_cooldown_publisher(Arc::new(move |sig| {
+                let s = Arc::clone(&pub_store);
+                if let Ok(json) = serde_json::to_string(&sig) {
+                    tokio::spawn(async move {
+                        let _ = s.publish_provider_cooldown(&json).await;
+                    });
+                }
+            }));
+
+        if let Ok(mut cooldown_rx) = pg_store.subscribe_provider_cooldowns().await {
+            let gw_sync = Arc::clone(&gateway);
+            tokio::spawn(async move {
+                while let Ok(payload) = cooldown_rx.next_notification().await {
+                    if let Ok(sig) =
+                        serde_json::from_str::<orbit_core::ProviderCooldownSignal>(&payload)
+                    {
+                        gw_sync
+                            .health_registry()
+                            .apply_remote_cooldown(&sig, time::OffsetDateTime::now_utc());
+                    }
+                }
+            });
+        }
+    }
 
     let tool_gateway = Arc::new(
         ToolGateway::new(
@@ -313,6 +367,11 @@ async fn main() -> anyhow::Result<()> {
     let ipc_address = default_ipc_address(&data_dir, Uuid::new_v4());
     let mut sup_config = SupervisorConfig::new(worker_bin, ipc_address);
     sup_config.gateway_url = Some(gateway_url);
+    sup_config.worker_auth_token = Some(worker_secret);
+    sup_config.allow_local_http_push = std::env::var("ORBIT_ALLOW_LOCAL_HTTP_PUSH")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+        .unwrap_or(auth_config.mode == orbit_api::auth::AuthMode::Local);
     sup_config.scheduler = SchedulerConfig {
         max_global_concurrency: max_concurrency,
         max_per_agent_concurrency: max_concurrency,
@@ -439,6 +498,104 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    let draining = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ops = Arc::new(orbit_api::OpsRuntimeState::from_env(auth_config.mode));
+    if let Ok(raw_lic) = std::env::var("ORBIT_LICENSE_KEY") {
+        let trimmed_lic = raw_lic.trim();
+        if !trimmed_lic.is_empty() {
+            let enforce = std::env::var("ORBIT_LICENSE_ENFORCE")
+                .map(|v| v.trim() != "0" && !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(true);
+            let pub_hex = std::env::var("ORBIT_LICENSE_PUBLIC_KEY")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| orbit_core::DEFAULT_ORBIT_LICENSE_PUBLIC_KEY_HEX.to_string());
+            let verified = orbit_core::parse_verifying_key_hex(&pub_hex).and_then(|pk| {
+                orbit_core::verify_license_key(trimmed_lic, &pk, time::OffsetDateTime::now_utc())
+            });
+            match verified {
+                Ok(status) => {
+                    info!(
+                        tier = %status.tier,
+                        license_id = status.license_id.as_deref().unwrap_or(""),
+                        subject = status.subject.as_deref().unwrap_or(""),
+                        "verified offline ORBIT license"
+                    );
+                    *ops.license_status
+                        .write()
+                        .expect("license_status lock poisoned") = status;
+                }
+                Err(err) => {
+                    if enforce {
+                        return Err(anyhow::anyhow!("invalid ORBIT_LICENSE_KEY: {err}"));
+                    }
+                    tracing::warn!(error = %err, "ORBIT_LICENSE_KEY invalid; falling back to community mode because ORBIT_LICENSE_ENFORCE=0");
+                }
+            }
+        }
+    }
+
+    let gc_interval_secs: u64 = std::env::var("ORBIT_GC_INTERVAL_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    if gc_interval_secs > 0 {
+        let gc_cfg = orbit_state::GcConfig {
+            event_retention_days: std::env::var("ORBIT_EVENT_RETENTION_DAYS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            artifact_gc_enabled: std::env::var("ORBIT_ARTIFACT_GC_ENABLED")
+                .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+                .unwrap_or(true),
+            min_artifact_age_secs: std::env::var("ORBIT_ARTIFACT_GC_MIN_AGE_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3600),
+        };
+        let gc_store = Arc::clone(&store);
+        let gc_artifacts = Arc::clone(&artifacts);
+        let gc_ops = Arc::clone(&ops);
+        let gc_draining = Arc::clone(&draining);
+        let gc_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(gc_interval_secs));
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = gc_shutdown.cancelled() => break,
+                    _ = ticker.tick() => {
+                        if gc_draining.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        match orbit_state::run_gc_pass(
+                            gc_store.as_ref(),
+                            gc_artifacts.as_ref(),
+                            &gc_cfg,
+                            time::OffsetDateTime::now_utc(),
+                        ).await {
+                            Ok(report) => {
+                                gc_ops.gc_runs_total.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                gc_ops.gc_rows_reclaimed_total.fetch_add(
+                                    report.expired_state_deleted + report.expired_cache_deleted + report.old_events_deleted,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                                gc_ops.gc_artifacts_reclaimed_total.fetch_add(
+                                    report.artifacts_deleted,
+                                    std::sync::atomic::Ordering::Relaxed,
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(error = %err, "background GC pass failed");
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     let app = build_router(AppState {
         store: Arc::clone(&store),
         artifacts,
@@ -452,6 +609,8 @@ async fn main() -> anyhow::Result<()> {
         auth_config,
         ui_dir,
         cors_origins,
+        draining: Arc::clone(&draining),
+        ops,
     });
 
     info!(%actual_addr, "orbitd HTTP/JSON control plane listening");
@@ -469,18 +628,69 @@ async fn main() -> anyhow::Result<()> {
         None
     };
 
+    let grace_secs: u64 = std::env::var("ORBIT_SHUTDOWN_GRACE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(15)
+        .max(1);
+    let drain_flag = Arc::clone(&draining);
+    let serve_shutdown = shutdown.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
-            let _ = tokio::signal::ctrl_c().await;
-            info!("shutdown signal received");
-            shutdown.cancel();
+            wait_for_shutdown_signal().await;
+            info!(
+                "shutdown signal received; marking draining=true and cancelling active dispatchers"
+            );
+            drain_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            serve_shutdown.cancel();
         })
         .await?;
 
-    if let Some(gt) = grpc_task {
-        let _ = gt.await;
+    let drain_timeout = Duration::from_secs(grace_secs);
+    let _ = tokio::time::timeout(drain_timeout, async {
+        if let Some(gt) = grpc_task {
+            let _ = gt.await;
+        }
+        let _ = sup_task.await;
+    })
+    .await;
+
+    // Flush SQLite WAL cleanly on shutdown if running SQLite backend.
+    if let Some(ref sq) = sqlite_store_opt {
+        if let Ok(stats) = sq
+            .wal_checkpoint(orbit_state::WalCheckpointMode::Truncate)
+            .await
+        {
+            info!(
+                busy = stats.busy,
+                log_frames = stats.log_frames,
+                checkpointed_frames = stats.checkpointed_frames,
+                "SQLite WAL checkpoint(TRUNCATE) on shutdown"
+            );
+        }
     }
-    let _ = sup_task.await;
     telemetry_guard.shutdown();
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    let _ = s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

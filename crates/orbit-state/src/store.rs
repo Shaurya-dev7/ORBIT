@@ -1,7 +1,7 @@
 //! Backend-agnostic `StateStore` trait so SQLite (local) and PostgreSQL (cloud)
 //! share the exact same kernel persistence contract.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use orbit_core::{
     AgentId, AgentSpec, AttemptEpoch, BarrierId, BarrierStatus, BarrierTimeoutPolicy, BudgetDelta,
@@ -20,6 +20,15 @@ use uuid::Uuid;
 
 use crate::artifact::ArtifactStore;
 use crate::error::StateError;
+
+/// Cluster-wide grouped running task counts for multi-replica fairness enforcement.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunningTaskCounts {
+    pub total_running: usize,
+    pub by_tenant: HashMap<TenantId, usize>,
+    pub by_workflow: HashMap<WorkflowId, usize>,
+    pub by_agent: HashMap<AgentId, usize>,
+}
 
 /// Parameters required to submit a task idempotently.
 #[derive(Debug, Clone)]
@@ -71,6 +80,7 @@ pub struct StoredTask {
     pub traceparent: Option<String>,
     pub deadline_at: Option<OffsetDateTime>,
     pub required_tags: Vec<String>,
+    pub auto_steer_topics: Vec<String>,
     pub parent_task_id: Option<TaskId>,
     pub dag_node_key: Option<String>,
     pub dag_failure_policy: DagFailurePolicy,
@@ -421,6 +431,10 @@ pub trait StateStore: Send + Sync {
 
     async fn list_tasks(&self, state: Option<TaskState>) -> Result<Vec<StoredTask>, StateError>;
 
+    async fn count_running_tasks_grouped(&self) -> Result<RunningTaskCounts, StateError>;
+
+    async fn get_queued_task_tenants(&self) -> Result<HashMap<TaskId, TenantId>, StateError>;
+
     async fn transition_task(
         &self,
         task_id: TaskId,
@@ -634,6 +648,11 @@ pub trait StateStore: Send + Sync {
         scope_id: Option<String>,
         key: Option<String>,
     ) -> Result<Vec<StoredStateConflict>, StateError>;
+
+    async fn search_shared_state(
+        &self,
+        params: SearchSharedStateParams,
+    ) -> Result<SearchSharedStateResult, StateError>;
 
     async fn acquire_lease(&self, params: AcquireLeaseParams) -> Result<StoredLease, StateError>;
 
@@ -854,6 +873,11 @@ pub trait StateStore: Send + Sync {
         tenant_id: &TenantId,
     ) -> Result<(), StateError>;
 
+    async fn get_workflow_tenant(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<TenantId>, StateError>;
+
     async fn set_task_tenant(
         &self,
         task_id: TaskId,
@@ -875,11 +899,15 @@ pub trait StateStore: Send + Sync {
         tenant_id: &TenantId,
     ) -> Result<(), StateError>;
 
+    async fn get_plan_tenant(&self, plan_id: PlanId) -> Result<Option<TenantId>, StateError>;
+
     async fn set_tool_tenant(
         &self,
         tool_id: ToolId,
         tenant_id: &TenantId,
     ) -> Result<(), StateError>;
+
+    async fn get_tool_tenant(&self, tool_id: ToolId) -> Result<Option<TenantId>, StateError>;
 
     async fn list_tools_for_tenant(
         &self,
@@ -896,6 +924,12 @@ pub trait StateStore: Send + Sync {
         &self,
         tenant_id: &TenantId,
         since: Option<OffsetDateTime>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError>;
+
+    async fn list_recent_audit_events(
+        &self,
+        tenant_id: &TenantId,
         limit: u32,
     ) -> Result<Vec<EventRecord>, StateError>;
 
@@ -944,6 +978,65 @@ pub trait StateStore: Send + Sync {
         tenant_id: &TenantId,
         range: &str,
     ) -> Result<AnalyticsTimeseriesData, StateError>;
+
+    async fn enqueue_steering_directive(
+        &self,
+        params: CreateSteeringDirectiveParams,
+    ) -> Result<SteeringDirectiveRecord, StateError>;
+
+    async fn consume_pending_steering_directives(
+        &self,
+        task_id: TaskId,
+        attempt_epoch: AttemptEpoch,
+        now: OffsetDateTime,
+    ) -> Result<Vec<SteeringDirectiveRecord>, StateError>;
+
+    async fn list_steering_directives(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Vec<SteeringDirectiveRecord>, StateError>;
+
+    async fn clear_persistent_steering(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        directive_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<bool, StateError>;
+
+    async fn set_task_auto_steer_topics(
+        &self,
+        task_id: TaskId,
+        topics: &[String],
+    ) -> Result<(), StateError>;
+
+    async fn list_running_tasks_subscribed_to_topic(
+        &self,
+        tenant_id: &TenantId,
+        workflow_id: WorkflowId,
+        topic: &str,
+        exclude_task_id: Option<TaskId>,
+    ) -> Result<Vec<StoredTask>, StateError>;
+
+    // --- Phase O4.1: TTL, Retention, Safe Artifact GC & Multi-Replica Cooldown Sync ---
+
+    async fn purge_expired_shared_state(&self, now: OffsetDateTime) -> Result<u64, StateError>;
+
+    async fn purge_expired_llm_cache(&self, now: OffsetDateTime) -> Result<u64, StateError>;
+
+    async fn purge_events_older_than(&self, cutoff: OffsetDateTime) -> Result<u64, StateError>;
+
+    async fn list_referenced_artifact_digests(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, StateError>;
+
+    async fn wal_checkpoint_passive_if_sqlite(&self) -> Result<bool, StateError> {
+        Ok(false)
+    }
+
+    async fn publish_provider_cooldown(&self, _payload_json: &str) -> Result<(), StateError> {
+        Ok(())
+    }
 }
 
 /// Caller identity & epoch context for shared blackboard / lease operations.
@@ -976,6 +1069,11 @@ pub struct WriteStateParams {
     pub acl: Option<StateAcl>,
     pub base_value: Option<serde_json::Value>,
     pub ttl_seconds: Option<u64>,
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+    pub embedding: Option<Vec<f32>>,
+    pub embedding_model: Option<String>,
+    pub tenant_id: Option<TenantId>,
     pub caller: StateCallerContext,
     pub now: OffsetDateTime,
 }
@@ -1004,6 +1102,8 @@ pub enum StateTxOperation {
         acl: Option<StateAcl>,
         base_value: Option<serde_json::Value>,
         ttl_seconds: Option<u64>,
+        summary: Option<String>,
+        tags: Vec<String>,
     },
     Delete {
         scope: StateScope,
@@ -1017,6 +1117,7 @@ pub enum StateTxOperation {
 #[derive(Debug, Clone)]
 pub struct StateTxParams {
     pub operations: Vec<StateTxOperation>,
+    pub tenant_id: Option<TenantId>,
     pub caller: StateCallerContext,
     pub now: OffsetDateTime,
 }
@@ -1044,6 +1145,8 @@ pub struct StoredStateEntry {
     pub expires_at: Option<OffsetDateTime>,
     pub updated_by_task_id: Option<TaskId>,
     pub updated_at: OffsetDateTime,
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
 }
 
 /// Metadata summary returned by [`StateStore::list_shared_state`].
@@ -1057,6 +1160,266 @@ pub struct StoredStateSummary {
     pub offloaded: bool,
     pub expires_at: Option<OffsetDateTime>,
     pub updated_at: OffsetDateTime,
+    pub summary: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// Parameters for [`StateStore::search_shared_state`].
+#[derive(Debug, Clone)]
+pub struct SearchSharedStateParams {
+    pub tenant_id: TenantId,
+    pub query: String,
+    pub scope_kind: Option<StateScope>,
+    pub scope_id: Option<String>,
+    pub tags: Vec<String>,
+    pub limit: usize,
+    pub include_snippet: bool,
+    pub include_expired: bool,
+    pub hydrate_top_k: Option<usize>,
+    pub max_hydrated_bytes: Option<usize>,
+    pub query_embedding: Option<Vec<f32>>,
+    pub rrf_k: Option<f64>,
+    pub caller: StateCallerContext,
+    pub now: OffsetDateTime,
+}
+
+/// Single progressive-disclosure search hit returned by [`StateStore::search_shared_state`].
+#[derive(Debug, Clone)]
+pub struct StoredStateSearchHit {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub version: u64,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub snippet: Option<String>,
+    pub score: f64,
+    pub byte_len: usize,
+    pub artifact_ref: Option<String>,
+    pub taint_state: TaintState,
+    pub updated_at: OffsetDateTime,
+    pub hydrated_value: Option<serde_json::Value>,
+    pub hydrated_truncated: bool,
+    pub vector_score: Option<f64>,
+    pub match_mode: Option<String>,
+}
+
+/// Result returned by [`StateStore::search_shared_state`].
+#[derive(Debug, Clone)]
+pub struct SearchSharedStateResult {
+    pub query: String,
+    pub total_hits: usize,
+    pub task_taint: Option<TaintState>,
+    pub hits: Vec<StoredStateSearchHit>,
+}
+
+/// Validates and derives progressive-disclosure + full-text-search columns for a shared-state write.
+pub(crate) fn prepare_state_search_fields(
+    key: &str,
+    value: &serde_json::Value,
+    summary: Option<&str>,
+    tags: &[String],
+) -> Result<(String, Vec<String>, String, String, String), StateError> {
+    let validated_summary = orbit_core::validate_state_summary(summary)?;
+    let validated_tags = orbit_core::validate_state_tags(tags)?;
+    let value_json = serde_json::to_string(value)?;
+    let effective_summary = validated_summary.unwrap_or_else(|| {
+        orbit_core::derive_auto_summary(&value_json, orbit_core::MAX_STATE_SUMMARY_CHARS)
+    });
+    let tags_json = serde_json::to_string(&validated_tags)?;
+    let tags_text = validated_tags.join(" ");
+    let searchable_text = orbit_core::build_state_searchable_text(
+        key,
+        &effective_summary,
+        &validated_tags,
+        &value_json,
+        orbit_core::MAX_STATE_SEARCHABLE_BYTES,
+    );
+    Ok((
+        effective_summary,
+        validated_tags,
+        tags_json,
+        tags_text,
+        searchable_text,
+    ))
+}
+
+pub(crate) type EncodedEmbeddingCols = (Option<Vec<u8>>, Option<i64>, Option<String>);
+pub(crate) type RankedHybridHit = (HybridCandidateRow, f64, Option<f64>, String);
+
+/// Validates and encodes optional dense vector embedding columns for `shared_state`.
+pub(crate) fn prepare_embedding_columns(
+    embedding: Option<&[f32]>,
+    embedding_model: Option<&str>,
+) -> Result<EncodedEmbeddingCols, StateError> {
+    let Some(vec) = embedding else {
+        return Ok((None, None, None));
+    };
+    if !orbit_core::validate_embedding(vec) {
+        return Err(StateError::InvalidState(format!(
+            "embedding must have 1..={} finite f32 values",
+            orbit_core::MAX_EMBEDDING_DIM
+        )));
+    }
+    let blob = orbit_core::encode_embedding_f32_le(vec);
+    let dim = vec.len() as i64;
+    let model = embedding_model
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Ok((Some(blob), Some(dim), model))
+}
+
+/// Authorized, ACL-verified candidate row used for lexical or hybrid RRF ranking.
+#[derive(Debug, Clone)]
+pub(crate) struct HybridCandidateRow {
+    pub scope: StateScope,
+    pub scope_id: String,
+    pub key: String,
+    pub version: u64,
+    pub summary: String,
+    pub tags: Vec<String>,
+    pub snippet: Option<String>,
+    pub lexical_score: Option<f64>,
+    pub payload_ref: PayloadRef,
+    pub byte_len: usize,
+    pub artifact_ref: Option<String>,
+    pub taint_state: TaintState,
+    pub updated_at: OffsetDateTime,
+    pub embedding_blob: Option<Vec<u8>>,
+}
+
+impl HybridCandidateRow {
+    #[must_use]
+    pub fn canonical_id(&self) -> String {
+        format!("{}:{}:{}", self.scope.as_str(), self.scope_id, self.key)
+    }
+}
+
+/// Ranks authorized `HybridCandidateRow` entries using either pure lexical ordering
+/// (when `query_embedding` is `None`) or Reciprocal Rank Fusion (`k = 60` default)
+/// with 1-bit sign binary quantization pre-filtering (`> 256` vector candidates).
+pub(crate) fn rank_hybrid_candidates(
+    candidates: Vec<HybridCandidateRow>,
+    query_embedding: Option<&[f32]>,
+    rrf_k: Option<f64>,
+    limit: usize,
+) -> Result<Vec<RankedHybridHit>, StateError> {
+    let Some(qvec) = query_embedding else {
+        let mut out: Vec<RankedHybridHit> = candidates
+            .into_iter()
+            .map(|c| {
+                let s = c.lexical_score.unwrap_or(1.0);
+                (c, s, None, "lexical".to_string())
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| b.0.updated_at.cmp(&a.0.updated_at))
+                .then_with(|| a.0.canonical_id().cmp(&b.0.canonical_id()))
+        });
+        out.truncate(limit);
+        return Ok(out);
+    };
+
+    if !orbit_core::validate_embedding(qvec) {
+        return Err(StateError::InvalidState(format!(
+            "query_embedding must have 1..={} finite f32 values",
+            orbit_core::MAX_EMBEDDING_DIM
+        )));
+    }
+
+    let mut by_id: BTreeMap<String, HybridCandidateRow> = BTreeMap::new();
+    let mut lex_items: Vec<(String, f64, OffsetDateTime)> = Vec::new();
+    let mut vec_raw: Vec<(String, Vec<f32>, OffsetDateTime)> = Vec::new();
+
+    for row in candidates {
+        let cid = row.canonical_id();
+        if let Some(ls) = row.lexical_score {
+            lex_items.push((cid.clone(), ls, row.updated_at));
+        }
+        if let Some(ref blob) = row.embedding_blob {
+            if let Some(emb) = orbit_core::decode_embedding_f32_le(blob) {
+                if emb.len() == qvec.len() {
+                    vec_raw.push((cid.clone(), emb, row.updated_at));
+                }
+            }
+        }
+        by_id.insert(cid, row);
+    }
+
+    lex_items.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let lex_ranks: Vec<(String, usize)> = lex_items
+        .iter()
+        .enumerate()
+        .map(|(i, (cid, _, _))| (cid.clone(), i + 1))
+        .collect();
+
+    // 1-bit sign binary quantization pre-filter when > 256 vector candidates.
+    if vec_raw.len() > 256 {
+        let q_bits = orbit_core::binary_quantize_sign(qvec);
+        let mut with_hamming: Vec<(u32, usize)> = vec_raw
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, emb, _))| {
+                let b = orbit_core::binary_quantize_sign(emb);
+                (orbit_core::hamming_distance(&q_bits, &b), idx)
+            })
+            .collect();
+        with_hamming.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        with_hamming.truncate(256);
+        let mut filtered = Vec::with_capacity(256);
+        for (_, idx) in with_hamming {
+            filtered.push(vec_raw[idx].clone());
+        }
+        vec_raw = filtered;
+    }
+
+    let mut vec_scored: Vec<(String, f64, OffsetDateTime)> = vec_raw
+        .into_iter()
+        .map(|(cid, emb, ts)| {
+            let cos = orbit_core::cosine_similarity(qvec, &emb);
+            (cid, cos, ts)
+        })
+        .collect();
+    vec_scored.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+
+    let mut cos_map: BTreeMap<String, f64> = BTreeMap::new();
+    let mut vec_ranks: Vec<(String, usize)> = Vec::with_capacity(vec_scored.len());
+    for (i, (cid, cos, _)) in vec_scored.iter().enumerate() {
+        cos_map.insert(cid.clone(), *cos);
+        vec_ranks.push((cid.clone(), i + 1));
+    }
+
+    let k = rrf_k.unwrap_or(orbit_core::DEFAULT_RRF_K);
+    let fused = orbit_core::fuse_rrf(&lex_ranks, &vec_ranks, k);
+
+    let lex_set: std::collections::BTreeSet<String> =
+        lex_ranks.into_iter().map(|(id, _)| id).collect();
+    let mut out = Vec::with_capacity(limit.min(fused.len()));
+    for (cid, rrf_score) in fused.into_iter().take(limit) {
+        if let Some(row) = by_id.remove(&cid) {
+            let cos_opt = cos_map.get(&cid).copied();
+            let in_lex = lex_set.contains(&cid);
+            let in_vec = cos_opt.is_some();
+            let mode = match (in_lex, in_vec) {
+                (true, true) => "hybrid_rrf",
+                (false, true) => "vector",
+                _ => "lexical",
+            }
+            .to_string();
+            out.push((row, rrf_score, cos_opt, mode));
+        }
+    }
+    Ok(out)
 }
 
 /// Stored state conflict audit record.
@@ -1421,6 +1784,10 @@ pub struct AnalyticsTotalsData {
     pub context_offloaded_bytes: u64,
     pub tasks_completed: u64,
     pub tasks_failed: u64,
+    pub compactions_triggered: u64,
+    pub compaction_tokens_saved: u64,
+    pub tool_batches_executed: u64,
+    pub tool_batch_items_executed: u64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1432,6 +1799,34 @@ pub struct SafetyShieldData {
     pub mcp_rugpulls_quarantined: u64,
     pub capability_denials: u64,
     pub provider_failovers: u64,
+    pub loops_healed: u64,
+    pub steering_interventions: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CreateSteeringDirectiveParams {
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub source: String,
+    pub actor: String,
+    pub message: String,
+    pub persistent: bool,
+    pub now: OffsetDateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct SteeringDirectiveRecord {
+    pub directive_id: Uuid,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub source: String,
+    pub actor: String,
+    pub message: String,
+    pub status: String,
+    pub persistent: bool,
+    pub created_at: OffsetDateTime,
+    pub consumed_at: Option<OffsetDateTime>,
+    pub consumed_attempt_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1476,4 +1871,96 @@ pub struct AnalyticsTimeseriesData {
     pub buckets: Vec<AnalyticsBucketData>,
     pub by_provider: Vec<ProviderUsageData>,
     pub by_model: Vec<ModelUsageData>,
+}
+
+/// Configuration for [`run_gc_pass`].
+#[derive(Debug, Clone)]
+pub struct GcConfig {
+    pub event_retention_days: u64,
+    pub artifact_gc_enabled: bool,
+    pub min_artifact_age_secs: u64,
+}
+
+impl Default for GcConfig {
+    fn default() -> Self {
+        Self {
+            event_retention_days: 0,
+            artifact_gc_enabled: true,
+            min_artifact_age_secs: 3600,
+        }
+    }
+}
+
+/// Summary report returned by [`run_gc_pass`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GcReport {
+    pub expired_state_deleted: u64,
+    pub expired_cache_deleted: u64,
+    pub old_events_deleted: u64,
+    pub artifacts_deleted: u64,
+    pub wal_checkpointed: bool,
+}
+
+/// Runs one safe garbage-collection & retention pass across state, cache, optional old events,
+/// and unreferenced artifacts older than `cfg.min_artifact_age_secs`.
+pub async fn run_gc_pass(
+    store: &dyn StateStore,
+    artifacts: &dyn ArtifactStore,
+    cfg: &GcConfig,
+    now: OffsetDateTime,
+) -> Result<GcReport, StateError> {
+    let expired_state_deleted = store.purge_expired_shared_state(now).await?;
+    let expired_cache_deleted = store.purge_expired_llm_cache(now).await?;
+    let old_events_deleted = if cfg.event_retention_days > 0 {
+        let cutoff = now - time::Duration::days(cfg.event_retention_days as i64);
+        store.purge_events_older_than(cutoff).await?
+    } else {
+        0
+    };
+
+    let mut artifacts_deleted = 0u64;
+    if cfg.artifact_gc_enabled {
+        let referenced = store.list_referenced_artifact_digests().await?;
+        let min_age = time::Duration::seconds(cfg.min_artifact_age_secs as i64);
+        let age_cutoff = now - min_age;
+        let all_meta = artifacts.list_artifact_metadata().await?;
+        for meta in all_meta {
+            if referenced.contains(meta.digest.as_str()) {
+                continue;
+            }
+            if meta.modified_at <= age_cutoff && artifacts.delete_artifact(&meta.digest).await? {
+                artifacts_deleted = artifacts_deleted.saturating_add(1);
+            }
+        }
+    }
+
+    let wal_checkpointed = store.wal_checkpoint_passive_if_sqlite().await?;
+
+    Ok(GcReport {
+        expired_state_deleted,
+        expired_cache_deleted,
+        old_events_deleted,
+        artifacts_deleted,
+        wal_checkpointed,
+    })
+}
+
+pub(crate) fn extract_sha256_digests_into(text: &str, out: &mut std::collections::HashSet<String>) {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i + 64 <= bytes.len() {
+        let is_hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if is_hex(bytes[i]) {
+            let mut j = i;
+            while j < bytes.len() && is_hex(bytes[j]) {
+                j += 1;
+            }
+            if j - i == 64 {
+                out.insert(text[i..j].to_string());
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
 }

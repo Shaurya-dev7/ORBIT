@@ -286,12 +286,14 @@ async fn registered_model_pricing_overrides_static_and_planner_retries_on_length
                 capability: cap.clone(),
                 expires_at: exp,
                 revoked: false,
+                bound_params: std::collections::BTreeMap::new(),
             })
             .expect("insert cap");
         ceiling_dtos.push(CapabilityGrantDto {
             grant_id: gid,
             capability: cap,
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         });
     }
 

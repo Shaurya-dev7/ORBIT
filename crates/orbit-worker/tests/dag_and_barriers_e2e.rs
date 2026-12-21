@@ -395,6 +395,7 @@ async fn child_capability_escalation_denied_and_quorum_barrier_resolves_early() 
             capability: small_cap.clone(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     ceiling
@@ -403,6 +404,7 @@ async fn child_capability_escalation_denied_and_quorum_barrier_resolves_early() 
             capability: large_cap.clone(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
 
@@ -425,6 +427,7 @@ async fn child_capability_escalation_denied_and_quorum_barrier_resolves_early() 
             capability: small_cap.clone(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
 

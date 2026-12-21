@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 from datetime import datetime
 from typing import Any
@@ -15,10 +17,13 @@ from orbit_sdk.models import (
     ApiErrorResponse,
     ArtifactSliceResponse,
     BarrierResponse,
+    BatchToolCall,
     BudgetLimits,
     CancelTaskRequest,
     CapabilityGrantDto,
     CheckpointDto,
+    ClearSteeringResponse,
+    CompactContextResponse,
     ContextBundle,
     ContextBundleResponse,
     DagFailurePolicy,
@@ -29,11 +34,13 @@ from orbit_sdk.models import (
     ExecutionPlanResponse,
     ExecutionResponse,
     HealthResponse,
+    InvokeToolBatchResponse,
     LeaseResponse,
     ListAgentsResponse,
     ListContextBundlesResponse,
     ListPlansResponse,
     ListProvidersResponse,
+    ListSteeringResponse,
     ListToolsResponse,
     ListVerificationsResponse,
     ListWorkersResponse,
@@ -46,16 +53,21 @@ from orbit_sdk.models import (
     PayloadRef,
     ProviderProtocol,
     ProviderResponse,
+    QuarantinedExtractPolicy,
+    QuarantinedExtractResponse,
     RegisterAgentRequest,
     RegisterToolRequest,
     ReplayTaskRequest,
     ReplayTaskResponse,
     ResolvedEffectTarget,
     RoutingDecisionResponse,
+    SearchStateResponse,
+    SearchToolsResponse,
     StateConflictRecordDto,
     StateEntryResponse,
     StateScope,
     StateSummaryDto,
+    SteeringDirectiveResponse,
     SubmitDagRequest,
     SubmitDagResponse,
     SubmitTaskRequest,
@@ -101,6 +113,20 @@ def _default_http_timeout(explicit: float | None) -> float:
         return max(1.0, float(raw))
     except ValueError:
         return 180.0
+
+
+def verify_orbit_webhook_signature(
+    secret: str, raw_body: bytes | str, signature_header: str
+) -> bool:
+    """Verifies `X-Orbit-Signature: sha256=<hex>` from an `http_push` dispatch in constant time."""
+    if not signature_header:
+        return False
+    provided = signature_header.strip()
+    if provided.lower().startswith("sha256="):
+        provided = provided[7:]
+    body_bytes = raw_body.encode("utf-8") if isinstance(raw_body, str) else raw_body
+    expected = hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected.lower(), provided.lower())
 
 
 class OrbitClient:
@@ -183,6 +209,7 @@ class OrbitClient:
         budget_override: BudgetLimits | None = None,
         deadline_at: datetime | None = None,
         required_tags: list[str] | None = None,
+        auto_steer_topics: list[str] | None = None,
         supervision_policy: dict[str, Any] | None = None,
     ) -> TaskResponse:
         req = SubmitTaskRequest(
@@ -196,6 +223,7 @@ class OrbitClient:
             budget_override=budget_override,
             deadline_at=deadline_at,
             required_tags=required_tags or [],
+            auto_steer_topics=auto_steer_topics or [],
             supervision_policy=supervision_policy,
         )
         resp = self._client.post(
@@ -391,6 +419,51 @@ class OrbitClient:
         _raise_for_orbit_error(resp)
         return StateEntryResponse.model_validate(resp.json())
 
+    def search_state(
+        self,
+        query: str,
+        *,
+        task_id: UUID | None = None,
+        attempt_epoch: int | None = None,
+        scope_kind: StateScope | str | None = None,
+        scope_id: str | UUID | None = None,
+        tags: list[str] | None = None,
+        limit: int = 10,
+        include_snippet: bool = True,
+        hydrate_top_k: int | None = None,
+        max_hydrated_bytes: int | None = None,
+        query_embedding: list[float] | None = None,
+        rrf_k: float | None = None,
+    ) -> SearchStateResponse:
+        payload: dict[str, Any] = {
+            "query": query,
+            "limit": limit,
+            "include_snippet": include_snippet,
+        }
+        if task_id is not None:
+            payload["task_id"] = str(task_id)
+        if attempt_epoch is not None:
+            payload["attempt_epoch"] = attempt_epoch
+        if scope_kind is not None:
+            payload["scope_kind"] = (
+                scope_kind.value if isinstance(scope_kind, StateScope) else str(scope_kind)
+            )
+        if scope_id is not None:
+            payload["scope_id"] = str(scope_id)
+        if tags is not None:
+            payload["tags"] = tags
+        if hydrate_top_k is not None:
+            payload["hydrate_top_k"] = hydrate_top_k
+        if max_hydrated_bytes is not None:
+            payload["max_hydrated_bytes"] = max_hydrated_bytes
+        if query_embedding is not None:
+            payload["query_embedding"] = query_embedding
+        if rrf_k is not None:
+            payload["rrf_k"] = rrf_k
+        resp = self._client.post("/v1/state/search", json=payload)
+        _raise_for_orbit_error(resp)
+        return SearchStateResponse.model_validate(resp.json())
+
     def list_state_conflicts(
         self,
         *,
@@ -533,6 +606,252 @@ class OrbitClient:
         resp = self._client.post("/v1/providers", json=payload)
         _raise_for_orbit_error(resp)
         return ProviderResponse.model_validate(resp.json())
+
+    def steer_task(
+        self,
+        task_id: UUID | str,
+        message: str,
+        *,
+        priority: str | None = None,
+        persistent: bool = False,
+    ) -> SteeringDirectiveResponse:
+        payload: dict[str, Any] = {"message": message, "persistent": persistent}
+        if priority is not None:
+            payload["priority"] = priority
+        resp = self._client.post(f"/v1/tasks/{task_id}/steer", json=payload)
+        _raise_for_orbit_error(resp)
+        return SteeringDirectiveResponse.model_validate(resp.json())
+
+    def clear_steering_directive(
+        self, task_id: UUID | str, directive_id: UUID | str
+    ) -> ClearSteeringResponse:
+        resp = self._client.delete(f"/v1/tasks/{task_id}/steer/{directive_id}")
+        _raise_for_orbit_error(resp)
+        return ClearSteeringResponse.model_validate(resp.json())
+
+    def list_steering(self, task_id: UUID | str) -> ListSteeringResponse:
+        resp = self._client.get(f"/v1/tasks/{task_id}/steering")
+        _raise_for_orbit_error(resp)
+        return ListSteeringResponse.model_validate(resp.json())
+
+    def compact_context(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        messages: list[dict[str, Any]],
+        *,
+        context_window_tokens: int | None = None,
+        preserve_recent_turns: int | None = None,
+    ) -> CompactContextResponse:
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "messages": messages,
+        }
+        if context_window_tokens is not None:
+            payload["context_window_tokens"] = context_window_tokens
+        if preserve_recent_turns is not None:
+            payload["preserve_recent_turns"] = preserve_recent_turns
+        resp = self._client.post("/v1/context/compact", json=payload)
+        _raise_for_orbit_error(resp)
+        return CompactContextResponse.model_validate(resp.json())
+
+    def search_tools(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        query: str,
+        *,
+        max_results: int | None = None,
+        side_effect_filter: str | None = None,
+        include_schemas: bool | None = None,
+    ) -> SearchToolsResponse:
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "query": query,
+        }
+        if max_results is not None:
+            payload["max_results"] = max_results
+        if side_effect_filter is not None:
+            payload["side_effect_filter"] = side_effect_filter
+        if include_schemas is not None:
+            payload["include_schemas"] = include_schemas
+        resp = self._client.post("/v1/tools/search", json=payload)
+        _raise_for_orbit_error(resp)
+        return SearchToolsResponse.model_validate(resp.json())
+
+    def invoke_tool_batch(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        calls: list[BatchToolCall | dict[str, Any]],
+        *,
+        max_concurrency: int | None = None,
+    ) -> InvokeToolBatchResponse:
+        serialized = [
+            c.model_dump(exclude_none=True) if isinstance(c, BatchToolCall) else c for c in calls
+        ]
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "calls": serialized,
+        }
+        if max_concurrency is not None:
+            payload["max_concurrency"] = max_concurrency
+        resp = self._client.post("/v1/tools/batch", json=payload)
+        _raise_for_orbit_error(resp)
+        return InvokeToolBatchResponse.model_validate(resp.json())
+
+    def quarantined_extract(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        *,
+        untrusted_text: str,
+        extraction_goal: str,
+        output_schema: dict[str, Any],
+        model: str | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        policy: QuarantinedExtractPolicy | dict[str, Any] | None = None,
+    ) -> QuarantinedExtractResponse:
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "untrusted_text": untrusted_text,
+            "extraction_goal": extraction_goal,
+            "output_schema": output_schema,
+        }
+        if model is not None:
+            payload["model"] = model
+        if routing_policy is not None:
+            payload["routing_policy"] = routing_policy
+        if policy is not None:
+            payload["policy"] = (
+                policy.model_dump(mode="json")
+                if isinstance(policy, QuarantinedExtractPolicy)
+                else policy
+            )
+        resp = self._client.post("/v1/quarantine/extract", json=payload)
+        _raise_for_orbit_error(resp)
+        return QuarantinedExtractResponse.model_validate(resp.json())
+
+    def responses_create(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        *,
+        model: str = "auto",
+        input_data: Any,
+        instructions: str | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        cache_policy: dict[str, Any] | None = None,
+        step_key: str | None = None,
+        task_token: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": model, "input": input_data}
+        if instructions is not None:
+            payload["instructions"] = instructions
+        if max_output_tokens is not None:
+            payload["max_output_tokens"] = max_output_tokens
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if tools is not None:
+            payload["tools"] = tools
+        if routing_policy is not None:
+            payload["routing_policy"] = routing_policy
+        if cache_policy is not None:
+            payload["cache_policy"] = cache_policy
+        if step_key is not None:
+            payload["step_key"] = step_key
+        headers = {
+            "x-orbit-task-id": str(task_id),
+            "x-orbit-attempt-epoch": str(attempt_epoch),
+        }
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+        resp = self._client.post("/v1/responses", json=payload, headers=headers)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def create_embeddings(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        *,
+        model: str,
+        input_data: str | list[str],
+        dimensions: int | None = None,
+        encoding_format: str | None = None,
+        step_key: str | None = None,
+        task_token: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"model": model, "input": input_data}
+        if dimensions is not None:
+            payload["dimensions"] = dimensions
+        if encoding_format is not None:
+            payload["encoding_format"] = encoding_format
+        if step_key is not None:
+            payload["step_key"] = step_key
+        headers = {
+            "x-orbit-task-id": str(task_id),
+            "x-orbit-attempt-epoch": str(attempt_epoch),
+        }
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+        resp = self._client.post("/v1/embeddings", json=payload, headers=headers)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def worker_complete(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        output: Any,
+        *,
+        task_token: str | None = None,
+    ) -> TaskResponse:
+        headers: dict[str, str] = {}
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+            headers["x-orbit-task-id"] = str(task_id)
+            headers["x-orbit-attempt-epoch"] = str(attempt_epoch)
+        resp = self._client.post(
+            f"/v1/tasks/{task_id}/worker-complete",
+            json={"attempt_epoch": attempt_epoch, "output": output},
+            headers=headers,
+        )
+        _raise_for_orbit_error(resp)
+        return TaskResponse.model_validate(resp.json())
+
+    def worker_fail(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        error: str,
+        *,
+        retryable: bool = False,
+        task_token: str | None = None,
+    ) -> TaskResponse:
+        headers: dict[str, str] = {}
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+            headers["x-orbit-task-id"] = str(task_id)
+            headers["x-orbit-attempt-epoch"] = str(attempt_epoch)
+        resp = self._client.post(
+            f"/v1/tasks/{task_id}/worker-fail",
+            json={
+                "attempt_epoch": attempt_epoch,
+                "error": error,
+                "retryable": retryable,
+            },
+            headers=headers,
+        )
+        _raise_for_orbit_error(resp)
+        return TaskResponse.model_validate(resp.json())
 
     def set_model_health(
         self, model_id: str, health: ModelHealthStatus | str
@@ -830,6 +1149,7 @@ class AsyncOrbitClient:
         budget_override: BudgetLimits | None = None,
         deadline_at: datetime | None = None,
         required_tags: list[str] | None = None,
+        auto_steer_topics: list[str] | None = None,
         supervision_policy: dict[str, Any] | None = None,
     ) -> TaskResponse:
         req = SubmitTaskRequest(
@@ -843,6 +1163,7 @@ class AsyncOrbitClient:
             budget_override=budget_override,
             deadline_at=deadline_at,
             required_tags=required_tags or [],
+            auto_steer_topics=auto_steer_topics or [],
             supervision_policy=supervision_policy,
         )
         resp = await self._client.post(
@@ -931,6 +1252,51 @@ class AsyncOrbitClient:
         resp = await self._client.get(f"/v1/state/{scope_val}/{scope_id}/{key}")
         _raise_for_orbit_error(resp)
         return StateEntryResponse.model_validate(resp.json())
+
+    async def search_state(
+        self,
+        query: str,
+        *,
+        task_id: UUID | None = None,
+        attempt_epoch: int | None = None,
+        scope_kind: StateScope | str | None = None,
+        scope_id: str | UUID | None = None,
+        tags: list[str] | None = None,
+        limit: int = 10,
+        include_snippet: bool = True,
+        hydrate_top_k: int | None = None,
+        max_hydrated_bytes: int | None = None,
+        query_embedding: list[float] | None = None,
+        rrf_k: float | None = None,
+    ) -> SearchStateResponse:
+        payload: dict[str, Any] = {
+            "query": query,
+            "limit": limit,
+            "include_snippet": include_snippet,
+        }
+        if task_id is not None:
+            payload["task_id"] = str(task_id)
+        if attempt_epoch is not None:
+            payload["attempt_epoch"] = attempt_epoch
+        if scope_kind is not None:
+            payload["scope_kind"] = (
+                scope_kind.value if isinstance(scope_kind, StateScope) else str(scope_kind)
+            )
+        if scope_id is not None:
+            payload["scope_id"] = str(scope_id)
+        if tags is not None:
+            payload["tags"] = tags
+        if hydrate_top_k is not None:
+            payload["hydrate_top_k"] = hydrate_top_k
+        if max_hydrated_bytes is not None:
+            payload["max_hydrated_bytes"] = max_hydrated_bytes
+        if query_embedding is not None:
+            payload["query_embedding"] = query_embedding
+        if rrf_k is not None:
+            payload["rrf_k"] = rrf_k
+        resp = await self._client.post("/v1/state/search", json=payload)
+        _raise_for_orbit_error(resp)
+        return SearchStateResponse.model_validate(resp.json())
 
     async def list_state_conflicts(
         self,
@@ -1135,3 +1501,179 @@ class AsyncOrbitClient:
         resp = await self._client.post("/v1/providers", json=payload)
         _raise_for_orbit_error(resp)
         return ProviderResponse.model_validate(resp.json())
+
+    async def steer_task(
+        self,
+        task_id: UUID | str,
+        message: str,
+        *,
+        priority: str | None = None,
+        persistent: bool = False,
+    ) -> SteeringDirectiveResponse:
+        payload: dict[str, Any] = {"message": message, "persistent": persistent}
+        if priority is not None:
+            payload["priority"] = priority
+        resp = await self._client.post(f"/v1/tasks/{task_id}/steer", json=payload)
+        _raise_for_orbit_error(resp)
+        return SteeringDirectiveResponse.model_validate(resp.json())
+
+    async def clear_steering_directive(
+        self, task_id: UUID | str, directive_id: UUID | str
+    ) -> ClearSteeringResponse:
+        resp = await self._client.delete(f"/v1/tasks/{task_id}/steer/{directive_id}")
+        _raise_for_orbit_error(resp)
+        return ClearSteeringResponse.model_validate(resp.json())
+
+    async def list_steering(self, task_id: UUID | str) -> ListSteeringResponse:
+        resp = await self._client.get(f"/v1/tasks/{task_id}/steering")
+        _raise_for_orbit_error(resp)
+        return ListSteeringResponse.model_validate(resp.json())
+
+    async def compact_context(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        messages: list[dict[str, Any]],
+        *,
+        context_window_tokens: int | None = None,
+        preserve_recent_turns: int | None = None,
+    ) -> CompactContextResponse:
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "messages": messages,
+        }
+        if context_window_tokens is not None:
+            payload["context_window_tokens"] = context_window_tokens
+        if preserve_recent_turns is not None:
+            payload["preserve_recent_turns"] = preserve_recent_turns
+        resp = await self._client.post("/v1/context/compact", json=payload)
+        _raise_for_orbit_error(resp)
+        return CompactContextResponse.model_validate(resp.json())
+
+    async def search_tools(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        query: str,
+        *,
+        max_results: int | None = None,
+        side_effect_filter: str | None = None,
+        include_schemas: bool | None = None,
+    ) -> SearchToolsResponse:
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "query": query,
+        }
+        if max_results is not None:
+            payload["max_results"] = max_results
+        if side_effect_filter is not None:
+            payload["side_effect_filter"] = side_effect_filter
+        if include_schemas is not None:
+            payload["include_schemas"] = include_schemas
+        resp = await self._client.post("/v1/tools/search", json=payload)
+        _raise_for_orbit_error(resp)
+        return SearchToolsResponse.model_validate(resp.json())
+
+    async def invoke_tool_batch(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        calls: list[BatchToolCall | dict[str, Any]],
+        *,
+        max_concurrency: int | None = None,
+    ) -> InvokeToolBatchResponse:
+        serialized = [
+            c.model_dump(exclude_none=True) if isinstance(c, BatchToolCall) else c for c in calls
+        ]
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "calls": serialized,
+        }
+        if max_concurrency is not None:
+            payload["max_concurrency"] = max_concurrency
+        resp = await self._client.post("/v1/tools/batch", json=payload)
+        _raise_for_orbit_error(resp)
+        return InvokeToolBatchResponse.model_validate(resp.json())
+
+    async def quarantined_extract(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        *,
+        untrusted_text: str,
+        extraction_goal: str,
+        output_schema: dict[str, Any],
+        model: str | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        policy: QuarantinedExtractPolicy | dict[str, Any] | None = None,
+    ) -> QuarantinedExtractResponse:
+        payload: dict[str, Any] = {
+            "task_id": str(task_id),
+            "attempt_epoch": attempt_epoch,
+            "untrusted_text": untrusted_text,
+            "extraction_goal": extraction_goal,
+            "output_schema": output_schema,
+        }
+        if model is not None:
+            payload["model"] = model
+        if routing_policy is not None:
+            payload["routing_policy"] = routing_policy
+        if policy is not None:
+            payload["policy"] = (
+                policy.model_dump(mode="json")
+                if isinstance(policy, QuarantinedExtractPolicy)
+                else policy
+            )
+        resp = await self._client.post("/v1/quarantine/extract", json=payload)
+        _raise_for_orbit_error(resp)
+        return QuarantinedExtractResponse.model_validate(resp.json())
+
+    async def worker_complete(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        output: Any,
+        *,
+        task_token: str | None = None,
+    ) -> TaskResponse:
+        headers: dict[str, str] = {}
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+            headers["x-orbit-task-id"] = str(task_id)
+            headers["x-orbit-attempt-epoch"] = str(attempt_epoch)
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/worker-complete",
+            json={"attempt_epoch": attempt_epoch, "output": output},
+            headers=headers,
+        )
+        _raise_for_orbit_error(resp)
+        return TaskResponse.model_validate(resp.json())
+
+    async def worker_fail(
+        self,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        error: str,
+        *,
+        retryable: bool = False,
+        task_token: str | None = None,
+    ) -> TaskResponse:
+        headers: dict[str, str] = {}
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+            headers["x-orbit-task-id"] = str(task_id)
+            headers["x-orbit-attempt-epoch"] = str(attempt_epoch)
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/worker-fail",
+            json={
+                "attempt_epoch": attempt_epoch,
+                "error": error,
+                "retryable": retryable,
+            },
+            headers=headers,
+        )
+        _raise_for_orbit_error(resp)
+        return TaskResponse.model_validate(resp.json())

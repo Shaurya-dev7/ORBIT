@@ -8,11 +8,13 @@ on:
       - "Cargo.lock"
       - "crates/orbit-core/**"
       - "crates/orbit-state/**"
+      - "crates/orbit-api/**"
       - "crates/orbitd/**"
       - ".github/workflows/postgres-ci.yml"
   pull_request:
     paths:
       - "crates/orbit-state/**"
+      - "crates/orbit-api/**"
       - "crates/orbitd/**"
       - ".github/workflows/postgres-ci.yml"
 
@@ -43,3 +45,5 @@ jobs:
         run: cargo test -p orbit-state --test postgres_unit -- --nocapture
       - name: Run Postgres StateStore conformance + LISTEN/NOTIFY + SKIP LOCKED race
         run: cargo test -p orbit-state --test store_conformance conformance_postgres -- --nocapture
+      - name: Run Postgres RLS & multi-tenancy auth tests
+        run: cargo test -p orbit-api --test multitenancy_auth_e2e -- --nocapture

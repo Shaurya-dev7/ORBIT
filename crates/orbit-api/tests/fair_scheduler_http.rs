@@ -106,6 +106,8 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -157,6 +159,7 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: None,
+        auto_steer_topics: Vec::new(),
     };
     let (st, _): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -196,6 +199,7 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
             deadline_at: None,
             required_tags: vec![],
             supervision_policy: None,
+            auto_steer_topics: Vec::new(),
         };
         let (st, _): (StatusCode, TaskResponse) = http_json(
             &client,
@@ -220,6 +224,7 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: None,
+        auto_steer_topics: Vec::new(),
     };
     let (st, err): (StatusCode, ApiErrorResponse) = http_json(
         &client,

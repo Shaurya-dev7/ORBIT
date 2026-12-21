@@ -177,6 +177,14 @@ pub enum CoreError {
     #[error("tool '{tool_name}' is not registered")]
     ToolNotFound { tool_name: String },
 
+    /// Mutating tool is forbidden inside a parallel read-only batch (`INV-05`).
+    #[error("mutating tool '{tool_name}' is not allowed in a parallel read-only batch")]
+    MutatingToolNotAllowedInBatch { tool_name: String },
+
+    /// Tool batch failed structural/safety validation.
+    #[error("invalid tool batch: {reason}")]
+    InvalidToolBatch { reason: String },
+
     /// Registered tool is quarantined due to definition drift or manual intervention.
     #[error("tool '{tool_name}' is quarantined")]
     ToolQuarantined { tool_name: String },
@@ -393,6 +401,41 @@ pub enum CoreError {
     /// Presented API key is malformed, revoked, expired, or unknown.
     #[error("api key invalid: {reason}")]
     ApiKeyInvalid { reason: String },
+
+    /// Tool call violated a parameter binding frozen on its capability grant.
+    #[error("parameter binding violation: {reason}")]
+    ParameterBindingViolation { reason: String },
+
+    /// QuarantinedReader schema or extracted output violated bounds.
+    #[error("quarantine schema violation: {reason}")]
+    QuarantineSchemaViolation { reason: String },
+
+    /// Disclosed-surface lock blocked an undisclosed MCP tool.
+    #[error("tool '{tool_name}' was not disclosed in this task session")]
+    ToolNotDisclosed { tool_name: String },
+
+    /// PII policy refused payload containing sensitive entities.
+    #[error("PII policy blocked payload: {reason}")]
+    PiiPolicyBlocked { reason: String },
+
+    /// Commercial license token is malformed or failed Ed25519 signature verification.
+    #[error("license invalid: {reason}")]
+    LicenseInvalid { reason: String },
+
+    /// Commercial license token has passed its expiration timestamp.
+    #[error("license '{license_id}' expired at {expired_at}")]
+    LicenseExpired {
+        license_id: String,
+        expired_at: String,
+    },
+
+    /// Requested enterprise feature requires a higher license tier.
+    #[error("feature '{feature}' requires {required} license tier (current: {current})")]
+    LicenseTierRequired {
+        required: String,
+        current: String,
+        feature: String,
+    },
 }
 
 impl CoreError {
@@ -432,6 +475,8 @@ impl CoreError {
             Self::ReplayNetworkForbidden => "REPLAY_NETWORK_FORBIDDEN",
             Self::ReplayForkPointNotFound { .. } => "REPLAY_FORK_POINT_NOT_FOUND",
             Self::ToolNotFound { .. } => "TOOL_NOT_FOUND",
+            Self::MutatingToolNotAllowedInBatch { .. } => "MUTATING_TOOL_NOT_ALLOWED_IN_BATCH",
+            Self::InvalidToolBatch { .. } => "INVALID_TOOL_BATCH",
             Self::ToolQuarantined { .. } => "TOOL_QUARANTINED",
             Self::ToolDefinitionDrift { .. } => "TOOL_DEFINITION_DRIFT",
             Self::ToolSchemaValidationFailed { .. } => "TOOL_SCHEMA_VALIDATION_FAILED",
@@ -478,6 +523,13 @@ impl CoreError {
             Self::TenantAccessDenied { .. } => "TENANT_ACCESS_DENIED",
             Self::TenantSuspended { .. } => "TENANT_SUSPENDED",
             Self::ApiKeyInvalid { .. } => "API_KEY_INVALID",
+            Self::ParameterBindingViolation { .. } => "PARAMETER_BINDING_VIOLATION",
+            Self::QuarantineSchemaViolation { .. } => "QUARANTINE_SCHEMA_VIOLATION",
+            Self::ToolNotDisclosed { .. } => "TOOL_NOT_DISCLOSED",
+            Self::PiiPolicyBlocked { .. } => "PII_POLICY_BLOCKED",
+            Self::LicenseInvalid { .. } => "LICENSE_INVALID",
+            Self::LicenseExpired { .. } => "LICENSE_EXPIRED",
+            Self::LicenseTierRequired { .. } => "LICENSE_TIER_REQUIRED",
         }
     }
 

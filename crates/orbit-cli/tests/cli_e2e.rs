@@ -108,6 +108,8 @@ async fn cli_status_agents_tasks_trace_approve_and_kill_e2e() {
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

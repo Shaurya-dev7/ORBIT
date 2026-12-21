@@ -132,6 +132,8 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -162,6 +164,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: cap.clone(),
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         });
     }
     let reg = RegisterAgentRequest {
@@ -273,17 +276,20 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: small_llm.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: untrusted_fs.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ],
         budget_override: None,
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: None,
+        auto_steer_topics: Vec::new(),
     };
     let (st, parent_dto): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -324,6 +330,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: large_llm,
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         }],
         budget_override: None,
         deadline_at: None,
@@ -362,6 +369,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: small_llm,
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         }],
         budget_override: None,
         deadline_at: None,
@@ -396,7 +404,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 
-    // Grant slack-post capability directly? No — child needs capability to even reach taint check, OR check TaintPolicyBlocked on a tool it has grant for!
+    // Grant slack-post capability directly? No Ã¢â‚¬â€ child needs capability to even reach taint check, OR check TaintPolicyBlocked on a tool it has grant for!
     // Even without cap, let's verify workflow summary endpoint works cleanly
     let child_tid_hdr = child_dto.task_id.to_string();
     let inv = InvokeToolRequest {
@@ -414,6 +422,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         capability: Capability::net_egress("127.0.0.1", WildcardPolicy::Deny).unwrap(),
         expires_at: exp,
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     let _ = store

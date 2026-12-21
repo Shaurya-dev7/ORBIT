@@ -231,6 +231,14 @@ class TenantSuspendedError(OrbitError):
     """Raised when a tenant is suspended."""
 
 
+class MutatingToolNotAllowedInBatchError(OrbitError):
+    """Raised when a mutating tool is included in a parallel read-only batch (`INV-05`)."""
+
+
+class InvalidToolBatchError(OrbitError):
+    """Raised when a tool batch fails structural or safety validation."""
+
+
 _ERROR_MAP: dict[str, type[OrbitError]] = {
     "BACKPRESSURE": BackpressureError,
     "DAG_CYCLE_DETECTED": DagCycleDetectedError,
@@ -261,6 +269,8 @@ _ERROR_MAP: dict[str, type[OrbitError]] = {
     "TOOL_NOT_FOUND": ToolNotFoundError,
     "TOOL_SCHEMA_VALIDATION_FAILED": ToolSchemaValidationError,
     "TOOL_TIMEOUT": ToolTimeoutError,
+    "MUTATING_TOOL_NOT_ALLOWED_IN_BATCH": MutatingToolNotAllowedInBatchError,
+    "INVALID_TOOL_BATCH": InvalidToolBatchError,
     "VELOCITY_WATCHDOG_TRIPPED": VelocityWatchdogTrippedError,
     "CONFLICT_STALE_VERSION": StateConflictError,
     "STATE_ACCESS_DENIED": StateAccessDeniedError,

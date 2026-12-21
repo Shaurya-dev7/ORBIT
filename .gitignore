@@ -34,8 +34,14 @@ build/
 
 # Node / TypeScript
 node_modules/
+*.tsbuildinfo
 sdk/typescript/dist/
 web/dist/
+
+# Local runtime & report artifacts
+.orbit-data/
+sdk/python/.orbit-data/
+target/*_report*.json
 
 # OS / Editor
 .DS_Store

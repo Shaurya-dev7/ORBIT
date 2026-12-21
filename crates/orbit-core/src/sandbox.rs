@@ -99,6 +99,33 @@ impl Default for ComputeQuota {
     }
 }
 
+/// OCI container isolation runtime used by Tier 2 container sandboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OciIsolationRuntime {
+    #[serde(rename = "runsc")]
+    GVisor,
+    #[serde(rename = "kata-runtime")]
+    Kata,
+    #[serde(rename = "kata-fc")]
+    Firecracker,
+    #[default]
+    #[serde(rename = "runc")]
+    StandardRunc,
+}
+
+impl OciIsolationRuntime {
+    #[must_use]
+    pub const fn as_docker_runtime(self) -> &'static str {
+        match self {
+            Self::GVisor => "runsc",
+            Self::Kata => "kata-runtime",
+            Self::Firecracker => "kata-fc",
+            Self::StandardRunc => "runc",
+        }
+    }
+}
+
 /// Complete Tier 2 sandbox policy attached to a tool or execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
@@ -108,6 +135,18 @@ pub struct SandboxPolicy {
     pub required_worker_tags: Vec<String>,
     #[serde(default)]
     pub allowed_env_keys: Vec<String>,
+    #[serde(default)]
+    pub oci_runtime: OciIsolationRuntime,
+    #[serde(default)]
+    pub strict_kernel_isolation: bool,
+    #[serde(default = "default_block_cloud_imds")]
+    pub block_cloud_imds: bool,
+    #[serde(default)]
+    pub egress_allowlist: Vec<String>,
+}
+
+const fn default_block_cloud_imds() -> bool {
+    true
 }
 
 impl SandboxPolicy {
@@ -118,6 +157,10 @@ impl SandboxPolicy {
             quota: ComputeQuota::default_wasm(),
             required_worker_tags: Vec::new(),
             allowed_env_keys: Vec::new(),
+            oci_runtime: OciIsolationRuntime::StandardRunc,
+            strict_kernel_isolation: false,
+            block_cloud_imds: true,
+            egress_allowlist: Vec::new(),
         }
     }
 
@@ -128,6 +171,10 @@ impl SandboxPolicy {
             quota: ComputeQuota::default_container(),
             required_worker_tags: Vec::new(),
             allowed_env_keys: Vec::new(),
+            oci_runtime: OciIsolationRuntime::StandardRunc,
+            strict_kernel_isolation: false,
+            block_cloud_imds: true,
+            egress_allowlist: Vec::new(),
         }
     }
 }
@@ -148,6 +195,15 @@ pub struct SandboxExecutionMetrics {
     pub timed_out: bool,
     pub quota_exceeded: bool,
 }
+
+const IMDS_HOSTS: &[&str] = &[
+    "169.254.169.254",
+    "fd00:ec2::254",
+    "169.254.170.2",
+    "metadata.google.internal",
+    "metadata.azure.internal",
+    "100.100.100.200",
+];
 
 /// Validates a [`SandboxPolicy`] against quota bounds, secret-env rules, and active network grants.
 pub fn validate_sandbox_policy(
@@ -189,6 +245,31 @@ pub fn validate_sandbox_policy(
                     "secret-like environment variable '{env_key}' cannot be passed into a Tier 2 sandbox"
                 ),
             });
+        }
+    }
+
+    if policy.tier == IsolationTier::Tier2Container
+        && policy.strict_kernel_isolation
+        && policy.oci_runtime == OciIsolationRuntime::StandardRunc
+    {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: "strict_kernel_isolation requires gVisor (runsc), Kata (kata-runtime), or Firecracker (kata-fc); StandardRunc is forbidden".to_string(),
+        });
+    }
+
+    if policy.block_cloud_imds {
+        for host in &policy.egress_allowlist {
+            let norm = host.trim().to_ascii_lowercase();
+            if IMDS_HOSTS
+                .iter()
+                .any(|imds| norm == *imds || norm.contains(imds))
+            {
+                return Err(CoreError::SandboxPolicyViolation {
+                    reason: format!(
+                        "egress_allowlist entry '{host}' targets blocked cloud metadata (IMDS) endpoint"
+                    ),
+                });
+            }
         }
     }
 
@@ -258,6 +339,110 @@ pub fn validate_container_mount_path(path: &str) -> Result<(), CoreError> {
                     "container mount path '{path}' targets forbidden Windows system root"
                 ),
             });
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates an `http_push` / serverless agent entrypoint URL against SSRF & cloud IMDS targets.
+///
+/// - Requires `http://` or `https://` and rejects userinfo (`@`).
+/// - Always rejects cloud metadata / IMDS endpoints (`169.254.169.254`, `169.254.170.2`,
+///   `fd00:ec2::254`, `metadata.google.internal`, `metadata.azure.internal`, `100.100.100.200`).
+/// - Rejects loopback and private/link-local IP ranges unless `allow_loopback == true`.
+pub fn validate_http_push_entrypoint(url: &str, allow_loopback: bool) -> Result<(), CoreError> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let after_scheme = if let Some(rest) = lower.strip_prefix("https://") {
+        let orig_rest = &trimmed["https://".len()..];
+        let _ = rest;
+        orig_rest
+    } else if lower.starts_with("http://") {
+        &trimmed["http://".len()..]
+    } else {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: format!("http_push entrypoint '{url}' must start with http:// or https://"),
+        });
+    };
+
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: format!("http_push entrypoint '{url}' is missing a host"),
+        });
+    }
+    if authority.contains('@') {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: format!("http_push entrypoint '{url}' must not contain userinfo '@'"),
+        });
+    }
+
+    let host_raw = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    } else {
+        authority
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    };
+
+    if host_raw.is_empty() {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: format!("http_push entrypoint '{url}' has an empty host"),
+        });
+    }
+
+    // Always block cloud metadata / IMDS hosts even when allow_loopback == true
+    if IMDS_HOSTS
+        .iter()
+        .any(|imds| host_raw == *imds || host_raw.contains(imds))
+    {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: format!(
+                "http_push entrypoint '{url}' targets blocked cloud metadata (IMDS) host '{host_raw}'"
+            ),
+        });
+    }
+
+    if !allow_loopback {
+        if host_raw == "localhost" || host_raw.ends_with(".localhost") {
+            return Err(CoreError::SandboxPolicyViolation {
+                reason: format!(
+                    "http_push entrypoint '{url}' targets loopback host '{host_raw}' (forbidden in production)"
+                ),
+            });
+        }
+        if let Ok(ip) = host_raw.parse::<std::net::IpAddr>() {
+            let blocked = match ip {
+                std::net::IpAddr::V4(v4) => {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                }
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback()
+                        || v6.is_unspecified()
+                        || (v6.segments()[0] & 0xfe00) == 0xfc00
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                }
+            };
+            if blocked {
+                return Err(CoreError::SandboxPolicyViolation {
+                    reason: format!(
+                        "http_push entrypoint '{url}' targets private/loopback IP '{ip}'"
+                    ),
+                });
+            }
         }
     }
 

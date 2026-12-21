@@ -286,6 +286,14 @@ impl OrbitHttpClient {
         .await
     }
 
+    pub async fn search_state(
+        &self,
+        req: &orbit_protocol::SearchStateRequest,
+    ) -> anyhow::Result<orbit_protocol::SearchStateResponse> {
+        self.request_json(Method::POST, "/v1/state/search", Some(req))
+            .await
+    }
+
     pub async fn list_leases(&self) -> anyhow::Result<Vec<LeaseResponse>> {
         self.request_json::<(), _>(Method::GET, "/v1/leases", None)
             .await
@@ -326,6 +334,14 @@ impl OrbitHttpClient {
         req: &orbit_protocol::RegisterProviderRequest,
     ) -> anyhow::Result<orbit_protocol::ProviderResponse> {
         self.request_json(Method::POST, "/v1/providers", Some(req))
+            .await
+    }
+
+    pub async fn search_tools(
+        &self,
+        req: &orbit_protocol::SearchToolsRequest,
+    ) -> anyhow::Result<orbit_protocol::SearchToolsResponse> {
+        self.request_json(Method::POST, "/v1/tools/search", Some(req))
             .await
     }
 
@@ -442,5 +458,31 @@ impl OrbitHttpClient {
             format!("/v1/audit/export?{}", params.join("&"))
         };
         self.request_json::<(), _>(Method::GET, &path, None).await
+    }
+
+    pub async fn steer_task(
+        &self,
+        task_id: Uuid,
+        message: &str,
+    ) -> anyhow::Result<orbit_protocol::SteeringDirectiveDto> {
+        let body = orbit_protocol::SteerTaskRequest {
+            message: message.to_string(),
+            priority: None,
+            persistent: false,
+        };
+        self.request_json(
+            Method::POST,
+            &format!("/v1/tasks/{task_id}/steer"),
+            Some(&body),
+        )
+        .await
+    }
+
+    pub async fn list_steering(
+        &self,
+        task_id: Uuid,
+    ) -> anyhow::Result<orbit_protocol::ListSteeringResponse> {
+        self.request_json::<(), _>(Method::GET, &format!("/v1/tasks/{task_id}/steering"), None)
+            .await
     }
 }

@@ -1,13 +1,14 @@
-//! Loop & Progress-Aware Velocity Watchdog (`REQ-RES-006`).
+//! Loop & Progress-Aware Velocity Watchdog (`REQ-RES-006`) + Active Self-Healing State.
 //!
-//! Detects exact identical repeats, oscillating/rephrased loops, and zero-progress
-//! spend/call stalls out-of-band before exhausting budgets.
+//! Detects exact identical repeats, oscillating/rephrased loops, repeating error cycles,
+//! progress-free monologues, and truncation thrashing out-of-band before exhausting budgets.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use orbit_core::{
-    CallFingerprint, ContentDigest, TaskId, TaskWatchdogState, WatchdogConfig, WatchdogVerdict,
+    CallFingerprint, ContentDigest, LoopIntervention, SelfHealingConfig, TaskId, TaskWatchdogState,
+    TrajectoryObservation, WatchdogConfig, WatchdogVerdict,
 };
 
 /// Error returned when a task repeats the identical LLM request too many times.
@@ -68,10 +69,13 @@ impl LoopCircuitBreaker {
     }
 }
 
-/// Thread-safe, progress-aware velocity watchdog shared across LLM & Tool gateways.
+/// Thread-safe, progress-aware velocity watchdog + graduated self-healing coordinator
+/// shared across LLM & Tool gateways.
 pub struct VelocityWatchdog {
     config: WatchdogConfig,
+    healing: SelfHealingConfig,
     tasks: Mutex<HashMap<TaskId, TaskWatchdogState>>,
+    pending_interventions: Mutex<HashMap<TaskId, LoopIntervention>>,
 }
 
 impl VelocityWatchdog {
@@ -79,8 +83,21 @@ impl VelocityWatchdog {
     pub fn new(config: WatchdogConfig) -> Self {
         Self {
             config,
+            healing: SelfHealingConfig::default(),
             tasks: Mutex::new(HashMap::new()),
+            pending_interventions: Mutex::new(HashMap::new()),
         }
+    }
+
+    #[must_use]
+    pub fn with_self_healing(mut self, healing: SelfHealingConfig) -> Self {
+        self.healing = healing;
+        self
+    }
+
+    #[must_use]
+    pub fn healing_config(&self) -> SelfHealingConfig {
+        self.healing
     }
 
     pub fn evaluate_call(
@@ -94,10 +111,36 @@ impl VelocityWatchdog {
         entry.evaluate_call(&self.config, fp, estimated_spend_nano_usd)
     }
 
+    pub fn evaluate_observation(
+        &self,
+        task_id: TaskId,
+        obs: TrajectoryObservation,
+    ) -> LoopIntervention {
+        let mut guard = self.tasks.lock().expect("watchdog mutex poisoned");
+        let entry = guard.entry(task_id).or_default();
+        entry.evaluate_observation(obs, &self.healing)
+    }
+
+    pub fn is_signature_suppressed(&self, task_id: TaskId, sig: &str) -> bool {
+        let guard = self.tasks.lock().expect("watchdog mutex poisoned");
+        guard
+            .get(&task_id)
+            .is_some_and(|entry| entry.is_signature_suppressed(sig))
+    }
+
     pub fn record_progress(&self, task_id: TaskId) {
         let mut guard = self.tasks.lock().expect("watchdog mutex poisoned");
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.record_progress();
+        }
+    }
+
+    pub fn record_progress_and_check_recovery(&self, task_id: TaskId) -> bool {
+        let mut guard = self.tasks.lock().expect("watchdog mutex poisoned");
+        if let Some(entry) = guard.get_mut(&task_id) {
+            entry.mark_progress_with_config(&self.healing)
+        } else {
+            false
         }
     }
 
@@ -111,5 +154,21 @@ impl VelocityWatchdog {
         if let Some(entry) = guard.get_mut(&task_id) {
             entry.record_settled_spend(actual_nano_usd, estimated_nano_usd);
         }
+    }
+
+    pub fn set_pending_intervention(&self, task_id: TaskId, intervention: LoopIntervention) {
+        let mut guard = self
+            .pending_interventions
+            .lock()
+            .expect("pending_interventions mutex poisoned");
+        guard.insert(task_id, intervention);
+    }
+
+    pub fn take_pending_intervention(&self, task_id: TaskId) -> Option<LoopIntervention> {
+        let mut guard = self
+            .pending_interventions
+            .lock()
+            .expect("pending_interventions mutex poisoned");
+        guard.remove(&task_id)
     }
 }

@@ -59,7 +59,7 @@ fn openapi_v1_spec_is_valid_3_1_0_with_required_paths_and_schemas() {
         "/v1/plans/{plan_id}/approve",
         "/v1/state/tx",
         "/v1/leases/acquire",
-        "/v1/mailboxes/send",
+        "/v1/messages/send",
         "/v1/workers",
         "/v1/workers/{worker_id}/drain",
         "/v1/tenants",

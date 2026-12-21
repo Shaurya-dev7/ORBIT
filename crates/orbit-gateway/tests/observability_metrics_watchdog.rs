@@ -103,6 +103,7 @@ async fn seed_running_task(store: &SqliteStore) -> TaskId {
             capability: Capability::llm(model, WildcardPolicy::Deny).unwrap(),
             expires_at: now + time::Duration::hours(1),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     }

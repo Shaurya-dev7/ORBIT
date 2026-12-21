@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use orbit_core::{
     validate_container_mount_path, validate_sandbox_policy, CoreError, IsolationTier,
-    SandboxExecutionMetrics, SandboxPolicy,
+    OciIsolationRuntime, SandboxExecutionMetrics, SandboxPolicy,
 };
 use tokio::process::Command;
 use uuid::Uuid;
@@ -46,6 +46,14 @@ pub fn build_oci_run_args(
         });
     }
 
+    if policy.strict_kernel_isolation && policy.oci_runtime == OciIsolationRuntime::StandardRunc {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason:
+                "strict_kernel_isolation forbids StandardRunc; use runsc, kata-runtime, or kata-fc"
+                    .to_string(),
+        });
+    }
+
     let mut args = vec![
         "run".to_string(),
         "--rm".to_string(),
@@ -60,8 +68,19 @@ pub fn build_oci_run_args(
         format!("--memory-swap={}", policy.quota.max_memory_bytes),
     ];
 
+    if policy.oci_runtime != OciIsolationRuntime::StandardRunc {
+        args.push(format!(
+            "--runtime={}",
+            policy.oci_runtime.as_docker_runtime()
+        ));
+    }
+
     if !policy.quota.allow_network {
         args.push("--network=none".to_string());
+    }
+    if policy.block_cloud_imds {
+        args.push("--add-host=metadata.google.internal:127.0.0.1".to_string());
+        args.push("--add-host=metadata.azure.internal:127.0.0.1".to_string());
     }
     if policy.quota.readonly_rootfs {
         args.push("--read-only".to_string());
@@ -142,7 +161,13 @@ impl SandboxExecutor for OciContainerExecutor {
         &self,
         request: SandboxExecRequest,
     ) -> Result<SandboxExecResult, SandboxError> {
-        validate_sandbox_policy(&request.policy, &request.active_caps, request.now)?;
+        let mut effective_policy = request.policy.clone();
+        if std::env::var("ORBIT_SANDBOX_STRICT_ISOLATION")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        {
+            effective_policy.strict_kernel_isolation = true;
+        }
+        validate_sandbox_policy(&effective_policy, &request.active_caps, request.now)?;
         let SandboxPayload::Oci(spec) = request.payload else {
             return Err(CoreError::SandboxPolicyViolation {
                 reason: "OciContainerExecutor received non-OCI payload".to_string(),
@@ -151,7 +176,7 @@ impl SandboxExecutor for OciContainerExecutor {
         };
 
         let container_name = format!("orbit-sbx-{}", Uuid::new_v4());
-        let args = build_oci_run_args(&container_name, &spec, &request.policy)?;
+        let args = build_oci_run_args(&container_name, &spec, &effective_policy)?;
 
         let mut cmd = Command::new(&self.runtime_bin);
         cmd.args(&args).env_clear();
@@ -228,4 +253,39 @@ fn truncate_utf8(bytes: &[u8], max_bytes: usize) -> String {
         bytes
     };
     String::from_utf8_lossy(slice).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_core::{ComputeQuota, OciIsolationRuntime};
+
+    #[test]
+    fn oci_run_args_emit_microvm_runtime_and_imds_blocks() {
+        let mut policy = SandboxPolicy {
+            tier: IsolationTier::Tier2Container,
+            quota: ComputeQuota::default_container(),
+            required_worker_tags: vec![],
+            allowed_env_keys: vec![],
+            oci_runtime: OciIsolationRuntime::GVisor,
+            strict_kernel_isolation: true,
+            block_cloud_imds: true,
+            egress_allowlist: vec![],
+        };
+        let spec = OciContainerSpec {
+            image: "alpine:3.20".to_string(),
+            command: vec!["echo".to_string(), "ok".to_string()],
+            mounts: vec![],
+            env: BTreeMap::new(),
+        };
+        let args =
+            build_oci_run_args("orbit-u3-test", &spec, &policy).expect("valid strict gvisor args");
+        assert!(args.contains(&"--runtime=runsc".to_string()));
+        assert!(args.contains(&"--add-host=metadata.google.internal:127.0.0.1".to_string()));
+        assert!(args.contains(&"--add-host=metadata.azure.internal:127.0.0.1".to_string()));
+
+        // Strict isolation rejects bare runc
+        policy.oci_runtime = OciIsolationRuntime::StandardRunc;
+        assert!(build_oci_run_args("orbit-u3-test", &spec, &policy).is_err());
+    }
 }

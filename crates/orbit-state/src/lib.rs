@@ -9,7 +9,17 @@ pub mod s3_artifact;
 pub mod sqlite;
 pub mod store;
 
-pub use artifact::{ArtifactHealth, ArtifactStore, LocalArtifactStore};
+pub use artifact::{ArtifactHealth, ArtifactMeta, ArtifactStore, LocalArtifactStore};
+
+/// Production [`orbit_core::OrbitClock`] backed by the OS UTC system clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl orbit_core::OrbitClock for SystemClock {
+    fn now(&self) -> time::OffsetDateTime {
+        time::OffsetDateTime::now_utc()
+    }
+}
 pub use config::{
     parse_artifact_store_url, parse_database_url, redact_artifact_config, redact_database_url,
     redact_presigned_url, ArtifactBackend, DatabaseBackend, PostgresConfig, S3ArtifactConfig,
@@ -22,19 +32,21 @@ pub use sqlite::{
     MIN_SQLITE_VERSION,
 };
 pub use store::{
-    AcquireLeaseParams, ActiveAgentRunRecord, AnalyticsBucketData, AnalyticsTimeseriesData,
-    AnalyticsTotalsData, CachedLlmResponse, CreateApiKeyParams, CreateBarrierParams,
-    CreateReplayTaskParams, DagEdge, DagNodeInsertParams, DeleteStateParams, MetricsSnapshot,
-    ModelMetrics, ModelUsageData, ProviderUsageData, PublishTopicMessageParams, PutCachedLlmParams,
+    run_gc_pass, AcquireLeaseParams, ActiveAgentRunRecord, AnalyticsBucketData,
+    AnalyticsTimeseriesData, AnalyticsTotalsData, CachedLlmResponse, CreateApiKeyParams,
+    CreateBarrierParams, CreateReplayTaskParams, CreateSteeringDirectiveParams, DagEdge,
+    DagNodeInsertParams, DeleteStateParams, GcConfig, GcReport, MetricsSnapshot, ModelMetrics,
+    ModelUsageData, ProviderUsageData, PublishTopicMessageParams, PutCachedLlmParams,
     ReadStateParams, ReceiveMailboxParams, RecordEventParams, RecordPlanRevisionParams,
-    RecordVerificationParams, ReleaseLeaseParams, RenewLeaseParams, SafetyShieldData,
-    SaveContextBundleParams, SaveExecutionPlanParams, SendMailboxMessageParams,
-    SettleLlmCallParams, SpawnChildParams, StartupReconciliationReport, StateCallerContext,
-    StateStore, StateTxOperation, StateTxParams, StateTxResult, StorageHealth, StoredApiKey,
-    StoredBarrier, StoredExecutionPlan, StoredLease, StoredMailboxMessage, StoredModel,
-    StoredPlanRevision, StoredProvider, StoredStateConflict, StoredStateEntry, StoredStateSummary,
-    StoredTask, StoredTopicSubscription, StoredVerification, StoredWorker, SubmitDagParams,
-    SubmitDagResult, SubmitTaskParams, SubscribeTopicParams, SupervisionOutcome,
+    RecordVerificationParams, ReleaseLeaseParams, RenewLeaseParams, RunningTaskCounts,
+    SafetyShieldData, SaveContextBundleParams, SaveExecutionPlanParams, SearchSharedStateParams,
+    SearchSharedStateResult, SendMailboxMessageParams, SettleLlmCallParams, SpawnChildParams,
+    StartupReconciliationReport, StateCallerContext, StateStore, StateTxOperation, StateTxParams,
+    StateTxResult, SteeringDirectiveRecord, StorageHealth, StoredApiKey, StoredBarrier,
+    StoredExecutionPlan, StoredLease, StoredMailboxMessage, StoredModel, StoredPlanRevision,
+    StoredProvider, StoredStateConflict, StoredStateEntry, StoredStateSearchHit,
+    StoredStateSummary, StoredTask, StoredTopicSubscription, StoredVerification, StoredWorker,
+    SubmitDagParams, SubmitDagResult, SubmitTaskParams, SubscribeTopicParams, SupervisionOutcome,
     SyncReconcileReport, ToolMetrics, UpdateExecutionPlanParams, UsageRecordParams,
     WorkerRegistrationParams, WorkerTelemetryUpdate, WorkflowProgressRecord, WorkflowSummaryData,
     WriteStateParams,

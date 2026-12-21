@@ -16,6 +16,76 @@ export class OrbitError extends Error {
   }
 }
 
+export class StaleEpochError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "StaleEpochError";
+  }
+}
+
+export class BudgetExceededError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "BudgetExceededError";
+  }
+}
+
+export class CapabilityDeniedError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "CapabilityDeniedError";
+  }
+}
+
+export class ParameterBindingViolationError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "ParameterBindingViolationError";
+  }
+}
+
+export class TaintPolicyBlockedError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "TaintPolicyBlockedError";
+  }
+}
+
+export class PiiPolicyBlockedError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "PiiPolicyBlockedError";
+  }
+}
+
+export class BlindRetryForbiddenError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "BlindRetryForbiddenError";
+  }
+}
+
+export class BackpressureError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "BackpressureError";
+  }
+}
+
+export class VerificationFailedError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "VerificationFailedError";
+  }
+}
+
+export class ToolQuarantinedError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "ToolQuarantinedError";
+  }
+}
+
 export function isApiErrorResponse(value: unknown): value is ApiErrorResponse {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
@@ -26,6 +96,21 @@ export function isApiErrorResponse(value: unknown): value is ApiErrorResponse {
   );
 }
 
+const ERROR_CODE_MAP: Record<string, new (err: ApiErrorResponse) => OrbitError> = {
+  STALE_EPOCH: StaleEpochError,
+  BUDGET_EXCEEDED: BudgetExceededError,
+  CAPABILITY_DENIED: CapabilityDeniedError,
+  CAPABILITY_EXPIRED: CapabilityDeniedError,
+  PARAMETER_BINDING_VIOLATION: ParameterBindingViolationError,
+  TAINT_POLICY_BLOCKED: TaintPolicyBlockedError,
+  PII_POLICY_BLOCKED: PiiPolicyBlockedError,
+  BLIND_RETRY_FORBIDDEN: BlindRetryForbiddenError,
+  BACKPRESSURE: BackpressureError,
+  VERIFICATION_FAILED: VerificationFailedError,
+  TOOL_QUARANTINED: ToolQuarantinedError,
+};
+
 export function errorFromApi(err: ApiErrorResponse): OrbitError {
-  return new OrbitError(err);
+  const Cls = ERROR_CODE_MAP[err.code];
+  return Cls ? new Cls(err) : new OrbitError(err);
 }

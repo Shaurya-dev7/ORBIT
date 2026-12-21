@@ -80,6 +80,7 @@ fn grants_for(models: &[&str], now: OffsetDateTime) -> CapabilitySet {
             capability: Capability::llm(*m, WildcardPolicy::Deny).unwrap(),
             expires_at: now + Duration::hours(1),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     }

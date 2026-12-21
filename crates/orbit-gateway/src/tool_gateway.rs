@@ -8,14 +8,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orbit_core::{
-    evaluate_taint_policy, verify_definition_pin, BudgetDelta, BudgetLimits, BudgetThresholds,
-    CallFingerprint, Capability, CapabilitySet, CheckpointKind, CheckpointRecord, ContentDigest,
-    CoreError, EffectId, EffectRecord, EffectTransition, EventKind, ExecutionMode, IdempotencyKey,
-    NanoUsd, PayloadRef, ReservationId, SandboxPolicy, TaintState, TaskId, TaskState,
-    TaskTransitionTrigger, ToolKind, ToolReplayPolicy, ToolSideEffectClass, ToolSpec, UsageSource,
+    compute_canonical_mcp_tool_digest, evaluate_taint_policy_with_grant, merge_batch_taints,
+    search_authorized_tools, validate_readonly_tool_batch, verify_bound_params,
+    verify_definition_pin, AttemptEpoch, BatchToolItem, BatchValidationConfig, BudgetDelta,
+    BudgetLimits, BudgetThresholds, CallFingerprint, Capability, CapabilityGrant, CapabilitySet,
+    CheckpointKind, CheckpointRecord, ContentDigest, CoreError, EffectId, EffectRecord,
+    EffectTransition, EventKind, ExecutionMode, IdempotencyKey, NanoUsd, PayloadRef, ReservationId,
+    SandboxPolicy, StepKey, TaintState, TaskId, TaskState, TaskTransitionTrigger, ToolKind,
+    ToolReplayPolicy, ToolSearchQuery, ToolSideEffectClass, ToolSpec, ToolTrustLevel, UsageSource,
     WatchdogConfig, WatchdogOperationKind, WatchdogVerdict, WildcardPolicy,
 };
-use orbit_protocol::{InvokeToolRequest, InvokeToolResponse};
+use orbit_protocol::{
+    BatchToolResultDto, InvokeToolBatchRequest, InvokeToolBatchResponse, InvokeToolRequest,
+    InvokeToolResponse, SearchToolsRequest, SearchToolsResponse, ToolSearchMatchDto,
+};
 use orbit_sandbox::{SandboxExecRequest, SandboxExecutor, SandboxPayload, WasmSandboxExecutor};
 use orbit_state::{ArtifactStore, RecordEventParams, StateError, StateStore, UsageRecordParams};
 use serde_json::json;
@@ -35,15 +41,19 @@ pub struct ToolGatewayConfig {
     pub inline_tool_output_limit_bytes: usize,
     pub fleet_limits: BudgetLimits,
     pub thresholds: BudgetThresholds,
+    pub enforce_disclosed_surface: bool,
 }
 
 impl Default for ToolGatewayConfig {
     fn default() -> Self {
+        let enforce_disclosed_surface = std::env::var("ORBIT_ENFORCE_DISCLOSED_TOOL_SURFACE")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         Self {
             inline_tool_output_limit_bytes: 8192,
             fleet_limits: BudgetLimits::default(),
             thresholds: BudgetThresholds::new(Some(70), Some(85), Some(100))
                 .expect("valid default thresholds"),
+            enforce_disclosed_surface,
         }
     }
 }
@@ -70,6 +80,14 @@ pub fn compute_tool_definition_digest(
     Ok(ContentDigest::new(hex::encode(Sha256::digest(&canonical)))?)
 }
 
+type ReadonlyDedupMap = std::collections::HashMap<
+    (TaskId, u64),
+    std::collections::HashMap<String, (serde_json::Value, TaintState)>,
+>;
+
+type DisclosedToolsMap =
+    std::collections::HashMap<(TaskId, u64), std::collections::HashSet<orbit_core::ToolId>>;
+
 /// Centralized, out-of-band external tool & MCP syscall gateway.
 pub struct ToolGateway<S: StateStore + ?Sized> {
     store: Arc<S>,
@@ -77,9 +95,28 @@ pub struct ToolGateway<S: StateStore + ?Sized> {
     vault: Arc<SecretVault>,
     config: ToolGatewayConfig,
     watchdog: Arc<VelocityWatchdog>,
-    budget: Mutex<BudgetCoordinator>,
+    budget: Arc<Mutex<BudgetCoordinator>>,
     http: reqwest::Client,
     wasm_sandbox: Arc<WasmSandboxExecutor>,
+    readonly_dedup_cache: Arc<Mutex<ReadonlyDedupMap>>,
+    disclosed_tools: Arc<Mutex<DisclosedToolsMap>>,
+}
+
+impl<S: StateStore + ?Sized> Clone for ToolGateway<S> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            artifacts: Arc::clone(&self.artifacts),
+            vault: Arc::clone(&self.vault),
+            config: self.config.clone(),
+            watchdog: Arc::clone(&self.watchdog),
+            budget: Arc::clone(&self.budget),
+            http: self.http.clone(),
+            wasm_sandbox: Arc::clone(&self.wasm_sandbox),
+            readonly_dedup_cache: Arc::clone(&self.readonly_dedup_cache),
+            disclosed_tools: Arc::clone(&self.disclosed_tools),
+        }
+    }
 }
 
 impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
@@ -97,9 +134,11 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             vault,
             config,
             watchdog: Arc::new(VelocityWatchdog::new(WatchdogConfig::default())),
-            budget: Mutex::new(budget),
+            budget: Arc::new(Mutex::new(budget)),
             http: reqwest::Client::new(),
             wasm_sandbox,
+            readonly_dedup_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            disclosed_tools: Arc::new(Mutex::new(std::collections::HashMap::new())),
         })
     }
 
@@ -299,7 +338,7 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             }
         }
 
-        // 4. Quarantine & Cryptographic Tool Pinning ("Rug-Pull Shield")
+        // 4. Quarantine & Disclosed-Surface Lock & Cryptographic Tool Pinning ("Rug-Pull Shield")
         if tool.quarantined {
             return Err(CoreError::ToolQuarantined {
                 tool_name: tool.name.clone(),
@@ -307,12 +346,47 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             .into());
         }
 
+        if self.config.enforce_disclosed_surface && tool.kind == ToolKind::Mcp {
+            let is_disclosed = {
+                let guard = self.disclosed_tools.lock().await;
+                guard
+                    .get(&(input.task_id, input.attempt_epoch.as_u64()))
+                    .is_some_and(|set| set.contains(&tool.tool_id))
+            };
+            if !is_disclosed {
+                self.store
+                    .record_event(RecordEventParams {
+                        ts: now,
+                        workflow_id: wf_id,
+                        task_id: Some(input.task_id),
+                        attempt_epoch: Some(input.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::ToolSurfaceViolation,
+                        detail: json!({
+                            "tool_id": tool.tool_id,
+                            "tool_name": tool.name,
+                            "reason": "MCP tool not disclosed in current task session",
+                        }),
+                    })
+                    .await?;
+                return Err(CoreError::ToolNotDisclosed {
+                    tool_name: tool.name.clone(),
+                }
+                .into());
+            }
+        }
+
         let observed_digest = if let Some(ref obs) = input.req.observed_definition_digest {
             obs.clone()
         } else if tool.kind == ToolKind::Mcp {
             if let Some(ref url) = tool.endpoint_url {
-                self.fetch_mcp_tool_digest(url, &tool.name, tool.timeout_ms)
-                    .await?
+                self.fetch_mcp_tool_digest(
+                    url,
+                    &tool.name,
+                    &tool.pinned_definition_digest,
+                    tool.timeout_ms,
+                )
+                .await?
             } else {
                 tool.pinned_definition_digest.clone()
             }
@@ -374,10 +448,16 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             .into());
         }
 
-        // 6. Dynamic Taint Policy Check (IFC)
-        if let Err(err) = evaluate_taint_policy(
+        // 6. Parameter-Bound Capability Verification & Dynamic Taint Policy Check (IFC)
+        let matching_grant = cap_set.matching_grant(&required_cap, now).cloned();
+        if let Some(ref g) = matching_grant {
+            verify_bound_params(g, &input.req.arguments)?;
+        }
+        if let Err(err) = evaluate_taint_policy_with_grant(
             &stored_task.taint_state,
             &tool,
+            matching_grant.as_ref(),
+            Some(&input.req.arguments),
             input.req.approved_taint_override,
         ) {
             self.store
@@ -397,12 +477,28 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             return Err(err.into());
         }
 
-        // 7. Input Schema Validation, Watchdog & Atomic Budget Reservation (tool_calls: 1)
+        // 7. Input Schema Validation, Selective Signature Masking, Watchdog & Atomic Budget Reservation
         validate_arguments_against_schema(
             &tool.name,
             &tool.input_schema_json,
             &input.req.arguments,
         )?;
+
+        let normalized_args_json = serde_json::to_string(&input.req.arguments).unwrap_or_default();
+        let action_sig = orbit_core::semantic_signature(&tool.name, &normalized_args_json, "");
+        if self
+            .watchdog
+            .is_signature_suppressed(input.task_id, &action_sig)
+        {
+            return Err(GatewayError::ActionSignatureSuppressed {
+                tool: tool.name.clone(),
+                signature: action_sig,
+                message: format!(
+                    "ORBIT temporarily blocked repeat call to '{}' with identical normalized arguments; try a different argument, file, or strategy",
+                    tool.name
+                ),
+            });
+        }
 
         if let WatchdogVerdict::PauseForInspection {
             pattern,
@@ -475,9 +571,66 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             )?;
         }
 
-        // 8. Side-Effect Ledger (INV-05) for Mutating tools
+        // 8. Side-Effect Ledger (INV-05) & Read-Only Dedup Cache
+        let args_canonical =
+            serde_json::to_vec(&input.req.arguments).map_err(StateError::Serialization)?;
+        let dedup_key = format!(
+            "{}:{}",
+            tool.name,
+            hex::encode(Sha256::digest(&args_canonical))
+        );
+        let attempt_key = (input.task_id, input.attempt_epoch.as_u64());
+
+        if tool.side_effect_class == ToolSideEffectClass::ReadOnly
+            && exec_mode == ExecutionMode::Live
+        {
+            let cached_opt = {
+                let guard = self.readonly_dedup_cache.lock().await;
+                guard
+                    .get(&attempt_key)
+                    .and_then(|m| m.get(&dedup_key))
+                    .cloned()
+            };
+            if let Some((mut cached_out, cached_taint)) = cached_opt {
+                let mut b = self.budget.lock().await;
+                let _ = b.release(res_id);
+                let next_taint = stored_task.taint_state.merge_from(&cached_taint);
+                if next_taint != stored_task.taint_state {
+                    self.store
+                        .update_task_taint(input.task_id, &next_taint, now)
+                        .await?;
+                }
+                if let Some(obj) = cached_out.as_object_mut() {
+                    obj.insert("deduplicated".to_string(), json!(true));
+                    obj.insert(
+                        "system_note".to_string(),
+                        json!("ORBIT_DEDUP_HIT: identical read-only call already executed in this attempt; reuse this result or change parameters"),
+                    );
+                } else {
+                    cached_out = json!({
+                        "deduplicated": true,
+                        "system_note": "ORBIT_DEDUP_HIT: identical read-only call already executed in this attempt; reuse this result or change parameters",
+                        "result": cached_out,
+                    });
+                }
+                return Ok(InvokeToolResponse {
+                    status: "succeeded".to_string(),
+                    output: cached_out,
+                    artifact_ref: None,
+                    paged: false,
+                    replayed: false,
+                    effect_id: None,
+                    task_taint: next_taint,
+                });
+            }
+        }
+
         let mut active_effect_id: Option<EffectId> = None;
         if tool.side_effect_class == ToolSideEffectClass::Mutating {
+            {
+                let mut guard = self.readonly_dedup_cache.lock().await;
+                guard.remove(&attempt_key);
+            }
             let idem_raw = input
                 .req
                 .idempotency_key
@@ -607,6 +760,76 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                     now,
                 )
                 .await;
+                let err_str = err.to_string();
+                let err_sig =
+                    orbit_core::semantic_signature(&tool.name, &normalized_args_json, &err_str);
+                let obs = orbit_core::TrajectoryObservation {
+                    call_kind: WatchdogOperationKind::Tool,
+                    target: tool.name.clone(),
+                    provider: None,
+                    structural_key: format!("tool:{}", tool.name),
+                    content_digest: err_sig.clone(),
+                    normalized_action_sig: Some(action_sig.clone()),
+                    normalized_error_sig: Some(err_sig),
+                    had_tool_calls: false,
+                    truncated_or_context_overflow: false,
+                    current_max_tokens: None,
+                    normalized_text: Some(err_str),
+                    state_digest: None,
+                };
+                match self.watchdog.evaluate_observation(input.task_id, obs) {
+                    iv @ (orbit_core::LoopIntervention::InjectSteeringNudge { .. }
+                    | orbit_core::LoopIntervention::SuppressSignatureAndNudge { .. }
+                    | orbit_core::LoopIntervention::AutoBoostMaxTokens { .. }
+                    | orbit_core::LoopIntervention::CrossProviderFreshEyes { .. }) => {
+                        self.watchdog
+                            .set_pending_intervention(input.task_id, iv.clone());
+                        let _ = self
+                            .store
+                            .record_event(RecordEventParams {
+                                ts: OffsetDateTime::now_utc(),
+                                workflow_id: wf_id,
+                                task_id: Some(input.task_id),
+                                attempt_epoch: Some(input.attempt_epoch),
+                                execution_mode: exec_mode,
+                                kind: EventKind::LoopHealingTriggered,
+                                detail: serde_json::to_value(&iv)
+                                    .unwrap_or(serde_json::Value::Null),
+                            })
+                            .await;
+                    }
+                    orbit_core::LoopIntervention::PauseTask {
+                        pattern,
+                        tier: _,
+                        reason,
+                    } => {
+                        let _ = self
+                            .store
+                            .record_event(RecordEventParams {
+                                ts: OffsetDateTime::now_utc(),
+                                workflow_id: wf_id,
+                                task_id: Some(input.task_id),
+                                attempt_epoch: Some(input.attempt_epoch),
+                                execution_mode: exec_mode,
+                                kind: EventKind::VelocityWatchdogTripped,
+                                detail: json!({ "pattern": pattern, "reason": reason }),
+                            })
+                            .await;
+                        let _ = self
+                            .store
+                            .transition_task(
+                                input.task_id,
+                                TaskTransitionTrigger::Paused {
+                                    reason: reason.clone(),
+                                },
+                                None,
+                                OffsetDateTime::now_utc(),
+                            )
+                            .await;
+                        return Err(CoreError::VelocityWatchdogTripped { reason }.into());
+                    }
+                    orbit_core::LoopIntervention::None => {}
+                }
                 return Err(err);
             }
             Err(_elapsed) => {
@@ -699,6 +922,19 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             (raw_output, None, false)
         };
 
+        if tool.side_effect_class == ToolSideEffectClass::ReadOnly
+            && exec_mode == ExecutionMode::Live
+        {
+            let mut guard = self.readonly_dedup_cache.lock().await;
+            if guard.len() >= 1024 && !guard.contains_key(&attempt_key) {
+                guard.clear();
+            }
+            let entry = guard.entry(attempt_key).or_default();
+            if entry.len() < 128 {
+                entry.insert(dedup_key, (final_output.clone(), next_taint.clone()));
+            }
+        }
+
         let response = InvokeToolResponse {
             status: "succeeded".to_string(),
             output: final_output,
@@ -782,6 +1018,93 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                 }),
             })
             .await?;
+
+        let ok_digest =
+            orbit_core::semantic_signature(&tool.name, &normalized_args_json, &output_str);
+        let ok_obs = orbit_core::TrajectoryObservation {
+            call_kind: WatchdogOperationKind::Tool,
+            target: tool.name.clone(),
+            provider: None,
+            structural_key: format!("tool:{}", tool.name),
+            content_digest: ok_digest,
+            normalized_action_sig: Some(action_sig),
+            normalized_error_sig: None,
+            had_tool_calls: false,
+            truncated_or_context_overflow: false,
+            current_max_tokens: None,
+            normalized_text: None,
+            state_digest: None,
+        };
+        match self.watchdog.evaluate_observation(input.task_id, ok_obs) {
+            orbit_core::LoopIntervention::None => {
+                if self
+                    .watchdog
+                    .record_progress_and_check_recovery(input.task_id)
+                {
+                    let _ = self
+                        .store
+                        .record_event(RecordEventParams {
+                            ts: OffsetDateTime::now_utc(),
+                            workflow_id: wf_id,
+                            task_id: Some(input.task_id),
+                            attempt_epoch: Some(input.attempt_epoch),
+                            execution_mode: exec_mode,
+                            kind: EventKind::LoopRecovered,
+                            detail: json!({ "tool_name": tool.name }),
+                        })
+                        .await;
+                }
+            }
+            iv @ (orbit_core::LoopIntervention::InjectSteeringNudge { .. }
+            | orbit_core::LoopIntervention::SuppressSignatureAndNudge { .. }
+            | orbit_core::LoopIntervention::AutoBoostMaxTokens { .. }
+            | orbit_core::LoopIntervention::CrossProviderFreshEyes { .. }) => {
+                self.watchdog
+                    .set_pending_intervention(input.task_id, iv.clone());
+                let _ = self
+                    .store
+                    .record_event(RecordEventParams {
+                        ts: OffsetDateTime::now_utc(),
+                        workflow_id: wf_id,
+                        task_id: Some(input.task_id),
+                        attempt_epoch: Some(input.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::LoopHealingTriggered,
+                        detail: serde_json::to_value(&iv).unwrap_or(serde_json::Value::Null),
+                    })
+                    .await;
+            }
+            orbit_core::LoopIntervention::PauseTask {
+                pattern,
+                tier: _,
+                reason,
+            } => {
+                let _ = self
+                    .store
+                    .record_event(RecordEventParams {
+                        ts: OffsetDateTime::now_utc(),
+                        workflow_id: wf_id,
+                        task_id: Some(input.task_id),
+                        attempt_epoch: Some(input.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::VelocityWatchdogTripped,
+                        detail: json!({ "pattern": pattern, "reason": reason }),
+                    })
+                    .await;
+                let _ = self
+                    .store
+                    .transition_task(
+                        input.task_id,
+                        TaskTransitionTrigger::Paused {
+                            reason: reason.clone(),
+                        },
+                        None,
+                        OffsetDateTime::now_utc(),
+                    )
+                    .await;
+                return Err(CoreError::VelocityWatchdogTripped { reason }.into());
+            }
+        }
 
         Ok(response)
     }
@@ -923,6 +1246,7 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
         &self,
         endpoint_url: &str,
         tool_name: &str,
+        pinned_digest: &ContentDigest,
         timeout_ms: u64,
     ) -> Result<ContentDigest, GatewayError> {
         let rpc_req = json!({
@@ -976,6 +1300,18 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             .ok_or_else(|| CoreError::ToolNotFound {
                 tool_name: tool_name.to_string(),
             })?;
+
+        let canonical = compute_canonical_mcp_tool_digest(found);
+        if &canonical == pinned_digest {
+            return Ok(canonical);
+        }
+        let has_extended_fields = found.get("title").is_some()
+            || found.get("outputSchema").is_some()
+            || found.get("output_schema").is_some()
+            || found.get("annotations").is_some();
+        if has_extended_fields {
+            return Ok(canonical);
+        }
 
         let desc = found
             .get("description")
@@ -1130,6 +1466,327 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                 Ok(res.output_json)
             }
         }
+    }
+
+    /// Capability-filtered BM25 tool search (`INV-06` zero-leakage).
+    pub async fn search_tools(
+        &self,
+        req: SearchToolsRequest,
+    ) -> Result<SearchToolsResponse, GatewayError> {
+        let task_id = TaskId::from_uuid(Uuid::parse_str(&req.task_id).map_err(|_| {
+            CoreError::InvalidIdentifier {
+                reason: format!("invalid task_id '{}'", req.task_id),
+            }
+        })?);
+        let stored = self
+            .store
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| StateError::NotFound(format!("task {task_id} not found")))?;
+        let epoch = AttemptEpoch::new(req.attempt_epoch);
+        stored.record.verify_epoch(epoch)?;
+
+        let cap_set = self.store.list_capability_grants(task_id).await?;
+        let grants: Vec<CapabilityGrant> = cap_set.grants().cloned().collect();
+        let catalog = self.store.list_tools().await?;
+
+        let side_effect_filter = match req.side_effect_filter.as_deref() {
+            None => None,
+            Some("read_only") => Some(ToolSideEffectClass::ReadOnly),
+            Some("mutating") => Some(ToolSideEffectClass::Mutating),
+            Some(other) => {
+                return Err(CoreError::InvalidIdentifier {
+                    reason: format!("invalid side_effect_filter '{other}'"),
+                }
+                .into());
+            }
+        };
+
+        let now = OffsetDateTime::now_utc();
+        let total_authorized = search_authorized_tools(
+            &ToolSearchQuery {
+                query: String::new(),
+                max_results: 50,
+                include_quarantined: false,
+                side_effect_filter,
+            },
+            &catalog,
+            &grants,
+            now,
+        )
+        .len();
+
+        let matches_core = search_authorized_tools(
+            &ToolSearchQuery {
+                query: req.query.clone(),
+                max_results: req.max_results.unwrap_or(10),
+                include_quarantined: false,
+                side_effect_filter,
+            },
+            &catalog,
+            &grants,
+            now,
+        );
+
+        let include_schemas = req.include_schemas.unwrap_or(true);
+        {
+            let mut guard = self.disclosed_tools.lock().await;
+            if guard.len() >= 1024 && !guard.contains_key(&(task_id, req.attempt_epoch)) {
+                guard.clear();
+            }
+            let entry = guard.entry((task_id, req.attempt_epoch)).or_default();
+            for m in &matches_core {
+                entry.insert(m.tool_id);
+            }
+        }
+        let matches: Vec<ToolSearchMatchDto> = matches_core
+            .into_iter()
+            .map(|m| {
+                let input_schema = if include_schemas {
+                    catalog
+                        .iter()
+                        .find(|t| t.tool_id == m.tool_id)
+                        .and_then(|t| serde_json::from_str(&t.input_schema_json).ok())
+                } else {
+                    None
+                };
+                ToolSearchMatchDto {
+                    tool_id: m.tool_id.to_string(),
+                    name: m.name,
+                    kind: match m.kind {
+                        ToolKind::Mcp => "mcp",
+                        ToolKind::Http => "http",
+                        ToolKind::Filesystem => "filesystem",
+                        ToolKind::Wasm => "wasm",
+                    }
+                    .to_string(),
+                    side_effect_class: match m.side_effect_class {
+                        ToolSideEffectClass::ReadOnly => "read_only",
+                        ToolSideEffectClass::Mutating => "mutating",
+                    }
+                    .to_string(),
+                    description: m.description,
+                    score: m.score,
+                    matched_terms: m.matched_terms,
+                    input_schema,
+                }
+            })
+            .collect();
+
+        let _ = self
+            .store
+            .record_event(RecordEventParams {
+                ts: now,
+                workflow_id: stored.record.workflow_id,
+                task_id: Some(task_id),
+                attempt_epoch: Some(epoch),
+                execution_mode: stored.execution_mode,
+                kind: EventKind::ToolsSearched,
+                detail: json!({
+                    "query": req.query,
+                    "total_authorized": total_authorized,
+                    "match_count": matches.len(),
+                }),
+            })
+            .await;
+
+        Ok(SearchToolsResponse {
+            query: req.query,
+            total_authorized,
+            matches,
+        })
+    }
+
+    /// Bounded concurrent execution of validated `ReadOnly` tools (`INV-05` + `INV-04` + taint join).
+    pub async fn invoke_batch(
+        &self,
+        req: InvokeToolBatchRequest,
+    ) -> Result<InvokeToolBatchResponse, GatewayError> {
+        let start = Instant::now();
+        let task_id = TaskId::from_uuid(Uuid::parse_str(&req.task_id).map_err(|_| {
+            CoreError::InvalidIdentifier {
+                reason: format!("invalid task_id '{}'", req.task_id),
+            }
+        })?);
+        let stored = self
+            .store
+            .get_task(task_id)
+            .await?
+            .ok_or_else(|| StateError::NotFound(format!("task {task_id} not found")))?;
+        let epoch = AttemptEpoch::new(req.attempt_epoch);
+        stored.record.verify_epoch(epoch)?;
+        let initial_taint = stored.taint_state.clone();
+
+        let mut resolved = std::collections::BTreeMap::new();
+        let mut batch_items = Vec::with_capacity(req.calls.len());
+        for (index, call) in req.calls.iter().enumerate() {
+            if !resolved.contains_key(&call.tool_name) {
+                let spec = self
+                    .store
+                    .get_tool_by_name(&call.tool_name)
+                    .await?
+                    .ok_or_else(|| CoreError::ToolNotFound {
+                        tool_name: call.tool_name.clone(),
+                    })?;
+                resolved.insert(call.tool_name.clone(), spec);
+            }
+            let step_key = StepKey::new(&call.step_key)?;
+            let arg_bytes =
+                serde_json::to_vec(&call.arguments).map_err(StateError::Serialization)?;
+            let arguments_digest = ContentDigest::new(hex::encode(Sha256::digest(&arg_bytes)))?;
+            batch_items.push(BatchToolItem {
+                index,
+                tool_name: call.tool_name.clone(),
+                step_key,
+                arguments_digest,
+            });
+        }
+
+        let mut cfg = BatchValidationConfig::default();
+        if let Some(mc) = req.max_concurrency {
+            cfg.max_concurrency = mc.max(1);
+        }
+        let validated = validate_readonly_tool_batch(&batch_items, &resolved, &cfg)?;
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(validated.effective_concurrency));
+        let mut join_set = tokio::task::JoinSet::new();
+
+        for (index, call) in req.calls.into_iter().enumerate() {
+            let permit_sem = Arc::clone(&sem);
+            let gw = self.clone();
+            let step_key = batch_items[index].step_key.clone();
+            let tool_name = call.tool_name.clone();
+            let observed_digest = call
+                .observed_definition_digest
+                .map(ContentDigest::new)
+                .transpose()?;
+            join_set.spawn(async move {
+                let _permit = permit_sem.acquire_owned().await;
+                let res = gw
+                    .invoke_tool(ToolInvokeInput {
+                        task_id,
+                        attempt_epoch: epoch,
+                        req: InvokeToolRequest {
+                            tool_name: call.tool_name,
+                            step_key: Some(step_key.clone()),
+                            arguments: call.arguments,
+                            idempotency_key: None,
+                            observed_definition_digest: observed_digest,
+                            approved_taint_override: false,
+                        },
+                    })
+                    .await;
+                (index, tool_name, step_key.as_str().to_string(), res)
+            });
+        }
+
+        let mut ordered: Vec<Option<BatchToolResultDto>> = vec![None; validated.items.len()];
+        let mut succeeded = 0usize;
+        let mut failed = 0usize;
+        let mut replayed_count = 0usize;
+
+        while let Some(joined) = join_set.join_next().await {
+            let (index, tool_name, step_key, res) = joined.map_err(|e| {
+                GatewayError::State(StateError::InvalidState(format!(
+                    "batch worker join error: {e}"
+                )))
+            })?;
+            match res {
+                Ok(ok_res) => {
+                    succeeded += 1;
+                    if ok_res.replayed {
+                        replayed_count += 1;
+                    }
+                    ordered[index] = Some(BatchToolResultDto {
+                        index,
+                        tool_name,
+                        step_key,
+                        ok: true,
+                        result: Some(ok_res),
+                        error_code: None,
+                        error_message: None,
+                    });
+                }
+                Err(err) => {
+                    failed += 1;
+                    let code = match &err {
+                        GatewayError::Core(c) => c.code().to_string(),
+                        GatewayError::State(StateError::Core(c)) => c.code().to_string(),
+                        GatewayError::State(_) => "STATE_ERROR".to_string(),
+                        GatewayError::Upstream { .. } => "UPSTREAM_ERROR".to_string(),
+                        GatewayError::CircuitBreakerTripped(..) => {
+                            "CIRCUIT_BREAKER_TRIPPED".to_string()
+                        }
+                        GatewayError::ActionSignatureSuppressed { .. } => {
+                            "ACTION_SIGNATURE_SUPPRESSED".to_string()
+                        }
+                        GatewayError::AllProvidersCoolingDown { .. } => {
+                            "PROVIDERS_COOLING_DOWN".to_string()
+                        }
+                    };
+                    ordered[index] = Some(BatchToolResultDto {
+                        index,
+                        tool_name,
+                        step_key,
+                        ok: false,
+                        result: None,
+                        error_code: Some(code),
+                        error_message: Some(err.to_string()),
+                    });
+                }
+            }
+        }
+
+        let results: Vec<BatchToolResultDto> = ordered.into_iter().flatten().collect();
+
+        // Monotonic deterministic taint join across all succeeded items in index order.
+        let mut observed_taints: Vec<(ToolTrustLevel, String)> = Vec::new();
+        for item in &results {
+            if item.ok {
+                if let Some(spec) = resolved.get(&item.tool_name) {
+                    observed_taints.push((spec.trust_level, spec.name.clone()));
+                }
+            }
+        }
+        let now = OffsetDateTime::now_utc();
+        let final_taint = merge_batch_taints(&initial_taint, &observed_taints);
+        if final_taint != initial_taint {
+            self.store
+                .update_task_taint(task_id, &final_taint, now)
+                .await?;
+        }
+
+        let wall_time_ms = start.elapsed().as_millis() as u64;
+        let _ = self
+            .store
+            .record_event(RecordEventParams {
+                ts: now,
+                workflow_id: stored.record.workflow_id,
+                task_id: Some(task_id),
+                attempt_epoch: Some(epoch),
+                execution_mode: stored.execution_mode,
+                kind: EventKind::ToolBatchExecuted,
+                detail: json!({
+                    "batch_size": results.len(),
+                    "effective_concurrency": validated.effective_concurrency,
+                    "succeeded": succeeded,
+                    "failed": failed,
+                    "replayed_count": replayed_count,
+                    "wall_time_ms": wall_time_ms,
+                }),
+            })
+            .await;
+
+        Ok(InvokeToolBatchResponse {
+            batch_size: results.len(),
+            effective_concurrency: validated.effective_concurrency,
+            succeeded,
+            failed,
+            replayed_count,
+            wall_time_ms,
+            task_taint: serde_json::to_value(&final_taint).unwrap_or(json!({"level": "clean"})),
+            results,
+        })
     }
 }
 

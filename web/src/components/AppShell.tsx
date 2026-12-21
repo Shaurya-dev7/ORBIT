@@ -6,6 +6,7 @@ import {
   Activity,
   BarChart3,
   Cpu,
+  Database,
   GitBranch,
   Globe,
   Menu,
@@ -25,6 +26,7 @@ const NAV_ITEMS = [
   { to: "/workflows", label: "Workflows", icon: GitBranch },
   { to: "/analytics", label: "Analytics & Savings", icon: BarChart3 },
   { to: "/providers", label: "LLM Providers", icon: Globe },
+  { to: "/memory", label: "Memory", icon: Database },
   { to: "/approvals", label: "Approvals & Safety", icon: ShieldAlert, badge: true },
   { to: "/workers", label: "Workers & Fleet", icon: Cpu },
   { to: "/governance", label: "Governance & Audit", icon: ShieldCheck },
@@ -208,17 +210,33 @@ export function AppShell() {
           <div className="flex items-center gap-3">
             <div
               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                stream.connected
+                stream.status === "connected"
                   ? "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]"
-                  : "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]"
+                  : stream.status === "unauthorized"
+                    ? "border-[#EF4444]/30 bg-[#EF4444]/10 text-[#F87171]"
+                    : stream.status === "reconnecting"
+                      ? "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]"
+                      : "border-[#334155] bg-[#161B26] text-[#94A3B8]"
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  stream.connected ? "animate-pulse bg-[#10B981]" : "bg-[#F59E0B]"
+                  stream.status === "connected"
+                    ? "animate-pulse bg-[#10B981]"
+                    : stream.status === "unauthorized"
+                      ? "bg-[#EF4444]"
+                      : stream.status === "reconnecting"
+                        ? "bg-[#F59E0B]"
+                        : "bg-[#64748B]"
                 }`}
               />
-              {stream.connected ? "Live SSE" : "Reconnecting"}
+              {stream.status === "connected"
+                ? "Live"
+                : stream.status === "unauthorized"
+                  ? "Auth Required"
+                  : stream.status === "reconnecting"
+                    ? "Reconnecting"
+                    : "Disconnected"}
             </div>
 
             <button

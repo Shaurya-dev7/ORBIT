@@ -8,15 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use orbit_core::{
-    normalize_runtime_key, select_best_worker, select_preemption_victim,
-    worker_matches_requirements, AttemptEpoch, CheckpointKind, CheckpointRecord, CoreError,
-    DrrScheduler, EffectRecord, EffectStatus, EffectTransition, ExecutionMode, FairnessConfig,
-    PayloadRef, RunningTaskCandidate, TaskId, TaskPriority, TaskState, TaskTransitionTrigger,
-    WorkerNodeDescriptor, WorkerSlot,
+    hmac_sha256_hex, normalize_runtime_key, select_best_worker, select_preemption_victim,
+    validate_http_push_entrypoint, worker_matches_requirements, AttemptEpoch, CheckpointKind,
+    CheckpointRecord, CoreError, DrrScheduler, EffectRecord, EffectStatus, EffectTransition,
+    ExecutionMode, FairnessConfig, OrbitClock, PayloadRef, RunningTaskCandidate, TaskId,
+    TaskPriority, TaskState, TaskTransitionTrigger, WorkerNodeDescriptor, WorkerSlot,
 };
 use orbit_protocol::ipc_v1::{IpcEnvelope, IpcMessage, PROTOCOL_VERSION};
 use orbit_protocol::{ApiErrorResponse, CheckpointDto, EffectOutcomeKind};
-use orbit_state::{StartupReconciliationReport, StateError, StateStore};
+use orbit_state::{StartupReconciliationReport, StateError, StateStore, SystemClock};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, Mutex, RwLock};
@@ -94,6 +94,8 @@ pub struct SupervisorConfig {
     pub max_tasks_before_recycle: u64,
     /// Per-workflow concurrent task cap (`None` defaults to `scheduler.max_global_concurrency`).
     pub max_per_workflow_concurrency: Option<usize>,
+    /// Cluster-wide per-tenant concurrent task cap (`None` = unlimited).
+    pub max_tenant_concurrency: Option<usize>,
     /// Maximum queued tasks admitted before rejecting with retryable `BACKPRESSURE`.
     pub max_queue_depth: usize,
     /// Urgency window (seconds) before `deadline_at` to boost effective priority by 1 tier.
@@ -104,6 +106,14 @@ pub struct SupervisorConfig {
     pub enable_preemption: bool,
     /// Grace window waiting for cooperative `TaskPreempted` ack before atomic store fallback.
     pub preemption_grace: Duration,
+    /// Shared daemon worker authentication token injected into spawned workers (`ORBIT_TASK_TOKEN`).
+    pub worker_auth_token: Option<String>,
+    /// Whether `http_push` / `webhook` agents may target loopback/private IPs (local dev/tests).
+    pub allow_local_http_push: bool,
+    /// HTTP timeout for `http_push` / `webhook` dispatch calls.
+    pub http_push_timeout: Duration,
+    /// Deterministic clock source (defaults to [`SystemClock`]; override with [`orbit_core::VirtualClock`] in tests).
+    pub clock: Arc<dyn OrbitClock>,
 }
 
 impl SupervisorConfig {
@@ -132,6 +142,21 @@ impl SupervisorConfig {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&n| n > 0);
+        let max_tenant_concurrency = std::env::var("ORBIT_MAX_TENANT_CONCURRENCY")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0);
+        let allow_local_http_push = std::env::var("ORBIT_ALLOW_LOCAL_HTTP_PUSH")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+            .unwrap_or(true);
+        let http_push_timeout = Duration::from_millis(
+            std::env::var("ORBIT_HTTP_PUSH_TIMEOUT_MS")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&ms| ms > 0)
+                .unwrap_or(30_000),
+        );
         let max_queue_depth = std::env::var("ORBIT_MAX_QUEUE_DEPTH")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -179,11 +204,18 @@ impl SupervisorConfig {
             max_tasks_per_warm_worker,
             max_tasks_before_recycle,
             max_per_workflow_concurrency,
+            max_tenant_concurrency,
             max_queue_depth,
             deadline_boost_window_secs,
             worker_tags,
             enable_preemption,
             preemption_grace: Duration::from_millis(200),
+            worker_auth_token: std::env::var("ORBIT_WORKER_AUTH_TOKEN")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
+            allow_local_http_push,
+            http_push_timeout,
+            clock: Arc::new(SystemClock),
         }
     }
 
@@ -195,6 +227,7 @@ impl SupervisorConfig {
                 .max_per_workflow_concurrency
                 .unwrap_or(self.scheduler.max_global_concurrency),
             max_per_agent_concurrency: self.scheduler.max_per_agent_concurrency,
+            max_tenant_concurrency: self.max_tenant_concurrency,
             max_queue_depth: self.max_queue_depth,
             deadline_boost_window_secs: self.deadline_boost_window_secs,
             drr_quantum: 1,
@@ -306,6 +339,7 @@ pub struct SupervisorHandle<S: StateStore + ?Sized> {
     unschedulable_placement_tasks: Arc<AtomicU64>,
     ipc_address: String,
     remote_dispatcher: Option<Arc<dyn RemoteDispatcher>>,
+    clock: Arc<dyn OrbitClock>,
 }
 
 impl<S: StateStore + ?Sized> Clone for SupervisorHandle<S> {
@@ -323,12 +357,18 @@ impl<S: StateStore + ?Sized> Clone for SupervisorHandle<S> {
             unschedulable_placement_tasks: Arc::clone(&self.unschedulable_placement_tasks),
             ipc_address: self.ipc_address.clone(),
             remote_dispatcher: self.remote_dispatcher.clone(),
+            clock: Arc::clone(&self.clock),
         }
     }
 }
 
 impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
     /// Returns `true` when Stage 2 gRPC remote worker transport is enabled.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn OrbitClock> {
+        &self.clock
+    }
+
     #[must_use]
     pub fn grpc_enabled(&self) -> bool {
         self.remote_dispatcher.is_some()
@@ -368,7 +408,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
         if let Some(ref remote) = self.remote_dispatcher {
             let _ = remote.set_worker_draining(worker_id, draining).await;
         }
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         let _ = self
             .store
             .set_worker_draining(worker_id, draining, now)
@@ -405,7 +445,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
         if let Some(ref remote) = self.remote_dispatcher {
             let _ = remote.send_preempt(task_id, epoch, reason.clone()).await;
         }
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         let updated = self
             .store
             .preempt_task(task_id, epoch, &reason, now)
@@ -463,7 +503,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
                     task_id,
                     TaskTransitionTrigger::Cancelled { reason },
                     None,
-                    time::OffsetDateTime::now_utc(),
+                    self.clock.now(),
                 )
                 .await?;
             return Ok(());
@@ -494,7 +534,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
                 task_id: Some(task_id),
                 attempt_epoch: Some(epoch),
                 traceparent: None,
-                sent_at: time::OffsetDateTime::now_utc(),
+                sent_at: self.clock.now(),
                 payload: IpcMessage::TaskCancel {
                     task_id,
                     attempt_epoch: epoch,
@@ -559,7 +599,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
                                                     .into(),
                                             },
                                             None,
-                                            time::OffsetDateTime::now_utc(),
+                                            self.clock.now(),
                                         )
                                         .await;
                                     let _ = self
@@ -568,7 +608,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
                                             stid,
                                             TaskTransitionTrigger::RecoveryReadyToRequeue,
                                             None,
-                                            time::OffsetDateTime::now_utc(),
+                                            self.clock.now(),
                                         )
                                         .await;
                                 }
@@ -587,7 +627,7 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
                         task_id,
                         TaskTransitionTrigger::Cancelled { reason },
                         None,
-                        time::OffsetDateTime::now_utc(),
+                        self.clock.now(),
                     )
                     .await;
             }
@@ -608,6 +648,7 @@ struct PendingDispatch {
     traceparent: Option<String>,
     dependency_outputs: serde_json::Value,
     barrier_results: serde_json::Value,
+    task_token: Option<String>,
 }
 
 impl PendingDispatch {
@@ -635,6 +676,7 @@ fn make_dispatch_envelope(pending: PendingDispatch, sent_at: time::OffsetDateTim
             fork_after_step: pending.fork_after_step,
             dependency_outputs: pending.dependency_outputs,
             barrier_results: pending.barrier_results,
+            task_token: pending.task_token,
         },
     }
 }
@@ -654,10 +696,13 @@ pub struct Supervisor<S: StateStore + ?Sized> {
     unschedulable_placement_tasks: Arc<AtomicU64>,
     on_step_progress: Option<ProgressHook>,
     remote_dispatcher: Option<Arc<dyn RemoteDispatcher>>,
+    clock: Arc<dyn OrbitClock>,
+    http_client: reqwest::Client,
 }
 
 impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
     pub fn new(store: Arc<S>, config: SupervisorConfig) -> Self {
+        let clock = Arc::clone(&config.clock);
         Self {
             store,
             config,
@@ -672,7 +717,15 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             unschedulable_placement_tasks: Arc::new(AtomicU64::new(0)),
             on_step_progress: None,
             remote_dispatcher: None,
+            clock,
+            http_client: reqwest::Client::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn OrbitClock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     #[must_use]
@@ -702,6 +755,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             unschedulable_placement_tasks: Arc::clone(&self.unschedulable_placement_tasks),
             ipc_address: self.config.ipc_address.clone(),
             remote_dispatcher: self.remote_dispatcher.clone(),
+            clock: Arc::clone(&self.clock),
         }
     }
 
@@ -710,7 +764,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
     /// `running` tasks `recovering`, releasing orphaned budget reservations, marking stale workers
     /// `offline`), then validates checkpoints and requeues eligible `recovering` tasks.
     pub async fn recover_on_startup(&self) -> Result<StartupReconciliationReport, StateError> {
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         let report = self.store.reconcile_on_startup(now).await?;
         let _ = self.store.reap_expired_and_dead_leases(now).await?;
         let recovering = self
@@ -817,7 +871,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 })
                 .collect()
         };
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         for tx in shutdown_txs {
             let env = IpcEnvelope {
                 protocol_version: PROTOCOL_VERSION.to_string(),
@@ -851,7 +905,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
     }
 
     async fn dispatch_tick(&self) -> Result<(), StateError> {
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         let _ = self.store.reconcile_dag_and_barriers(now).await?;
         let fairness = self.config.fairness_config();
 
@@ -951,12 +1005,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                                     // Atomic store fallback re-verifies epoch & has_inflight_effect == false (INV-05).
                                     if self
                                         .store
-                                        .preempt_task(
-                                            v_tid,
-                                            v_epoch,
-                                            &reason,
-                                            time::OffsetDateTime::now_utc(),
-                                        )
+                                        .preempt_task(v_tid, v_epoch, &reason, self.clock.now())
                                         .await
                                         .is_ok()
                                     {
@@ -985,7 +1034,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                         continue;
                     };
 
-                    let dispatch_now = time::OffsetDateTime::now_utc();
+                    let dispatch_now = self.clock.now();
                     let raw_cps = self.store.list_checkpoints(task_id).await?;
                     let cps = raw_cps
                         .into_iter()
@@ -1013,6 +1062,19 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                         .await?;
                     let dependency_outputs = self.store.get_dependency_outputs(task_id).await?;
                     let barrier_results = self.store.get_barrier_results_for_task(task_id).await?;
+                    let tenant_id = self
+                        .store
+                        .get_task_tenant(task_id)
+                        .await?
+                        .unwrap_or_default();
+                    let task_token = self.config.worker_auth_token.as_deref().map(|secret| {
+                        orbit_core::derive_worker_task_token(
+                            secret,
+                            tenant_id.as_str(),
+                            task_id,
+                            running.attempt_epoch,
+                        )
+                    });
                     let pending = PendingDispatch {
                         task_id,
                         attempt_epoch: running.attempt_epoch,
@@ -1024,6 +1086,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                         traceparent: stored.traceparent,
                         dependency_outputs,
                         barrier_results,
+                        task_token,
                     };
                     if remote
                         .dispatch_to_worker(
@@ -1086,7 +1149,14 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                     .cmp(&b.capabilities_tags.len())
                     .then_with(|| a.worker_id.cmp(&b.worker_id))
             });
-            for rt in ["mock", "python", "node", "typescript"] {
+            for rt in [
+                "mock",
+                "python",
+                "node",
+                "typescript",
+                "http_push",
+                "webhook",
+            ] {
                 slots.push(WorkerSlot {
                     worker_id: None,
                     runtime_key: rt.to_string(),
@@ -1127,7 +1197,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 .await?
                 .ok_or_else(|| StateError::NotFound("agent not found".into()))?;
 
-            let now = time::OffsetDateTime::now_utc();
+            let now = self.clock.now();
             let raw_cps = match stored.execution_mode {
                 ExecutionMode::Live => self.store.list_checkpoints(task_id).await?,
                 ExecutionMode::RecordedReplay => match stored.source_task_id {
@@ -1208,6 +1278,19 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
 
             let dependency_outputs = self.store.get_dependency_outputs(task_id).await?;
             let barrier_results = self.store.get_barrier_results_for_task(task_id).await?;
+            let tenant_id = self
+                .store
+                .get_task_tenant(task_id)
+                .await?
+                .unwrap_or_default();
+            let scoped_task_token = self.config.worker_auth_token.as_deref().map(|secret| {
+                orbit_core::derive_worker_task_token(
+                    secret,
+                    tenant_id.as_str(),
+                    task_id,
+                    running.attempt_epoch,
+                )
+            });
 
             let runtime_key = normalize_runtime_key(&agent.runtime).to_string();
             let pending = PendingDispatch {
@@ -1221,6 +1304,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 traceparent: dispatch_traceparent,
                 dependency_outputs,
                 barrier_results,
+                task_token: scoped_task_token.clone(),
             };
 
             if let Some(ref remote) = self.remote_dispatcher {
@@ -1234,6 +1318,192 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 {
                     continue;
                 }
+            }
+
+            if matches!(runtime_key.as_str(), "http_push" | "webhook") {
+                if let Err(err) = validate_http_push_entrypoint(
+                    &agent.entrypoint,
+                    self.config.allow_local_http_push,
+                ) {
+                    let _ = self
+                        .store
+                        .transition_task(
+                            task_id,
+                            TaskTransitionTrigger::Failed {
+                                reason: err.to_string(),
+                            },
+                            None,
+                            now,
+                        )
+                        .await;
+                    continue;
+                }
+
+                let payload = serde_json::json!({
+                    "task_id": task_id,
+                    "workflow_id": stored.record.workflow_id,
+                    "agent_id": agent.agent_id,
+                    "attempt_epoch": running.attempt_epoch.as_u64(),
+                    "input": pending.input,
+                    "checkpoints": pending.checkpoints,
+                    "control_plane_http_url": self.config.gateway_url,
+                    "task_token": pending.task_token,
+                });
+                let body_bytes = serde_json::to_vec(&payload).unwrap_or_default();
+                let sig_secret = self.config.worker_auth_token.as_deref().unwrap_or("");
+                let signature = format!(
+                    "sha256={}",
+                    hmac_sha256_hex(sig_secret.as_bytes(), &body_bytes)
+                );
+
+                let client = self.http_client.clone();
+                let store = Arc::clone(&self.store);
+                let clock = Arc::clone(&self.clock);
+                let retries = Arc::clone(&self.retries);
+                let max_retries = self.config.max_retries;
+                let timeout = self.config.http_push_timeout;
+                let entrypoint = agent.entrypoint.clone();
+                let epoch = running.attempt_epoch;
+
+                tokio::spawn(async move {
+                    let resp_res = client
+                        .post(&entrypoint)
+                        .timeout(timeout)
+                        .header("content-type", "application/json")
+                        .header("x-orbit-signature", &signature)
+                        .body(body_bytes)
+                        .send()
+                        .await;
+
+                    let recover_or_fail = |reason: String, retryable: bool| {
+                        let store = Arc::clone(&store);
+                        let clock = Arc::clone(&clock);
+                        let retries = Arc::clone(&retries);
+                        async move {
+                            let ts = clock.now();
+                            if !retryable {
+                                let _ = store
+                                    .transition_task(
+                                        task_id,
+                                        TaskTransitionTrigger::Failed { reason },
+                                        Some(epoch),
+                                        ts,
+                                    )
+                                    .await;
+                                return;
+                            }
+                            let _ = store
+                                .transition_task(
+                                    task_id,
+                                    TaskTransitionTrigger::RecoveryTriggered {
+                                        reason: reason.clone(),
+                                    },
+                                    Some(epoch),
+                                    ts,
+                                )
+                                .await;
+                            let attempt_no = {
+                                let mut rg = retries.lock().await;
+                                let e = rg.entry(task_id).or_insert(0);
+                                *e += 1;
+                                *e
+                            };
+                            if attempt_no <= max_retries {
+                                let has_unknown = store
+                                    .list_effects_for_task(task_id)
+                                    .await
+                                    .map(|effs| {
+                                        effs.iter()
+                                            .any(|e| e.status == EffectStatus::OutcomeUnknown)
+                                    })
+                                    .unwrap_or(true);
+                                if has_unknown {
+                                    let _ = store
+                                        .transition_task(
+                                            task_id,
+                                            TaskTransitionTrigger::RecoveryRequiresApproval {
+                                                reason:
+                                                    "INV-05: OUTCOME_UNKNOWN external effect blocks auto-retry"
+                                                        .to_string(),
+                                            },
+                                            None,
+                                            ts,
+                                        )
+                                        .await;
+                                } else {
+                                    let _ = store
+                                        .transition_task(
+                                            task_id,
+                                            TaskTransitionTrigger::RecoveryReadyToRequeue,
+                                            None,
+                                            ts,
+                                        )
+                                        .await;
+                                }
+                            } else {
+                                let _ = store
+                                    .transition_task(
+                                        task_id,
+                                        TaskTransitionTrigger::Failed {
+                                            reason: format!(
+                                                "exceeded max_retries ({max_retries}): {reason}"
+                                            ),
+                                        },
+                                        None,
+                                        ts,
+                                    )
+                                    .await;
+                            }
+                        }
+                    };
+
+                    match resp_res {
+                        Err(e) => {
+                            recover_or_fail(format!("http_push transport error: {e}"), true).await;
+                        }
+                        Ok(resp) => {
+                            let status = resp.status();
+                            if status == reqwest::StatusCode::ACCEPTED {
+                                // Async serverless execution: worker will call /worker-complete or /worker-fail
+                                return;
+                            }
+                            if status.is_success() {
+                                let body_val = resp
+                                    .json::<serde_json::Value>()
+                                    .await
+                                    .unwrap_or_else(|_| serde_json::json!({}));
+                                let st_str = body_val
+                                    .get("status")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("completed");
+                                if st_str.eq_ignore_ascii_case("failed") {
+                                    let err_msg = body_val
+                                        .get("error")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("http_push worker failed")
+                                        .to_string();
+                                    let retryable = body_val
+                                        .get("retryable")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false);
+                                    recover_or_fail(err_msg, retryable).await;
+                                } else {
+                                    let output =
+                                        body_val.get("output").cloned().unwrap_or(body_val);
+                                    let _ = store
+                                        .complete_task_fenced(task_id, epoch, output, clock.now())
+                                        .await;
+                                }
+                            } else {
+                                let retryable = status.is_server_error()
+                                    || status == reqwest::StatusCode::TOO_MANY_REQUESTS;
+                                let msg = format!("http_push returned HTTP {}", status.as_u16());
+                                recover_or_fail(msg, retryable).await;
+                            }
+                        }
+                    }
+                });
+                continue;
             }
 
             let warm_eligible = self.config.warm_pool_enabled
@@ -1355,6 +1625,11 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 task_id,
                 running.attempt_epoch,
                 warm_eligible,
+                if warm_eligible {
+                    None
+                } else {
+                    scoped_task_token.as_deref()
+                },
             ) {
                 Ok(c) => c,
                 Err(e) => {
@@ -1469,7 +1744,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             }
         }
 
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         for (wid, runtime_key, pid, tags) in offline_workers {
             let _ = self
                 .store
@@ -1490,7 +1765,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
     }
 
     async fn recover_lost_task(&self, task_id: TaskId, reason: &str) -> Result<(), StateError> {
-        let now = time::OffsetDateTime::now_utc();
+        let now = self.clock.now();
         let Some(stored) = self.store.get_task(task_id).await? else {
             return Ok(());
         };
@@ -1615,7 +1890,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
         });
 
         while let Ok(env) = read_frame(&mut reader).await {
-            let now = time::OffsetDateTime::now_utc();
+            let now = self.clock.now();
             let req_id = env.request_id;
             let corr_id = env.correlation_id;
 
@@ -1917,7 +2192,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
         if let Some(wid) = conn_worker_id {
             let removed = self.workers.lock().await.remove(&wid);
             if let Some(mut dead) = removed {
-                let now = time::OffsetDateTime::now_utc();
+                let now = self.clock.now();
                 let _ = self
                     .store
                     .upsert_worker(
@@ -2025,6 +2300,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_worker_process(
     config: &SupervisorConfig,
     runtime: &str,
@@ -2033,6 +2309,7 @@ fn spawn_worker_process(
     task_id: TaskId,
     attempt_epoch: AttemptEpoch,
     warm: bool,
+    scoped_task_token: Option<&str>,
 ) -> Result<Child, StateError> {
     let max_conc_str = config.max_tasks_per_warm_worker.max(1).to_string();
     let mut cmd = match runtime {
@@ -2088,6 +2365,9 @@ fn spawn_worker_process(
     if !warm {
         cmd.env("ORBIT_TASK_ID", task_id.as_uuid().to_string())
             .env("ORBIT_ATTEMPT_EPOCH", attempt_epoch.as_u64().to_string());
+        if let Some(tok) = scoped_task_token {
+            cmd.env("ORBIT_TASK_TOKEN", tok);
+        }
     }
     if let Some(gw) = &config.gateway_url {
         cmd.env("ORBIT_GATEWAY_URL", gw);

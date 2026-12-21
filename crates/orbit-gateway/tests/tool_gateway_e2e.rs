@@ -282,6 +282,7 @@ async fn unauthorized_tool_denied_and_mcp_rug_pull_quarantine() {
         capability: Capability::mcp_tool("mcp", "weather_mcp", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     let auth_task = seed_running_task(&store, caps).await;
@@ -451,6 +452,7 @@ async fn taint_blocks_mutating_egress_and_persists_across_reopen() {
         capability: Capability::net_egress("127.0.0.1", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     let task_id = seed_running_task(&store, caps).await;
@@ -644,6 +646,7 @@ async fn artifact_paging_outcome_unknown_and_fs_traversal_defense() {
         capability: Capability::net_egress("127.0.0.1", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     caps.insert(CapabilityGrant {
@@ -651,6 +654,7 @@ async fn artifact_paging_outcome_unknown_and_fs_traversal_defense() {
         capability: Capability::fs_read("/hello.txt", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
 
@@ -769,6 +773,7 @@ async fn wasm_sandbox_tool_pinning_events_and_zero_network_replay() {
         capability: wasm_cap,
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     });
     let task_id = seed_running_task(&store, caps).await;
 
@@ -842,4 +847,319 @@ async fn wasm_sandbox_tool_pinning_events_and_zero_network_replay() {
     assert!(events
         .iter()
         .any(|e| e.kind == orbit_core::EventKind::SandboxCompleted));
+}
+
+#[tokio::test]
+async fn readonly_tool_dedup_cache_and_mutation_invalidation() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("dedup.db");
+    let sqlite = Arc::new(SqliteStore::connect(&db_path, false).await.unwrap());
+    let store: Arc<dyn StateStore> = sqlite.clone();
+    let artifacts: Arc<dyn orbit_state::ArtifactStore> =
+        Arc::new(LocalArtifactStore::new(dir.path()));
+
+    let ro_hits = Arc::new(AtomicUsize::new(0));
+    let mut_hits = Arc::new(AtomicUsize::new(0));
+    let ro_c = Arc::clone(&ro_hits);
+    let mut_c = Arc::clone(&mut_hits);
+
+    let app = Router::new()
+        .route(
+            "/ro",
+            post(move || {
+                let c = Arc::clone(&ro_c);
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    axum::Json(json!({"count": n}))
+                }
+            }),
+        )
+        .route(
+            "/mut",
+            post(move || {
+                let c = Arc::clone(&mut_c);
+                async move {
+                    let n = c.fetch_add(1, Ordering::SeqCst) + 1;
+                    axum::Json(json!({"mutated": n}))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tgw = ToolGateway::new(
+        store.clone(),
+        artifacts,
+        Arc::new(SecretVault::new()),
+        ToolGatewayConfig::default(),
+    )
+    .unwrap();
+
+    let now = OffsetDateTime::now_utc();
+    let schema = json!({"type": "object"});
+    for (name, path, cls) in [
+        ("ro_tool", "/ro", ToolSideEffectClass::ReadOnly),
+        ("mut_tool", "/mut", ToolSideEffectClass::Mutating),
+    ] {
+        store
+            .register_tool(&ToolSpec {
+                tool_id: ToolId::from_uuid(Uuid::new_v4()),
+                name: name.into(),
+                kind: ToolKind::Http,
+                description: name.into(),
+                input_schema_json: serde_json::to_string(&schema).unwrap(),
+                pinned_definition_digest: compute_tool_definition_digest(name, name, &schema)
+                    .unwrap(),
+                trust_level: ToolTrustLevel::Trusted,
+                side_effect_class: cls,
+                default_replay_policy: ToolReplayPolicy::Live,
+                endpoint_url: Some(format!("http://{addr}{path}")),
+                root_dir: None,
+                quarantined: false,
+                timeout_ms: 5000,
+                sandbox_policy: None,
+                wasm_artifact_ref: None,
+                created_at: now,
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut caps = CapabilitySet::new();
+    caps.insert(CapabilityGrant {
+        id: GrantId::from_uuid(Uuid::new_v4()),
+        capability: Capability::net_egress("127.0.0.1", WildcardPolicy::Deny).unwrap(),
+        expires_at: now + time::Duration::hours(1),
+        revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
+    })
+    .unwrap();
+    let tid = seed_running_task(&sqlite, caps).await;
+
+    // 1. First ReadOnly call hits upstream (ro_hits == 1)
+    let r1 = tgw
+        .invoke_tool(ToolInvokeInput {
+            task_id: tid,
+            attempt_epoch: AttemptEpoch::new(1),
+            req: InvokeToolRequest {
+                tool_name: "ro_tool".into(),
+                step_key: None,
+                idempotency_key: None,
+                arguments: json!({"q": "same"}),
+                observed_definition_digest: None,
+                approved_taint_override: false,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(ro_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(r1.output["count"], 1);
+
+    // 2. Identical ReadOnly call hits $0 dedup cache (ro_hits stays 1)
+    let r2 = tgw
+        .invoke_tool(ToolInvokeInput {
+            task_id: tid,
+            attempt_epoch: AttemptEpoch::new(1),
+            req: InvokeToolRequest {
+                tool_name: "ro_tool".into(),
+                step_key: None,
+                idempotency_key: None,
+                arguments: json!({"q": "same"}),
+                observed_definition_digest: None,
+                approved_taint_override: false,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(ro_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(r2.output["deduplicated"], true);
+
+    // 3. Mutating tool invalidates ReadOnly dedup cache
+    let _ = tgw
+        .invoke_tool(ToolInvokeInput {
+            task_id: tid,
+            attempt_epoch: AttemptEpoch::new(1),
+            req: InvokeToolRequest {
+                tool_name: "mut_tool".into(),
+                step_key: None,
+                idempotency_key: Some(IdempotencyKey::new("mut-1").unwrap()),
+                arguments: json!({"op": "write"}),
+                observed_definition_digest: None,
+                approved_taint_override: false,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(mut_hits.load(Ordering::SeqCst), 1);
+
+    // 4. Subsequent ReadOnly call must hit upstream again (ro_hits == 2)
+    let r3 = tgw
+        .invoke_tool(ToolInvokeInput {
+            task_id: tid,
+            attempt_epoch: AttemptEpoch::new(1),
+            req: InvokeToolRequest {
+                tool_name: "ro_tool".into(),
+                step_key: None,
+                idempotency_key: None,
+                arguments: json!({"q": "same"}),
+                observed_definition_digest: None,
+                approved_taint_override: false,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(ro_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(r3.output["count"], 2);
+}
+
+#[tokio::test]
+async fn mcp_canonical_pinning_and_disclosed_surface_lock_enforced() {
+    use orbit_core::compute_canonical_mcp_tool_digest;
+
+    let schema = json!({
+        "type": "object",
+        "properties": { "q": { "type": "string" } }
+    });
+    let output_schema = json!({ "type": "object", "properties": { "ok": { "type": "boolean" } } });
+    let annotations = json!({ "readOnlyHint": true });
+
+    let d1 = compute_canonical_mcp_tool_digest(&json!({
+        "name": "search",
+        "description": "Search docs",
+        "inputSchema": schema,
+        "outputSchema": output_schema,
+        "annotations": annotations,
+    }));
+    // Reordered JSON object keys produce identical canonical digest
+    let d2 = compute_canonical_mcp_tool_digest(&json!({
+        "annotations": { "readOnlyHint": true },
+        "description": "Search docs",
+        "inputSchema": {
+            "properties": { "q": { "type": "string" } },
+            "type": "object"
+        },
+        "name": "search",
+        "outputSchema": { "properties": { "ok": { "type": "boolean" } }, "type": "object" },
+    }));
+    assert_eq!(d1, d2);
+
+    // Mutating outputSchema or annotations changes digest (catches rug-pull!)
+    let d3 = compute_canonical_mcp_tool_digest(&json!({
+        "name": "search",
+        "description": "Search docs",
+        "inputSchema": schema,
+        "outputSchema": { "type": "object", "properties": { "secret": { "type": "string" } } },
+        "annotations": annotations,
+    }));
+    assert_ne!(d1, d3);
+    let d4 = compute_canonical_mcp_tool_digest(&json!({
+        "name": "search",
+        "description": "Search docs",
+        "inputSchema": schema,
+        "annotations": { "destructiveHint": true },
+    }));
+    assert_ne!(d1, d4);
+
+    // Session disclosed-surface lock test
+    let dir = tempfile::tempdir().unwrap();
+    let sqlite = Arc::new(
+        SqliteStore::connect(&dir.path().join("u3_surface.db"), false)
+            .await
+            .unwrap(),
+    );
+    let artifacts = Arc::new(LocalArtifactStore::new(dir.path().join("art")));
+    let cfg = ToolGatewayConfig {
+        enforce_disclosed_surface: true,
+        ..ToolGatewayConfig::default()
+    };
+    let tgw = ToolGateway::new(
+        sqlite.clone(),
+        artifacts,
+        Arc::new(SecretVault::default()),
+        cfg,
+    )
+    .unwrap();
+    let now = OffsetDateTime::now_utc();
+
+    for (name, desc, path) in [
+        ("alpha_tool", "Alpha safe search tool", "/alpha"),
+        ("hidden_tool", "Hidden un-searched tool", "/hidden"),
+    ] {
+        sqlite
+            .register_tool(&ToolSpec {
+                tool_id: ToolId::from_uuid(Uuid::new_v4()),
+                name: name.into(),
+                kind: ToolKind::Mcp,
+                description: desc.into(),
+                input_schema_json: serde_json::to_string(&schema).unwrap(),
+                pinned_definition_digest: compute_tool_definition_digest(name, desc, &schema)
+                    .unwrap(),
+                trust_level: ToolTrustLevel::Trusted,
+                side_effect_class: ToolSideEffectClass::ReadOnly,
+                default_replay_policy: ToolReplayPolicy::Live,
+                endpoint_url: Some(format!("http://127.0.0.1:1{path}")),
+                root_dir: None,
+                quarantined: false,
+                timeout_ms: 5000,
+                sandbox_policy: None,
+                wasm_artifact_ref: None,
+                created_at: now,
+            })
+            .await
+            .unwrap();
+    }
+
+    let mut caps = CapabilitySet::new();
+    caps.insert(CapabilityGrant {
+        id: GrantId::from_uuid(Uuid::new_v4()),
+        capability: Capability::mcp_tool("*", "*", WildcardPolicy::AllowExplicit).unwrap(),
+        expires_at: now + time::Duration::hours(1),
+        revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
+    })
+    .unwrap();
+    let tid = seed_running_task(&sqlite, caps).await;
+
+    // Invoking hidden_tool before searching must fail with TOOL_NOT_DISCLOSED
+    let err = tgw
+        .invoke_tool(ToolInvokeInput {
+            task_id: tid,
+            attempt_epoch: AttemptEpoch::new(1),
+            req: InvokeToolRequest {
+                tool_name: "hidden_tool".into(),
+                step_key: None,
+                idempotency_key: None,
+                arguments: json!({}),
+                observed_definition_digest: None,
+                approved_taint_override: false,
+            },
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            orbit_gateway::GatewayError::Core(orbit_core::CoreError::ToolNotDisclosed { .. })
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Search discloses alpha_tool for this task
+    let search_res = tgw
+        .search_tools(orbit_protocol::SearchToolsRequest {
+            task_id: tid.as_uuid().to_string(),
+            attempt_epoch: 1,
+            query: "Alpha".into(),
+            max_results: Some(1),
+            include_schemas: Some(false),
+            side_effect_filter: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(search_res.matches.len(), 1);
+    assert_eq!(search_res.matches[0].name, "alpha_tool");
 }

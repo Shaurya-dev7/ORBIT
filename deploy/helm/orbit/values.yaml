@@ -15,6 +15,11 @@ orbitd:
   uiEnabled: true
   corsOrigins: ""
   existingSecret: orbit-secrets
+  piiMode: redact
+  piiPreset: standard
+  sandboxStrictIsolation: false
+  enforceDisclosedToolSurface: false
+  maxTenantConcurrency: 0
 
 worker:
   replicaCount: 2

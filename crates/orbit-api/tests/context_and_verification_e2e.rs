@@ -41,25 +41,37 @@ use uuid::Uuid;
 #[derive(Clone)]
 struct MockLlmState {
     responses: Arc<Mutex<VecDeque<String>>>,
+    captured_bodies: Arc<Mutex<Vec<serde_json::Value>>>,
 }
 
 impl MockLlmState {
     fn new(items: Vec<String>) -> Self {
         Self {
             responses: Arc::new(Mutex::new(VecDeque::from(items))),
+            captured_bodies: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
 
 async fn mock_chat_completions(
     AxumState(state): AxumState<MockLlmState>,
+    Json(body): Json<serde_json::Value>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    state.captured_bodies.lock().unwrap().push(body);
     let content = state
         .responses
         .lock()
         .unwrap()
         .pop_front()
         .unwrap_or_else(|| r#"{"passed":true,"score":90,"reason":"ok"}"#.to_string());
+    if content == "__HTTP_429__" {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({
+                "error": { "message": "rate limit exceeded", "type": "tokens" }
+            })),
+        );
+    }
     (
         StatusCode::OK,
         Json(json!({
@@ -73,10 +85,11 @@ async fn mock_chat_completions(
     )
 }
 
-async fn send_req(
+async fn send_req_headers(
     base: &str,
     method: Method,
     path: &str,
+    headers: &[(&str, &str)],
     body: Option<serde_json::Value>,
 ) -> (StatusCode, serde_json::Value) {
     let client = Client::builder(TokioExecutor::new()).build_http();
@@ -89,6 +102,9 @@ async fn send_req(
         .uri(format!("{base}{path}"));
     if !bytes.is_empty() {
         builder = builder.header("content-type", "application/json");
+    }
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
     }
     let req = builder.body(Full::new(bytes)).unwrap();
     let resp = client.request(req).await.unwrap();
@@ -103,10 +119,20 @@ async fn send_req(
     (status, val)
 }
 
+async fn send_req(
+    base: &str,
+    method: Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> (StatusCode, serde_json::Value) {
+    send_req_headers(base, method, path, &[], body).await
+}
+
 struct TestHarness {
     _dir: TempDir,
     store: Arc<dyn orbit_state::StateStore>,
     base_url: String,
+    captured_bodies: Arc<Mutex<Vec<serde_json::Value>>>,
     shutdown: CancellationToken,
     sup_task: tokio::task::JoinHandle<()>,
     srv_task: tokio::task::JoinHandle<()>,
@@ -115,6 +141,7 @@ struct TestHarness {
 impl TestHarness {
     async fn start(llm_responses: Vec<String>) -> Self {
         let mock_state = MockLlmState::new(llm_responses);
+        let captured_bodies = Arc::clone(&mock_state.captured_bodies);
         let mock_app = Router::new()
             .route("/chat/completions", post(mock_chat_completions))
             .with_state(mock_state);
@@ -187,6 +214,8 @@ impl TestHarness {
             auth_config: orbit_api::AuthConfig::default(),
             ui_dir: None,
             cors_origins: vec![],
+            draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -201,6 +230,7 @@ impl TestHarness {
             _dir: dir,
             store,
             base_url: format!("http://{addr}"),
+            captured_bodies,
             shutdown,
             sup_task,
             srv_task,
@@ -222,12 +252,14 @@ impl TestHarness {
             capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         });
         let _ = ceiling.insert(CapabilityGrant {
             id: GrantId::from_uuid(Uuid::new_v4()),
             capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         });
         self.store
             .register_agent(&AgentSpec {
@@ -287,12 +319,14 @@ impl TestHarness {
             capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         });
         let _ = caps.insert(CapabilityGrant {
             id: GrantId::from_uuid(Uuid::new_v4()),
             capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         });
         self.store
             .submit_task(SubmitTaskParams {
@@ -393,6 +427,11 @@ async fn context_handoff_offloads_24k_history_and_propagates_taint() {
             base_value: None,
             acl: None,
             ttl_seconds: None,
+            summary: None,
+            tags: Vec::new(),
+            embedding: None,
+            embedding_model: None,
+            tenant_id: None,
             caller: orbit_state::StateCallerContext {
                 task_id: Some(task_a),
                 attempt_epoch: Some(AttemptEpoch::new(1)),
@@ -527,6 +566,9 @@ async fn deterministic_and_llm_judge_verification_with_metrics_and_remediation()
                 rubric: "Evaluate clarity and accuracy".to_string(),
                 acceptance_criteria: vec!["Explains ORBIT cleanly".to_string()],
                 min_score: 75,
+                enforce_cross_family: false,
+                producer_model_id: None,
+                evidence_context_bundle_id: None,
             },
         ],
         on_failure: VerificationFailureAction::Fail,
@@ -724,6 +766,871 @@ async fn deterministic_and_llm_judge_verification_with_metrics_and_remediation()
     );
     let paused_task = harness.store.get_task(tid_unk).await.unwrap().unwrap();
     assert_eq!(paused_task.record.state, TaskState::Paused);
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn persistent_goal_pinning_survives_turns_and_unpins_via_delete() {
+    let harness = TestHarness::start(vec![
+        "turn 1 ok".to_string(),
+        "turn 2 ok".to_string(),
+        "turn 3 ok".to_string(),
+    ])
+    .await;
+    let now = OffsetDateTime::now_utc();
+    let aid = AgentId::from_uuid(Uuid::new_v4());
+    let mut ceiling = CapabilitySet::new();
+    let _ = ceiling.insert(CapabilityGrant {
+        id: GrantId::from_uuid(Uuid::new_v4()),
+        capability: Capability::llm("*", WildcardPolicy::AllowExplicit).unwrap(),
+        expires_at: now + time::Duration::hours(24),
+        revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
+    });
+    harness
+        .store
+        .register_agent(&AgentSpec {
+            agent_id: aid,
+            version: "1.0.0".to_string(),
+            name: "pin-agent".to_string(),
+            runtime: "mock".to_string(),
+            entrypoint: "orbit_mock_worker".to_string(),
+            capability_ceiling: ceiling,
+            default_budget: BudgetLimits::default(),
+            checkpoint_schema_version: 1,
+            status: AgentStatus::Active,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    harness.register_model("mock-writer").await;
+
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    harness
+        .store
+        .ensure_workflow(wf, &BudgetLimits::default(), now)
+        .await
+        .unwrap();
+    let tid = TaskId::from_uuid(Uuid::new_v4());
+    let mut caps = CapabilitySet::new();
+    let _ = caps.insert(CapabilityGrant {
+        id: GrantId::from_uuid(Uuid::new_v4()),
+        capability: Capability::llm("*", WildcardPolicy::AllowExplicit).unwrap(),
+        expires_at: now + time::Duration::hours(1),
+        revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
+    });
+    harness
+        .store
+        .submit_task(SubmitTaskParams {
+            task_id: tid,
+            workflow_id: wf,
+            agent_id: aid,
+            agent_version: "1.0.0".to_string(),
+            priority: "normal".to_string(),
+            idempotency_key: IdempotencyKey::new(format!("pin-{tid}")).unwrap(),
+            request_digest: ContentDigest::new("a".repeat(64)).unwrap(),
+            input_json: json!({}),
+            requested_caps: caps,
+            budget_limits: BudgetLimits::default(),
+            deadline_at: None,
+            required_tags: Vec::new(),
+            now,
+        })
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    // 1. Pin persistent directive
+    let (s_pin, b_pin) = send_req(
+        &harness.base_url,
+        Method::POST,
+        &format!("/v1/tasks/{}/steer", tid.as_uuid()),
+        Some(json!({
+            "message": "ALWAYS tag pre-2025 papers [PRE-2025]",
+            "persistent": true,
+        })),
+    )
+    .await;
+    assert_eq!(s_pin, StatusCode::CREATED, "b_pin={b_pin}");
+    assert_eq!(b_pin["persistent"], true);
+    let directive_id = b_pin["directive_id"].as_str().unwrap().to_string();
+
+    // 2. Turn 1 & Turn 2 BOTH receive [ORBIT_PINNED_CONSTRAINTS]
+    let tid_str = tid.as_uuid().to_string();
+    let llm_headers = [
+        ("x-orbit-task-id", tid_str.as_str()),
+        ("x-orbit-attempt-epoch", "1"),
+    ];
+    for turn in 1..=2 {
+        let (st, resp) = send_req_headers(
+            &harness.base_url,
+            Method::POST,
+            "/v1/llm/chat/completions",
+            &llm_headers,
+            Some(json!({
+                "model": "mock-writer",
+                "messages": [{ "role": "user", "content": format!("draft part {turn}") }]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "turn {turn} failed: {resp}");
+    }
+    {
+        let bodies = harness.captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].to_string().contains("[ORBIT_PINNED_CONSTRAINTS]"));
+        assert!(bodies[0]
+            .to_string()
+            .contains("ALWAYS tag pre-2025 papers [PRE-2025]"));
+        assert!(bodies[1].to_string().contains("[ORBIT_PINNED_CONSTRAINTS]"));
+    }
+
+    // 3. DELETE /v1/tasks/{id}/steer/{directive_id} unpins cleanly
+    let (s_del, b_del) = send_req(
+        &harness.base_url,
+        Method::DELETE,
+        &format!("/v1/tasks/{}/steer/{directive_id}", tid.as_uuid()),
+        None,
+    )
+    .await;
+    assert_eq!(s_del, StatusCode::OK, "b_del={b_del}");
+    assert_eq!(b_del["cleared"], true);
+
+    // 4. Turn 3 no longer receives the unpinned constraint
+    let (st3, _) = send_req_headers(
+        &harness.base_url,
+        Method::POST,
+        "/v1/llm/chat/completions",
+        &llm_headers,
+        Some(json!({
+            "model": "mock-writer",
+            "messages": [{ "role": "user", "content": "draft part 3" }]
+        })),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK);
+    {
+        let bodies = harness.captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 3);
+        assert!(!bodies[2].to_string().contains("[ORBIT_PINNED_CONSTRAINTS]"));
+    }
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn cross_family_evidence_grounded_verifier_and_retry_with_feedback() {
+    let harness = TestHarness::start(vec![
+        r#"{"passed":false,"score":32,"reason":"Claimed p95 latency 999ms contradicts authoritative_evidence latency_p95_ms=42"}"#.to_string(),
+    ])
+    .await;
+    let now = OffsetDateTime::now_utc();
+    let aid = harness.register_agent("grounded-agent").await;
+
+    for (mid, prov) in [
+        ("provider-a:model-a", "provider-a"),
+        ("provider-b:model-b", "provider-b"),
+    ] {
+        harness
+            .store
+            .register_model(
+                &ModelSpec {
+                    model_id: mid.to_string(),
+                    provider: prov.to_string(),
+                    display_name: mid.to_string(),
+                    capabilities: vec![
+                        ModelCapability::Reasoning,
+                        ModelCapability::StructuredOutput,
+                    ],
+                    context_window_tokens: 128_000,
+                    cost_tier: ModelCostTier::Standard,
+                    input_nano_usd_per_token: 100,
+                    output_nano_usd_per_token: 100,
+                    expected_latency_ms: 40,
+                    health: ModelHealthStatus::Healthy,
+                    enabled: true,
+                    upstream_model_id: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let producer_tid = harness
+        .submit_task_with_state(wf, aid, "research-facts")
+        .await;
+    harness
+        .store
+        .transition_task(producer_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(producer_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+    let producer_payload =
+        json!({ "summary": "Measured benchmark corpus", "latency_p95_ms": 42 }).to_string();
+    harness
+        .store
+        .commit_checkpoint(
+            &CheckpointRecord {
+                task_id: producer_tid,
+                step_key: StepKey::new("research_out").unwrap(),
+                attempt_epoch: AttemptEpoch::new(1),
+                schema_version: 1,
+                kind: CheckpointKind::Step,
+                payload_ref: PayloadRef::Inline {
+                    media_type: "application/json".to_string(),
+                    body: producer_payload,
+                },
+                payload_digest: ContentDigest::new("a".repeat(64)).unwrap(),
+                request_digest: None,
+                cost_nano_usd: orbit_core::NanoUsd::ZERO,
+                created_at: now,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(
+            producer_tid,
+            TaskTransitionTrigger::Completed,
+            Some(AttemptEpoch::new(1)),
+            now,
+        )
+        .await
+        .unwrap();
+
+    let writer_tid = harness.submit_task_with_state(wf, aid, "writer-task").await;
+    harness
+        .store
+        .transition_task(writer_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(writer_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    let (s_ctx, b_ctx) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/context/build",
+        Some(
+            serde_json::to_value(&BuildContextRequest {
+                workflow_id: wf,
+                target_task_id: writer_tid,
+                target_model_id: Some("provider-a:model-a".to_string()),
+                upstream_task_ids: vec![producer_tid],
+                blackboard_keys: vec![],
+                artifact_refs: vec![],
+                budget_config: Some(ContextBudgetConfig::default()),
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_ctx, StatusCode::CREATED, "b_ctx={b_ctx}");
+    let built: ContextBundleResponse = serde_json::from_value(b_ctx).unwrap();
+
+    // Run cross-family evidence-grounded verification with RetryWithFeedback
+    let (s_ver, b_ver) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(writer_tid),
+                target_output: json!({ "claim": "Observed latency_p95_ms = 999ms" }),
+                policy: VerificationPolicy {
+                    checks: vec![VerificationCheckSpec::LlmJudge {
+                        routing_mode: RoutingMode::Fixed {
+                            model_id: "provider-a:model-a".to_string(),
+                        },
+                        rubric: "Verify numeric claims match authoritative evidence".to_string(),
+                        acceptance_criteria: vec!["No fabricated latency".to_string()],
+                        min_score: 80,
+                        enforce_cross_family: true,
+                        producer_model_id: Some("provider-a:model-a".to_string()),
+                        evidence_context_bundle_id: Some(built.bundle.bundle_id),
+                    }],
+                    on_failure: VerificationFailureAction::RetryWithFeedback,
+                    max_remediations: 1,
+                },
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_ver, StatusCode::CREATED, "b_ver={b_ver}");
+    let ver_resp: VerificationResponse = serde_json::from_value(b_ver).unwrap();
+    assert_eq!(
+        ver_resp.verification.verifier_model_id.as_deref(),
+        Some("provider-b:model-b")
+    );
+    assert_eq!(
+        ver_resp.verification.verdict,
+        VerificationVerdict::RetryTaskWithFeedback
+    );
+    assert!(ver_resp
+        .feedback_directive
+        .as_deref()
+        .is_some_and(|s| s.contains("latency_p95_ms=42")));
+
+    // Confirm judge received authoritative_evidence from ContextBundle
+    {
+        let bodies = harness.captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 1);
+        let body_str = bodies[0].to_string();
+        assert!(body_str.contains("model-b"));
+        assert!(!body_str.contains("model-a"));
+        assert!(body_str.contains("authoritative_evidence"));
+        assert!(body_str.contains("latency_p95_ms"));
+    }
+
+    // Confirm steering directive from verification_engine was persisted on writer_tid
+    let (s_st, b_st) = send_req(
+        &harness.base_url,
+        Method::GET,
+        &format!("/v1/tasks/{}/steering", writer_tid.as_uuid()),
+        None,
+    )
+    .await;
+    assert_eq!(s_st, StatusCode::OK);
+    let dirs = b_st["directives"].as_array().unwrap();
+    assert_eq!(dirs.len(), 1);
+    assert_eq!(dirs[0]["source"], "verification_engine");
+
+    // INV-05: RetryWithFeedback with OUTCOME_UNKNOWN effect escalates to human
+    let eff_id = EffectId::from_uuid(Uuid::new_v4());
+    harness
+        .store
+        .begin_effect(
+            &EffectRecord {
+                effect_id: eff_id,
+                task_id: writer_tid,
+                attempt_epoch: AttemptEpoch::new(1),
+                capability: Capability::net_egress("api.example.com", WildcardPolicy::Deny)
+                    .unwrap(),
+                idempotency_key: IdempotencyKey::new("eff-ver-retry-unk").unwrap(),
+                request_digest: ContentDigest::new("3".repeat(64)).unwrap(),
+                status: EffectStatus::Pending,
+                receipt_ref: None,
+                resolution_source: None,
+                updated_at: now,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_effect(
+            eff_id,
+            Some(AttemptEpoch::new(1)),
+            EffectTransition::MarkOutcomeUnknown,
+            now,
+        )
+        .await
+        .unwrap();
+
+    let (s_esc, b_esc) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(writer_tid),
+                target_output: json!({ "score": 0.1 }),
+                policy: VerificationPolicy {
+                    checks: vec![VerificationCheckSpec::NumericRange {
+                        json_pointer: "/score".to_string(),
+                        min: Some(0.8),
+                        max: Some(1.0),
+                    }],
+                    on_failure: VerificationFailureAction::RetryWithFeedback,
+                    max_remediations: 3,
+                },
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_esc, StatusCode::CREATED, "b_esc={b_esc}");
+    let esc_resp: VerificationResponse = serde_json::from_value(b_esc).unwrap();
+    assert_eq!(
+        esc_resp.verification.verdict,
+        VerificationVerdict::EscalatedForHuman
+    );
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn atomic_claims_cross_family_and_surgical_repair_e2e() {
+    let first_reply = json!({
+        "claims": [
+            {
+                "claim_id": "c1",
+                "claim_text": "45/45 accuracy, 3.163s mean latency",
+                "span_quote": "45/45 accuracy with 3.163s mean latency",
+                "status": "supported",
+                "witness_source_id": "bench_summary",
+                "reason": "Matched bench_summary"
+            },
+            {
+                "claim_id": "c2",
+                "claim_text": "68 priced models evaluated",
+                "span_quote": "68 priced models",
+                "status": "supported",
+                "witness_source_id": "bench_summary",
+                "reason": "Matched bench_summary"
+            },
+            {
+                "claim_id": "c3",
+                "claim_text": "OpenLux-Chat-7B achieved 112ms on single A100",
+                "span_quote": "OpenLux-Chat-7B achieved 112ms on single A100",
+                "status": "unsupported",
+                "witness_source_id": null,
+                "reason": "Not found in authoritative_evidence"
+            }
+        ]
+    })
+    .to_string();
+
+    let patched_reply = json!({
+        "claims": [
+            {
+                "claim_id": "c1",
+                "claim_text": "45/45 accuracy, 3.163s mean latency",
+                "span_quote": "45/45 accuracy with 3.163s mean latency",
+                "status": "supported",
+                "witness_source_id": "bench_summary",
+                "reason": "Matched bench_summary"
+            },
+            {
+                "claim_id": "c2",
+                "claim_text": "68 priced models evaluated",
+                "span_quote": "68 priced models",
+                "status": "supported",
+                "witness_source_id": "bench_summary",
+                "reason": "Matched bench_summary"
+            }
+        ]
+    })
+    .to_string();
+
+    let harness = TestHarness::start(vec![first_reply, patched_reply]).await;
+    let aid = harness.register_agent("atomic-writer").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    for (model_id, provider) in [
+        ("provider-a:model-a", "provider-a"),
+        ("provider-b:model-b", "provider-b"),
+    ] {
+        harness
+            .store
+            .register_model(
+                &ModelSpec {
+                    model_id: model_id.to_string(),
+                    provider: provider.to_string(),
+                    display_name: model_id.to_string(),
+                    capabilities: vec![
+                        ModelCapability::Reasoning,
+                        ModelCapability::StructuredOutput,
+                    ],
+                    context_window_tokens: 128_000,
+                    cost_tier: ModelCostTier::Standard,
+                    input_nano_usd_per_token: 100,
+                    output_nano_usd_per_token: 100,
+                    expected_latency_ms: 50,
+                    health: ModelHealthStatus::Healthy,
+                    enabled: true,
+                    upstream_model_id: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    let src_tid = harness.submit_task_with_state(wf, aid, "ac-src").await;
+    harness
+        .store
+        .transition_task(src_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(src_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+    let writer_tid = harness.submit_task_with_state(wf, aid, "ac-wrt").await;
+    harness
+        .store
+        .transition_task(writer_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(writer_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    harness
+        .store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "bench_summary".to_string(),
+            value: json!({
+                "accuracy": "45/45",
+                "mean_latency": "3.163s",
+                "priced_models": 68,
+            }),
+            expected_version: 0,
+            conflict_policy: Some(orbit_core::ConflictPolicy::RejectStale),
+            base_value: None,
+            acl: None,
+            ttl_seconds: None,
+            summary: Some("45/45 accuracy, 3.163s mean latency, 68 priced models".to_string()),
+            tags: vec!["bench".to_string()],
+            embedding: None,
+            embedding_model: None,
+            tenant_id: None,
+            caller: orbit_state::StateCallerContext {
+                task_id: Some(src_tid),
+                attempt_epoch: Some(AttemptEpoch::new(1)),
+                principals: vec![src_tid.as_uuid().to_string(), wf.as_uuid().to_string()],
+            },
+            now,
+        })
+        .await
+        .unwrap();
+
+    let (s_ctx, b_ctx) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/context/build",
+        Some(
+            serde_json::to_value(&BuildContextRequest {
+                workflow_id: wf,
+                target_task_id: writer_tid,
+                target_model_id: Some("provider-b:model-b".to_string()),
+                upstream_task_ids: vec![],
+                blackboard_keys: vec![BlackboardKeyRef {
+                    scope: StateScope::Workflow,
+                    scope_id: wf.as_uuid().to_string(),
+                    key: "bench_summary".to_string(),
+                }],
+                artifact_refs: vec![],
+                budget_config: None,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_ctx, StatusCode::CREATED, "b_ctx={b_ctx}");
+    let bundle_id: orbit_core::ContextBundleId =
+        serde_json::from_value(b_ctx["bundle"]["bundle_id"].clone())
+            .expect("bundle_id in build response");
+
+    let policy = VerificationPolicy {
+        checks: vec![
+            VerificationCheckSpec::InventoryGrounding {
+                allowed_identifiers: vec!["bench:summary-1".to_string()],
+                pattern_regex: None,
+                forbid_unlisted: true,
+                max_unlisted: 0,
+            },
+            VerificationCheckSpec::AtomicClaims {
+                routing_mode: RoutingMode::Fixed {
+                    model_id: "provider-a:model-a".to_string(),
+                },
+                producer_model_id: Some("provider-a:model-a".to_string()),
+                enforce_cross_family: true,
+                evidence_context_bundle_id: bundle_id,
+                max_claims: 24,
+                min_supported_ratio: 1.0,
+                fail_on_contradiction: true,
+                allow_labeled_estimates: true,
+                custom_rubric: None,
+            },
+        ],
+        on_failure: VerificationFailureAction::RetryWithFeedback,
+        max_remediations: 2,
+    };
+
+    let (s1, b1) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(writer_tid),
+                target_output: json!({
+                    "report": "Source [bench:summary-1]: 45/45 accuracy with 3.163s mean latency across 68 priced models. Also OpenLux-Chat-7B achieved 112ms on single A100."
+                }),
+                policy: policy.clone(),
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::CREATED, "b1={b1}");
+    let resp1: VerificationResponse = serde_json::from_value(b1).unwrap();
+    assert_eq!(
+        resp1.verification.verifier_model_id.as_deref(),
+        Some("provider-b:model-b")
+    );
+    assert_eq!(
+        resp1.verification.verdict,
+        VerificationVerdict::RetryTaskWithFeedback
+    );
+    assert_eq!(resp1.verification.outcomes[1].claims.len(), 3);
+    let sr = resp1.surgical_repair.expect("expected surgical_repair");
+    assert_eq!(sr.preserve_claims.len(), 2);
+    assert_eq!(sr.repair_claims.len(), 1);
+    assert_eq!(sr.repair_claims[0].claim_id, "c3");
+
+    let (s_st, b_st) = send_req(
+        &harness.base_url,
+        Method::GET,
+        &format!("/v1/tasks/{}/steering", writer_tid.as_uuid()),
+        None,
+    )
+    .await;
+    assert_eq!(s_st, StatusCode::OK);
+    let dirs = b_st["directives"].as_array().unwrap();
+    assert_eq!(dirs.len(), 1);
+    let msg = dirs[0]["message"].as_str().unwrap();
+    assert!(msg.contains("PRESERVE"));
+    assert!(msg.contains("45/45 accuracy, 3.163s mean latency"));
+    assert!(msg.contains("OpenLux-Chat-7B achieved 112ms on single A100"));
+
+    // Re-verify surgically patched output -> passes with 100% supported ratio
+    let (s2, b2) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(writer_tid),
+                target_output: json!({
+                    "report": "Source [bench:summary-1]: 45/45 accuracy with 3.163s mean latency across 68 priced models."
+                }),
+                policy,
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s2, StatusCode::CREATED, "b2={b2}");
+    let resp2: VerificationResponse = serde_json::from_value(b2).unwrap();
+    assert_eq!(resp2.verification.verdict, VerificationVerdict::Passed);
+    assert_eq!(resp2.verification.outcomes[1].score, Some(100));
+    assert!(resp2.surgical_repair.is_none());
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn atomic_claims_fails_over_across_cross_family_judge_candidates_on_429() {
+    // Candidate 1 (deepseek) returns HTTP 429 -> VerificationEngine must fail over to Candidate 2 (qwen)
+    let cand2_json = json!({
+        "claims": [{
+            "claim_id": "c1",
+            "claim_text": "Accuracy is 45/45",
+            "span_quote": "45/45 accuracy",
+            "status": "supported",
+            "witness_source_id": "bench_summary",
+            "reason": "Verified in evidence"
+        }]
+    })
+    .to_string();
+    let harness = TestHarness::start(vec!["__HTTP_429__".to_string(), cand2_json]).await;
+    let aid = harness.register_agent("failover-agent").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    for (model_id, tier, lat) in [
+        (
+            "provider-a:nvidia/nemotron-3.5-super-vl-120b-a12b",
+            ModelCostTier::Premium,
+            800,
+        ),
+        (
+            "provider-a:deepseek-ai/deepseek-v4.1-flash",
+            ModelCostTier::Standard,
+            400,
+        ),
+        (
+            "provider-a:qwen/qwen4-35b-a3b",
+            ModelCostTier::Standard,
+            700,
+        ),
+    ] {
+        harness
+            .store
+            .register_model(
+                &ModelSpec {
+                    model_id: model_id.to_string(),
+                    provider: "provider-a".to_string(),
+                    display_name: model_id.to_string(),
+                    capabilities: vec![
+                        ModelCapability::Reasoning,
+                        ModelCapability::StructuredOutput,
+                    ],
+                    context_window_tokens: 128_000,
+                    cost_tier: tier,
+                    input_nano_usd_per_token: 100,
+                    output_nano_usd_per_token: 100,
+                    expected_latency_ms: lat,
+                    health: ModelHealthStatus::Healthy,
+                    enabled: true,
+                    upstream_model_id: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    let writer_tid = harness.submit_task_with_state(wf, aid, "ac-failover").await;
+    harness
+        .store
+        .transition_task(writer_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(writer_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    harness
+        .store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "bench_summary".to_string(),
+            value: json!({"accuracy": "45/45"}),
+            expected_version: 0,
+            conflict_policy: Some(orbit_core::ConflictPolicy::RejectStale),
+            base_value: None,
+            acl: None,
+            summary: Some("45/45 accuracy".to_string()),
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
+            ttl_seconds: None,
+            tenant_id: None,
+            caller: orbit_state::StateCallerContext {
+                task_id: Some(writer_tid),
+                attempt_epoch: Some(AttemptEpoch::new(1)),
+                principals: vec![writer_tid.as_uuid().to_string(), wf.as_uuid().to_string()],
+            },
+            now,
+        })
+        .await
+        .unwrap();
+
+    let (sc, bundle_val) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/context/build",
+        Some(json!({
+            "workflow_id": wf,
+            "target_task_id": writer_tid,
+            "target_model_id": "provider-a:nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "blackboard_keys": [{
+                "scope": "workflow",
+                "scope_id": wf.as_uuid().to_string(),
+                "key": "bench_summary"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(sc, StatusCode::CREATED, "bundle={bundle_val}");
+    let bundle_id: orbit_core::ContextBundleId =
+        serde_json::from_value(bundle_val["bundle"]["bundle_id"].clone()).unwrap();
+
+    let policy = VerificationPolicy {
+        checks: vec![VerificationCheckSpec::AtomicClaims {
+            routing_mode: RoutingMode::Fixed {
+                model_id: "provider-a:nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(),
+            },
+            producer_model_id: Some(
+                "provider-a:nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(),
+            ),
+            enforce_cross_family: true,
+            evidence_context_bundle_id: bundle_id,
+            max_claims: 20,
+            min_supported_ratio: 0.95,
+            fail_on_contradiction: true,
+            allow_labeled_estimates: true,
+            custom_rubric: None,
+        }],
+        on_failure: VerificationFailureAction::RetryWithFeedback,
+        max_remediations: 1,
+    };
+
+    let (s_ver, b_ver) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(writer_tid),
+                target_output: json!({
+                    "report": "Benchmark reached 45/45 accuracy on the evaluation suite."
+                }),
+                policy,
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_ver, StatusCode::CREATED, "b_ver={b_ver}");
+    let resp: VerificationResponse = serde_json::from_value(b_ver).unwrap();
+    assert_eq!(resp.verification.verdict, VerificationVerdict::Passed);
+    assert_eq!(
+        resp.verification.verifier_model_id.as_deref(),
+        Some("provider-a:qwen/qwen4-35b-a3b")
+    );
 
     harness.stop().await;
 }

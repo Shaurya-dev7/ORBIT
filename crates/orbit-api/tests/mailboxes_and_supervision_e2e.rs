@@ -174,6 +174,8 @@ async fn spawn_test_server(
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -215,6 +217,7 @@ async fn make_running_task(
             capability: cap,
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     }
@@ -265,12 +268,14 @@ async fn register_mock_agent(client: &HttpClient, base: &str, exp: OffsetDateTim
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::mcp_tool("stripe", "charge", WildcardPolicy::Deny).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::mcp_tool("mcp", "slack-post", WildcardPolicy::Deny)
                     .unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ],
         default_budget: BudgetLimits::default(),
@@ -539,6 +544,7 @@ async fn pubsub_fanout_and_dlq_on_nack_and_ttl() {
         payload_schema: None,
         max_deliveries: Some(2),
         ttl_seconds: Some(300),
+        auto_steer_siblings: false,
     };
     let (st, pub_resp): (StatusCode, PublishTopicResponse) = http_json(
         &client,
@@ -904,6 +910,7 @@ async fn supervision_restart_subtree_succeeds_and_exhausts_max_restarts() {
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: Some(SupervisionPolicy::RestartSubtree { max_restarts: 2 }),
+        auto_steer_topics: Vec::new(),
     };
     let (st, created_ok): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -949,6 +956,7 @@ async fn supervision_restart_subtree_succeeds_and_exhausts_max_restarts() {
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: Some(SupervisionPolicy::RestartSubtree { max_restarts: 1 }),
+        auto_steer_topics: Vec::new(),
     };
     let (st, created_fail): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -1163,11 +1171,13 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: Capability::mcp_tool("stripe", "charge", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         }],
         budget_override: None,
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: Some(SupervisionPolicy::RestartSubtree { max_restarts: 3 }),
+        auto_steer_topics: Vec::new(),
     };
     let (st, created_inv): (StatusCode, TaskResponse) = http_json(
         &client,

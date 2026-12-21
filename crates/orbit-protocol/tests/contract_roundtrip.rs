@@ -106,6 +106,10 @@ fn step33_blackboard_and_lease_dtos_roundtrip() {
         acl: Some(StateAcl::default_for_scope(StateScope::Workflow, "task-1")),
         base_value: Some(serde_json::json!({"count": 0})),
         ttl_seconds: Some(60),
+        summary: Some("step33 count".into()),
+        tags: vec!["counter".into()],
+        embedding: None,
+        embedding_model: None,
     };
     let s = serde_json::to_string(&req).unwrap();
     let rt: PutStateRequest = serde_json::from_str(&s).unwrap();
@@ -123,6 +127,8 @@ fn step33_blackboard_and_lease_dtos_roundtrip() {
                 acl: None,
                 base_value: None,
                 ttl_seconds: None,
+                summary: None,
+                tags: vec![],
             },
             StateTxOp::Delete {
                 scope: StateScope::Workflow,
@@ -185,6 +191,7 @@ fn step34_mailbox_and_supervision_dtos_roundtrip() {
         payload_schema: None,
         max_deliveries: None,
         ttl_seconds: None,
+        auto_steer_siblings: true,
     };
     assert_eq!(
         pub_req,

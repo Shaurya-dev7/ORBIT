@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { DollarSign, Layers, Shield, Zap } from "lucide-react";
+import { Archive, DollarSign, GitFork, Layers, Shield, Zap } from "lucide-react";
 import { orbitApi } from "../api/client";
 import { MetricCard } from "../components/MetricCard";
 import {
@@ -95,6 +95,39 @@ export default function AnalyticsPage() {
         />
       </div>
 
+      {/* Context & Tool Efficiency */}
+      <section className="grid grid-cols-1 gap-5 md:grid-cols-2">
+        <div className="rounded-xl border border-[#1F2738] bg-[#131722] p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium uppercase tracking-wider text-[#64748B]">
+              Compaction Tokens Saved
+            </span>
+            <Archive className="h-4 w-4 text-[#34D399]" strokeWidth={1.5} />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
+            {formatCompactNumber(totals?.compaction_tokens_saved ?? 0)}
+          </div>
+          <p className="mt-1 font-mono text-xs text-[#94A3B8] tabular-nums">
+            {totals?.compactions_triggered ?? 0} compactions ·{" "}
+            {formatBytes(totals?.context_offloaded_bytes ?? 0)} archived reversibly
+          </p>
+        </div>
+        <div className="rounded-xl border border-[#1F2738] bg-[#131722] p-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium uppercase tracking-wider text-[#64748B]">
+              Parallel Tool Batches
+            </span>
+            <GitFork className="h-4 w-4 text-[#60A5FA]" strokeWidth={1.5} />
+          </div>
+          <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
+            {formatCompactNumber(totals?.tool_batches_executed ?? 0)}
+          </div>
+          <p className="mt-1 font-mono text-xs text-[#94A3B8] tabular-nums">
+            {formatCompactNumber(totals?.tool_batch_items_executed ?? 0)} concurrent read-only calls
+          </p>
+        </div>
+      </section>
+
       {/* Charts Grid */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5 xl:col-span-7">
@@ -130,6 +163,18 @@ export default function AnalyticsPage() {
             Safety Shield Counters
           </h2>
           <dl className="divide-y divide-[#1F2633]/60 text-xs">
+            <div className="flex items-center justify-between py-2.5">
+              <dt className="text-[#34D399] font-medium">Loops Auto-Healed</dt>
+              <dd className="font-mono font-semibold text-[#34D399] tabular-nums">
+                {shield?.loops_healed ?? 0}
+              </dd>
+            </div>
+            <div className="flex items-center justify-between py-2.5">
+              <dt className="text-[#94A3B8]">Steering Interventions</dt>
+              <dd className="font-mono font-semibold text-white tabular-nums">
+                {shield?.steering_interventions ?? 0}
+              </dd>
+            </div>
             {[
               ["Crashes Recovered", shield?.crashes_recovered ?? 0],
               ["OUTCOME_UNKNOWN Paused", shield?.outcome_unknown_paused ?? 0],

@@ -23,10 +23,10 @@ jobs:
       - name: Rust clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Build orbitd, orbit, and orbit_mock_worker binaries
+      - name: Build release orbitd, orbit, and orbit_mock_worker binaries
         run: |
-          cargo build --bin orbitd --bin orbit --bin orbit_mock_worker
-          echo "${{ github.workspace }}/target/debug" >> $GITHUB_PATH
+          cargo build --release --bin orbitd --bin orbit --bin orbit_mock_worker
+          echo "${{ github.workspace }}/target/release" >> $GITHUB_PATH
 
       - name: Rust tests
         run: cargo test --workspace
@@ -39,12 +39,17 @@ jobs:
         run: uv sync --directory sdk/python
 
       - name: Python ruff check
-        run: uv run --directory sdk/python ruff check .
+        run: uv run --directory sdk/python ruff check . ../../benchmarks/orbit_production_gauntlet/
 
       - name: Python pytest
         env:
           ORBIT_PYTHON_BIN: ${{ github.workspace }}/sdk/python/.venv/bin/python
         run: uv run --directory sdk/python pytest -v
+
+      - name: Run $0 Public Production Gauntlet (--trials 1 --ci-assert)
+        env:
+          ORBIT_PYTHON_BIN: ${{ github.workspace }}/sdk/python/.venv/bin/python
+        run: uv run --directory sdk/python python -u ../../benchmarks/orbit_production_gauntlet/run_gauntlet.py --trials 1 --ci-assert
 
       - uses: actions/setup-node@v4
         with:
@@ -52,18 +57,20 @@ jobs:
 
       - name: Install and build TypeScript SDK
         run: |
-          npm install --prefix sdk/typescript
+          npm ci --prefix sdk/typescript
           npm run --prefix sdk/typescript typecheck
           npm run --prefix sdk/typescript build
 
       - name: TypeScript SDK parity & mixed-language E2E tests
         env:
-          ORBITD_BIN: ${{ github.workspace }}/target/debug/orbitd
+          ORBITD_BIN: ${{ github.workspace }}/target/release/orbitd
           ORBIT_PYTHON_BIN: ${{ github.workspace }}/sdk/python/.venv/bin/python
         run: npm test --prefix sdk/typescript
 
-      - name: Validate Docker Compose config
-        run: docker compose -f deploy/docker-compose.yml config --quiet
+      - name: Validate Docker Compose configs
+        run: |
+          docker compose -f deploy/docker-compose.prod.yml config --quiet
+          docker compose -f docker-compose.s3.yml config --quiet
 
   security-audit:
     runs-on: ubuntu-latest

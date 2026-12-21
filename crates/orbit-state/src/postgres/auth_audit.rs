@@ -1,0 +1,897 @@
+//! PostgreSQL `PostgresStore` auth_audit operations.
+
+use super::*;
+use sqlx::Row;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+impl PostgresStore {
+    pub(super) async fn record_event_impl(
+        &self,
+        params: RecordEventParams,
+    ) -> Result<(), StateError> {
+        let mut tx = self.pool.begin().await?;
+        insert_event_tx(&mut tx, params).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn record_usage_impl(
+        &self,
+        params: UsageRecordParams,
+    ) -> Result<(), StateError> {
+        let src_str = serde_json::to_value(params.usage_source)?
+            .as_str()
+            .unwrap_or("measured")
+            .to_string();
+        sqlx::query(
+            "INSERT INTO usage_records \
+             (record_id, workflow_id, task_id, attempt_epoch, operation_kind, provider, target_name, \
+              usage_source, input_tokens, output_tokens, cost_nano_usd, replayed, kernel_overhead_us, \
+              upstream_latency_ms, cache_hit, fallback_used, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)",
+        )
+        .bind(params.record_id.to_string())
+        .bind(params.workflow_id.as_uuid().to_string())
+        .bind(params.task_id.as_uuid().to_string())
+        .bind(params.attempt_epoch.as_u64() as i64)
+        .bind(&params.operation_kind)
+        .bind(&params.provider)
+        .bind(&params.target_name)
+        .bind(src_str)
+        .bind(params.input_tokens as i64)
+        .bind(params.output_tokens as i64)
+        .bind(params.cost_nano_usd.as_u64() as i64)
+        .bind(i32::from(params.replayed))
+        .bind(params.kernel_overhead_us as i64)
+        .bind(params.upstream_latency_ms as i64)
+        .bind(i32::from(params.cache_hit))
+        .bind(i32::from(params.fallback_used))
+        .bind(format_ts(params.created_at)?)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn record_events_batch_impl(
+        &self,
+        events: Vec<RecordEventParams>,
+    ) -> Result<(), StateError> {
+        let mut tx = self.pool.begin().await?;
+        for ev in events {
+            insert_event_tx(&mut tx, ev).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn compute_metrics_snapshot_impl(
+        &self,
+    ) -> Result<MetricsSnapshot, StateError> {
+        let task_rows = sqlx::query("SELECT status, priority FROM tasks")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut tasks_total = 0u64;
+        let mut tasks_completed = 0u64;
+        let mut tasks_failed = 0u64;
+        let mut tasks_paused = 0u64;
+        let mut queue_depth = 0u64;
+        let mut per_priority = PriorityCounts::default();
+        for r in task_rows {
+            tasks_total += 1;
+            let st: String = r.try_get("status")?;
+            let pr: String = r.try_get("priority")?;
+            match st.as_str() {
+                "completed" => tasks_completed += 1,
+                "failed" => tasks_failed += 1,
+                "paused" => tasks_paused += 1,
+                "queued" => {
+                    queue_depth += 1;
+                    match pr.as_str() {
+                        "critical" => per_priority.critical += 1,
+                        "high" => per_priority.high += 1,
+                        "normal" => per_priority.normal += 1,
+                        _ => per_priority.low += 1,
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let usage_rows = sqlx::query("SELECT * FROM usage_records")
+            .fetch_all(&self.pool)
+            .await?;
+        let mut measured_in = 0u64;
+        let mut measured_out = 0u64;
+        let mut measured_cost = 0u64;
+        let mut estimated_in = 0u64;
+        let mut estimated_out = 0u64;
+        let mut estimated_cost = 0u64;
+        let mut llm_calls_total = 0u64;
+        let mut llm_calls_replayed = 0u64;
+        let mut tool_calls_total = 0u64;
+        let mut tool_calls_replayed = 0u64;
+        let mut cache_hits = 0u64;
+        let mut fallbacks = 0u64;
+        let mut by_model_map: BTreeMap<String, ModelMetrics> = BTreeMap::new();
+        let mut by_tool_map: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
+
+        for r in usage_rows {
+            let op: String = r.try_get("operation_kind")?;
+            let target: String = r.try_get("target_name")?;
+            let src: String = r.try_get("usage_source")?;
+            let in_tok = r.try_get::<i64, _>("input_tokens")? as u64;
+            let out_tok = r.try_get::<i64, _>("output_tokens")? as u64;
+            let cost = r.try_get::<i64, _>("cost_nano_usd")? as u64;
+            let replayed = r.try_get::<i32, _>("replayed")? != 0;
+            let lat = r.try_get::<i64, _>("upstream_latency_ms")? as u64;
+            if r.try_get::<i32, _>("cache_hit")? != 0 {
+                cache_hits += 1;
+            }
+            if r.try_get::<i32, _>("fallback_used")? != 0 {
+                fallbacks += 1;
+            }
+            if op == "llm" {
+                llm_calls_total += 1;
+                if replayed {
+                    llm_calls_replayed += 1;
+                }
+                let m = by_model_map.entry(target.clone()).or_insert(ModelMetrics {
+                    model: target,
+                    calls_total: 0,
+                    calls_replayed: 0,
+                    measured_input_tokens: 0,
+                    measured_output_tokens: 0,
+                    measured_cost_nano_usd: 0,
+                    estimated_input_tokens: 0,
+                    estimated_output_tokens: 0,
+                    estimated_cost_nano_usd: 0,
+                });
+                m.calls_total += 1;
+                if replayed {
+                    m.calls_replayed += 1;
+                }
+                if src == "measured" {
+                    measured_in += in_tok;
+                    measured_out += out_tok;
+                    measured_cost += cost;
+                    m.measured_input_tokens += in_tok;
+                    m.measured_output_tokens += out_tok;
+                    m.measured_cost_nano_usd += cost;
+                } else {
+                    estimated_in += in_tok;
+                    estimated_out += out_tok;
+                    estimated_cost += cost;
+                    m.estimated_input_tokens += in_tok;
+                    m.estimated_output_tokens += out_tok;
+                    m.estimated_cost_nano_usd += cost;
+                }
+            } else {
+                tool_calls_total += 1;
+                if replayed {
+                    tool_calls_replayed += 1;
+                }
+                let e = by_tool_map.entry(target).or_insert((0, 0, 0));
+                e.0 += 1;
+                if replayed {
+                    e.1 += 1;
+                }
+                e.2 += lat;
+            }
+        }
+
+        let cache_avoided: i64 = sqlx::query(
+            "SELECT COALESCE(SUM(hit_count * saved_cost_nano_usd), 0) AS s FROM llm_response_cache",
+        )
+        .fetch_one(&self.pool)
+        .await?
+        .try_get("s")?;
+
+        let by_tool = by_tool_map
+            .into_iter()
+            .map(|(tool_name, (calls, replayed, total_lat))| ToolMetrics {
+                tool_name,
+                calls_total: calls,
+                calls_replayed: replayed,
+                mean_latency_ms: if calls > 0 {
+                    total_lat as f64 / calls as f64
+                } else {
+                    0.0
+                },
+            })
+            .collect();
+
+        Ok(MetricsSnapshot {
+            tasks_total,
+            tasks_completed,
+            tasks_failed,
+            tasks_paused,
+            task_success_rate: if tasks_total > 0 {
+                tasks_completed as f64 / tasks_total as f64
+            } else {
+                0.0
+            },
+            recoveries_total: 0,
+            recovery_success_rate: 0.0,
+            mean_recovery_time_ms: 0.0,
+            mean_queue_wait_ms: 0.0,
+            measured_input_tokens: measured_in,
+            measured_output_tokens: measured_out,
+            measured_cost_nano_usd: measured_cost,
+            estimated_input_tokens: estimated_in,
+            estimated_output_tokens: estimated_out,
+            estimated_cost_nano_usd: estimated_cost,
+            tokens_per_successful_task: if tasks_completed > 0 {
+                (measured_in + measured_out) as f64 / tasks_completed as f64
+            } else {
+                0.0
+            },
+            cost_per_successful_task_nano_usd: if tasks_completed > 0 {
+                measured_cost as f64 / tasks_completed as f64
+            } else {
+                0.0
+            },
+            llm_calls_total,
+            llm_calls_replayed,
+            tool_calls_total,
+            tool_calls_replayed,
+            llm_calls_per_task: if tasks_total > 0 {
+                llm_calls_total as f64 / tasks_total as f64
+            } else {
+                0.0
+            },
+            tool_calls_per_task: if tasks_total > 0 {
+                tool_calls_total as f64 / tasks_total as f64
+            } else {
+                0.0
+            },
+            replay_avoided_cost_nano_usd: 0,
+            gateway_overhead_median_ms: 0.0,
+            gateway_overhead_p95_ms: 0.0,
+            by_model: by_model_map.into_values().collect(),
+            by_tool,
+            queue_depth,
+            active_workflows_running: 0,
+            per_priority_queued: per_priority,
+            llm_cache_hits_total: cache_hits,
+            cache_avoided_cost_nano_usd: cache_avoided.max(0) as u64,
+            model_fallbacks_total: fallbacks,
+            budget_tier_restrictions_total: 0,
+        })
+    }
+
+    pub(super) async fn create_tenant_impl(
+        &self,
+        tenant: &orbit_core::TenantRecord,
+    ) -> Result<orbit_core::TenantRecord, StateError> {
+        let mut tx = self.pool.begin().await?;
+        let status_str = serde_json::to_value(tenant.status)?
+            .as_str()
+            .unwrap_or("active")
+            .to_string();
+        let quota_json = serde_json::to_string(&tenant.quota)?;
+        let created_str = format_ts(tenant.created_at)?;
+        sqlx::query(
+            "INSERT INTO tenants (tenant_id, display_name, status, quota_json, created_at)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(tenant.tenant_id.as_str())
+        .bind(&tenant.display_name)
+        .bind(&status_str)
+        .bind(&quota_json)
+        .bind(&created_str)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(tenant.clone())
+    }
+
+    pub(super) async fn get_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Option<orbit_core::TenantRecord>, StateError> {
+        let row = sqlx::query(
+            "SELECT tenant_id, display_name, status, quota_json, created_at
+             FROM tenants WHERE tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_pg_tenant).transpose()
+    }
+
+    pub(super) async fn list_tenants_impl(
+        &self,
+    ) -> Result<Vec<orbit_core::TenantRecord>, StateError> {
+        let rows = sqlx::query(
+            "SELECT tenant_id, display_name, status, quota_json, created_at
+             FROM tenants ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_pg_tenant).collect()
+    }
+
+    pub(super) async fn update_tenant_status_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        status: orbit_core::TenantStatus,
+    ) -> Result<orbit_core::TenantRecord, StateError> {
+        let mut tx = self.pool.begin().await?;
+        let status_str = serde_json::to_value(status)?
+            .as_str()
+            .unwrap_or("active")
+            .to_string();
+        let res = sqlx::query("UPDATE tenants SET status = $1 WHERE tenant_id = $2")
+            .bind(&status_str)
+            .bind(tenant_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(StateError::Core(orbit_core::CoreError::TenantNotFound {
+                tenant_id: tenant_id.to_string(),
+            }));
+        }
+        tx.commit().await?;
+        self.get_tenant(tenant_id).await?.ok_or_else(|| {
+            StateError::Core(orbit_core::CoreError::TenantNotFound {
+                tenant_id: tenant_id.to_string(),
+            })
+        })
+    }
+
+    pub(super) async fn create_api_key_impl(
+        &self,
+        params: crate::store::CreateApiKeyParams,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        let mut tx = self.pool.begin().await?;
+        let roles_json = serde_json::to_string(&params.roles)?;
+        let expires_str = params.expires_at.map(format_ts).transpose()?;
+        let created_str = format_ts(params.created_at)?;
+        sqlx::query(
+            "INSERT INTO api_keys (
+                key_id, tenant_id, name, key_prefix, key_hash_sha256,
+                roles_json, expires_at, revoked_at, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8)",
+        )
+        .bind(params.key_id.to_string())
+        .bind(params.tenant_id.as_str())
+        .bind(&params.name)
+        .bind(&params.key_prefix)
+        .bind(&params.key_hash_sha256)
+        .bind(&roles_json)
+        .bind(expires_str)
+        .bind(&created_str)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(crate::store::StoredApiKey {
+            key_id: params.key_id,
+            tenant_id: params.tenant_id,
+            name: params.name,
+            key_prefix: params.key_prefix,
+            key_hash_sha256: params.key_hash_sha256,
+            roles: params.roles,
+            expires_at: params.expires_at,
+            revoked_at: None,
+            created_at: params.created_at,
+        })
+    }
+
+    pub(super) async fn lookup_api_key_by_hash_impl(
+        &self,
+        key_hash_sha256: &str,
+    ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, created_at
+             FROM api_keys WHERE key_hash_sha256 = $1",
+        )
+        .bind(key_hash_sha256)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(row_to_pg_api_key).transpose()
+    }
+
+    pub(super) async fn list_api_keys_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
+        let rows = sqlx::query(
+            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, created_at
+             FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_pg_api_key).collect()
+    }
+
+    pub(super) async fn revoke_api_key_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+        revoked_at: OffsetDateTime,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        let mut tx = self.pool.begin().await?;
+        let revoked_str = format_ts(revoked_at)?;
+        let res = sqlx::query(
+            "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, $1)
+             WHERE key_id = $2 AND tenant_id = $3",
+        )
+        .bind(&revoked_str)
+        .bind(key_id.to_string())
+        .bind(tenant_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(StateError::NotFound(format!("api_key {key_id}")));
+        }
+        tx.commit().await?;
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, created_at
+             FROM api_keys WHERE key_id = $1 AND tenant_id = $2",
+        )
+        .bind(key_id.to_string())
+        .bind(tenant_id.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        row_to_pg_api_key(&row)
+    }
+
+    pub(super) async fn set_agent_tenant_impl(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        sqlx::query("UPDATE agents SET tenant_id = $1 WHERE agent_id = $2 AND version = $3")
+            .bind(tenant_id.as_str())
+            .bind(agent_id.as_uuid().to_string())
+            .bind(version)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_agent_tenant_impl(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT tenant_id FROM agents WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(agent_id.as_uuid().to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(orbit_core::TenantId::new)
+            .transpose()
+            .map_err(StateError::Core)
+    }
+
+    pub(super) async fn list_agents_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<AgentSpec>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let rows = sqlx::query(
+            "SELECT agent_id, version, name, runtime, entrypoint, capability_ceiling_json,
+                    default_budget_json, checkpoint_schema_version, status, created_at
+             FROM agents WHERE tenant_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        rows.iter().map(row_to_agent).collect()
+    }
+
+    pub(super) async fn set_workflow_tenant_impl(
+        &self,
+        workflow_id: WorkflowId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        sqlx::query("UPDATE workflows SET tenant_id = $1 WHERE workflow_id = $2")
+            .bind(tenant_id.as_str())
+            .bind(workflow_id.as_uuid().to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_workflow_tenant_impl(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let row = sqlx::query("SELECT tenant_id FROM workflows WHERE workflow_id = $1")
+            .bind(workflow_id.as_uuid().to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| {
+            let tid: String = r.try_get("tenant_id")?;
+            orbit_core::TenantId::new(tid).map_err(StateError::Core)
+        })
+        .transpose()
+    }
+
+    pub(super) async fn set_task_tenant_impl(
+        &self,
+        task_id: TaskId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        sqlx::query("UPDATE tasks SET tenant_id = $1 WHERE task_id = $2")
+            .bind(tenant_id.as_str())
+            .bind(task_id.as_uuid().to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_task_tenant_impl(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let row: Option<String> =
+            sqlx::query_scalar("SELECT tenant_id FROM tasks WHERE task_id = $1")
+                .bind(task_id.as_uuid().to_string())
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(orbit_core::TenantId::new)
+            .transpose()
+            .map_err(StateError::Core)
+    }
+
+    pub(super) async fn list_tasks_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        status: Option<TaskState>,
+        limit: u32,
+    ) -> Result<Vec<StoredTask>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let rows = if let Some(st) = status {
+            let status_str = serde_json::to_value(st)?
+                .as_str()
+                .unwrap_or("created")
+                .to_string();
+            sqlx::query(
+                "SELECT task_id, workflow_id, agent_id, agent_version, status, attempt_epoch,
+                        priority, idempotency_key, request_digest, input_json, output_json,
+                        budget_limits_json, budget_usage_json, created_at, updated_at,
+                        execution_mode, source_task_id, fork_after_step, taint_state_json, traceparent,
+                        deadline_at, required_tags_json, parent_task_id, dag_node_key, dag_failure_policy,
+                        supervision_restarts
+                 FROM tasks WHERE tenant_id = $1 AND status = $2
+                 ORDER BY created_at DESC LIMIT $3",
+            )
+            .bind(tenant_id.as_str())
+            .bind(status_str)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT task_id, workflow_id, agent_id, agent_version, status, attempt_epoch,
+                        priority, idempotency_key, request_digest, input_json, output_json,
+                        budget_limits_json, budget_usage_json, created_at, updated_at,
+                        execution_mode, source_task_id, fork_after_step, taint_state_json, traceparent,
+                        deadline_at, required_tags_json, parent_task_id, dag_node_key, dag_failure_policy,
+                        supervision_restarts
+                 FROM tasks WHERE tenant_id = $1
+                 ORDER BY created_at DESC LIMIT $2",
+            )
+            .bind(tenant_id.as_str())
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        tx.commit().await?;
+        rows.iter().map(row_to_stored_task).collect()
+    }
+
+    pub(super) async fn set_plan_tenant_impl(
+        &self,
+        plan_id: PlanId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        sqlx::query("UPDATE execution_plans SET tenant_id = $1 WHERE plan_id = $2")
+            .bind(tenant_id.as_str())
+            .bind(plan_id.as_uuid().to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_plan_tenant_impl(
+        &self,
+        plan_id: PlanId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let row = sqlx::query("SELECT tenant_id FROM execution_plans WHERE plan_id = $1")
+            .bind(plan_id.as_uuid().to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| {
+            let tid: String = r.try_get("tenant_id")?;
+            orbit_core::TenantId::new(tid).map_err(StateError::Core)
+        })
+        .transpose()
+    }
+
+    pub(super) async fn set_tool_tenant_impl(
+        &self,
+        tool_id: ToolId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        sqlx::query("UPDATE tools SET tenant_id = $1 WHERE tool_id = $2")
+            .bind(tenant_id.as_str())
+            .bind(tool_id.as_uuid().to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_tool_tenant_impl(
+        &self,
+        tool_id: ToolId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let row = sqlx::query("SELECT tenant_id FROM tools WHERE tool_id = $1")
+            .bind(tool_id.as_uuid().to_string())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| {
+            let tid: String = r.try_get("tenant_id")?;
+            orbit_core::TenantId::new(tid).map_err(StateError::Core)
+        })
+        .transpose()
+    }
+
+    pub(super) async fn list_tools_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<ToolSpec>, StateError> {
+        let rows = sqlx::query(
+            "SELECT tool_id, name, kind, description, input_schema_json, pinned_definition_digest,
+                    trust_level, side_effect_class, default_replay_policy, endpoint_url, root_dir,
+                    quarantined, timeout_ms, sandbox_policy_json, wasm_artifact_ref_json, created_at
+             FROM tools WHERE tenant_id = $1 ORDER BY created_at DESC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_tool).collect()
+    }
+
+    pub(super) async fn record_tenant_event_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        params: RecordEventParams,
+    ) -> Result<(), StateError> {
+        self.record_event(params).await?;
+        sqlx::query(
+            "UPDATE events SET tenant_id = $1 WHERE seq_id = (SELECT MAX(seq_id) FROM events)",
+        )
+        .bind(tenant_id.as_str())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn export_audit_events_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        since: Option<OffsetDateTime>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let rows = if let Some(since_ts) = since {
+            let since_str = format_ts(since_ts)?;
+            sqlx::query(
+                "SELECT seq_id, ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json
+                 FROM events WHERE tenant_id = $1 AND ts >= $2
+                 ORDER BY seq_id ASC LIMIT $3",
+            )
+            .bind(tenant_id.as_str())
+            .bind(since_str)
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT seq_id, ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json
+                 FROM events WHERE tenant_id = $1
+                 ORDER BY seq_id ASC LIMIT $2",
+            )
+            .bind(tenant_id.as_str())
+            .bind(i64::from(limit))
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        tx.commit().await?;
+        rows.iter().map(row_to_event).collect()
+    }
+
+    pub(super) async fn list_recent_audit_events_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let rows = sqlx::query(
+            "SELECT seq_id, ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json
+             FROM events WHERE tenant_id = $1
+             ORDER BY seq_id DESC LIMIT $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(i64::from(limit))
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        rows.iter().map(row_to_event).collect()
+    }
+
+    pub(super) async fn list_events_after_seq_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        after_seq_id: i64,
+        workflow_id: Option<WorkflowId>,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError> {
+        let rows = sqlx::query(
+            "SELECT seq_id, ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json
+             FROM events
+             WHERE tenant_id = $1
+               AND seq_id > $2
+               AND ($3::text IS NULL OR workflow_id = $3)
+               AND ($4::text IS NULL OR task_id = $4)
+             ORDER BY seq_id ASC
+             LIMIT $5",
+        )
+        .bind(tenant_id.as_str())
+        .bind(after_seq_id)
+        .bind(workflow_id.map(|w| w.as_uuid().to_string()))
+        .bind(task_id.map(|t| t.as_uuid().to_string()))
+        .bind(i64::from(limit))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_event).collect()
+    }
+
+    pub(super) async fn list_pending_outcome_unknown_effects_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<EffectRecord>, StateError> {
+        let rows = sqlx::query(
+            "SELECT e.effect_id, e.task_id, e.attempt_epoch, e.capability_json, e.idempotency_key,
+                    e.request_digest, e.status, e.receipt_ref_json, e.resolution_json, e.updated_at
+             FROM effects e
+             INNER JOIN tasks t ON t.task_id = e.task_id
+             WHERE t.tenant_id = $1 AND e.status = 'outcome_unknown'
+             ORDER BY e.updated_at DESC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(row_to_effect).collect()
+    }
+
+    pub(super) async fn get_analytics_timeseries_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        range: &str,
+    ) -> Result<crate::store::AnalyticsTimeseriesData, StateError> {
+        let task_rows = sqlx::query(
+            "SELECT task_id, workflow_id, agent_id, status, attempt_epoch, \
+                    created_at, updated_at FROM tasks WHERE tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut tasks = Vec::with_capacity(task_rows.len());
+        for row in &task_rows {
+            tasks.push(crate::analytics::RawTaskRow {
+                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("workflow_id")?,
+                )?),
+                agent_id: AgentId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("agent_id")?,
+                )?),
+                state: str_to_state(&row.try_get::<String, _>("status")?)?,
+                attempt_epoch: AttemptEpoch::new(
+                    row.try_get::<i64, _>("attempt_epoch")?.max(0) as u64
+                ),
+                worker_id: None,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+                updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+                latest_step: None,
+            });
+        }
+
+        let usage_rows = sqlx::query(
+            "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name, \
+                    u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd, \
+                    u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at \
+             FROM usage_records u INNER JOIN tasks t ON t.task_id = u.task_id \
+             WHERE t.tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut usage = Vec::with_capacity(usage_rows.len());
+        for row in &usage_rows {
+            let src = match row.try_get::<String, _>("usage_source")?.as_str() {
+                "measured" => orbit_core::UsageSource::Measured,
+                _ => orbit_core::UsageSource::Estimated,
+            };
+            usage.push(crate::analytics::RawUsageRow {
+                workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("workflow_id")?,
+                )?),
+                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                operation_kind: row.try_get("operation_kind")?,
+                provider: row.try_get("provider")?,
+                target_name: row.try_get("target_name")?,
+                usage_source: src,
+                input_tokens: row.try_get::<i64, _>("input_tokens")?.max(0) as u64,
+                output_tokens: row.try_get::<i64, _>("output_tokens")?.max(0) as u64,
+                cost_nano_usd: row.try_get::<i64, _>("cost_nano_usd")?.max(0) as u64,
+                replayed: row.try_get::<i32, _>("replayed")? != 0,
+                cache_hit: row.try_get::<i32, _>("cache_hit")? != 0,
+                fallback_used: row.try_get::<i32, _>("fallback_used")? != 0,
+                upstream_latency_ms: row.try_get::<i64, _>("upstream_latency_ms")?.max(0) as u64,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+            });
+        }
+
+        let event_rows =
+            sqlx::query("SELECT event_kind, ts, detail_json FROM events WHERE tenant_id = $1")
+                .bind(tenant_id.as_str())
+                .fetch_all(&self.pool)
+                .await?;
+        let mut events = Vec::with_capacity(event_rows.len());
+        for row in &event_rows {
+            events.push(crate::analytics::RawEventRow {
+                kind: serde_json::from_value(serde_json::Value::String(
+                    row.try_get("event_kind")?,
+                ))?,
+                ts: parse_ts(&row.try_get::<String, _>("ts")?)?,
+                detail_json: row.try_get("detail_json")?,
+            });
+        }
+
+        let cache_row = sqlx::query(
+            "SELECT COALESCE(SUM(saved_cost_nano_usd * hit_count), 0)::BIGINT AS saved_cost, \
+                    COALESCE(SUM((input_tokens + output_tokens) * hit_count), 0)::BIGINT AS saved_tokens \
+             FROM llm_response_cache",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let cache_saved_nano_usd = cache_row.try_get::<i64, _>("saved_cost")?.max(0) as u64;
+        let cache_saved_tokens = cache_row.try_get::<i64, _>("saved_tokens")?.max(0) as u64;
+
+        let ctx_row = sqlx::query(
+            "SELECT COALESCE(SUM(cb.omitted_bytes), 0)::BIGINT AS omitted \
+             FROM context_bundles cb INNER JOIN tasks t ON t.task_id = cb.target_task_id \
+             WHERE t.tenant_id = $1",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        let context_offloaded_bytes = ctx_row.try_get::<i64, _>("omitted")?.max(0) as u64;
+
+        Ok(crate::analytics::build_analytics_timeseries(
+            range,
+            &tasks,
+            &usage,
+            &events,
+            cache_saved_nano_usd,
+            cache_saved_tokens,
+            context_offloaded_bytes,
+            OffsetDateTime::now_utc(),
+        ))
+    }
+}

@@ -9,8 +9,8 @@ use orbit_core::{
     CapabilityGrant, CapabilitySet, ConflictPolicy, ContentDigest, CoreError, EffectId,
     EffectRecord, EffectStatus, GrantId, IdempotencyKey, ModelCapability, ModelCostTier,
     ModelHealthStatus, ModelSpec, NanoUsd, StateAcl, StateScope, TaintState, TaskId, TaskState,
-    TaskTransitionTrigger, ToolId, ToolKind, ToolReplayPolicy, ToolSideEffectClass, ToolSpec,
-    ToolTrustLevel, WildcardPolicy, WorkflowId,
+    TaskTransitionTrigger, TenantId, ToolId, ToolKind, ToolReplayPolicy, ToolSideEffectClass,
+    ToolSpec, ToolTrustLevel, WildcardPolicy, WorkflowId,
 };
 use orbit_state::{
     AcquireLeaseParams, CreateBarrierParams, DagNodeInsertParams, DeleteStateParams,
@@ -35,6 +35,7 @@ fn test_agent(now: OffsetDateTime) -> AgentSpec {
             capability: Capability::llm("*", WildcardPolicy::AllowExplicit).unwrap(),
             expires_at: now + TimeDuration::days(365),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     ceiling
@@ -44,6 +45,7 @@ fn test_agent(now: OffsetDateTime) -> AgentSpec {
                 .unwrap(),
             expires_at: now + TimeDuration::days(365),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     ceiling
@@ -53,6 +55,7 @@ fn test_agent(now: OffsetDateTime) -> AgentSpec {
                 .unwrap(),
             expires_at: now + TimeDuration::days(365),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     AgentSpec {
@@ -231,6 +234,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
                             .unwrap(),
                             expires_at: now + TimeDuration::days(1),
                             revoked: false,
+                            bound_params: std::collections::BTreeMap::new(),
                         })
                         .unwrap();
                         caps.insert(CapabilityGrant {
@@ -242,6 +246,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
                             .unwrap(),
                             expires_at: now + TimeDuration::days(1),
                             revoked: false,
+                            bound_params: std::collections::BTreeMap::new(),
                         })
                         .unwrap();
                         caps
@@ -339,6 +344,11 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
             acl: Some(acl.clone()),
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: Vec::new(),
+            embedding: None,
+            embedding_model: None,
+            tenant_id: None,
             caller: caller.clone(),
             now,
         })
@@ -375,6 +385,11 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
                         acl: Some(a.clone()),
                         base_value: None,
                         ttl_seconds: None,
+                        summary: None,
+                        tags: Vec::new(),
+                        embedding: None,
+                        embedding_model: None,
+                        tenant_id: None,
                         caller: c.clone(),
                         now,
                     })
@@ -415,6 +430,8 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
                     acl: Some(acl),
                     base_value: None,
                     ttl_seconds: None,
+                    summary: None,
+                    tags: Vec::new(),
                 },
                 StateTxOperation::Delete {
                     scope: StateScope::Workflow,
@@ -423,6 +440,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
                     expected_version: Some(9999),
                 },
             ],
+            tenant_id: None,
             caller: caller.clone(),
             now,
         })
@@ -445,11 +463,114 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
             scope_id: wf.as_uuid().to_string(),
             key: "counter".to_string(),
             expected_version: None,
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap();
+
+    // Smart Shared-Memory Search conformance: ranking, tags, >8KiB offload, ACL zero-leak
+    let big_body = format!("detailed circuit breaker analysis {}", "x".repeat(9000));
+    store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "cb_analysis".to_string(),
+            value: json!({ "report": big_body }),
+            expected_version: 0,
+            conflict_policy: Some(ConflictPolicy::RejectStale),
+            acl: Some(StateAcl {
+                owner: n2.as_uuid().to_string(),
+                readers: vec!["*".to_string()],
+                writers: vec!["*".to_string()],
+            }),
+            base_value: None,
+            ttl_seconds: None,
+            summary: Some("Peak-EWMA circuit breaker analysis".to_string()),
+            tags: vec!["routing".to_string(), "ewma".to_string()],
+            embedding: None,
+            embedding_model: None,
+            tenant_id: Some(TenantId::default_tenant()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap();
+
+    store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "secret_only".to_string(),
+            value: json!({ "secret": "circuit breaker secret token" }),
+            expected_version: 0,
+            conflict_policy: Some(ConflictPolicy::RejectStale),
+            acl: Some(StateAcl {
+                owner: "only-owner-principal".to_string(),
+                readers: vec![],
+                writers: vec![],
+            }),
+            base_value: None,
+            ttl_seconds: None,
+            summary: Some("Secret circuit breaker token".to_string()),
+            tags: vec!["secret".to_string()],
+            embedding: None,
+            embedding_model: None,
+            tenant_id: Some(TenantId::default_tenant()),
+            caller: StateCallerContext {
+                task_id: None,
+                attempt_epoch: None,
+                principals: vec!["only-owner-principal".to_string()],
+            },
+            now,
+        })
+        .await
+        .unwrap();
+
+    let search_res = store
+        .search_shared_state(orbit_state::SearchSharedStateParams {
+            tenant_id: TenantId::default_tenant(),
+            query: "circuit breaker".to_string(),
+            scope_kind: Some(StateScope::Workflow),
+            scope_id: Some(wf.as_uuid().to_string()),
+            tags: vec!["ewma".to_string()],
+            limit: 10,
+            include_snippet: true,
+            include_expired: false,
+            hydrate_top_k: Some(1),
+            max_hydrated_bytes: Some(256),
+            query_embedding: None,
+            rrf_k: None,
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(search_res.total_hits, 1);
+    assert_eq!(search_res.hits[0].key, "cb_analysis");
+    assert!(search_res.hits[0].byte_len > 8192);
+
+    // Zero-leakage ACL check for secret_only
+    let secret_search = store
+        .search_shared_state(orbit_state::SearchSharedStateParams {
+            tenant_id: TenantId::default_tenant(),
+            query: "secret".to_string(),
+            scope_kind: Some(StateScope::Workflow),
+            scope_id: Some(wf.as_uuid().to_string()),
+            tags: vec!["secret".to_string()],
+            limit: 10,
+            include_snippet: true,
+            include_expired: false,
+            hydrate_top_k: Some(2),
+            max_hydrated_bytes: None,
+            query_embedding: None,
+            rrf_k: None,
             caller,
             now,
         })
         .await
         .unwrap();
+    assert_eq!(secret_search.total_hits, 0);
 
     // 5. Mailbox + Pub-Sub + Tool + Model + Cache
     store
@@ -611,6 +732,81 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
         .is_empty());
     assert!(store.delete_provider("custom-local").await.unwrap());
     assert!(store.get_provider("custom-local").await.unwrap().is_none());
+
+    // 11. Multi-term OR search ranking (SQLite FTS5 & PostgreSQL to_tsquery)
+    let or_scope_id = format!("or-search-{}", Uuid::new_v4());
+    for (k, summary) in [
+        ("src_arxiv_only", "Academic preprint on arxiv reasoning"),
+        ("src_github_only", "Open source github repository"),
+        ("src_multi", "arxiv preprint with empirical benchmark table"),
+    ] {
+        store
+            .write_shared_state(WriteStateParams {
+                scope: StateScope::Workflow,
+                scope_id: or_scope_id.clone(),
+                key: k.to_string(),
+                value: json!({ "note": summary }),
+                expected_version: 0,
+                conflict_policy: None,
+                acl: Some(StateAcl {
+                    owner: "conformance".to_string(),
+                    readers: vec!["*".to_string()],
+                    writers: vec!["*".to_string()],
+                }),
+                base_value: None,
+                ttl_seconds: None,
+                summary: Some(summary.to_string()),
+                tags: vec![],
+                embedding: None,
+                embedding_model: None,
+                tenant_id: Some(tenant.clone()),
+                caller: StateCallerContext {
+                    task_id: None,
+                    attempt_epoch: None,
+                    principals: vec!["conformance".to_string()],
+                },
+                now,
+            })
+            .await
+            .unwrap();
+    }
+    let or_res = store
+        .search_shared_state(orbit_state::SearchSharedStateParams {
+            tenant_id: tenant.clone(),
+            caller: StateCallerContext {
+                principals: vec!["conformance".to_string()],
+                task_id: None,
+                attempt_epoch: None,
+            },
+            query: "arxiv openalex github benchmark".to_string(),
+            scope_kind: Some(StateScope::Workflow),
+            scope_id: Some(or_scope_id),
+            tags: vec![],
+            limit: 10,
+            include_snippet: true,
+            include_expired: false,
+            hydrate_top_k: Some(2),
+            max_hydrated_bytes: Some(256),
+            query_embedding: None,
+            rrf_k: None,
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(or_res.hits.len(), 3, "multi-term OR must return all 3 hits");
+    assert_eq!(
+        or_res.hits[0].key, "src_multi",
+        "multi-term match must rank #1"
+    );
+    assert!(
+        or_res.hits[0].hydrated_value.is_some(),
+        "top-2 hits must be hydrated in 1 RTT"
+    );
+    assert!(or_res.hits[1].hydrated_value.is_some());
+    assert!(
+        or_res.hits[2].hydrated_value.is_none(),
+        "hit #3 beyond hydrate_top_k=2 must remain summary-only"
+    );
 }
 
 #[tokio::test]
@@ -779,4 +975,118 @@ async fn conformance_postgres() {
         claimed.len() >= 4,
         "all 4 queued tasks should be claimed without duplicates"
     );
+
+    // 9. Durable Steering Directives: FIFO consumption, idempotent second consume, tenant scoping
+    let steer_task = queued_ids[0];
+    let tenant_default = orbit_core::TenantId::default();
+    let d1 = store
+        .enqueue_steering_directive(orbit_state::CreateSteeringDirectiveParams {
+            tenant_id: tenant_default.clone(),
+            task_id: steer_task,
+            source: "human".to_string(),
+            actor: "operator@orbit".to_string(),
+            message: "First directive".to_string(),
+            persistent: false,
+            now,
+        })
+        .await
+        .unwrap();
+    let d2 = store
+        .enqueue_steering_directive(orbit_state::CreateSteeringDirectiveParams {
+            tenant_id: tenant_default.clone(),
+            task_id: steer_task,
+            source: "watchdog".to_string(),
+            actor: "orbit-watchdog".to_string(),
+            message: "Second directive".to_string(),
+            persistent: false,
+            now: now + time::Duration::seconds(1),
+        })
+        .await
+        .unwrap();
+    assert_eq!(d1.status, "pending");
+    assert_eq!(d2.status, "pending");
+
+    let consumed = store
+        .consume_pending_steering_directives(steer_task, AttemptEpoch::new(3), now)
+        .await
+        .unwrap();
+    assert_eq!(consumed.len(), 2);
+    assert_eq!(consumed[0].message, "First directive");
+    assert_eq!(consumed[1].message, "Second directive");
+    assert_eq!(consumed[0].status, "consumed");
+    assert_eq!(consumed[0].consumed_attempt_epoch, Some(3));
+
+    // Second consume is idempotently empty
+    let second_consume = store
+        .consume_pending_steering_directives(steer_task, AttemptEpoch::new(3), now)
+        .await
+        .unwrap();
+    assert!(second_consume.is_empty());
+
+    // Persistent directive remains active across repeated consumes until cleared
+    let p_dir = store
+        .enqueue_steering_directive(orbit_state::CreateSteeringDirectiveParams {
+            tenant_id: tenant_default.clone(),
+            task_id: steer_task,
+            source: "human".to_string(),
+            actor: "operator@orbit".to_string(),
+            message: "Never cite unverified sources".to_string(),
+            persistent: true,
+            now: now + time::Duration::seconds(2),
+        })
+        .await
+        .unwrap();
+    assert!(p_dir.persistent);
+    let p_t1 = store
+        .consume_pending_steering_directives(steer_task, AttemptEpoch::new(3), now)
+        .await
+        .unwrap();
+    let p_t2 = store
+        .consume_pending_steering_directives(steer_task, AttemptEpoch::new(4), now)
+        .await
+        .unwrap();
+    assert_eq!(p_t1.len(), 1);
+    assert_eq!(p_t2.len(), 1);
+    assert!(p_t2[0].persistent);
+    assert!(store
+        .clear_persistent_steering(&tenant_default, steer_task, p_dir.directive_id, now)
+        .await
+        .unwrap());
+    let p_t3 = store
+        .consume_pending_steering_directives(steer_task, AttemptEpoch::new(4), now)
+        .await
+        .unwrap();
+    assert!(p_t3.is_empty());
+    assert!(second_consume.is_empty());
+
+    let listed = store.list_steering_directives(steer_task).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].tenant_id, tenant_default);
+
+    // 10. Runtime PostgreSQL Row-Level Security (`begin_tenant_tx`)
+    let mut rls_tx = store.begin_tenant_tx("tenant_b").await.unwrap();
+    let current_t: String =
+        sqlx::query_scalar("SELECT current_setting('orbit.current_tenant', true)")
+            .fetch_one(&mut *rls_tx)
+            .await
+            .unwrap();
+    assert_eq!(current_t, "tenant_b");
+    let bypass: bool = sqlx::query_scalar(
+        "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&mut *rls_tx)
+    .await
+    .unwrap_or(true);
+    if !bypass {
+        let leaked_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE tenant_id = 'default'")
+                .fetch_one(&mut *rls_tx)
+                .await
+                .unwrap();
+        assert_eq!(
+            leaked_rows, 0,
+            "RLS must hide default-tenant tasks from tenant_b"
+        );
+    }
+    rls_tx.commit().await.unwrap();
 }

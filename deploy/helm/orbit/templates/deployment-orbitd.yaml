@@ -13,6 +13,10 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: orbitd
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/metrics"
+        prometheus.io/port: "{{ .Values.service.httpPort }}"
     spec:
       securityContext:
         runAsNonRoot: true
@@ -46,19 +50,29 @@ spec:
               value: {{ if .Values.orbitd.uiEnabled }}"/var/lib/orbit/ui"{{ else }}""{{ end }}
             - name: ORBIT_CORS_ORIGINS
               value: "{{ .Values.orbitd.corsOrigins }}"
+            - name: ORBIT_PII_MODE
+              value: "{{ .Values.orbitd.piiMode }}"
+            - name: ORBIT_PII_PRESET
+              value: "{{ .Values.orbitd.piiPreset }}"
+            - name: ORBIT_SANDBOX_STRICT_ISOLATION
+              value: "{{ .Values.orbitd.sandboxStrictIsolation }}"
+            - name: ORBIT_ENFORCE_DISCLOSED_TOOL_SURFACE
+              value: "{{ .Values.orbitd.enforceDisclosedToolSurface }}"
+            - name: ORBIT_MAX_TENANT_CONCURRENCY
+              value: "{{ .Values.orbitd.maxTenantConcurrency }}"
           envFrom:
             - secretRef:
                 name: {{ .Values.orbitd.existingSecret }}
                 optional: true
           livenessProbe:
             httpGet:
-              path: /v1/health
+              path: /v1/health/live
               port: http
             initialDelaySeconds: 5
             periodSeconds: 15
           readinessProbe:
             httpGet:
-              path: /v1/health
+              path: /v1/health/ready
               port: http
             initialDelaySeconds: 3
             periodSeconds: 10

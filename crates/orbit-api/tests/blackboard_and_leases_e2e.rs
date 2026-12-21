@@ -150,6 +150,8 @@ async fn spawn_test_server() -> (
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -190,6 +192,7 @@ async fn make_running_task(
         capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
         expires_at: exp,
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     caps.insert(CapabilityGrant {
@@ -197,6 +200,7 @@ async fn make_running_task(
         capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
         expires_at: exp,
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     for cap in extra_caps {
@@ -205,6 +209,7 @@ async fn make_running_task(
             capability: cap,
             expires_at: exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     }
@@ -261,11 +266,13 @@ async fn bench_03_50_agent_concurrent_cas_state_race() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ],
         default_budget: BudgetLimits::default(),
@@ -290,6 +297,10 @@ async fn bench_03_50_agent_concurrent_cas_state_race() {
         acl: Some(StateAcl::default_for_scope(StateScope::Workflow, "race")),
         base_value: None,
         ttl_seconds: None,
+        summary: None,
+        tags: vec![],
+        embedding: None,
+        embedding_model: None,
     };
     let (st, init_entry): (StatusCode, StateEntryResponse) = http_json(
         &client,
@@ -346,6 +357,10 @@ async fn bench_03_50_agent_concurrent_cas_state_race() {
                     acl: None,
                     base_value: None,
                     ttl_seconds: None,
+                    summary: None,
+                    tags: vec![],
+                    embedding: None,
+                    embedding_model: None,
                 };
                 let (st_p, bytes_p) =
                     http_raw(&client_c, Method::PUT, &url, &hdrs, Some(&put_req)).await;
@@ -430,16 +445,19 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: net_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ],
         default_budget: BudgetLimits::default(),
@@ -504,6 +522,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
         acl: None,
         base_value: None,
         ttl_seconds: None,
+        summary: None,
+        tags: vec![],
+        embedding: None,
+        embedding_model: None,
     };
     let (st, err): (StatusCode, ApiErrorResponse) = http_json(
         &client,
@@ -656,6 +678,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -674,6 +700,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -693,6 +723,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: Some(serde_json::json!({"a": 1, "b": 2})),
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -713,6 +747,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: Some(serde_json::json!({"a": 1, "b": 2})),
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -733,6 +771,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -764,6 +806,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
                     acl: None,
                     base_value: None,
                     ttl_seconds: None,
+                    summary: None,
+                    tags: vec![],
+                    embedding: None,
+                    embedding_model: None,
                 }),
             )
             .await;
@@ -791,6 +837,8 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
                 acl: None,
                 base_value: None,
                 ttl_seconds: None,
+                summary: None,
+                tags: vec![],
             },
             StateTxOp::Put {
                 scope: StateScope::Workflow,
@@ -802,6 +850,8 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
                 acl: None,
                 base_value: None,
                 ttl_seconds: None,
+                summary: None,
+                tags: vec![],
             },
         ],
     };
@@ -840,6 +890,8 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
                 acl: None,
                 base_value: None,
                 ttl_seconds: None,
+                summary: None,
+                tags: vec![],
             },
             StateTxOp::Put {
                 scope: StateScope::Workflow,
@@ -851,6 +903,8 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
                 acl: None,
                 base_value: None,
                 ttl_seconds: None,
+                summary: None,
+                tags: vec![],
             },
         ],
     };
@@ -880,6 +934,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -913,6 +971,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -930,6 +992,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;
@@ -981,6 +1047,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             acl: None,
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         }),
     )
     .await;

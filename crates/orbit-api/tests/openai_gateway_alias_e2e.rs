@@ -106,9 +106,12 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
         auth_config: AuthConfig {
             mode: AuthMode::ApiKey,
             oidc: OidcConfig::default(),
+            worker_secret: Some("orbit-managed".to_string()),
         },
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -123,6 +126,7 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
         capability: Capability::llm("gpt-4o-mini", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     let agent_id = AgentId::from_uuid(Uuid::new_v4());
@@ -182,13 +186,19 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
 
     let client = Client::builder(TokioExecutor::new()).build_http();
     let url = format!("http://{addr}/v1/chat/completions");
+    let tok1 = orbit_core::derive_worker_task_token(
+        "orbit-managed",
+        "default",
+        task_id,
+        AttemptEpoch::new(1),
+    );
 
     // 1. Call OpenAI-compatible /v1/chat/completions with task headers under ApiKey mode
     let req1 = Request::builder()
         .method(Method::POST)
         .uri(&url)
         .header("content-type", "application/json")
-        .header("authorization", "Bearer orbit-managed")
+        .header("authorization", format!("Bearer {tok1}"))
         .header("x-orbit-task-id", task_id.as_uuid().to_string())
         .header("x-orbit-attempt-epoch", "1")
         .header("x-orbit-step-key", "openai:chat:1")
@@ -213,7 +223,7 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
         .method(Method::POST)
         .uri(&url)
         .header("content-type", "application/json")
-        .header("authorization", "Bearer orbit-managed")
+        .header("authorization", format!("Bearer {tok1}"))
         .header("x-orbit-task-id", task_id.as_uuid().to_string())
         .header("x-orbit-attempt-epoch", "1")
         .header("x-orbit-step-key", "openai:chat:1")
@@ -265,7 +275,7 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
         .method(Method::POST)
         .uri(&url)
         .header("content-type", "application/json")
-        .header("authorization", "Bearer orbit-managed")
+        .header("authorization", format!("Bearer {tok1}"))
         .header("x-orbit-task-id", task_id.as_uuid().to_string())
         .header("x-orbit-attempt-epoch", "1")
         .header("x-orbit-step-key", "openai:chat:2")
@@ -297,6 +307,7 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
             capability: Capability::llm("gpt-4o-mini", WildcardPolicy::Deny).unwrap(),
             expires_at: now + time::Duration::hours(1),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     store
@@ -331,11 +342,17 @@ async fn openai_chat_completions_alias_enforces_fencing_budget_and_replay() {
         .await
         .unwrap();
 
+    let tight_tok = orbit_core::derive_worker_task_token(
+        "orbit-managed",
+        "default",
+        tight_task,
+        AttemptEpoch::new(1),
+    );
     let req4 = Request::builder()
         .method(Method::POST)
         .uri(&url)
         .header("content-type", "application/json")
-        .header("authorization", "Bearer orbit-managed")
+        .header("authorization", format!("Bearer {tight_tok}"))
         .header("x-orbit-task-id", tight_task.as_uuid().to_string())
         .header("x-orbit-attempt-epoch", "1")
         .header("x-orbit-step-key", "openai:chat:tight")

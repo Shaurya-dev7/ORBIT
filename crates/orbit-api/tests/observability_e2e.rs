@@ -115,6 +115,8 @@ async fn otel_genai_spans_share_trace_id_and_redact_content() {
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -138,6 +140,7 @@ async fn otel_genai_spans_share_trace_id_and_redact_content() {
         capability: Capability::llm("gpt-4o-mini", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
     caps.insert(CapabilityGrant {
@@ -145,6 +148,7 @@ async fn otel_genai_spans_share_trace_id_and_redact_content() {
         capability: Capability::net_egress("127.0.0.1", WildcardPolicy::Deny).unwrap(),
         expires_at: now + time::Duration::hours(1),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
 

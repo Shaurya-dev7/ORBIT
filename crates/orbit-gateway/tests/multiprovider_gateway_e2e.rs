@@ -74,6 +74,7 @@ async fn setup_task(
                 capability: Capability::llm(*m, WildcardPolicy::Deny).unwrap(),
                 expires_at: now + TimeDuration::hours(1),
                 revoked: false,
+                bound_params: std::collections::BTreeMap::new(),
             })
             .unwrap();
     }

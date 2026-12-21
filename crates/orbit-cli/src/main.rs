@@ -193,6 +193,28 @@ enum Commands {
         #[command(subcommand)]
         action: ProvidersAction,
     },
+    /// Inject or list live steering directives for a running/paused task.
+    Steer {
+        task_id: Uuid,
+        message: Option<String>,
+        #[arg(long)]
+        list: bool,
+    },
+    /// Offline commercial license verification (zero network calls).
+    License {
+        #[command(subcommand)]
+        action: LicenseAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum LicenseAction {
+    /// Verify an `orb_lic_v1...` offline Ed25519 license key.
+    Verify {
+        key: String,
+        #[arg(long)]
+        public_key_hex: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -368,6 +390,19 @@ enum StateAction {
         #[arg(long)]
         key: String,
     },
+    /// Search shared blackboard entries with 1-level progressive disclosure.
+    Search {
+        /// Search query text (FTS5/tsvector sanitized).
+        query: String,
+        #[arg(long = "scope-kind", value_enum)]
+        scope_kind: Option<StateScopeArg>,
+        #[arg(long = "scope-id")]
+        scope_id: Option<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -453,6 +488,16 @@ enum ToolsAction {
         tool_id: Uuid,
         #[arg(long)]
         digest: String,
+    },
+    /// Search authorized tools for a task using capability-filtered BM25.
+    Search {
+        #[arg(long)]
+        task_id: Uuid,
+        #[arg(long)]
+        epoch: u64,
+        query: String,
+        #[arg(long, default_value_t = 10)]
+        max_results: usize,
     },
 }
 
@@ -547,6 +592,9 @@ async fn run() -> anyhow::Result<()> {
                         wasm,
                         h.oci_sandbox_available.unwrap_or(false)
                     );
+                }
+                if let Some(ref lic) = h.license {
+                    println!("license_tier:       {} (valid={})", lic.tier, lic.valid);
                 }
             }
         }
@@ -750,6 +798,42 @@ async fn run() -> anyhow::Result<()> {
                     );
                 }
             }
+            ToolsAction::Search {
+                task_id,
+                epoch,
+                query,
+                max_results,
+            } => {
+                let res = client
+                    .search_tools(&orbit_protocol::SearchToolsRequest {
+                        task_id: task_id.to_string(),
+                        attempt_epoch: epoch,
+                        query,
+                        max_results: Some(max_results),
+                        side_effect_filter: None,
+                        include_schemas: Some(false),
+                    })
+                    .await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else if res.matches.is_empty() {
+                    println!(
+                        "No authorized tools matched (total_authorized={}).",
+                        res.total_authorized
+                    );
+                } else {
+                    println!(
+                        "{:<24}  {:<10}  {:<10}  {:<7}  DESCRIPTION",
+                        "TOOL", "KIND", "EFFECT", "SCORE"
+                    );
+                    for m in res.matches {
+                        println!(
+                            "{:<24}  {:<10}  {:<10}  {:<7.2}  {}",
+                            m.name, m.kind, m.side_effect_class, m.score, m.description
+                        );
+                    }
+                }
+            }
         },
         Commands::Metrics => {
             let m = client.get_metrics().await?;
@@ -934,6 +1018,54 @@ async fn run() -> anyhow::Result<()> {
                         entry.taint_state,
                         serde_json::to_string_pretty(&entry.value)?
                     );
+                }
+            }
+            StateAction::Search {
+                query,
+                scope_kind,
+                scope_id,
+                tags,
+                limit,
+            } => {
+                let res = client
+                    .search_state(&orbit_protocol::SearchStateRequest {
+                        task_id: None,
+                        attempt_epoch: None,
+                        query,
+                        scope_kind: scope_kind.map(|s| s.as_str().to_string()),
+                        scope_id,
+                        tags,
+                        limit: Some(limit),
+                        include_snippet: Some(true),
+                        hydrate_top_k: None,
+                        max_hydrated_bytes: None,
+                        query_embedding: None,
+                        rrf_k: None,
+                    })
+                    .await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else if res.hits.is_empty() {
+                    println!("No matching blackboard entries found.");
+                } else {
+                    println!(
+                        "{:<15}  {:<24}  {:<4}  {:<6}  {:<20}  {:<36}  ARTIFACT",
+                        "SCOPE", "KEY", "VER", "SCORE", "TAGS", "SUMMARY"
+                    );
+                    for h in res.hits {
+                        let tags_disp = h.tags.join(",");
+                        let sum_disp: String = h.summary.chars().take(36).collect();
+                        println!(
+                            "{:<15}  {:<24}  v{:<3}  {:<6.2}  {:<20}  {:<36}  {}",
+                            h.scope_kind,
+                            h.key,
+                            h.version,
+                            h.score,
+                            tags_disp,
+                            sum_disp,
+                            h.artifact_ref.unwrap_or_else(|| "-".to_string())
+                        );
+                    }
                 }
             }
         },
@@ -1360,17 +1492,55 @@ async fn run() -> anyhow::Result<()> {
                     println!("{}", serde_json::to_string_pretty(&res)?);
                 } else {
                     println!(
-                        "{:<14}  {:<18}  {:<10}  {:<10}  BASE_URL",
-                        "PROVIDER", "PROTOCOL", "CONFIGURED", "BUILTIN"
+                        "{:<14}  {:<12}  {:<12}  {:<8}  {:<6}  {:<9}  {:<8}  BASE_URL",
+                        "PROVIDER", "STATUS", "CIRCUIT", "EWMA", "ERR%", "IN_FLIGHT", "REQ_REM"
                     );
                     for p in res.providers {
-                        let proto = match p.protocol {
-                            orbit_core::ProviderProtocol::OpenAiCompatible => "openai_compatible",
-                            orbit_core::ProviderProtocol::AnthropicMessages => "anthropic_messages",
+                        let status = if p.auth_scheme == orbit_core::ProviderAuthScheme::None {
+                            "local"
+                        } else if p.configured {
+                            "configured"
+                        } else {
+                            "unconfigured"
                         };
+                        let (circuit, ewma, err_pct, in_flight, req_rem) =
+                            if let Some(ref h) = p.health {
+                                let c = match h.circuit_state.as_str() {
+                                    "open" if h.cooldown_remaining_secs > 0 => {
+                                        format!("open ({}s)", h.cooldown_remaining_secs)
+                                    }
+                                    other => other.to_string(),
+                                };
+                                let ew = if h.total_requests > 0 {
+                                    format!("{:.0}ms", h.ewma_latency_ms)
+                                } else {
+                                    "-".to_string()
+                                };
+                                let ep = format!("{:.1}%", h.error_rate * 100.0);
+                                let inf = h.in_flight.to_string();
+                                let rr = h
+                                    .remaining_requests
+                                    .map_or_else(|| "-".to_string(), |n| n.to_string());
+                                (c, ew, ep, inf, rr)
+                            } else {
+                                (
+                                    "-".to_string(),
+                                    "-".to_string(),
+                                    "-".to_string(),
+                                    "-".to_string(),
+                                    "-".to_string(),
+                                )
+                            };
                         println!(
-                            "{:<14}  {:<18}  {:<10}  {:<10}  {}",
-                            p.provider_id, proto, p.configured, p.builtin, p.base_url
+                            "{:<14}  {:<12}  {:<12}  {:<8}  {:<6}  {:<9}  {:<8}  {}",
+                            p.provider_id,
+                            status,
+                            circuit,
+                            ewma,
+                            err_pct,
+                            in_flight,
+                            req_rem,
+                            p.base_url
                         );
                     }
                 }
@@ -1419,6 +1589,80 @@ async fn run() -> anyhow::Result<()> {
                         "Registered provider '{}' ({}) configured={}",
                         res.provider_id, res.base_url, res.configured
                     );
+                }
+            }
+        },
+        Commands::Steer {
+            task_id,
+            message,
+            list,
+        } => {
+            if list || message.is_none() {
+                let res = client.list_steering(task_id).await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else if res.directives.is_empty() {
+                    println!("No steering directives for task {task_id}.");
+                } else {
+                    println!(
+                        "{:<10}  {:<9}  {:<14}  {:<7}  MESSAGE",
+                        "STATUS", "SOURCE", "ACTOR", "EPOCH"
+                    );
+                    for d in res.directives {
+                        let ep = d
+                            .consumed_attempt_epoch
+                            .map(|e| e.to_string())
+                            .unwrap_or_else(|| "-".to_string());
+                        println!(
+                            "{:<10}  {:<9}  {:<14}  {:<7}  {}",
+                            d.status, d.source, d.actor, ep, d.message
+                        );
+                    }
+                }
+            } else {
+                let msg = message.unwrap_or_default();
+                let res = client.steer_task(task_id, &msg).await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!(
+                        "Enqueued steering directive {} for task {} (status={})",
+                        res.directive_id, res.task_id, res.status
+                    );
+                }
+            }
+        }
+        Commands::License { action } => match action {
+            LicenseAction::Verify {
+                key,
+                public_key_hex,
+            } => {
+                let hex = public_key_hex
+                    .or_else(|| {
+                        std::env::var("ORBIT_LICENSE_PUBLIC_KEY")
+                            .ok()
+                            .filter(|s| !s.trim().is_empty())
+                    })
+                    .unwrap_or_else(|| {
+                        orbit_core::DEFAULT_ORBIT_LICENSE_PUBLIC_KEY_HEX.to_string()
+                    });
+                let pk = orbit_core::parse_verifying_key_hex(&hex)?;
+                let status =
+                    orbit_core::verify_license_key(&key, &pk, time::OffsetDateTime::now_utc())?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&status)?);
+                } else {
+                    println!("valid:              {}", status.valid);
+                    println!("tier:               {}", status.tier);
+                    if let Some(id) = status.license_id {
+                        println!("license_id:         {}", id);
+                    }
+                    if let Some(subj) = status.subject {
+                        println!("subject:            {}", subj);
+                    }
+                    if let Some(exp) = status.expires_at {
+                        println!("expires_at:         {}", exp);
+                    }
                 }
             }
         },

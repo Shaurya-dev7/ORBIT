@@ -51,7 +51,7 @@ pub const PLANNER_SYSTEM_PROMPT: &str = r#"You are an ORBIT planning proposer. R
   "failure_policy": "fail_fast",
   "supervision_policy": {"kind": "isolate_failed_branch"}
 }
-CRITICAL: Set "required_capabilities" to [] unless explicitly instructed otherwise. If non-empty, EVERY entry in "required_capabilities" MUST be a valid tagged Capability JSON object (for example {"kind": "llm", "model_pattern": "*", "wildcard": "allow_explicit"}), NEVER bare strings like "research" or "system_design"."#;
+CRITICAL: Set "required_capabilities" to [] unless explicitly instructed otherwise. If non-empty, EVERY entry in "required_capabilities" MUST be a valid tagged Capability JSON object (for example {"kind": "llm", "model": "<model-id>"} or {"kind": "fs_write", "path_prefix": "/tmp/out"}), NEVER bare strings like "research" or "system_design"."#;
 
 #[derive(Debug, Deserialize)]
 struct RawPlanProposal {
@@ -107,6 +107,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                 capability: g.capability.clone(),
                 expires_at: g.expires_at,
                 revoked: false,
+                bound_params: g.bound_params.clone(),
             })
             .collect();
         let mut ceiling_set = CapabilitySet::new();
@@ -650,6 +651,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                     capability: cap,
                     expires_at: exp,
                     revoked: false,
+                    bound_params: std::collections::BTreeMap::new(),
                 });
             }
         }
@@ -661,6 +663,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                         capability: cap,
                         expires_at: exp,
                         revoked: false,
+                        bound_params: std::collections::BTreeMap::new(),
                     });
                 }
             }
@@ -682,6 +685,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                 capability: Capability::llm("*", WildcardPolicy::AllowExplicit)?,
                 expires_at: now + TimeDuration::days(3650),
                 revoked: false,
+                bound_params: std::collections::BTreeMap::new(),
             });
             let spec = AgentSpec {
                 agent_id: planner_agent_id,
@@ -733,6 +737,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                     capability: g.capability.clone(),
                     expires_at: g.expires_at,
                     revoked: g.revoked,
+                    bound_params: g.bound_params.clone(),
                 });
             }
 
@@ -743,8 +748,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                     agent_id: planner_agent_id,
                     agent_version: "1.0.0".to_string(),
                     priority: "high".to_string(),
-                    idempotency_key: IdempotencyKey::new(format!("planner-{planner_task_id}"))
-                        .unwrap(),
+                    idempotency_key: IdempotencyKey::new(format!("planner-{planner_task_id}"))?,
                     request_digest: req_digest,
                     input_json: json!({ "internal_planner": true }),
                     requested_caps: attempt_caps,

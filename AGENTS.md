@@ -1,76 +1,59 @@
 # AGENTS.md — ORBIT Engineering Rules & Kernel Invariants
 
-> **Source of Truth:** Distilled from `orbit_product_requirements_document.md` (`PRD.md`) and `orbit_tech_stack_llm_rules.md` (`TECHSTACK.md`).  
-> **Scope:** Phase 1 (`ORBIT Local` — Core FSM, Registry, SQLite Store, HTTP/JSON Gateway & Thin Python SDK).
+> **Source of Truth:** Distilled from `PRD.md`, `TECHSTACK.md`, and the shipped ORBIT v1.0/v1.1 codebase.
 
 ---
 
 ## 1. Authority Boundary (Non-Negotiable)
 
-- **Authority Boundary (Non-Negotiable)**
-  - **Rust owns all authoritative state:** `orbitd` (Rust kernel) is the sole authority for agent registration, task lifecycle FSM, fencing epochs, scheduling, concurrency limits, budgets, capabilities, secret vault injection, checkpoints, effect ledger, plan validation, and the append-only event journal.
-  - **Planning LLM is an untrusted proposer:** The Planning Engine's LLM may propose task DAGs, model selections, and context bindings, but MUST NEVER bypass kernel validation, capability ceilings, budget pre-reservation, or approval gates.
-  - **Python SDK stays thin:** `sdk/python/` MUST remain a thin client over the language-neutral HTTP/JSON protocol (`/v1/...`). It MUST NOT implement its own scheduler, state manager, budget tracker, planner, or recovery engine.
-- **Process isolation:** Never execute user agent business logic (Python/JS/Java) inside the Rust kernel process (`orbitd`). Separate OS processes provide fault isolation (not a security sandbox).
+- **Rust owns all authoritative state:** `orbitd` (Rust kernel) is the sole authority for agent registration, task lifecycle FSM, fencing epochs, DRR fair-share scheduling, multi-node placement, budgets, capabilities, secret vault injection, checkpoints, effect ledger, plan validation, coordination (blackboard/leases/mailboxes), and the append-only event journal.
+- **Planning LLM is an untrusted proposer:** The Planning Engine's LLM proposes task DAGs, model selections, and context bindings, but MUST NEVER bypass kernel validation (`validate_untrusted_plan`), capability ceilings, budget pre-reservation, or human approval gates.
+- **SDKs stay thin:** `sdk/python/` and `sdk/typescript/` MUST remain thin clients over the language-neutral HTTP/JSON protocol (`/v1/...`, `protocol/openapi/v1/openapi.json`) and local IPC protocol. They MUST NOT implement their own scheduler, state manager, budget tracker, planner, or recovery engine.
+- **Process & sandbox isolation:** Never execute user agent business logic (Python/JS/etc.) inside the Rust kernel process (`orbitd`). Tier 1 uses separate OS worker processes (`orbit-worker`); Tier 2 adds Wasmtime/WASI and hardened OCI container execution (`orbit-sandbox`).
 
 ---
 
-## 2. `orbit-core` Purity Rule (Zero I/O Dependencies)
+## 2. `orbit-core` & `orbit-protocol` Purity Rules
 
-- `crates/orbit-core` MUST have **zero I/O dependencies**.
-  - **Allowed:** Pure domain types, Task FSM & transition table, atomic budget math, capability attenuation rules, error types (`thiserror`), serialization (`serde`), IDs/time (`uuid`, `time`).
+- `crates/orbit-core` MUST have **zero I/O dependencies** and **zero system-clock calls** (`now: time::OffsetDateTime` is always passed explicitly).
+  - **Allowed:** Pure domain types, Task FSM, atomic budget math (`NanoUsd`), capability attenuation, DAG/barrier rules, DRR scheduler, blackboard/mailbox rules, routing/planning/compaction/watchdog/provider-health/auth logic, `thiserror`, `serde`, `uuid`, `time`, `sha2`/`hex`.
   - **Forbidden in `orbit-core`:** `tokio`, `sqlx`, `axum`, `tower`, `reqwest`, `std::fs`, `std::net`, or any async runtime / database / HTTP / filesystem crate.
-- All invariants in `orbit-core` must be deterministic and covered by unit and property-based tests.
+- `crates/orbit-protocol` MUST have **zero network I/O dependencies** (`snake_case` + tagged JSON DTOs, backwards-compatible with `protocol/schemas/v1/*.json` and `protocol/openapi/v1/openapi.json`).
 
 ---
 
-## 3. The 6 Kernel Invariants
+## 3. The 6 Kernel Invariants (`INV-01`–`INV-06`)
 
-1. **Durable-First:** Every legal task state transition, external effect `IN_FLIGHT` record, and checkpoint MUST be durably persisted before acknowledgment and emit an append-only causal event.
-2. **Fencing (`attempt_epoch`):** Every task dispatch increments a monotonic `attempt_epoch`. Every state write, checkpoint commit, gateway call, or completion MUST carry `(task_id, attempt_epoch)`; any request with `epoch < current_epoch` MUST be rejected with `STALE_EPOCH` and audited.
-3. **Mandatory Syscall Boundary:** All LLM inference and external tool/MCP calls MUST pass through ORBIT's gateway boundary, carrying task identity and `attempt_epoch`, with out-of-band capability, budget, and secret-vault enforcement. Raw API keys MUST NEVER enter worker env vars, files, or prompts.
-4. **Atomic Zero-Overshoot Budgets:** Nested **Fleet → Workflow → Agent/Task** budgets MUST use atomic pre-reservation before dispatch and settle/refund actual cost upon completion (`0.00` overshoot under concurrent races).
-5. **No Blind Retry on `OUTCOME_UNKNOWN`:** If a worker crashes or times out while an external side effect is `IN_FLIGHT`, its ledger state becomes `OUTCOME_UNKNOWN`. ORBIT MUST NOT automatically re-execute it—it MUST either invoke a read-only `reconcile` hook or transition the task to `PAUSED` for explicit human resolution (`orbit approve`).
-6. **Capability Attenuation:** Agents start default-deny with zero implicit permissions. Task capabilities MUST NOT exceed the agent blueprint's declared capability ceiling, and child tasks MUST satisfy `child_caps ⊆ parent_caps`.
-
----
-
-## 4. Approved Phase 1 Stack & SQLite Rules
-
-- **Rust (`orbitd`):** `tokio`, `tokio-util`, `axum`, `tower`, `serde` / `serde_json`, `sqlx`, `tracing`, `thiserror`, `anyhow`, `uuid`, `time`, `bytes`.
-- **SQLite (`ORBIT Local`):**
-  - Pin SQLite **>= 3.51.3** (to avoid the documented WAL-reset bug).
-  - Enable **WAL journal mode**, **foreign key enforcement (`PRAGMA foreign_keys = ON`)**, and **busy timeout**.
-  - Keep write transactions **short** and explicit (single writer at a time).
-- **Python SDK (`sdk/python/`):** Python 3.11+, `uv`, `pyproject.toml`, strict type hints, `pydantic`, `httpx`, `ruff`, `pyright`/`mypy`, `pytest`.
-- **API:** Versioned HTTP + JSON (`/v1/...`) designed cleanly around language-neutral domain structs.
+1. **Durable-First (`INV-01`):** Every legal task state transition, external effect `IN_FLIGHT` record, and checkpoint MUST be durably persisted before acknowledgment and emit an append-only causal event.
+2. **Fencing (`INV-02`, `attempt_epoch`):** Every task dispatch increments a monotonic `attempt_epoch`. Every state write, checkpoint commit, gateway call, or completion MUST carry `(task_id, attempt_epoch)`; any request with `epoch < current_epoch` MUST be rejected with `STALE_EPOCH` (`409 Conflict`) and audited.
+3. **Mandatory Syscall Boundary (`INV-03`):** All LLM inference and external tool/MCP calls MUST pass through ORBIT's gateway boundary, carrying task identity, `attempt_epoch`, and valid worker/caller credentials (`worker_secret` / `ORBIT_TASK_TOKEN` or tenant API key/JWT), with out-of-band capability, budget, taint, and secret-vault enforcement. Raw API keys MUST NEVER enter worker env vars, files, or prompts.
+4. **Atomic Zero-Overshoot Budgets (`INV-04`):** Nested **Fleet → Workflow → Agent/Task** budgets (`NanoUsd`) MUST use atomic pre-reservation before dispatch and settle/refund actual cost upon completion (`0.00` overshoot under concurrent races).
+5. **No Blind Retry on `OUTCOME_UNKNOWN` (`INV-05`):** If a worker crashes or times out while an external side effect is `IN_FLIGHT`, its ledger state becomes `OUTCOME_UNKNOWN`. ORBIT MUST NOT automatically re-execute or auto-replan around it—it MUST reconcile safely or transition to `PAUSED` for explicit human resolution (`orbit approve` / `POST /v1/effects/{id}/resolve`).
+6. **Capability Attenuation (`INV-06`):** Agents start default-deny with zero implicit permissions. Task capabilities MUST NOT exceed the agent blueprint's declared capability ceiling, and child tasks MUST satisfy `child_caps ⊆ parent_caps`.
 
 ---
 
-## 5. Hard Ban List for Phase 1
+## 4. Current Repository Architecture
 
-Do **NOT** introduce any of the following in Phase 1:
-- **gRPC / Protocol Buffers** (Stage 2)
-- **Redis** (Postponed)
-- **Kafka** (Postponed)
-- **Kubernetes manifests** (Postponed)
-- **Wasmtime / WASI** (Future)
-- **Vector or Graph DBs** (Out of Core)
-- **React Dashboard** (Separate app, post-kernel)
-- **Microservices** (Keep `orbitd` a modular monolith)
+| Component | Path | Responsibility |
+| :--- | :--- | :--- |
+| **Pure Kernel Domain** | `crates/orbit-core/` | Zero-I/O FSM, budgets, capabilities, DAGs, DRR scheduler, coordination, routing, planning, compaction, watchdog, provider health, RBAC |
+| **Wire Contracts** | `crates/orbit-protocol/` | Zero-network HTTP v1 & IPC v1 DTOs, OpenAPI 3.1 (`protocol/openapi/v1/openapi.json`) |
+| **Durable State & Artifacts** | `crates/orbit-state/` | `SqliteStore` (WAL, SQLite >= 3.54.0), `PostgresStore` (RLS + `LISTEN/NOTIFY`), `LocalArtifactStore` & S3 `ObjectArtifactStore` |
+| **Syscall & Intelligence Gateway** | `crates/orbit-gateway/` | 24-provider LLM gateway, `SecretVault`, Peak-EWMA provider health, self-healing & steering, BM25 tool search, read-only tool batch, context compaction/builder, planner & verifier |
+| **Worker Supervisor** | `crates/orbit-worker/` | OS child-process supervisor, warm multiplexed worker pools, local IPC, DRR fair-share dispatch & preemption |
+| **Remote Worker Transport** | `crates/orbit-grpc/` | Stage 2 gRPC/Protobuf bidirectional streaming with TLS/mTLS |
+| **Tier 2 Sandboxes** | `crates/orbit-sandbox/` | Wasmtime/WASI fuel & memory sandbox + hardened OCI container runner |
+| **HTTP Control Plane** | `crates/orbit-api/` | Axum `/v1/...` router, auth/RBAC/tenant middleware, SSE stream, `--ui-dir` static SPA hosting |
+| **Daemon & CLI** | `crates/orbitd/`, `crates/orbit-cli/` | `orbitd` runtime binary & thin `orbit` operator CLI (incl. `orbit top`) |
+| **Observability** | `crates/orbit-observability/` | OpenTelemetry GenAI spans, traceparent propagation, secret redaction |
+| **SDKs & Web UI** | `sdk/python/`, `sdk/typescript/`, `web/` | Thin Python & TypeScript SDKs + 8-page React/Vite Web Ops Console |
+| **Deployment** | `deploy/` | Docker Compose, Dockerfile, Helm chart (`deploy/helm/orbit/`) |
 
 ---
 
-## 6. Honesty & Testing Discipline
+## 5. Testing & Honesty Discipline
 
 - Never claim universal exactly-once external side effects or bit-identical fresh LLM inference. Determinism in ORBIT strictly means **deterministic runtime control and recorded-input replay**.
-- Distinguish `P0` (build first) from `P1`–`P3`. Do not add `P2`/`P3` complexity into `P0` modules.
-- Every requirement (`REQ-*`, `NFR-*`) must map to automated unit, integration, property, or chaos tests.
-
----
-
-## 7. Intelligent Multi-Model Orchestration Rules (`CAP-012`)
-
-- **Untrusted Plan Principle:** Planning LLMs propose `PlanProposal` payloads through the Model Gateway; the Rust kernel validates DAG acyclicity, capability ceilings, budget bounds, and approval gates before any task enters `QUEUED`.
-- **Artifact-Backed Context Sharing:** Cross-model context sharing MUST use bounded `ContextPack` inputs referencing content-addressed `Artifact` digests (`PayloadRef::Blob`), never naive full-conversation transcript forwarding.
-- **Metered Planning & Verification:** Planning, replanning, and verification LLM calls MUST go through the Model Gateway and be pre-reserved/settled against the enclosing `Workflow` budget.
+- Every API route mounted in `crates/orbit-api/src/router.rs` MUST be listed in `api_route_manifest()` and `protocol/openapi/v1/openapi.json` (enforced by `openapi_parity`).
+- All workspace tests (`cargo test --workspace`, `pytest`, `web/` Vitest, `sdk/typescript/` tests) MUST remain `$0` (no live external API keys required).

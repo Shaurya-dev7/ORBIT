@@ -195,6 +195,8 @@ async fn e2e_remote_execution_and_health_reporting() {
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
     let http_shutdown = shutdown.clone();
     let http_task = tokio::spawn(async move {

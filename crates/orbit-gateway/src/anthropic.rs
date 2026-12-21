@@ -24,12 +24,29 @@ pub fn openai_to_anthropic_request(
     anthropic_version: &str,
     force_strip_sampling: bool,
 ) -> Value {
+    openai_to_anthropic_request_with_stream(
+        body,
+        upstream_model,
+        anthropic_version,
+        force_strip_sampling,
+        false,
+    )
+}
+
+#[must_use]
+pub fn openai_to_anthropic_request_with_stream(
+    body: &Value,
+    upstream_model: &str,
+    anthropic_version: &str,
+    force_strip_sampling: bool,
+    stream: bool,
+) -> Value {
     let mut out = Map::new();
     out.insert(
         "model".to_string(),
         Value::String(upstream_model.to_string()),
     );
-    out.insert("stream".to_string(), Value::Bool(false));
+    out.insert("stream".to_string(), Value::Bool(stream));
 
     let max_tokens = body
         .get("max_tokens")
@@ -283,5 +300,222 @@ fn extract_text_content(content: Option<&Value>) -> Option<String> {
             Some(texts.join("\n"))
         }
         _ => None,
+    }
+}
+
+/// Incrementally translates Anthropic `/v1/messages` SSE frames into OpenAI
+/// `chat.completion.chunk` SSE frames (`Bytes`) + `data: [DONE]\n\n`.
+#[derive(Debug, Default)]
+pub struct AnthropicSseTranslator {
+    buf: Vec<u8>,
+    id: String,
+    model: String,
+    input_tokens: u64,
+    output_tokens: u64,
+    tool_indices: std::collections::BTreeMap<usize, usize>,
+    next_tool_idx: usize,
+    emitted_done: bool,
+}
+
+impl AnthropicSseTranslator {
+    #[must_use]
+    pub fn new(requested_model: &str) -> Self {
+        Self {
+            id: "chatcmpl-anthropic".to_string(),
+            model: requested_model.to_string(),
+            ..Default::default()
+        }
+    }
+
+    pub fn push_chunk(&mut self, chunk: &[u8]) -> Vec<bytes::Bytes> {
+        let mut out = Vec::new();
+        if chunk.is_empty() {
+            return out;
+        }
+        self.buf.extend_from_slice(chunk);
+        while let Some((end_idx, sep_len)) = crate::streaming::find_sse_frame_boundary(&self.buf) {
+            let frame_bytes = self.buf[..end_idx].to_vec();
+            self.buf.drain(..end_idx + sep_len);
+            let frame_str = String::from_utf8_lossy(&frame_bytes);
+            self.translate_frame(&frame_str, &mut out);
+        }
+        out
+    }
+
+    pub fn finish(&mut self) -> Vec<bytes::Bytes> {
+        let mut out = Vec::new();
+        if !self.buf.is_empty() {
+            let rem = String::from_utf8_lossy(&self.buf).to_string();
+            self.buf.clear();
+            self.translate_frame(&rem, &mut out);
+        }
+        if !self.emitted_done {
+            self.emitted_done = true;
+            out.push(bytes::Bytes::from_static(b"data: [DONE]\n\n"));
+        }
+        out
+    }
+
+    fn emit_chunk(
+        &self,
+        delta: Value,
+        finish_reason: Option<&str>,
+        usage: Option<Value>,
+    ) -> bytes::Bytes {
+        let mut chunk = Map::new();
+        chunk.insert("id".to_string(), Value::String(self.id.clone()));
+        chunk.insert(
+            "object".to_string(),
+            Value::String("chat.completion.chunk".to_string()),
+        );
+        chunk.insert("created".to_string(), Value::Number(0.into()));
+        chunk.insert("model".to_string(), Value::String(self.model.clone()));
+        chunk.insert(
+            "choices".to_string(),
+            json!([{
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }]),
+        );
+        if let Some(u) = usage {
+            chunk.insert("usage".to_string(), u);
+        }
+        bytes::Bytes::from(format!("data: {}\n\n", Value::Object(chunk)))
+    }
+
+    fn translate_frame(&mut self, frame: &str, out: &mut Vec<bytes::Bytes>) {
+        let mut event_name = String::new();
+        let mut data_lines: Vec<&str> = Vec::new();
+        for raw_line in frame.lines() {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() || line.starts_with(':') {
+                continue;
+            }
+            if let Some(ev) = line.strip_prefix("event:") {
+                event_name = ev.trim().to_string();
+            } else if let Some(d) = line.strip_prefix("data:") {
+                data_lines.push(d.strip_prefix(' ').unwrap_or(d));
+            }
+        }
+        if data_lines.is_empty() {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
+            return;
+        };
+        let ev_type = if event_name.is_empty() {
+            val.get("type").and_then(Value::as_str).unwrap_or("")
+        } else {
+            event_name.as_str()
+        };
+
+        match ev_type {
+            "message_start" => {
+                if let Some(msg) = val.get("message") {
+                    if let Some(id) = msg.get("id").and_then(Value::as_str) {
+                        self.id = id.to_string();
+                    }
+                    if let Some(m) = msg.get("model").and_then(Value::as_str) {
+                        self.model = m.to_string();
+                    }
+                    if let Some(inp) = msg.pointer("/usage/input_tokens").and_then(Value::as_u64) {
+                        self.input_tokens = inp;
+                    }
+                }
+                out.push(self.emit_chunk(json!({ "role": "assistant" }), None, None));
+            }
+            "content_block_start" => {
+                let block_idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(cb) = val.get("content_block") {
+                    if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
+                        let tc_idx = self.next_tool_idx;
+                        self.next_tool_idx += 1;
+                        self.tool_indices.insert(block_idx, tc_idx);
+                        let id = cb.get("id").and_then(Value::as_str).unwrap_or("call_0");
+                        let name = cb.get("name").and_then(Value::as_str).unwrap_or("");
+                        out.push(self.emit_chunk(
+                            json!({
+                                "tool_calls": [{
+                                    "index": tc_idx,
+                                    "id": id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": name,
+                                        "arguments": ""
+                                    }
+                                }]
+                            }),
+                            None,
+                            None,
+                        ));
+                    }
+                }
+            }
+            "content_block_delta" => {
+                let block_idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if let Some(delta) = val.get("delta") {
+                    match delta.get("type").and_then(Value::as_str) {
+                        Some("text_delta") => {
+                            if let Some(text) = delta.get("text").and_then(Value::as_str) {
+                                out.push(self.emit_chunk(json!({ "content": text }), None, None));
+                            }
+                        }
+                        Some("thinking_delta") => {
+                            if let Some(thinking) = delta.get("thinking").and_then(Value::as_str) {
+                                out.push(self.emit_chunk(
+                                    json!({ "reasoning_content": thinking }),
+                                    None,
+                                    None,
+                                ));
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
+                            {
+                                let tc_idx =
+                                    self.tool_indices.get(&block_idx).copied().unwrap_or(0);
+                                out.push(self.emit_chunk(
+                                    json!({
+                                        "tool_calls": [{
+                                            "index": tc_idx,
+                                            "function": { "arguments": partial }
+                                        }]
+                                    }),
+                                    None,
+                                    None,
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "message_delta" => {
+                if let Some(out_tok) = val.pointer("/usage/output_tokens").and_then(Value::as_u64) {
+                    self.output_tokens = out_tok;
+                }
+                let stop_reason = val
+                    .pointer("/delta/stop_reason")
+                    .and_then(Value::as_str)
+                    .map(|sr| match sr {
+                        "max_tokens" => "length",
+                        "tool_use" => "tool_calls",
+                        _ => "stop",
+                    })
+                    .unwrap_or("stop");
+                let usage = json!({
+                    "prompt_tokens": self.input_tokens,
+                    "completion_tokens": self.output_tokens,
+                    "total_tokens": self.input_tokens + self.output_tokens,
+                });
+                out.push(self.emit_chunk(json!({}), Some(stop_reason), Some(usage)));
+            }
+            "message_stop" if !self.emitted_done => {
+                self.emitted_done = true;
+                out.push(bytes::Bytes::from_static(b"data: [DONE]\n\n"));
+            }
+            _ => {}
+        }
     }
 }

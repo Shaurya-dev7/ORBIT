@@ -4,12 +4,13 @@ use core::fmt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::context_builder::sha256_hex;
+use crate::context_builder::{sha256_bytes, sha256_hex};
 use crate::error::CoreError;
-use crate::ids::ContentDigest;
+use crate::ids::{AttemptEpoch, ContentDigest, TaskId};
 
 pub const DEFAULT_TENANT_ID: &str = "default";
 pub const DEFAULT_PROJECT_ID: &str = "default";
+pub const WORKER_TASK_TOKEN_PREFIX: &str = "orb_wt_";
 
 fn validate_scoped_id(raw: &str, label: &str) -> Result<String, CoreError> {
     let s = raw.trim();
@@ -259,4 +260,74 @@ pub fn verify_tenant_active(tenant: &TenantRecord) -> Result<(), CoreError> {
 #[must_use]
 pub fn compute_audit_bundle_digest(jsonl_bytes: &[u8]) -> ContentDigest {
     ContentDigest::new(sha256_hex(jsonl_bytes)).expect("sha256_hex returns 64 lowercase hex chars")
+}
+
+/// Computes RFC 2104 HMAC-SHA256 and returns a 64-character lowercase hex string.
+#[must_use]
+pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
+    const BLOCK_SIZE: usize = 64;
+    let mut k0 = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = sha256_bytes(key);
+        k0[..32].copy_from_slice(&hashed);
+    } else {
+        k0[..key.len()].copy_from_slice(key);
+    }
+
+    let mut inner_input = Vec::with_capacity(BLOCK_SIZE + msg.len());
+    for b in k0 {
+        inner_input.push(b ^ 0x36);
+    }
+    inner_input.extend_from_slice(msg);
+    let inner_hash = sha256_bytes(&inner_input);
+
+    let mut outer_input = Vec::with_capacity(BLOCK_SIZE + 32);
+    for b in k0 {
+        outer_input.push(b ^ 0x5c);
+    }
+    outer_input.extend_from_slice(&inner_hash);
+    sha256_hex(&outer_input)
+}
+
+/// Constant-time byte slice equality check.
+#[must_use]
+pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Derives a scoped per-task, per-epoch worker token (`orb_wt_<64-hex>`) using HMAC-SHA256.
+#[must_use]
+pub fn derive_worker_task_token(
+    worker_secret: &str,
+    tenant_id: &str,
+    task_id: TaskId,
+    attempt_epoch: AttemptEpoch,
+) -> String {
+    let msg = format!("{tenant_id}:{task_id}:{}", attempt_epoch.as_u64());
+    let mac = hmac_sha256_hex(worker_secret.as_bytes(), msg.as_bytes());
+    format!("{WORKER_TASK_TOKEN_PREFIX}{mac}")
+}
+
+/// Verifies a candidate scoped worker token in constant time against `(tenant_id, task_id, attempt_epoch)`.
+#[must_use]
+pub fn verify_worker_task_token(
+    worker_secret: &str,
+    tenant_id: &str,
+    task_id: TaskId,
+    attempt_epoch: AttemptEpoch,
+    candidate: &str,
+) -> bool {
+    let trimmed = candidate.trim();
+    if !trimmed.starts_with(WORKER_TASK_TOKEN_PREFIX) {
+        return false;
+    }
+    let expected = derive_worker_task_token(worker_secret, tenant_id, task_id, attempt_epoch);
+    constant_time_eq_bytes(expected.as_bytes(), trimmed.as_bytes())
 }

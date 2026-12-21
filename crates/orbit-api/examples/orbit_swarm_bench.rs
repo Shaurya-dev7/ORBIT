@@ -327,16 +327,19 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: llm_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: sr_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: sw_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ],
         default_budget: BudgetLimits::default(),
@@ -373,6 +376,7 @@ async fn main() {
             deadline_at: None,
             required_tags: vec![],
             supervision_policy: None,
+            auto_steer_topics: Vec::new(),
         };
         let created: TaskResponse = http
             .post(format!("{base}/v1/tasks"))
@@ -423,11 +427,13 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: llm_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             }],
             budget_override: None,
             deadline_at: None,
             required_tags: vec![],
             supervision_policy: None,
+            auto_steer_topics: Vec::new(),
         };
         let created: TaskResponse = http
             .post(format!("{base}/v1/tasks"))
@@ -464,6 +470,7 @@ async fn main() {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: llm_cap.clone(),
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         }],
         budget_override: None,
         deadline_at: None,
@@ -483,6 +490,7 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: llm_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             }],
             budget_override: None,
             deadline_at: None,
@@ -502,16 +510,19 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: llm_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: sr_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: sw_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ],
         budget_override: None,
@@ -549,17 +560,20 @@ async fn main() {
                     grant_id: GrantId::from_uuid(Uuid::new_v4()),
                     capability: sr_cap,
                     expires_at: exp,
+                    bound_params: std::collections::BTreeMap::new(),
                 },
                 CapabilityGrantDto {
                     grant_id: GrantId::from_uuid(Uuid::new_v4()),
                     capability: sw_cap,
                     expires_at: exp,
+                    bound_params: std::collections::BTreeMap::new(),
                 },
             ],
             budget_override: None,
             deadline_at: None,
             required_tags: vec![],
             supervision_policy: None,
+            auto_steer_topics: Vec::new(),
         })
         .send()
         .await
@@ -597,6 +611,10 @@ async fn main() {
             acl: Some(StateAcl::default_for_scope(StateScope::Workflow, "swarm")),
             base_value: None,
             ttl_seconds: None,
+            summary: None,
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
         })
         .send()
         .await
@@ -626,6 +644,7 @@ async fn main() {
             payload_schema: None,
             max_deliveries: Some(3),
             ttl_seconds: Some(60),
+            auto_steer_siblings: false,
         })
         .send()
         .await
@@ -672,6 +691,10 @@ async fn main() {
                         acl: None,
                         base_value: None,
                         ttl_seconds: None,
+                        summary: None,
+                        tags: vec![],
+                        embedding: None,
+                        embedding_model: None,
                     })
                     .send()
                     .await
@@ -765,11 +788,13 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: llm_cap.clone(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             }],
             budget_override: None,
             deadline_at: None,
             required_tags: vec![],
             supervision_policy: None,
+            auto_steer_topics: Vec::new(),
         };
         let created: TaskResponse = http
             .post(format!("{base}/v1/tasks"))

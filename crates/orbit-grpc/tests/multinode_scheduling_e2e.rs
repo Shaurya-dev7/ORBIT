@@ -1,4 +1,4 @@
-//! Phase 5 Step 5.4 — `$0` Multi-Node Placement, Load Balancing, Drain,
+//! Phase 5 Step 5.4 Ã¢â‚¬â€ `$0` Multi-Node Placement, Load Balancing, Drain,
 //! Silent-Partition Heartbeat Reaper & Cooperative Preemption E2E tests.
 
 use std::collections::BTreeMap;
@@ -135,6 +135,8 @@ impl TestCluster {
             auth_config: orbit_api::AuthConfig::default(),
             ui_dir: None,
             cors_origins: vec![],
+            draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
         });
         let http_s = shutdown.clone();
         let http_task = tokio::spawn(async move {
@@ -489,7 +491,7 @@ async fn graceful_node_drain_finishes_inflight_and_stops_new_dispatches() {
             .await;
     }
 
-    // Release Task 1 on drained Node A — it must finish cleanly
+    // Release Task 1 on drained Node A Ã¢â‚¬â€ it must finish cleanly
     a_release.notify_waiters();
     cluster
         .wait_for_state(t1, TaskState::Completed, 4_000)
@@ -771,7 +773,7 @@ async fn preemption_inv05_guard_skips_inflight_effect() {
         .expect("low task should begin in_flight effect");
 
     let crit_task = cluster.submit_task("critical", &[]).await;
-    // Wait briefly — INV-05 MUST block preemption while effect is in_flight!
+    // Wait briefly Ã¢â‚¬â€ INV-05 MUST block preemption while effect is in_flight!
     tokio::time::sleep(Duration::from_millis(350)).await;
     let crit_mid = cluster.store.get_task(crit_task).await.unwrap().unwrap();
     assert_eq!(crit_mid.record.state, TaskState::Queued);
@@ -786,7 +788,7 @@ async fn preemption_inv05_guard_skips_inflight_effect() {
             .unwrap();
     assert_eq!(metrics_mid.preemptions_total, 0);
 
-    // Release effect — Low finishes cleanly, then Critical runs and completes!
+    // Release effect Ã¢â‚¬â€ Low finishes cleanly, then Critical runs and completes!
     release_effect.notify_waiters();
     cluster
         .wait_for_state(low_task, TaskState::Completed, 4_000)

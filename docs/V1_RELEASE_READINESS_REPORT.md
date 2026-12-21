@@ -1,7 +1,7 @@
 # ORBIT v1.0.0 Release Readiness Report
 
 **Release Tag:** `v1.0.0`  
-**Generated:** `2026-12-19`  
+**Generated:** `2026-12-21`  
 **Host OS:** Windows (`x86_64`)
 
 ---
@@ -12,11 +12,12 @@
 |---|---|---|
 | Rust Formatting | `cargo fmt --all -- --check` | **PASS** (`0` diffs) |
 | Rust Static Analysis | `cargo clippy --workspace --all-targets -- -D warnings` | **PASS** (`0` warnings) |
-| Rust Workspace Tests | `cargo test --workspace` | **PASS** (`164 passed, 0 failed, 0 ignored` across `68` suites) |
-| Release Binaries | `cargo build --release --bin orbitd --bin orbit` | **PASS** (`51.92s`) |
-| Distributed Chaos Bench | `cargo run --release -p orbit-grpc --example orbit_phase5_distributed_bench` | **PASS** (`4` nodes, `61` submitted / `60` completed + `1` `OUTCOME_UNKNOWN` paused, `100.0%` GPU/Wasm placement accuracy, `183 ms` abrupt failover, `668 ms` silent partition failover, Wasm `p50=2.18 ms`, `p95=4.76 ms`, `4,695 ms` total) |
+| Rust Workspace Tests | `cargo test --workspace -- --test-threads=2` | **PASS** (`261 passed, 0 failed, 0 ignored` across `92` suites) |
+| Release Binaries | `cargo build --release --bin orbitd --bin orbit` | **PASS** (`9m14s`) |
 | Python SDK Lint | `uv run --directory sdk/python ruff check .` | **PASS** (`All checks passed!`) |
-| Python SDK E2E Suite | `uv run --directory sdk/python pytest -v` | **PASS** (`16 passed` in `53.23s`) |
+| Python SDK E2E Suite | `uv run --directory sdk/python pytest -v` | **PASS** (`25 passed` in `51.86s`) |
+| TypeScript SDK | `npm run typecheck && npm run build && npm test` | **PASS** (`4 passed, 0 failed` in `4.24s`) |
+| Web Ops Console | `npm run typecheck && npm test && npm run build` | **PASS** (`24 passed` across `5` files; Vite `dist/` built in `5.77s`) |
 
 ---
 
@@ -81,4 +82,4 @@ All 5 GitHub Actions workflows passed on `ubuntu-latest` against `https://github
 
 ## 6. Final v1.0.0 Release Verdict
 
-**GO FOR RELEASE (`v1.0.0`)** — All local Windows gates (`164/164` Rust tests, `0` clippy warnings, `16/16` Python tests, `0` ruff issues, `4`-node mTLS distributed chaos benchmark) AND all 5 Linux GitHub Actions CI workflows (`CI`, `Postgres Backend Conformance CI`, `S3 Artifact Store Conformance CI`, `Sandbox Isolation CI`, `Web Ops UI CI`) passed cleanly.
+**GO FOR RELEASE (`v1.0.0`)** — All local Windows gates (`261/261` Rust tests across `92` suites, `0` clippy warnings, `25/25` Python SDK tests, `0` ruff issues, `4/4` TypeScript SDK tests, `24/24` Web Vitest tests + Vite build — **314/314 tests passing**) AND all 5 Linux GitHub Actions CI workflows (`CI`, `Postgres Backend Conformance CI`, `S3 Artifact Store Conformance CI`, `Sandbox Isolation CI`, `Web Ops UI CI`) passed cleanly.

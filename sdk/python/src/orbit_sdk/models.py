@@ -7,7 +7,7 @@ from enum import StrEnum
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AgentStatus(StrEnum):
@@ -147,6 +147,7 @@ class CapabilityGrantDto(BaseModel):
     grant_id: UUID
     capability: dict[str, Any]
     expires_at: datetime
+    bound_params: dict[str, Any] = Field(default_factory=dict)
 
 
 class PayloadRefInline(BaseModel):
@@ -219,6 +220,7 @@ class SubmitTaskRequest(BaseModel):
     budget_override: BudgetLimits | None = None
     deadline_at: datetime | None = None
     required_tags: list[str] = Field(default_factory=list)
+    auto_steer_topics: list[str] = Field(default_factory=list)
     supervision_policy: dict[str, Any] | None = None
 
 
@@ -234,6 +236,7 @@ class TaskResponse(BaseModel):
     output: Any | None = None
     deadline_at: datetime | None = None
     required_tags: list[str] = Field(default_factory=list)
+    auto_steer_topics: list[str] = Field(default_factory=list)
     parent_task_id: UUID | None = None
     dag_node_key: str | None = None
     supervision_restarts: int = 0
@@ -570,6 +573,8 @@ class StateEntryResponse(BaseModel):
     expires_at: datetime | None = None
     updated_by_task_id: UUID | None = None
     updated_at: datetime
+    summary: str | None = None
+    tags: list[str] = Field(default_factory=list)
 
 
 class StateSummaryDto(BaseModel):
@@ -581,6 +586,34 @@ class StateSummaryDto(BaseModel):
     offloaded: bool
     expires_at: datetime | None = None
     updated_at: datetime
+    summary: str | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class StateSearchHit(BaseModel):
+    scope_kind: str
+    scope_id: str
+    key: str
+    version: int
+    summary: str
+    tags: list[str] = Field(default_factory=list)
+    snippet: str | None = None
+    score: float
+    byte_len: int
+    artifact_ref: str | None = None
+    taint_state: dict[str, Any]
+    updated_at: str
+    hydrated_value: Any | None = None
+    hydrated_truncated: bool = False
+    vector_score: float | None = None
+    match_mode: str | None = None
+
+
+class SearchStateResponse(BaseModel):
+    query: str
+    total_hits: int
+    task_taint: dict[str, Any] | None = None
+    hits: list[StateSearchHit]
 
 
 class StateTxResponse(BaseModel):
@@ -633,6 +666,7 @@ class PublishTopicResponse(BaseModel):
     topic: str
     published_count: int
     message_ids: list[UUID]
+    auto_steered_tasks: int = 0
 
 
 class MailboxMessageResponse(BaseModel):
@@ -808,10 +842,128 @@ class ListContextBundlesResponse(BaseModel):
     bundles: list[ContextBundle] = Field(default_factory=list)
 
 
+class QuarantinedExtractPolicy(BaseModel):
+    max_input_bytes: int = 32_768
+    max_string_field_chars: int = 256
+    max_fields: int = 16
+    require_enum_or_primitive: bool = True
+
+
+class QuarantinedExtractResponse(BaseModel):
+    extracted: dict[str, Any] = Field(default_factory=dict)
+    have_enough_information: bool = True
+    model_id: str
+    provider_id: str
+    token_usage: dict[str, Any] = Field(default_factory=dict)
+
+
+class VerificationFailureAction(StrEnum):
+    FAIL = "fail"
+    TRIGGER_REPLAN = "trigger_replan"
+    RETRY_WITH_FEEDBACK = "retry_with_feedback"
+    ESCALATE_HUMAN = "escalate_human"
+
+
+class ClaimEntailmentStatus(StrEnum):
+    SUPPORTED = "supported"
+    UNSUPPORTED = "unsupported"
+    CONTRADICTED = "contradicted"
+    LABELED_ESTIMATE = "labeled_estimate"
+
+
+class AtomicClaimVerdict(BaseModel):
+    claim_id: str
+    claim_text: str
+    span_quote: str | None = None
+    status: ClaimEntailmentStatus
+    witness_source_id: str | None = None
+    reason: str
+
+
+class SurgicalRepairDirective(BaseModel):
+    preserve_claims: list[str] = Field(default_factory=list)
+    repair_claims: list[AtomicClaimVerdict] = Field(default_factory=list)
+    instructions: str
+
+
+class VerificationCheckSpec(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    kind: str
+    schema_: dict[str, Any] | None = Field(default=None, alias="schema")
+    must_contain: list[str] = Field(default_factory=list)
+    must_not_contain: list[str] = Field(default_factory=list)
+    case_sensitive: bool = False
+    json_pointer: str | None = None
+    min: float | None = None
+    max: float | None = None
+    routing_mode: dict[str, Any] | None = None
+    rubric: str | None = None
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    min_score: int = 70
+    enforce_cross_family: bool = False
+    producer_model_id: str | None = None
+    evidence_context_bundle_id: UUID | None = None
+    allowed_identifiers: list[str] = Field(default_factory=list)
+    pattern_regex: str | None = None
+    forbid_unlisted: bool = True
+    max_unlisted: int = 0
+    max_claims: int = 24
+    min_supported_ratio: float = 1.0
+    fail_on_contradiction: bool = True
+    allow_labeled_estimates: bool = True
+    custom_rubric: str | None = None
+
+    @classmethod
+    def inventory_grounding(
+        cls,
+        allowed_identifiers: list[str],
+        *,
+        pattern_regex: str | None = None,
+        forbid_unlisted: bool = True,
+        max_unlisted: int = 0,
+    ) -> VerificationCheckSpec:
+        return cls(
+            kind="inventory_grounding",
+            allowed_identifiers=allowed_identifiers,
+            pattern_regex=pattern_regex,
+            forbid_unlisted=forbid_unlisted,
+            max_unlisted=max_unlisted,
+        )
+
+    @classmethod
+    def atomic_claims(
+        cls,
+        *,
+        routing_mode: dict[str, Any],
+        evidence_context_bundle_id: UUID,
+        producer_model_id: str | None = None,
+        enforce_cross_family: bool = True,
+        max_claims: int = 24,
+        min_supported_ratio: float = 1.0,
+        fail_on_contradiction: bool = True,
+        allow_labeled_estimates: bool = True,
+        custom_rubric: str | None = None,
+    ) -> VerificationCheckSpec:
+        return cls(
+            kind="atomic_claims",
+            routing_mode=routing_mode,
+            evidence_context_bundle_id=evidence_context_bundle_id,
+            producer_model_id=producer_model_id,
+            enforce_cross_family=enforce_cross_family,
+            max_claims=max_claims,
+            min_supported_ratio=min_supported_ratio,
+            fail_on_contradiction=fail_on_contradiction,
+            allow_labeled_estimates=allow_labeled_estimates,
+            custom_rubric=custom_rubric,
+        )
+
+
 class VerificationVerdict(StrEnum):
     PASSED = "passed"
     FAILED = "failed"
     REMEDIATE_REPLAN = "remediate_replan"
+    RETRY_TASK_WITH_FEEDBACK = "retry_task_with_feedback"
     ESCALATED_FOR_HUMAN = "escalated_for_human"
 
 
@@ -832,6 +984,8 @@ class VerificationRecordDto(BaseModel):
 class VerificationResponse(BaseModel):
     verification: VerificationRecordDto
     replan_triggered_plan: ExecutionPlanResponse | None = None
+    feedback_directive: str | None = None
+    surgical_repair: SurgicalRepairDirective | None = None
 
 
 class ListVerificationsResponse(BaseModel):
@@ -841,6 +995,22 @@ class ListVerificationsResponse(BaseModel):
 class ProviderProtocol(StrEnum):
     OPEN_AI_COMPATIBLE = "open_ai_compatible"
     ANTHROPIC_MESSAGES = "anthropic_messages"
+
+
+class ProviderHealthDto(BaseModel):
+    circuit_state: str
+    ewma_latency_ms: float
+    ewma_ttft_ms: float = 0.0
+    ewma_tpot_ms: float = 0.0
+    error_rate: float
+    in_flight: int
+    cooldown_remaining_secs: int
+    remaining_requests: int | None = None
+    remaining_tokens: int | None = None
+    total_requests: int
+    total_failures: int
+    total_rate_limits: int
+    peak_ewma_score: float
 
 
 class ProviderResponse(BaseModel):
@@ -857,7 +1027,97 @@ class ProviderResponse(BaseModel):
     enabled: bool = True
     builtin: bool = False
     configured: bool = False
+    health: ProviderHealthDto | None = None
 
 
 class ListProvidersResponse(BaseModel):
     providers: list[ProviderResponse] = Field(default_factory=list)
+
+
+class SteeringDirectiveResponse(BaseModel):
+    directive_id: UUID
+    task_id: UUID
+    source: str
+    actor: str
+    message: str
+    status: str
+    persistent: bool = False
+    created_at: datetime
+    consumed_at: datetime | None = None
+    consumed_attempt_epoch: int | None = None
+
+
+class ClearSteeringResponse(BaseModel):
+    task_id: UUID
+    directive_id: UUID
+    cleared: bool
+
+
+class ListSteeringResponse(BaseModel):
+    task_id: UUID
+    directives: list[SteeringDirectiveResponse] = Field(default_factory=list)
+
+
+class CompactedOffloadRef(BaseModel):
+    span_id: str
+    digest: str
+    artifact_uri: str
+    byte_len: int
+    message_indices: list[int] = Field(default_factory=list)
+
+
+class CompactContextResponse(BaseModel):
+    stage: str
+    original_estimated_tokens: int
+    compacted_estimated_tokens: int
+    tokens_saved: int
+    offloaded_bytes: int
+    prefix_preserved_count: int
+    recent_preserved_count: int
+    offloads: list[CompactedOffloadRef] = Field(default_factory=list)
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ToolSearchMatch(BaseModel):
+    tool_id: str
+    name: str
+    kind: str
+    side_effect_class: str
+    description: str
+    score: float
+    matched_terms: list[str] = Field(default_factory=list)
+    input_schema: dict[str, Any] | None = None
+
+
+class SearchToolsResponse(BaseModel):
+    query: str
+    total_authorized: int
+    matches: list[ToolSearchMatch] = Field(default_factory=list)
+
+
+class BatchToolCall(BaseModel):
+    tool_name: str
+    step_key: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    observed_definition_digest: str | None = None
+
+
+class BatchToolResult(BaseModel):
+    index: int
+    tool_name: str
+    step_key: str
+    ok: bool
+    result: dict[str, Any] | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+
+
+class InvokeToolBatchResponse(BaseModel):
+    batch_size: int
+    effective_concurrency: int
+    succeeded: int
+    failed: int
+    replayed_count: int
+    wall_time_ms: int
+    task_taint: dict[str, Any] = Field(default_factory=dict)
+    results: list[BatchToolResult] = Field(default_factory=list)

@@ -23,6 +23,7 @@ fn make_ceiling(caps: Vec<Capability>, now: OffsetDateTime) -> CapabilitySet {
             capability: cap,
             expires_at: now + Duration::hours(48),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
     }

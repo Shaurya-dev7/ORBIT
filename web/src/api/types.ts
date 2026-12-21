@@ -120,6 +120,10 @@ export interface AnalyticsTotalsDto {
   context_offloaded_bytes: number;
   tasks_completed: number;
   tasks_failed: number;
+  compactions_triggered?: number;
+  compaction_tokens_saved?: number;
+  tool_batches_executed?: number;
+  tool_batch_items_executed?: number;
 }
 
 export interface SafetyShieldDto {
@@ -130,6 +134,8 @@ export interface SafetyShieldDto {
   mcp_rugpulls_quarantined: number;
   capability_denials: number;
   provider_failovers: number;
+  loops_healed?: number;
+  steering_interventions?: number;
 }
 
 export interface AnalyticsBucketDto {
@@ -193,14 +199,54 @@ export interface TaskDto {
   output?: unknown;
 }
 
+export type PayloadRef =
+  | { storage: "inline"; media_type: string; body: string }
+  | { storage: "blob"; digest: string; media_type: string; byte_len: number };
+
 export interface CheckpointDto {
-  checkpoint_id: string;
   task_id: string;
-  attempt_epoch: number;
   step_key: string;
+  attempt_epoch: number;
   schema_version: number;
-  state_json: unknown;
+  kind: "step" | "llm_response" | "tool_response" | string;
+  payload_ref: PayloadRef;
+  payload_digest: string;
+  request_digest?: string | null;
+  cost_nano_usd: number;
   created_at: string;
+}
+
+export interface ReplayTaskResponse {
+  replay_task_id: string;
+  source_task_id: string;
+  mode: string;
+  status: string;
+}
+
+export interface SubmitTaskPayload {
+  agent_id: string;
+  agent_version: string;
+  workflow_id?: string;
+  idempotency_key?: string;
+  input?: unknown;
+  priority?: string;
+  requested_capabilities?: unknown[];
+}
+
+export type EffectResolutionSource =
+  | { source: "provider_reconciler" }
+  | { source: "human_approval"; actor: string; note: string };
+
+export type ResolvedEffectTarget = "succeeded" | "failed_safe";
+
+export interface ResolveEffectRequest {
+  source: EffectResolutionSource;
+  resolved_status: ResolvedEffectTarget;
+  receipt_ref?: PayloadRef;
+}
+
+export interface ApproveToolPinRequest {
+  pinned_definition_digest: string;
 }
 
 export interface EffectResponse {
@@ -209,6 +255,7 @@ export interface EffectResponse {
   attempt_epoch: number;
   status: string;
   idempotency_key: string;
+  receipt_ref?: PayloadRef | null;
   updated_at: string;
 }
 
@@ -224,6 +271,8 @@ export interface ToolResponse {
   tool_id: string;
   name: string;
   kind: string;
+  description?: string;
+  pinned_definition_digest?: string;
   trust_level: string;
   side_effect_class: string;
   quarantined: boolean;
@@ -248,8 +297,24 @@ export interface WorkerDto {
 }
 
 export interface ProviderAuthSchemeDto {
-  type: "bearer" | "api_key_header" | "none" | string;
+  kind: "bearer" | "api_key_header" | "none" | string;
   header_name?: string;
+}
+
+export interface ProviderHealthDto {
+  circuit_state: "closed" | "open" | "half_open" | string;
+  ewma_latency_ms: number;
+  ewma_ttft_ms?: number | null;
+  ewma_tpot_ms?: number | null;
+  error_rate: number;
+  in_flight: number;
+  cooldown_remaining_secs: number;
+  remaining_requests?: number | null;
+  remaining_tokens?: number | null;
+  total_requests: number;
+  total_failures: number;
+  total_rate_limits: number;
+  peak_ewma_score: number;
 }
 
 export interface ProviderResponse {
@@ -264,7 +329,9 @@ export interface ProviderResponse {
   default_tpm?: number | null;
   enabled: boolean;
   builtin: boolean;
-  credential_configured: boolean;
+  configured?: boolean;
+  credential_configured?: boolean;
+  health?: ProviderHealthDto | null;
 }
 
 export interface ModelResponse {
@@ -314,4 +381,62 @@ export interface AuditExportResponse {
   event_count: number;
   bundle_digest: string;
   events: EventItemDto[];
+}
+
+export interface SteeringDirectiveDto {
+  directive_id: string;
+  task_id: string;
+  source: string;
+  actor: string;
+  message: string;
+  status: "pending" | "consumed" | string;
+  created_at: string;
+  consumed_at?: string | null;
+  consumed_attempt_epoch?: number | null;
+}
+
+export interface ListSteeringResponse {
+  task_id: string;
+  directives: SteeringDirectiveDto[];
+}
+
+export interface SearchStateRequest {
+  query: string;
+  scope?: string | null;
+  scope_kind?: string | null;
+  scope_id?: string | null;
+  tags?: string[];
+  limit?: number | null;
+  hydrate_top_k?: number | null;
+  max_hydrated_bytes?: number | null;
+  query_embedding?: number[] | null;
+  rrf_k?: number | null;
+}
+
+export interface StateSearchHitDto {
+  scope: string;
+  scope_id: string;
+  key: string;
+  version: number;
+  summary: string;
+  tags: string[];
+  snippet: string;
+  score: number;
+  bm25_score?: number | null;
+  vector_score?: number | null;
+  match_mode?: string | null;
+  offloaded: boolean;
+  artifact_ref?: string | null;
+  hydrated_value?: unknown;
+  hydrated_truncated?: boolean | null;
+  taint_state: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface SearchStateResponse {
+  query: string;
+  total_hits: number;
+  hits: StateSearchHitDto[];
+  tainted_by_results: boolean;
+  taint_sources: string[];
 }

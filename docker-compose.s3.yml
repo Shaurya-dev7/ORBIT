@@ -1,22 +1,22 @@
-# Opt-in local MinIO S3-compatible object store for testing ORBIT Cloud artifacts (`Step 5.2`)
+# Opt-in local RustFS S3-compatible object store for testing ORBIT Cloud artifacts
 services:
-  minio:
-    image: minio/minio:latest
-    container_name: orbit-minio
-    command: server /data --console-address ":9001"
+  rustfs:
+    image: rustfs/rustfs:latest
+    container_name: orbit-rustfs
     environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin_dev_password
+      RUSTFS_ACCESS_KEY: rustfsadmin
+      RUSTFS_SECRET_KEY: rustfsadmin_dev_password
+      RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "9000:9000"
       - "9001:9001"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 10
     volumes:
-      - orbit_minio_data:/data
+      - orbit_rustfs_data:/data
 
 volumes:
-  orbit_minio_data:
+  orbit_rustfs_data:

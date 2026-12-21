@@ -1,22 +1,84 @@
-import { OrbitError, isApiErrorResponse } from "./errors.js";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { OrbitError, errorFromApi, isApiErrorResponse } from "./errors.js";
 import type {
   AgentResponse,
   ApiErrorResponse,
+  ApiKeyDto,
+  AuditExportResponse,
+  BuildContextRequest,
+  ChatCompletionChunk,
+  ChatCompletionRequest,
   CheckpointDto,
+  ClearSteeringResponse,
+  CompactContextRequest,
+  CompactContextResponse,
+  ContextBundleResponse,
   ExecutionEventsResponse,
   ExecutionResponse,
   HealthResponse,
+  InvokeToolRequest,
+  InvokeToolResponse,
   ListAgentsResponse,
+  ListContextBundlesResponse,
+  ListProvidersResponse,
+  ListSteeringResponse,
+  ListVerificationsResponse,
   MetricsSnapshotResponse,
+  ProviderResponse,
+  PutStateRequest,
+  QuarantinedExtractRequest,
+  QuarantinedExtractResponse,
   RegisterAgentRequest,
+  RunVerificationRequest,
+  SearchStateRequest,
+  SearchStateResponse,
   StateEntryResponse,
   StateScope,
   StateSummaryDto,
+  StateTxRequest,
+  StateTxResponse,
+  SteerTaskRequest,
+  SteeringDirectiveDto,
   SubmitDagRequest,
   SubmitDagResponse,
   SubmitTaskRequest,
   TaskResponse,
+  TenantRecord,
+  ToolBatchRequest,
+  ToolBatchResponse,
+  ToolSearchRequest,
+  ToolSearchResponse,
+  VerificationResponse,
 } from "./types.js";
+
+/**
+ * Verifies `X-Orbit-Signature: sha256=<hex>` from an `http_push` dispatch in constant time.
+ */
+export function verifyOrbitWebhookSignature(
+  secret: string,
+  rawBody: string | Uint8Array,
+  signatureHeader: string,
+): boolean {
+  if (!signatureHeader || signatureHeader.trim().length === 0) {
+    return false;
+  }
+  let providedHex = signatureHeader.trim();
+  if (providedHex.toLowerCase().startsWith("sha256=")) {
+    providedHex = providedHex.slice(7);
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(providedHex)) {
+    return false;
+  }
+  const bodyBuf =
+    typeof rawBody === "string" ? Buffer.from(rawBody, "utf8") : Buffer.from(rawBody);
+  const expectedHex = createHmac("sha256", secret).update(bodyBuf).digest("hex");
+  const a = Buffer.from(expectedHex, "hex");
+  const b = Buffer.from(providedHex.toLowerCase(), "hex");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return timingSafeEqual(a, b);
+}
 
 export interface OrbitClientOptions {
   baseUrl?: string;
@@ -36,6 +98,7 @@ export class OrbitClient {
     method: string,
     path: string,
     body?: unknown,
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const headers: Record<string, string> = {};
     if (body !== undefined) {
@@ -43,6 +106,9 @@ export class OrbitClient {
     }
     if (this.apiKey) {
       headers.authorization = `Bearer ${this.apiKey}`;
+    }
+    if (extraHeaders) {
+      Object.assign(headers, extraHeaders);
     }
     const resp = await fetch(`${this.baseUrl}${path}`, {
       method,
@@ -53,7 +119,7 @@ export class OrbitClient {
     const parsed = text.length > 0 ? (JSON.parse(text) as unknown) : undefined;
     if (!resp.ok) {
       if (isApiErrorResponse(parsed)) {
-        throw new OrbitError(parsed);
+        throw errorFromApi(parsed);
       }
       const fallback: ApiErrorResponse = {
         code: `HTTP_${resp.status}`,
@@ -78,8 +144,8 @@ export class OrbitClient {
     return res.agents;
   }
 
-  async getAgent(agentId: string): Promise<AgentResponse> {
-    return this.requestJson<AgentResponse>("GET", `/v1/agents/${agentId}`);
+  async getAgent(agentId: string): Promise<ListAgentsResponse> {
+    return this.requestJson<ListAgentsResponse>("GET", `/v1/agents/${agentId}`);
   }
 
   async submitTask(req: SubmitTaskRequest): Promise<TaskResponse> {
@@ -115,7 +181,7 @@ export class OrbitClient {
   async getCheckpoints(executionId: string): Promise<CheckpointDto[]> {
     return this.requestJson<CheckpointDto[]>(
       "GET",
-      `/v1/tasks/${executionId}/checkpoints`,
+      `/v1/executions/${executionId}/checkpoints`,
     );
   }
 
@@ -149,6 +215,351 @@ export class OrbitClient {
     return this.requestJson<StateEntryResponse>(
       "GET",
       `/v1/state/${scope}/${scopeId}/${key}`,
+    );
+  }
+
+  async searchState(req: SearchStateRequest): Promise<SearchStateResponse> {
+    return this.requestJson<SearchStateResponse>("POST", "/v1/state/search", req);
+  }
+
+  async writeState(
+    scope: StateScope,
+    scopeId: string,
+    key: string,
+    req: PutStateRequest,
+    extraHeaders?: Record<string, string>,
+  ): Promise<StateEntryResponse> {
+    return this.requestJson<StateEntryResponse>(
+      "PUT",
+      `/v1/state/${scope}/${scopeId}/${key}`,
+      req,
+      extraHeaders,
+    );
+  }
+
+  async readState(
+    scope: StateScope,
+    scopeId: string,
+    key: string,
+    extraHeaders?: Record<string, string>,
+  ): Promise<StateEntryResponse> {
+    return this.requestJson<StateEntryResponse>(
+      "GET",
+      `/v1/state/${scope}/${scopeId}/${key}`,
+      undefined,
+      extraHeaders,
+    );
+  }
+
+  async stateTx(req: StateTxRequest): Promise<StateTxResponse> {
+    return this.requestJson<StateTxResponse>("POST", "/v1/state/tx", req);
+  }
+
+  async steerTask(
+    taskId: string,
+    req: SteerTaskRequest,
+  ): Promise<SteeringDirectiveDto> {
+    return this.requestJson<SteeringDirectiveDto>(
+      "POST",
+      `/v1/tasks/${taskId}/steer`,
+      req,
+    );
+  }
+
+  async listSteering(taskId: string): Promise<ListSteeringResponse> {
+    return this.requestJson<ListSteeringResponse>(
+      "GET",
+      `/v1/tasks/${taskId}/steering`,
+    );
+  }
+
+  async clearSteeringDirective(
+    taskId: string,
+    directiveId: string,
+  ): Promise<ClearSteeringResponse> {
+    return this.requestJson<ClearSteeringResponse>(
+      "DELETE",
+      `/v1/tasks/${taskId}/steer/${directiveId}`,
+    );
+  }
+
+  async buildContext(req: BuildContextRequest): Promise<ContextBundleResponse> {
+    return this.requestJson<ContextBundleResponse>(
+      "POST",
+      "/v1/context/build",
+      req,
+    );
+  }
+
+  async listContextBundles(
+    workflowId: string,
+  ): Promise<ListContextBundlesResponse> {
+    return this.requestJson<ListContextBundlesResponse>(
+      "GET",
+      `/v1/workflows/${workflowId}/context-bundles`,
+    );
+  }
+
+  async runVerification(
+    req: RunVerificationRequest,
+  ): Promise<VerificationResponse> {
+    return this.requestJson<VerificationResponse>("POST", "/v1/verify", req);
+  }
+
+  async listVerifications(
+    workflowId: string,
+  ): Promise<ListVerificationsResponse> {
+    return this.requestJson<ListVerificationsResponse>(
+      "GET",
+      `/v1/workflows/${workflowId}/verifications`,
+    );
+  }
+
+  async chatCompletions(
+    req: ChatCompletionRequest,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "POST",
+      "/v1/chat/completions",
+      { ...req, stream: false },
+      extraHeaders,
+    );
+  }
+
+  async responsesCreate(
+    req: Record<string, unknown>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "POST",
+      "/v1/responses",
+      { ...req, stream: false },
+      extraHeaders,
+    );
+  }
+
+  async createEmbeddings(
+    req: Record<string, unknown>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "POST",
+      "/v1/embeddings",
+      req,
+      extraHeaders,
+    );
+  }
+
+  async *streamChatCompletions(
+    req: ChatCompletionRequest,
+    extraHeaders?: Record<string, string>,
+  ): AsyncGenerator<ChatCompletionChunk> {
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+      accept: "text/event-stream",
+    };
+    if (this.apiKey) {
+      headers.authorization = `Bearer ${this.apiKey}`;
+    }
+    if (extraHeaders) {
+      Object.assign(headers, extraHeaders);
+    }
+    const resp = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...req, stream: true }),
+    });
+    if (!resp.ok || !resp.body) {
+      const text = await resp.text();
+      let parsed: unknown;
+      try {
+        parsed = text.length > 0 ? JSON.parse(text) : undefined;
+      } catch {
+        parsed = undefined;
+      }
+      if (isApiErrorResponse(parsed)) {
+        throw errorFromApi(parsed);
+      }
+      throw new OrbitError({
+        code: `HTTP_${resp.status}`,
+        message: text || resp.statusText,
+        retryable: resp.status >= 500 || resp.status === 429,
+      });
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    const parseLines = function* (block: string): Generator<ChatCompletionChunk> {
+      const lines = block.split(/\r?\n/);
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const payload = dataLines.join("\n").trim();
+      if (!payload || payload === "[DONE]") return;
+      yield JSON.parse(payload) as ChatCompletionChunk;
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        for (;;) {
+          const lfIdx = buffer.indexOf("\n\n");
+          const crlfIdx = buffer.indexOf("\r\n\r\n");
+          let sepIdx = -1;
+          let sepLen = 0;
+          if (lfIdx !== -1 && (crlfIdx === -1 || lfIdx < crlfIdx)) {
+            sepIdx = lfIdx;
+            sepLen = 2;
+          } else if (crlfIdx !== -1) {
+            sepIdx = crlfIdx;
+            sepLen = 4;
+          }
+          if (sepIdx === -1) break;
+          const block = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + sepLen);
+          yield* parseLines(block);
+        }
+      }
+      buffer += decoder.decode();
+      if (buffer.trim().length > 0) {
+        yield* parseLines(buffer);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  async listProviders(): Promise<ProviderResponse[]> {
+    const res = await this.requestJson<ListProvidersResponse>(
+      "GET",
+      "/v1/providers",
+    );
+    return res.providers;
+  }
+
+  async searchTools(req: ToolSearchRequest): Promise<ToolSearchResponse> {
+    return this.requestJson<ToolSearchResponse>("POST", "/v1/tools/search", req);
+  }
+
+  async invokeTool(
+    req: InvokeToolRequest,
+    extraHeaders?: Record<string, string>,
+  ): Promise<InvokeToolResponse> {
+    return this.requestJson<InvokeToolResponse>(
+      "POST",
+      "/v1/tools/invoke",
+      req,
+      extraHeaders,
+    );
+  }
+
+  async invokeToolBatch(req: ToolBatchRequest): Promise<ToolBatchResponse> {
+    return this.requestJson<ToolBatchResponse>("POST", "/v1/tools/batch", req);
+  }
+
+  async compactContext(
+    req: CompactContextRequest,
+  ): Promise<CompactContextResponse> {
+    return this.requestJson<CompactContextResponse>(
+      "POST",
+      "/v1/context/compact",
+      req,
+    );
+  }
+
+  async quarantinedExtract(
+    req: QuarantinedExtractRequest,
+  ): Promise<QuarantinedExtractResponse> {
+    return this.requestJson<QuarantinedExtractResponse>(
+      "POST",
+      "/v1/quarantine/extract",
+      req,
+    );
+  }
+
+  async workerComplete(
+    taskId: string,
+    attemptEpoch: number,
+    output: unknown,
+    taskToken?: string,
+  ): Promise<TaskResponse> {
+    const extra: Record<string, string> = {
+      "x-orbit-task-id": taskId,
+      "x-orbit-attempt-epoch": String(attemptEpoch),
+    };
+    if (taskToken) {
+      extra.authorization = `Bearer ${taskToken}`;
+    }
+    return this.requestJson<TaskResponse>(
+      "POST",
+      `/v1/tasks/${taskId}/worker-complete`,
+      { attempt_epoch: attemptEpoch, output },
+      extra,
+    );
+  }
+
+  async workerFail(
+    taskId: string,
+    attemptEpoch: number,
+    error: string,
+    retryable = false,
+    taskToken?: string,
+  ): Promise<TaskResponse> {
+    const extra: Record<string, string> = {
+      "x-orbit-task-id": taskId,
+      "x-orbit-attempt-epoch": String(attemptEpoch),
+    };
+    if (taskToken) {
+      extra.authorization = `Bearer ${taskToken}`;
+    }
+    return this.requestJson<TaskResponse>(
+      "POST",
+      `/v1/tasks/${taskId}/worker-fail`,
+      { attempt_epoch: attemptEpoch, error, retryable },
+      extra,
+    );
+  }
+
+  async createTenant(req: {
+    tenant_id: string;
+    display_name: string;
+    quota?: Record<string, unknown>;
+  }): Promise<TenantRecord> {
+    return this.requestJson<TenantRecord>("POST", "/v1/tenants", req);
+  }
+
+  async listTenants(): Promise<TenantRecord[]> {
+    const res = await this.requestJson<{ tenants: TenantRecord[] }>(
+      "GET",
+      "/v1/tenants",
+    );
+    return res.tenants;
+  }
+
+  async createApiKey(
+    tenantId: string,
+    req: { name: string; roles: string[]; expires_in_days?: number },
+  ): Promise<{ key: ApiKeyDto; raw_key: string }> {
+    return this.requestJson<{ key: ApiKeyDto; raw_key: string }>(
+      "POST",
+      `/v1/tenants/${tenantId}/api-keys`,
+      req,
+    );
+  }
+
+  async exportAudit(tenantId: string): Promise<AuditExportResponse> {
+    return this.requestJson<AuditExportResponse>(
+      "GET",
+      `/v1/tenants/${tenantId}/audit-export`,
     );
   }
 

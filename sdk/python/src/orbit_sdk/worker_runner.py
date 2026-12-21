@@ -94,6 +94,7 @@ def _execute_dispatch(
     fork_after_step = payload.get("fork_after_step")
     dep_outputs = payload.get("dependency_outputs") or {}
     barrier_results = payload.get("barrier_results") or {}
+    task_token = payload.get("task_token")
     traceparent = dispatch.traceparent
 
     ctx = TaskContext(
@@ -107,6 +108,7 @@ def _execute_dispatch(
         traceparent=traceparent,
         dependency_outputs=dep_outputs,
         barrier_results=barrier_results,
+        task_token=task_token,
         http_client=http_client,
     )
 

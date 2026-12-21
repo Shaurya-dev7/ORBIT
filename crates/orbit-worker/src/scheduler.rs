@@ -86,6 +86,8 @@ pub async fn select_fair_dispatches<S: StateStore + ?Sized>(
 > {
     let running = store.list_tasks_by_state(TaskState::Running).await?;
     let queued = store.list_tasks_by_state(TaskState::Queued).await?;
+    let cluster_counts = store.count_running_tasks_grouped().await?;
+    let queued_tenants = store.get_queued_task_tenants().await?;
 
     let running_slots: Vec<RunningTaskSlot> = running
         .iter()
@@ -127,12 +129,15 @@ pub async fn select_fair_dispatches<S: StateStore + ?Sized>(
         by_id.insert(t.record.id, t);
     }
 
-    let outcome = drr.select_dispatches(
+    let outcome = drr.select_dispatches_cluster_aware(
         &running_slots,
         &candidates,
         workers,
         unconstrained_placement,
         fairness,
+        &cluster_counts.by_tenant,
+        &cluster_counts.by_workflow,
+        &queued_tenants,
         now,
     );
 

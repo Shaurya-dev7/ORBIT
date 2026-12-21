@@ -24,19 +24,26 @@ from orbit_sdk.ipc import PROTOCOL_VERSION, IpcClient
 from orbit_sdk.models import (
     ApiErrorResponse,
     BarrierTimeoutPolicy,
+    BatchToolCall,
     BudgetLimits,
     CapabilityGrantDto,
     CheckpointDto,
     CheckpointKind,
+    CompactContextResponse,
     ConflictPolicy,
     EffectOutcomeKind,
     ExecutionMode,
+    InvokeToolBatchResponse,
     IpcEnvelope,
     LeaseResponse,
     MailboxMessageResponse,
     PayloadRefInline,
     PublishTopicResponse,
+    QuarantinedExtractPolicy,
+    QuarantinedExtractResponse,
     ReceiveMailboxResponse,
+    SearchStateResponse,
+    SearchToolsResponse,
     StateAcl,
     StateEntryResponse,
     StateScope,
@@ -47,6 +54,17 @@ from orbit_sdk.models import (
 )
 
 T = TypeVar("T")
+
+
+def _worker_auth_headers(task_token: str | None = None) -> dict[str, str]:
+    token = (
+        task_token
+        or os.environ.get("ORBIT_TASK_TOKEN")
+        or os.environ.get("ORBIT_WORKER_TOKEN")
+        or os.environ.get("ORBIT_API_KEY")
+        or ""
+    ).strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
 
 
 class YieldForSync(BaseException):  # noqa: N818 - internal control-flow exception
@@ -73,10 +91,12 @@ class TaskContext:
         traceparent: str | None = None,
         dependency_outputs: dict[str, Any] | None = None,
         barrier_results: dict[str, Any] | None = None,
+        task_token: str | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
         self._ipc = ipc
         self._http = http_client
+        self._task_token = task_token
         self.task_id = task_id
         self.attempt_epoch = attempt_epoch
         self.input = task_input
@@ -273,6 +293,7 @@ class TaskContext:
             "X-Orbit-Task-Id": str(self.task_id),
             "X-Orbit-Attempt-Epoch": str(self.attempt_epoch),
             "X-Orbit-Step-Key": step_key,
+            **_worker_auth_headers(self._task_token),
         }
         if self.traceparent:
             headers["traceparent"] = self.traceparent
@@ -314,7 +335,36 @@ class TaskContext:
                     message=resp.text,
                     retryable=resp.status_code >= 500 or resp.status_code == 429,
                 ) from exc
-        return resp.json()  # type: ignore[no-any-return]
+        return resp.json()
+
+    def _post_gateway_json(
+        self, path: str, payload: dict[str, Any], gateway_url: str | None = None
+    ) -> dict[str, Any]:
+        base = (gateway_url or os.environ.get("ORBIT_GATEWAY_URL", "")).rstrip("/")
+        if not base:
+            raise OrbitError(
+                code="GATEWAY_UNCONFIGURED",
+                message="ORBIT_GATEWAY_URL is not set",
+                retryable=False,
+            )
+        headers: dict[str, str] = {**_worker_auth_headers(self._task_token)}
+        if self.traceparent:
+            headers["traceparent"] = self.traceparent
+        poster = self._http.post if self._http is not None else httpx.post
+        resp = poster(f"{base}{path}", headers=headers, json=payload, timeout=60.0)
+        if not resp.is_success:
+            try:
+                api_err = ApiErrorResponse.model_validate(resp.json())
+                raise error_from_api(api_err)
+            except OrbitError:
+                raise
+            except Exception as exc:
+                raise OrbitError(
+                    code=f"HTTP_{resp.status_code}",
+                    message=resp.text,
+                    retryable=resp.status_code >= 500 or resp.status_code == 429,
+                ) from exc
+        return resp.json()
 
     def tool(
         self,
@@ -339,6 +389,7 @@ class TaskContext:
         headers = {
             "X-Orbit-Task-Id": str(self.task_id),
             "X-Orbit-Attempt-Epoch": str(self.attempt_epoch),
+            **_worker_auth_headers(self._task_token),
         }
         if self.traceparent:
             headers["traceparent"] = self.traceparent
@@ -372,7 +423,103 @@ class TaskContext:
                     message=resp.text,
                     retryable=resp.status_code >= 500 or resp.status_code == 429,
                 ) from exc
-        return resp.json()  # type: ignore[no-any-return]
+        return resp.json()
+
+    def _post_gateway_json(
+        self, path: str, payload: dict[str, Any], gateway_url: str | None = None
+    ) -> dict[str, Any]:
+        base = (gateway_url or os.environ.get("ORBIT_GATEWAY_URL", "")).rstrip("/")
+        if not base:
+            raise OrbitError(
+                code="GATEWAY_UNCONFIGURED",
+                message="ORBIT_GATEWAY_URL is not set",
+                retryable=False,
+            )
+        headers: dict[str, str] = {**_worker_auth_headers(self._task_token)}
+        if self.traceparent:
+            headers["traceparent"] = self.traceparent
+        poster = self._http.post if self._http is not None else httpx.post
+        resp = poster(f"{base}{path}", headers=headers, json=payload, timeout=60.0)
+        if not resp.is_success:
+            try:
+                api_err = ApiErrorResponse.model_validate(resp.json())
+                raise error_from_api(api_err)
+            except OrbitError:
+                raise
+            except Exception as exc:
+                raise OrbitError(
+                    code=f"HTTP_{resp.status_code}",
+                    message=resp.text,
+                    retryable=resp.status_code >= 500 or resp.status_code == 429,
+                ) from exc
+        return resp.json()
+
+    def compact_context(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        context_window_tokens: int | None = None,
+        preserve_recent_turns: int | None = None,
+        gateway_url: str | None = None,
+    ) -> CompactContextResponse:
+        """Reversibly compacts oversized middle turns via ORBIT's ArtifactStore."""
+        payload: dict[str, Any] = {
+            "task_id": str(self.task_id),
+            "attempt_epoch": self.attempt_epoch,
+            "messages": messages,
+        }
+        if context_window_tokens is not None:
+            payload["context_window_tokens"] = context_window_tokens
+        if preserve_recent_turns is not None:
+            payload["preserve_recent_turns"] = preserve_recent_turns
+        return CompactContextResponse.model_validate(
+            self._post_gateway_json("/v1/context/compact", payload, gateway_url)
+        )
+
+    def search_tools(
+        self,
+        query: str,
+        *,
+        max_results: int = 10,
+        side_effect_filter: str | None = None,
+        include_schemas: bool = True,
+        gateway_url: str | None = None,
+    ) -> SearchToolsResponse:
+        """Searches tools authorized for this task using capability-filtered BM25."""
+        payload: dict[str, Any] = {
+            "task_id": str(self.task_id),
+            "attempt_epoch": self.attempt_epoch,
+            "query": query,
+            "max_results": max_results,
+            "include_schemas": include_schemas,
+        }
+        if side_effect_filter is not None:
+            payload["side_effect_filter"] = side_effect_filter
+        return SearchToolsResponse.model_validate(
+            self._post_gateway_json("/v1/tools/search", payload, gateway_url)
+        )
+
+    def tool_batch(
+        self,
+        calls: list[BatchToolCall | dict[str, Any]],
+        *,
+        max_concurrency: int | None = None,
+        gateway_url: str | None = None,
+    ) -> InvokeToolBatchResponse:
+        """Executes a validated batch of read-only tools concurrently (`INV-05`)."""
+        serialized = [
+            c.model_dump(exclude_none=True) if isinstance(c, BatchToolCall) else c for c in calls
+        ]
+        payload: dict[str, Any] = {
+            "task_id": str(self.task_id),
+            "attempt_epoch": self.attempt_epoch,
+            "calls": serialized,
+        }
+        if max_concurrency is not None:
+            payload["max_concurrency"] = max_concurrency
+        return InvokeToolBatchResponse.model_validate(
+            self._post_gateway_json("/v1/tools/batch", payload, gateway_url)
+        )  # type: ignore[no-any-return]
 
     def spawn_child(
         self,
@@ -402,6 +549,7 @@ class TaskContext:
             headers = {
                 "X-Orbit-Task-Id": str(self.task_id),
                 "X-Orbit-Attempt-Epoch": str(self.attempt_epoch),
+                **_worker_auth_headers(self._task_token),
             }
             if self.traceparent:
                 headers["traceparent"] = self.traceparent
@@ -477,6 +625,7 @@ class TaskContext:
         headers = {
             "X-Orbit-Task-Id": str(self.task_id),
             "X-Orbit-Attempt-Epoch": str(self.attempt_epoch),
+            **_worker_auth_headers(self._task_token),
         }
         if self.traceparent:
             headers["traceparent"] = self.traceparent
@@ -551,6 +700,7 @@ class TaskContext:
         headers = {
             "X-Orbit-Task-Id": str(self.task_id),
             "X-Orbit-Attempt-Epoch": str(self.attempt_epoch),
+            **_worker_auth_headers(self._task_token),
         }
         if self.traceparent:
             headers["traceparent"] = self.traceparent
@@ -605,6 +755,10 @@ class TaskContext:
         acl: StateAcl | dict[str, Any] | None = None,
         base_value: Any | None = None,
         ttl_seconds: int | None = None,
+        summary: str | None = None,
+        tags: list[str] | None = None,
+        embedding: list[float] | None = None,
+        embedding_model: str | None = None,
         gateway_url: str | None = None,
     ) -> StateEntryResponse:
         """Writes a versioned shared blackboard key with CAS / conflict policy enforcement."""
@@ -627,6 +781,14 @@ class TaskContext:
             payload["base_value"] = base_value
         if ttl_seconds is not None:
             payload["ttl_seconds"] = ttl_seconds
+        if summary is not None:
+            payload["summary"] = summary
+        if tags is not None:
+            payload["tags"] = tags
+        if embedding is not None:
+            payload["embedding"] = embedding
+        if embedding_model is not None:
+            payload["embedding_model"] = embedding_model
         resp = self._gateway_request(
             "PUT",
             f"/v1/state/{scope_val}/{scope_id}/{key}",
@@ -634,6 +796,53 @@ class TaskContext:
             gateway_url=gateway_url,
         )
         return StateEntryResponse.model_validate(resp.json())
+
+    def state_search(
+        self,
+        query: str,
+        *,
+        scope_kind: StateScope | str | None = None,
+        scope_id: str | UUID | None = None,
+        tags: list[str] | None = None,
+        limit: int = 10,
+        include_snippet: bool = True,
+        hydrate_top_k: int | None = None,
+        max_hydrated_bytes: int | None = None,
+        query_embedding: list[float] | None = None,
+        rrf_k: float | None = None,
+        gateway_url: str | None = None,
+    ) -> SearchStateResponse:
+        """Search shared blackboard entries with 1-level or 1-RTT 2-level hydration."""
+        payload: dict[str, Any] = {
+            "task_id": str(self.task_id),
+            "attempt_epoch": self.attempt_epoch,
+            "query": query,
+            "limit": limit,
+            "include_snippet": include_snippet,
+        }
+        if scope_kind is not None:
+            payload["scope_kind"] = (
+                scope_kind.value if isinstance(scope_kind, StateScope) else str(scope_kind)
+            )
+        if scope_id is not None:
+            payload["scope_id"] = str(scope_id)
+        if tags is not None:
+            payload["tags"] = tags
+        if hydrate_top_k is not None:
+            payload["hydrate_top_k"] = hydrate_top_k
+        if max_hydrated_bytes is not None:
+            payload["max_hydrated_bytes"] = max_hydrated_bytes
+        if query_embedding is not None:
+            payload["query_embedding"] = query_embedding
+        if rrf_k is not None:
+            payload["rrf_k"] = rrf_k
+        resp = self._gateway_request(
+            "POST",
+            "/v1/state/search",
+            json_body=payload,
+            gateway_url=gateway_url,
+        )
+        return SearchStateResponse.model_validate(resp.json())
 
     def state_delete(
         self,
@@ -761,6 +970,113 @@ class TaskContext:
         )
         return MailboxMessageResponse.model_validate(resp.json())
 
+    def quarantined_extract(
+        self,
+        *,
+        untrusted_text: str,
+        extraction_goal: str,
+        output_schema: dict[str, Any],
+        model: str | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        policy: QuarantinedExtractPolicy | dict[str, Any] | None = None,
+        gateway_url: str | None = None,
+    ) -> QuarantinedExtractResponse:
+        """Runs CaMeL-style Q-LLM extraction without tainting the privileged parent task."""
+        payload: dict[str, Any] = {
+            "task_id": str(self.task_id),
+            "attempt_epoch": self.attempt_epoch,
+            "untrusted_text": untrusted_text,
+            "extraction_goal": extraction_goal,
+            "output_schema": output_schema,
+        }
+        if model is not None:
+            payload["model"] = model
+        if routing_policy is not None:
+            payload["routing_policy"] = routing_policy
+        if policy is not None:
+            payload["policy"] = (
+                policy.model_dump(mode="json")
+                if isinstance(policy, QuarantinedExtractPolicy)
+                else policy
+            )
+        resp = self._gateway_request(
+            "POST",
+            "/v1/quarantine/extract",
+            json_body=payload,
+            gateway_url=gateway_url,
+        )
+        return QuarantinedExtractResponse.model_validate(resp.json())
+
+    def responses_create(
+        self,
+        step_key: str,
+        model: str,
+        input_data: Any,
+        *,
+        instructions: str | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        routing_policy: dict[str, Any] | None = None,
+        cache_policy: dict[str, Any] | None = None,
+        gateway_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Executes an OpenAI Responses API call via `POST /v1/responses`."""
+        payload: dict[str, Any] = {
+            "model": model,
+            "input": input_data,
+            "step_key": step_key,
+        }
+        if instructions is not None:
+            payload["instructions"] = instructions
+        if max_output_tokens is not None:
+            payload["max_output_tokens"] = max_output_tokens
+        if temperature is not None:
+            payload["temperature"] = temperature
+        if tools is not None:
+            payload["tools"] = tools
+        if routing_policy is not None:
+            payload["routing_policy"] = routing_policy
+        if cache_policy is not None:
+            payload["cache_policy"] = cache_policy
+        resp = self._gateway_request(
+            "POST",
+            "/v1/responses",
+            json_body=payload,
+            extra_headers={"X-Orbit-Step-Key": step_key},
+            gateway_url=gateway_url,
+        )
+        return dict(resp.json())
+
+    def embeddings(
+        self,
+        step_key: str,
+        model: str,
+        input_data: str | list[str],
+        *,
+        dimensions: int | None = None,
+        encoding_format: str | None = None,
+        gateway_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Generates governed embeddings via `POST /v1/embeddings`."""
+        payload: dict[str, Any] = {
+            "model": model,
+            "input": input_data,
+            "step_key": step_key,
+        }
+        if dimensions is not None:
+            payload["dimensions"] = dimensions
+        if encoding_format is not None:
+            payload["encoding_format"] = encoding_format
+        resp = self._gateway_request(
+            "POST",
+            "/v1/embeddings",
+            json_body=payload,
+            extra_headers={"X-Orbit-Step-Key": step_key},
+            gateway_url=gateway_url,
+        )
+        return dict(resp.json())
+
     def subscribe_topic(
         self,
         topic: str,
@@ -788,6 +1104,7 @@ class TaskContext:
         schema_version: int = 1,
         ttl_seconds: int = 60,
         max_deliveries: int = 3,
+        auto_steer_siblings: bool = True,
         gateway_url: str | None = None,
     ) -> PublishTopicResponse:
         """Publishes a typed message to all mailboxes subscribed to `topic` in this workflow."""
@@ -798,6 +1115,7 @@ class TaskContext:
             "payload": payload,
             "ttl_seconds": ttl_seconds,
             "max_deliveries": max_deliveries,
+            "auto_steer_siblings": auto_steer_siblings,
         }
         if schema is not None:
             body["payload_schema"] = schema

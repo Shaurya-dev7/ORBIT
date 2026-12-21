@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
+use crate::capability::{verify_bound_params, CapabilityGrant};
 use crate::checkpoint::PayloadRef;
+use crate::context_builder::sha256_hex;
 use crate::error::CoreError;
 use crate::ids::{ContentDigest, ToolId};
 use crate::sandbox::SandboxPolicy;
@@ -201,4 +203,80 @@ pub fn evaluate_taint_policy(
         });
     }
     Ok(())
+}
+
+/// Evaluates taint policy while honoring parameter-bound capability grants:
+/// when a tainted task invokes a `Mutating` tool whose matching grant explicitly freezes
+/// sensitive parameters (`!grant.bound_params.is_empty()`), verifies `actual_args` against
+/// `grant.bound_params` and allows the pre-authorized safe call if all bindings match.
+pub fn evaluate_taint_policy_with_grant(
+    task_taint: &TaintState,
+    target_tool: &ToolSpec,
+    matching_grant: Option<&CapabilityGrant>,
+    actual_args: Option<&serde_json::Value>,
+    approved_override: bool,
+) -> Result<(), CoreError> {
+    if !task_taint.is_tainted() || approved_override {
+        return Ok(());
+    }
+    if target_tool.side_effect_class == ToolSideEffectClass::Mutating {
+        if let (Some(grant), Some(args)) = (matching_grant, actual_args) {
+            if !grant.bound_params.is_empty() {
+                verify_bound_params(grant, args)?;
+                return Ok(());
+            }
+        }
+    }
+    evaluate_taint_policy(task_taint, target_tool, approved_override)
+}
+
+/// Recursively canonicalizes a JSON value with lexicographically sorted object keys.
+#[must_use]
+pub fn canonicalize_json_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = String::from("{");
+            for (idx, k) in keys.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(k).unwrap_or_default());
+                out.push(':');
+                out.push_str(&canonicalize_json_value(&map[*k]));
+            }
+            out.push('}');
+            out
+        }
+        serde_json::Value::Array(arr) => {
+            let mut out = String::from("[");
+            for (idx, item) in arr.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                out.push_str(&canonicalize_json_value(item));
+            }
+            out.push(']');
+            out
+        }
+        other => serde_json::to_string(other).unwrap_or_else(|_| "null".to_string()),
+    }
+}
+
+/// Computes the canonical SHA-256 digest of an MCP tool definition across
+/// `(name, title, description, inputSchema, outputSchema, annotations)`.
+#[must_use]
+pub fn compute_canonical_mcp_tool_digest(def: &serde_json::Value) -> ContentDigest {
+    let canonical_tuple = serde_json::json!({
+        "name": def.get("name").cloned().unwrap_or(serde_json::Value::Null),
+        "title": def.get("title").cloned().unwrap_or(serde_json::Value::Null),
+        "description": def.get("description").cloned().unwrap_or(serde_json::Value::Null),
+        "inputSchema": def.get("inputSchema").or_else(|| def.get("input_schema")).cloned().unwrap_or(serde_json::Value::Null),
+        "outputSchema": def.get("outputSchema").or_else(|| def.get("output_schema")).cloned().unwrap_or(serde_json::Value::Null),
+        "annotations": def.get("annotations").cloned().unwrap_or(serde_json::Value::Null),
+    });
+    let canon = canonicalize_json_value(&canonical_tuple);
+    ContentDigest::new(sha256_hex(canon.as_bytes()))
+        .expect("sha256_hex always produces 64-char hex")
 }

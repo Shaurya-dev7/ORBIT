@@ -442,6 +442,11 @@ pub(crate) fn build_analytics_timeseries(
     }
 
     let mut shield = SafetyShieldData::default();
+    let mut compactions_triggered = 0u64;
+    let mut compaction_tokens_saved = 0u64;
+    let mut compaction_offloaded_bytes = 0u64;
+    let mut tool_batches_executed = 0u64;
+    let mut tool_batch_items_executed = 0u64;
     for ev in events {
         if ev.ts < cutoff {
             continue;
@@ -456,6 +461,30 @@ pub(crate) fn build_analytics_timeseries(
             EventKind::ToolQuarantined => shield.mcp_rugpulls_quarantined += 1,
             EventKind::CapabilityDenied | EventKind::ToolDenied => shield.capability_denials += 1,
             EventKind::ModelFallbackTriggered => shield.provider_failovers += 1,
+            EventKind::LoopRecovered => shield.loops_healed += 1,
+            EventKind::TaskSteered | EventKind::LoopHealingTriggered => {
+                shield.steering_interventions += 1;
+            }
+            EventKind::ContextCompacted => {
+                compactions_triggered += 1;
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&ev.detail_json) {
+                    compaction_tokens_saved = compaction_tokens_saved.saturating_add(
+                        v.get("tokens_saved").and_then(|x| x.as_u64()).unwrap_or(0),
+                    );
+                    compaction_offloaded_bytes = compaction_offloaded_bytes.saturating_add(
+                        v.get("offloaded_bytes")
+                            .and_then(|x| x.as_u64())
+                            .unwrap_or(0),
+                    );
+                }
+            }
+            EventKind::ToolBatchExecuted => {
+                tool_batches_executed += 1;
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&ev.detail_json) {
+                    tool_batch_items_executed = tool_batch_items_executed
+                        .saturating_add(v.get("batch_size").and_then(|x| x.as_u64()).unwrap_or(0));
+                }
+            }
             _ => {}
         }
     }
@@ -512,9 +541,14 @@ pub(crate) fn build_analytics_timeseries(
             cached_tokens,
             tokens_per_sec_recent,
             cost_per_completed_task_nano_usd,
-            context_offloaded_bytes,
+            context_offloaded_bytes: context_offloaded_bytes
+                .saturating_add(compaction_offloaded_bytes),
             tasks_completed,
             tasks_failed,
+            compactions_triggered,
+            compaction_tokens_saved,
+            tool_batches_executed,
+            tool_batch_items_executed,
         },
         safety_shield: shield,
         buckets,

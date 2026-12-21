@@ -1,13 +1,128 @@
+import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, PauseCircle, RotateCcw, XCircle } from "lucide-react";
+import { ArrowLeft, PauseCircle, RotateCcw, Send, XCircle } from "lucide-react";
 import { orbitApi } from "../api/client";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatTimestamp, shortId } from "../lib/format";
 
+const TERMINAL_STATES = new Set(["completed", "failed", "cancelled"]);
+
+function renderEventKindBadge(kind: string, detail: Record<string, unknown>) {
+  if (kind === "loop_healing_triggered") {
+    const tier = typeof detail?.tier === "number" ? `T${detail.tier}` : "AUTO";
+    return (
+      <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#FBBF24]">
+        Loop Healing · {tier}
+      </span>
+    );
+  }
+  if (kind === "loop_recovered") {
+    return (
+      <span className="inline-flex items-center rounded border border-[#10B981]/30 bg-[#10B981]/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#34D399]">
+        Loop Recovered
+      </span>
+    );
+  }
+  if (kind === "task_steered") {
+    return (
+      <span className="inline-flex items-center rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
+        Task Steered
+      </span>
+    );
+  }
+  if (kind === "provider_health_changed") {
+    const prov = typeof detail?.provider_id === "string" ? detail.provider_id : "provider";
+    const toState = typeof detail?.to === "string" ? detail.to : "updated";
+    const isOpen = toState === "open";
+    return (
+      <span
+        className={`inline-flex items-center rounded border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+          isOpen
+            ? "border-[#F43F5E]/30 bg-[#F43F5E]/10 text-[#FB7185]"
+            : "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]"
+        }`}
+      >
+        Provider Health · {prov} → {toState}
+      </span>
+    );
+  }
+  if (kind === "context_compacted") {
+    const stage = typeof detail?.stage === "string" ? detail.stage : "compacted";
+    const saved = typeof detail?.tokens_saved === "number" ? detail.tokens_saved : 0;
+    return (
+      <span className="inline-flex items-center rounded border border-[#10B981]/30 bg-[#10B981]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#34D399] tabular-nums">
+        Compacted · {stage} (-{saved} tok)
+      </span>
+    );
+  }
+  if (kind === "tools_searched") {
+    const matches = typeof detail?.match_count === "number" ? detail.match_count : 0;
+    return (
+      <span className="inline-flex items-center rounded border border-[#3B82F6]/30 bg-[#3B82F6]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#60A5FA] tabular-nums">
+        Tools Searched · {matches} hits
+      </span>
+    );
+  }
+  if (kind === "state_searched") {
+    const matches = typeof detail?.result_count === "number" ? detail.result_count : 0;
+    return (
+      <span className="inline-flex items-center rounded border border-[#22C55E]/30 bg-[#22C55E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#4ADE80] tabular-nums">
+        State Searched · {matches} hits
+      </span>
+    );
+  }
+  if (kind === "tool_batch_executed") {
+    const size = typeof detail?.batch_size === "number" ? detail.batch_size : 0;
+    const ms = typeof detail?.wall_time_ms === "number" ? detail.wall_time_ms : 0;
+    return (
+      <span className="inline-flex items-center rounded border border-violet-500/30 bg-violet-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-violet-300 tabular-nums">
+        Tool Batch · {size} calls · {ms}ms
+      </span>
+    );
+  }
+  if (kind === "quarantined_extraction_completed") {
+    const ok = detail?.have_enough_information !== false;
+    return (
+      <span className="inline-flex items-center rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-cyan-300">
+        Q-LLM Extract · {ok ? "Sufficient" : "Insufficient"}
+      </span>
+    );
+  }
+  if (kind === "pii_redacted") {
+    const total = typeof detail?.total_redactions === "number" ? detail.total_redactions : 0;
+    const dir = typeof detail?.direction === "string" ? detail.direction : "scrubbed";
+    return (
+      <span className="inline-flex items-center rounded border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#FBBF24] tabular-nums">
+        PII Redacted · {dir} ({total})
+      </span>
+    );
+  }
+  if (kind === "tool_surface_violation") {
+    const tool = typeof detail?.tool_name === "string" ? detail.tool_name : "tool";
+    return (
+      <span className="inline-flex items-center rounded border border-[#F43F5E]/30 bg-[#F43F5E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#FB7185]">
+        Surface Violation · {tool}
+      </span>
+    );
+  }
+  if (kind === "parameter_binding_violation") {
+    const param = typeof detail?.parameter === "string" ? detail.parameter : "param";
+    return (
+      <span className="inline-flex items-center rounded border border-[#F43F5E]/30 bg-[#F43F5E]/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-[#FB7185]">
+        Binding Violation · {param}
+      </span>
+    );
+  }
+  return <span className="text-[#F1F5F9]">{kind}</span>;
+}
+
 export default function TaskDetailPage() {
   const { taskId = "" } = useParams();
   const queryClient = useQueryClient();
+  const [steerInput, setSteerInput] = useState("");
+  const [steerConfirmation, setSteerConfirmation] = useState<string | null>(null);
+  const [steerError, setSteerError] = useState<string | null>(null);
 
   const taskQuery = useQuery({
     queryKey: ["task", taskId],
@@ -37,6 +152,28 @@ export default function TaskDetailPage() {
     refetchInterval: 3000,
   });
 
+  const steeringQuery = useQuery({
+    queryKey: ["taskSteering", taskId],
+    queryFn: () => orbitApi.listSteering(taskId),
+    enabled: Boolean(taskId),
+    refetchInterval: 2500,
+  });
+
+  const steerMutation = useMutation({
+    mutationFn: (message: string) => orbitApi.steerTask(taskId, message),
+    onSuccess: (res) => {
+      setSteerInput("");
+      setSteerError(null);
+      setSteerConfirmation(`Queued directive ${shortId(res.directive_id, 8)} for next LLM turn`);
+      void queryClient.invalidateQueries({ queryKey: ["taskSteering", taskId] });
+      void queryClient.invalidateQueries({ queryKey: ["taskEvents", taskId] });
+    },
+    onError: (err) => {
+      setSteerConfirmation(null);
+      setSteerError(err instanceof Error ? err.message : "Failed to send directive");
+    },
+  });
+
   const cancelMutation = useMutation({
     mutationFn: () => orbitApi.cancelTask(taskId, "cancelled_from_web_console"),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["task", taskId] }),
@@ -55,7 +192,16 @@ export default function TaskDetailPage() {
   const task = taskQuery.data;
   const events = eventsQuery.data?.events ?? [];
   const effects = effectsQuery.data?.effects ?? [];
-  const checkpoints = checkpointsQuery.data?.checkpoints ?? [];
+  const checkpoints = checkpointsQuery.data ?? [];
+  const directives = steeringQuery.data?.directives ?? [];
+  const isTerminal = task ? TERMINAL_STATES.has(task.state.toLowerCase()) : false;
+
+  const handleSteerSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = steerInput.trim();
+    if (!trimmed || steerMutation.isPending) return;
+    steerMutation.mutate(trimmed);
+  };
 
   return (
     <div className="space-y-6">
@@ -63,9 +209,9 @@ export default function TaskDetailPage() {
         <div className="flex items-center gap-3">
           <Link
             to="/workflows"
-            className="rounded-md border border-[#1F2633] bg-[#11151E] p-1.5 text-[#94A3B8] hover:text-white"
+            className="rounded-md border border-[#1F2738] bg-[#11151E] p-1.5 text-[#94A3B8] hover:text-white"
           >
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
           </Link>
           <div>
             <div className="flex items-center gap-2.5">
@@ -75,7 +221,7 @@ export default function TaskDetailPage() {
               {task && <StatusBadge status={task.state} />}
             </div>
             {task && (
-              <p className="mt-0.5 font-mono text-xs text-[#94A3B8]">
+              <p className="mt-0.5 font-mono text-xs text-[#94A3B8] tabular-nums">
                 workflow {shortId(task.workflow_id, 12)} · epoch {task.attempt_epoch} ·{" "}
                 {task.execution_mode}
               </p>
@@ -88,18 +234,18 @@ export default function TaskDetailPage() {
             type="button"
             onClick={() => preemptMutation.mutate()}
             disabled={preemptMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2633] bg-[#11151E] px-3 py-1.5 text-xs text-[#FBBF24] hover:bg-[#161B26]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#FBBF24] hover:bg-[#161B26]"
           >
-            <PauseCircle className="h-3.5 w-3.5" />
+            <PauseCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
             Preempt
           </button>
           <button
             type="button"
             onClick={() => replayMutation.mutate()}
             disabled={replayMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2633] bg-[#11151E] px-3 py-1.5 text-xs text-[#60A5FA] hover:bg-[#161B26]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#60A5FA] hover:bg-[#161B26]"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
             Recorded Replay
           </button>
           <button
@@ -108,35 +254,125 @@ export default function TaskDetailPage() {
             disabled={cancelMutation.isPending}
             className="inline-flex items-center gap-1.5 rounded-md border border-[#F43F5E]/30 bg-[#F43F5E]/10 px-3 py-1.5 text-xs text-[#FB7185] hover:bg-[#F43F5E]/20"
           >
-            <XCircle className="h-3.5 w-3.5" />
+            <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
             Cancel
           </button>
         </div>
       </div>
 
+      {/* Live Steer Bar */}
+      {task && !isTerminal && (
+        <section className="rounded-xl border border-[#1F2738] bg-[#11151E] p-4">
+          <div className="mb-2.5 flex items-center justify-between">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
+              Live Steer Bar
+            </h2>
+            <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+              {directives.length} directive{directives.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          <form onSubmit={handleSteerSubmit} className="flex flex-col gap-2 sm:flex-row">
+            <input
+              value={steerInput}
+              onChange={(e) => setSteerInput(e.target.value)}
+              placeholder="Inject live steering directive for next LLM turn..."
+              className="flex-1 rounded-md border border-[#1F2738] bg-[#0B0D12] px-3 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!steerInput.trim() || steerMutation.isPending}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#3B82F6] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#2563EB] disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" strokeWidth={1.5} />
+              {steerMutation.isPending ? "Sending..." : "Send Directive"}
+            </button>
+          </form>
+
+          {steerConfirmation && (
+            <p className="mt-2 font-mono text-[11px] text-[#34D399]">{steerConfirmation}</p>
+          )}
+          {steerError && (
+            <p className="mt-2 font-mono text-[11px] text-[#FB7185]">{steerError}</p>
+          )}
+
+          {directives.length > 0 && (
+            <div className="mt-3 space-y-1.5 border-t border-[#1F2738] pt-3">
+              {directives.map((d) => {
+                const isConsumed = d.status === "consumed";
+                return (
+                  <div
+                    key={d.directive_id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#1F2738] bg-[#0B0D12] px-3 py-2 font-mono text-xs"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                          isConsumed
+                            ? "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]"
+                            : "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]"
+                        }`}
+                      >
+                        {isConsumed
+                          ? `consumed · e${d.consumed_attempt_epoch ?? "?"}`
+                          : "pending"}
+                      </span>
+                      <span className="rounded border border-[#1F2738] bg-[#161B26] px-1.5 py-0.5 text-[10px] text-[#94A3B8]">
+                        {d.source}
+                      </span>
+                      <span className="truncate text-[#F1F5F9]">{d.message}</span>
+                    </div>
+                    <span className="text-[11px] text-[#64748B] tabular-nums">
+                      {formatTimestamp(d.created_at)}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Checkpoints + Side-Effects */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5">
+        <section className="rounded-xl border border-[#1F2738] bg-[#11151E] p-5">
           <h2 className="mb-3 text-sm font-semibold text-white">
             Durable Checkpoints ({checkpoints.length})
           </h2>
           <div className="space-y-2.5">
-            {checkpoints.map((cp) => (
-              <div
-                key={cp.checkpoint_id}
-                className="rounded-lg border border-[#1F2633] bg-[#0D1017] p-3 font-mono text-xs"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#34D399]">{cp.step_key}</span>
-                  <span className="text-[#64748B] tabular-nums">
-                    e{cp.attempt_epoch} · {formatTimestamp(cp.created_at)}
-                  </span>
+            {checkpoints.map((cp) => {
+              let formattedPayload = "";
+              if (cp.payload_ref.storage === "inline") {
+                try {
+                  formattedPayload = JSON.stringify(JSON.parse(cp.payload_ref.body), null, 2);
+                } catch {
+                  formattedPayload = cp.payload_ref.body;
+                }
+              } else {
+                formattedPayload = `blob:${cp.payload_ref.digest} (${cp.payload_ref.byte_len} bytes)`;
+              }
+              return (
+                <div
+                  key={`${cp.attempt_epoch}-${cp.step_key}-${cp.kind}`}
+                  className="rounded-lg border border-[#1F2738] bg-[#0D1017] p-3 font-mono text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-[#34D399]">{cp.step_key}</span>
+                      <span className="rounded border border-[#1F2738] bg-[#161B26] px-1.5 py-0.5 text-[10px] text-[#94A3B8]">
+                        {cp.kind}
+                      </span>
+                    </div>
+                    <span className="text-[#64748B] tabular-nums">
+                      e{cp.attempt_epoch} · {formatTimestamp(cp.created_at)}
+                    </span>
+                  </div>
+                  <pre className="mt-2 overflow-x-auto text-[11px] text-[#94A3B8]">
+                    {formattedPayload}
+                  </pre>
                 </div>
-                <pre className="mt-2 overflow-x-auto text-[11px] text-[#94A3B8]">
-                  {JSON.stringify(cp.state_json, null, 2)}
-                </pre>
-              </div>
-            ))}
+              );
+            })}
             {checkpoints.length === 0 && (
               <p className="py-6 text-center text-xs text-[#64748B]">
                 No checkpoints committed for this task yet.
@@ -145,7 +381,7 @@ export default function TaskDetailPage() {
           </div>
         </section>
 
-        <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5">
+        <section className="rounded-xl border border-[#1F2738] bg-[#11151E] p-5">
           <h2 className="mb-3 text-sm font-semibold text-white">
             Side-Effect Ledger ({effects.length})
           </h2>
@@ -153,7 +389,7 @@ export default function TaskDetailPage() {
             {effects.map((ef) => (
               <div
                 key={ef.effect_id}
-                className="flex items-center justify-between rounded-lg border border-[#1F2633] bg-[#0D1017] p-3 font-mono text-xs"
+                className="flex items-center justify-between rounded-lg border border-[#1F2738] bg-[#0D1017] p-3 font-mono text-xs"
               >
                 <div>
                   <p className="text-white">{ef.idempotency_key}</p>
@@ -174,7 +410,7 @@ export default function TaskDetailPage() {
       </div>
 
       {/* Causal Events */}
-      <section className="rounded-xl border border-[#1F2633] bg-[#11151E] p-5">
+      <section className="rounded-xl border border-[#1F2738] bg-[#11151E] p-5">
         <h2 className="mb-3 text-sm font-semibold text-white">
           Causal Event Trace ({events.length})
         </h2>
@@ -182,11 +418,11 @@ export default function TaskDetailPage() {
           {events.map((ev) => (
             <div
               key={ev.seq_id}
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1F2633] bg-[#0D1017] px-3 py-2"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1F2738] bg-[#0D1017] px-3 py-2"
             >
               <div className="flex items-center gap-3">
                 <span className="text-[#64748B] tabular-nums">#{ev.seq_id}</span>
-                <span className="text-[#F1F5F9]">{ev.kind}</span>
+                {renderEventKindBadge(ev.kind, ev.detail)}
               </div>
               <span className="text-[#64748B] tabular-nums">
                 {formatTimestamp(ev.ts)}

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
+use crate::auth::TenantId;
 use crate::error::CoreError;
 use crate::ids::{AgentId, TaskId, WorkflowId};
 
@@ -63,6 +64,7 @@ pub struct FairnessConfig {
     pub max_global_concurrency: usize,
     pub max_per_workflow_concurrency: usize,
     pub max_per_agent_concurrency: usize,
+    pub max_tenant_concurrency: Option<usize>,
     pub max_queue_depth: usize,
     pub deadline_boost_window_secs: i64,
     pub drr_quantum: u32,
@@ -74,6 +76,7 @@ impl Default for FairnessConfig {
             max_global_concurrency: 4,
             max_per_workflow_concurrency: 4,
             max_per_agent_concurrency: 4,
+            max_tenant_concurrency: None,
             max_queue_depth: 1000,
             deadline_boost_window_secs: 30,
             drr_quantum: 1,
@@ -365,15 +368,51 @@ impl DrrScheduler {
         config: &FairnessConfig,
         now: OffsetDateTime,
     ) -> ScheduleOutcome {
+        self.select_dispatches_cluster_aware(
+            running,
+            queued,
+            workers,
+            unconstrained_placement,
+            config,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            now,
+        )
+    }
+
+    /// Cluster-aware DRR dispatch enforcing global, per-workflow, per-agent, and cluster-wide
+    /// `max_tenant_concurrency` caps using grouped counts loaded from the shared `StateStore`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_dispatches_cluster_aware(
+        &mut self,
+        running: &[RunningTaskSlot],
+        queued: &[QueuedTaskCandidate],
+        workers: &mut [WorkerSlot],
+        unconstrained_placement: bool,
+        config: &FairnessConfig,
+        running_by_tenant: &HashMap<TenantId, usize>,
+        running_by_workflow: &HashMap<WorkflowId, usize>,
+        candidate_tenants: &HashMap<TaskId, TenantId>,
+        now: OffsetDateTime,
+    ) -> ScheduleOutcome {
         let active_global = running.len();
         let queued_count = queued.len();
 
-        let mut wf_counts: HashMap<WorkflowId, usize> = HashMap::new();
+        let mut wf_counts: HashMap<WorkflowId, usize> = running_by_workflow.clone();
         let mut agent_counts: HashMap<AgentId, usize> = HashMap::new();
+        let mut local_wf_counts: HashMap<WorkflowId, usize> = HashMap::new();
         for r in running {
-            *wf_counts.entry(r.workflow_id).or_insert(0) += 1;
+            *local_wf_counts.entry(r.workflow_id).or_insert(0) += 1;
             *agent_counts.entry(r.agent_id).or_insert(0) += 1;
         }
+        for (wf, cnt) in local_wf_counts {
+            wf_counts
+                .entry(wf)
+                .and_modify(|existing| *existing = (*existing).max(cnt))
+                .or_insert(cnt);
+        }
+        let mut tenant_counts: HashMap<TenantId, usize> = running_by_tenant.clone();
         let active_workflows_running = wf_counts.len();
 
         let mut per_priority_queued = PriorityCounts::default();
@@ -486,6 +525,14 @@ impl DrrScheduler {
 
                         if *deficit > 0 {
                             for (idx, cand) in queue.iter().enumerate() {
+                                if let Some(max_tenant) = config.max_tenant_concurrency {
+                                    if let Some(t_id) = candidate_tenants.get(&cand.task_id) {
+                                        let t_cur = *tenant_counts.get(t_id).unwrap_or(&0);
+                                        if t_cur >= max_tenant {
+                                            continue;
+                                        }
+                                    }
+                                }
                                 let wf_cur = *wf_counts.get(&cand.workflow_id).unwrap_or(&0);
                                 if wf_cur >= config.max_per_workflow_concurrency {
                                     continue;
@@ -507,6 +554,9 @@ impl DrrScheduler {
                             let cand = queue.remove(idx).expect("checked index");
                             if let Some(d) = self.deficits.get_mut(&tenant_id) {
                                 *d = d.saturating_sub(1);
+                            }
+                            if let Some(t_id) = candidate_tenants.get(&cand.task_id) {
+                                *tenant_counts.entry(t_id.clone()).or_insert(0) += 1;
                             }
                             *wf_counts.entry(cand.workflow_id).or_insert(0) += 1;
                             *agent_counts.entry(cand.agent_id).or_insert(0) += 1;

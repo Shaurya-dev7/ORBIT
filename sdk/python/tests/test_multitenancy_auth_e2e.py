@@ -47,6 +47,7 @@ def test_python_sdk_multitenancy_auth_and_audit_export(tmp_path: Path) -> None:
     env["ORBIT_DATA_DIR"] = str(data_dir)
     env["ORBIT_MAX_CONCURRENCY"] = "2"
 
+    log_file = (tmp_path / "orbitd.log").open("w+", encoding="utf-8")
     proc = subprocess.Popen(
         [
             str(_bin_path("orbitd")),
@@ -56,8 +57,8 @@ def test_python_sdk_multitenancy_auth_and_audit_export(tmp_path: Path) -> None:
             bootstrap_key,
         ],
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
     )
     try:
         unauth = OrbitClient(base_url=base_url)
@@ -144,3 +145,4 @@ def test_python_sdk_multitenancy_auth_and_audit_export(tmp_path: Path) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+        log_file.close()

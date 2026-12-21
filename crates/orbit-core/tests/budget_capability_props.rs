@@ -205,6 +205,7 @@ fn capability_authorize_expiry_and_live_revocation() {
         capability: Capability::fs_read("/invoices/*", WildcardPolicy::Deny).unwrap(),
         expires_at: ts(200),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     })
     .unwrap();
 
@@ -230,6 +231,7 @@ fn capability_delegation_enforces_attenuation_and_expiry() {
             capability: Capability::fs_read("/invoices/*", WildcardPolicy::Deny).unwrap(),
             expires_at: ts(500),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
 
@@ -361,6 +363,7 @@ proptest! {
             capability: parent_cap.clone(),
             expires_at: parent_exp,
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         }).unwrap();
 
         let child_exp = parent_exp + Duration::seconds(child_offset);

@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from uuid import uuid4
@@ -26,6 +27,7 @@ from orbit_sdk import (
     TaskState,
     VerificationVerdict,
 )
+from orbit_sdk.models import CapabilityGrantDto
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -59,6 +61,42 @@ def research_agent(ctx: TaskContext) -> dict[str, Any]:
             "messages": [{"role": "user", "content": "raw multi-turn transcript to strip"}],
         },
     )
+
+def slow_pin_agent(ctx: TaskContext) -> dict[str, Any]:
+    import time
+    from orbit_sdk import ConflictPolicy, StateScope
+
+    wf_id = str(ctx.input["workflow_id"])
+    for idx, val in enumerate(
+        [
+            {"summary": "hyd entry one alpha benchmark", "p95_ms": 42},
+            {"summary": "hyd entry two alpha benchmark", "p95_ms": 88},
+            {"summary": "hyd entry three alpha benchmark", "p95_ms": 120},
+        ]
+    ):
+        ctx.state_write(
+            StateScope.WORKFLOW,
+            wf_id,
+            f"hyd_{idx}",
+            val,
+            conflict_policy=ConflictPolicy.REJECT_STALE,
+            summary=val["summary"],
+            tags=["hyd-test"],
+        )
+
+    res = ctx.state_search(
+        ctx.input["query"],
+        scope_kind="workflow",
+        scope_id=wf_id,
+        tags=["hyd-test"],
+        hydrate_top_k=2,
+        max_hydrated_bytes=512,
+    )
+    time.sleep(0.8)
+    return {
+        "hydrated_count": sum(1 for h in res.hits if h.hydrated_value is not None),
+        "total_hits": res.total_hits,
+    }
 
 def writer_agent(ctx: TaskContext) -> dict[str, Any]:
     upstream_id = ctx.input["upstream_task_id"]
@@ -287,6 +325,324 @@ def test_python_context_builder_and_verification_cli_e2e(tmp_path: Path) -> None
         ver_json = json.loads(ver_out)
         assert len(ver_json["verifications"]) == 1
         assert ver_json["verifications"][0]["verdict"] == "passed"
+
+        # 5. 1-RTT hydration + persistent goal pinning + cross-family RetryWithFeedback
+        client.register_model(
+            model_id="provider-a:model-a",
+            provider="provider-a",
+            display_name="Producer Model A",
+            capabilities=[ModelCapability.REASONING, ModelCapability.STRUCTURED_OUTPUT],
+            context_window_tokens=128_000,
+            cost_tier=ModelCostTier.STANDARD,
+            input_nano_usd_per_token=100,
+            output_nano_usd_per_token=100,
+            expected_latency_ms=40,
+            health=ModelHealthStatus.HEALTHY,
+        )
+        client.register_model(
+            model_id="provider-b:model-b",
+            provider="provider-b",
+            display_name="Judge Model B",
+            capabilities=[ModelCapability.REASONING, ModelCapability.STRUCTURED_OUTPUT],
+            context_window_tokens=128_000,
+            cost_tier=ModelCostTier.PREMIUM,
+            input_nano_usd_per_token=100,
+            output_nano_usd_per_token=100,
+            expected_latency_ms=40,
+            health=ModelHealthStatus.HEALTHY,
+        )
+
+        exp = datetime.now(UTC) + timedelta(hours=1)
+        state_caps = [
+            CapabilityGrantDto(
+                grant_id=uuid4(),
+                capability={"kind": "state_read", "namespace": "workflow.*"},
+                expires_at=exp,
+            ),
+            CapabilityGrantDto(
+                grant_id=uuid4(),
+                capability={"kind": "state_write", "namespace": "workflow.*"},
+                expires_at=exp,
+            ),
+        ]
+        pin_agent = uuid4()
+        client.register_agent(
+            agent_id=pin_agent,
+            version="1.0.0",
+            name="py-pin-agent",
+            runtime="python",
+            entrypoint="py_ctx_agents:slow_pin_agent",
+            capability_ceiling=state_caps,
+        )
+
+        # Cross-family verification with RetryWithFeedback
+        ver_xf = client.run_verification(
+            workflow_id=wf_id,
+            task_id=t_wrt.task_id,
+            target_output={"summary": "Claim without evidence"},
+            policy={
+                "checks": [
+                    {
+                        "kind": "llm_judge",
+                        "routing_mode": {"mode": "fixed", "model_id": "provider-a:model-a"},
+                        "rubric": "Verify claims",
+                        "acceptance_criteria": ["Grounded"],
+                        "min_score": 99,
+                        "enforce_cross_family": True,
+                        "producer_model_id": "provider-a:model-a",
+                        "evidence_context_bundle_id": writer_out["bundle_id"],
+                    }
+                ],
+                "on_failure": "retry_with_feedback",
+                "max_remediations": 1,
+            },
+        )
+        # Score=95 < min_score=99 triggers RetryTaskWithFeedback on provider-b:model-b.
+        assert ver_xf.verification.verifier_model_id == "provider-b:model-b"
+        assert ver_xf.verification.verdict == VerificationVerdict.RETRY_TASK_WITH_FEEDBACK
+        assert ver_xf.feedback_directive is not None
+
+        # Persistent steering + clear_steering_directive + ctx.state_search(hydrate_top_k=2)
+        t_pin = client.submit_task(
+            agent_id=pin_agent,
+            agent_version="1.0.0",
+            workflow_id=wf_id,
+            input_data={"query": "alpha benchmark", "workflow_id": str(wf_id)},
+            requested_capabilities=state_caps,
+            idempotency_key=f"pin-{uuid4()}",
+        )
+        pinned = client.steer_task(
+            t_pin.task_id, "Always cite verified IDs", persistent=True
+        )
+        assert pinned.persistent is True
+        cleared = client.clear_steering_directive(t_pin.task_id, pinned.directive_id)
+        assert cleared.cleared is True
+        pin_deadline = time.monotonic() + 15.0
+        while True:
+            cur_pin = client.get_task(t_pin.task_id)
+            if cur_pin.state == TaskState.COMPLETED:
+                break
+            if cur_pin.state in (TaskState.FAILED, TaskState.CANCELLED):
+                raise RuntimeError(f"slow_pin_agent failed: {cur_pin}")
+            if time.monotonic() > pin_deadline:
+                raise RuntimeError(f"slow_pin_agent timed out in state {cur_pin.state}")
+            time.sleep(0.1)
+        pin_out = client.get_task(t_pin.task_id).output
+        assert pin_out is not None
+        assert pin_out["total_hits"] == 3
+        assert pin_out["hydrated_count"] == 2
+
+        hyd_res = client.search_state(
+            "alpha benchmark",
+            scope_kind="workflow",
+            scope_id=str(wf_id),
+            tags=["hyd-test"],
+            limit=5,
+            hydrate_top_k=2,
+            max_hydrated_bytes=512,
+        )
+        assert hyd_res.total_hits == 3
+        assert hyd_res.hits[0].hydrated_value is not None
+        assert hyd_res.hits[1].hydrated_value is not None
+        assert hyd_res.hits[2].hydrated_value is None
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log_file.close()
+        llm_server.shutdown()
+
+
+def test_python_inventory_grounding_and_atomic_claims_surgical_repair(tmp_path: Path) -> None:
+    from orbit_sdk import ClaimEntailmentStatus, VerificationCheckSpec
+
+    atomic_reply_1 = json.dumps(
+        {
+            "claims": [
+                {
+                    "claim_id": "c1",
+                    "claim_text": "45/45 accuracy, 3.163s mean latency",
+                    "span_quote": "45/45 accuracy, 3.163s mean latency",
+                    "status": "supported",
+                    "witness_source_id": "bench_summary",
+                    "reason": "Matched",
+                },
+                {
+                    "claim_id": "c2",
+                    "claim_text": "OpenLux-Chat-7B achieved 112ms on single A100",
+                    "span_quote": "OpenLux-Chat-7B achieved 112ms on single A100",
+                    "status": "unsupported",
+                    "witness_source_id": None,
+                    "reason": "Not in bundle",
+                },
+            ]
+        }
+    )
+    atomic_reply_2 = json.dumps(
+        {
+            "claims": [
+                {
+                    "claim_id": "c1",
+                    "claim_text": "45/45 accuracy, 3.163s mean latency",
+                    "span_quote": "45/45 accuracy, 3.163s mean latency",
+                    "status": "supported",
+                    "witness_source_id": "bench_summary",
+                    "reason": "Matched",
+                }
+            ]
+        }
+    )
+    replies = [atomic_reply_1, atomic_reply_2]
+
+    class MockAtomicLlmHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0"))
+            _ = self.rfile.read(length)
+            content = replies.pop(0) if replies else atomic_reply_2
+            resp_body = json.dumps(
+                {
+                    "id": "chatcmpl-py-atomic",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": content},
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 30, "completion_tokens": 20},
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp_body)))
+            self.end_headers()
+            self.wfile.write(resp_body)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            return
+
+    llm_server = ThreadingHTTPServer(("127.0.0.1", 0), MockAtomicLlmHandler)
+    llm_port = llm_server.server_address[1]
+    threading.Thread(target=llm_server.serve_forever, daemon=True).start()
+
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    env = os.environ.copy()
+    env["ORBIT_BIND_ADDR"] = f"127.0.0.1:{port}"
+    env["ORBIT_DATA_DIR"] = str(tmp_path / "orbit-data")
+    env["ORBIT_LLM_UPSTREAM_URL"] = f"http://127.0.0.1:{llm_port}"
+    log_file = (tmp_path / "orbitd.log").open("wb")
+    proc = subprocess.Popen(
+        [str(_bin("orbitd"))],
+        env=env,
+        stdout=log_file,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        client = OrbitClient(base_url, timeout=10.0)
+        deadline = time.monotonic() + 15.0
+        while True:
+            try:
+                if client.health().status == "ok":
+                    break
+            except Exception:
+                pass
+            if time.monotonic() > deadline:
+                raise RuntimeError("orbitd did not become healthy")
+            time.sleep(0.1)
+
+        wf_id = uuid4()
+        agent_id = uuid4()
+        client.register_agent(
+            agent_id=agent_id,
+            version="1.0.0",
+            name="atomic-py-agent",
+            runtime="mock",
+            entrypoint="mock:echo",
+        )
+        for mid, prov in [
+            ("provider-a:model-a", "provider-a"),
+            ("provider-b:model-b", "provider-b"),
+        ]:
+            client.register_model(
+                model_id=mid,
+                provider=prov,
+                display_name=mid,
+                capabilities=[ModelCapability.REASONING, ModelCapability.STRUCTURED_OUTPUT],
+                context_window_tokens=128_000,
+                cost_tier=ModelCostTier.STANDARD,
+                input_nano_usd_per_token=100,
+                output_nano_usd_per_token=100,
+                expected_latency_ms=50,
+                health=ModelHealthStatus.HEALTHY,
+            )
+
+        task = client.submit_task(
+            agent_id=agent_id,
+            agent_version="1.0.0",
+            workflow_id=wf_id,
+            input_data={},
+            idempotency_key=f"atomic-{uuid4()}",
+        )
+        bundle = client.build_context(
+            workflow_id=wf_id,
+            target_task_id=task.task_id,
+            target_model_id="provider-b:model-b",
+        )
+        bundle_id = bundle.bundle_id
+
+        checks = [
+            VerificationCheckSpec.inventory_grounding(["bench:summary-1"]),
+            VerificationCheckSpec.atomic_claims(
+                routing_mode={"mode": "fixed", "model_id": "provider-a:model-a"},
+                evidence_context_bundle_id=bundle_id,
+                producer_model_id="provider-a:model-a",
+                enforce_cross_family=True,
+            ),
+        ]
+        res1 = client.run_verification(
+            workflow_id=wf_id,
+            task_id=task.task_id,
+            target_output={
+                "text": (
+                    "See [bench:summary-1]: 45/45 accuracy, 3.163s mean latency. "
+                    "OpenLux-Chat-7B achieved 112ms on single A100."
+                )
+            },
+            policy={
+                "checks": [
+                c.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for c in checks
+            ],
+                "on_failure": "retry_with_feedback",
+                "max_remediations": 2,
+            },
+        )
+        assert res1.verification.verdict == VerificationVerdict.RETRY_TASK_WITH_FEEDBACK
+        assert res1.verification.verifier_model_id == "provider-b:model-b"
+        assert res1.surgical_repair is not None
+        assert res1.surgical_repair.preserve_claims == ["45/45 accuracy, 3.163s mean latency"]
+        assert len(res1.surgical_repair.repair_claims) == 1
+        assert res1.surgical_repair.repair_claims[0].status == ClaimEntailmentStatus.UNSUPPORTED
+
+        res2 = client.run_verification(
+            workflow_id=wf_id,
+            task_id=task.task_id,
+            target_output={
+                "text": "See [bench:summary-1]: 45/45 accuracy, 3.163s mean latency."
+            },
+            policy={
+                "checks": [
+                c.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for c in checks
+            ],
+                "on_failure": "retry_with_feedback",
+                "max_remediations": 2,
+            },
+        )
+        assert res2.verification.verdict == VerificationVerdict.PASSED
+        assert res2.surgical_repair is None
     finally:
         proc.terminate()
         try:

@@ -1,0 +1,2752 @@
+//! Production PostgreSQL `StateStore` (`ORBIT Cloud`) with row-level locking
+//! (`SELECT ... FOR UPDATE` / `SKIP LOCKED`), atomic fencing, CAS transactions,
+//! and `LISTEN / NOTIFY` low-latency scheduler wakeups.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use orbit_core::{
+    authorize_state_read_any, authorize_state_write_any, can_acquire_lease,
+    check_mailbox_rate_limit, evaluate_barrier, evaluate_dag_readiness, evaluate_state_write,
+    evaluate_supervision, exclusive_state_lease_key, validate_dag, validate_lease_owner,
+    validate_mailbox_or_topic_name, validate_payload_against_schema, validate_registration,
+    validate_state_key_and_namespace, validate_task_admission, verify_idempotent_lookup, AgentId,
+    AgentSpec, AttemptEpoch, BarrierDecision, BarrierId, BarrierSpec, BarrierStatus,
+    BarrierTimeoutPolicy, BudgetDelta, BudgetLimits, CapabilityGrant, CapabilitySet,
+    CheckpointKind, CheckpointRecord, ConflictPolicy, ContentDigest, ContextBundle,
+    ContextBundleId, CoreError, DagFailurePolicy, DagNodeSnapshot, EffectId, EffectRecord,
+    EffectResolutionSource, EffectStatus, EffectTransition, EventKind, EventRecord, EventSeq,
+    ExecutionMode, ExecutionPlan, GrantId, IdempotencyKey, LeaseRecord, MessageId, MessageStatus,
+    ModelCapability, ModelCostTier, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef, PlanId,
+    PlannerConfig, PriorityCounts, ReservationId, StateAcl, StateConflictDecision, StateScope,
+    StateWriteEvaluationInput, StepKey, SupervisionDecision, SupervisionPolicy, TaintState, TaskId,
+    TaskRecord, TaskState, TaskTransitionTrigger, ToolId, ToolKind, ToolReplayPolicy,
+    ToolSideEffectClass, ToolSpec, ToolTrustLevel, VerificationId, WorkflowId,
+};
+use serde_json::json;
+use sqlx::migrate::Migrator;
+use sqlx::postgres::{PgListener, PgPoolOptions, PgRow};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration as TimeDuration, OffsetDateTime};
+use uuid::Uuid;
+
+use crate::config::PostgresConfig;
+use crate::error::StateError;
+use crate::store::{
+    AcquireLeaseParams, CachedLlmResponse, CreateBarrierParams, CreateReplayTaskParams, DagEdge,
+    DeleteStateParams, MetricsSnapshot, ModelMetrics, PublishTopicMessageParams,
+    PutCachedLlmParams, ReadStateParams, ReceiveMailboxParams, RecordEventParams,
+    RecordPlanRevisionParams, RecordVerificationParams, ReleaseLeaseParams, RenewLeaseParams,
+    SaveContextBundleParams, SaveExecutionPlanParams, SendMailboxMessageParams,
+    SettleLlmCallParams, SpawnChildParams, StartupReconciliationReport, StateCallerContext,
+    StateStore, StateTxOperation, StateTxParams, StateTxResult, StorageHealth, StoredBarrier,
+    StoredExecutionPlan, StoredLease, StoredMailboxMessage, StoredModel, StoredPlanRevision,
+    StoredStateConflict, StoredStateEntry, StoredStateSummary, StoredTask, StoredTopicSubscription,
+    StoredVerification, StoredWorker, SubmitDagParams, SubmitDagResult, SubmitTaskParams,
+    SubscribeTopicParams, SupervisionOutcome, SyncReconcileReport, ToolMetrics,
+    UpdateExecutionPlanParams, UsageRecordParams, WorkflowSummaryData, WriteStateParams,
+};
+
+/// Embedded PostgreSQL schema migrations (`crates/orbit-state/migrations_pg`).
+mod auth_audit;
+mod coord;
+mod planning;
+mod tasks;
+
+pub static MIGRATOR_PG: Migrator = sqlx::migrate!("./migrations_pg");
+
+/// PostgreSQL `LISTEN/NOTIFY` channel name used for low-latency scheduler wakeups.
+pub const ORBIT_WAKEUP_CHANNEL: &str = "orbit_wakeup";
+
+/// Thin async wrapper around `sqlx::postgres::PgListener` for wakeup hints.
+pub struct PgWakeupStream {
+    listener: PgListener,
+}
+
+impl PgWakeupStream {
+    /// Awaits the next JSON wakeup hint published on `orbit_wakeup`.
+    pub async fn next_notification(&mut self) -> Result<String, StateError> {
+        let notif = self.listener.recv().await?;
+        Ok(notif.payload().to_string())
+    }
+}
+
+/// Production PostgreSQL implementation of [`StateStore`].
+#[derive(Clone)]
+pub struct PostgresStore {
+    pub(super) pool: PgPool,
+    config: Arc<PostgresConfig>,
+}
+
+impl PostgresStore {
+    /// Connects to PostgreSQL using [`PostgresConfig`], applying PgBouncer settings and
+    /// embedded migrations when `config.run_migrations` is enabled.
+    pub async fn connect(config: PostgresConfig) -> Result<Self, StateError> {
+        let opts = config.connect_options()?;
+        let pool = PgPoolOptions::new()
+            .max_connections(config.max_connections)
+            .min_connections(config.min_connections)
+            .acquire_timeout(Duration::from_secs(config.acquire_timeout_secs))
+            .idle_timeout(Duration::from_secs(config.idle_timeout_secs))
+            .connect_with(opts)
+            .await?;
+
+        if config.run_migrations {
+            MIGRATOR_PG.run(&pool).await?;
+        }
+
+        Ok(Self {
+            pool,
+            config: Arc::new(config),
+        })
+    }
+
+    #[must_use]
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// Begins a PostgreSQL transaction with transaction-local `orbit.current_tenant`
+    /// (`set_config(..., is_local = true)`) so PgBouncer transaction pooling never leaks tenant state.
+    pub async fn begin_tenant_tx(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Transaction<'_, Postgres>, StateError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('orbit.current_tenant', $1, true)")
+            .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
+    /// Subscribes to low-latency `LISTEN orbit_wakeup` notifications.
+    pub async fn subscribe_wakeups(&self) -> Result<PgWakeupStream, StateError> {
+        let mut listener = PgListener::connect_with(&self.pool).await?;
+        listener.listen(ORBIT_WAKEUP_CHANNEL).await?;
+        Ok(PgWakeupStream { listener })
+    }
+
+    /// Subscribes to multi-replica provider cooldown sync notifications (`orbit_provider_health`).
+    pub async fn subscribe_provider_cooldowns(&self) -> Result<PgWakeupStream, StateError> {
+        let mut listener = PgListener::connect_with(&self.pool).await?;
+        listener.listen("orbit_provider_health").await?;
+        Ok(PgWakeupStream { listener })
+    }
+
+    /// Sends a lightweight wakeup hint via `pg_notify('orbit_wakeup', $1)`.
+    pub async fn notify_wakeup(&self, kind: &str, workflow_id: Option<WorkflowId>) {
+        let payload = json!({
+            "kind": kind,
+            "workflow_id": workflow_id.map(|w| w.as_uuid().to_string()),
+        })
+        .to_string();
+        let _ = sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(ORBIT_WAKEUP_CHANNEL)
+            .bind(payload)
+            .execute(&self.pool)
+            .await;
+    }
+
+    pub(super) async fn notify_wakeup_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        kind: &str,
+        workflow_id: Option<WorkflowId>,
+    ) {
+        let payload = json!({
+            "kind": kind,
+            "workflow_id": workflow_id.map(|w| w.as_uuid().to_string()),
+        })
+        .to_string();
+        let _ = sqlx::query("SELECT pg_notify($1, $2)")
+            .bind(ORBIT_WAKEUP_CHANNEL)
+            .bind(payload)
+            .execute(&mut **tx)
+            .await;
+    }
+
+    /// Probes PostgreSQL connectivity, server version, and pool health.
+    pub async fn check_health(&self, artifact_store_ok: bool) -> StorageHealth {
+        let ping_ok = sqlx::query("SELECT 1").execute(&self.pool).await.is_ok();
+        let server_version = sqlx::query("SHOW server_version")
+            .fetch_one(&self.pool)
+            .await
+            .ok()
+            .and_then(|r| r.try_get::<String, _>(0).ok());
+        let ok = ping_ok && artifact_store_ok;
+        let idle = self.pool.num_idle();
+        let size = self.pool.size();
+        StorageHealth {
+            status: if ok { "ok" } else { "degraded" }.to_string(),
+            sqlite_version: server_version
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
+            journal_mode: "mvcc".to_string(),
+            reader_pool_ok: ping_ok,
+            writer_pool_ok: ping_ok,
+            integrity_ok: ping_ok,
+            artifact_store_ok,
+            synchronous_mode: Some("postgres".to_string()),
+            detail: Some(format!("pool_size={size}, pool_idle={idle}")),
+            backend: Some("postgres".to_string()),
+            server_version,
+            artifact_backend: None,
+        }
+    }
+
+    /// Atomically claims the next eligible queued task using `FOR UPDATE SKIP LOCKED`
+    /// so multiple `orbitd` dispatchers never double-claim the same task.
+    pub async fn claim_next_queued_task(
+        &self,
+        worker_tags: &[String],
+        now: OffsetDateTime,
+    ) -> Result<Option<StoredTask>, StateError> {
+        let now_str = format_ts(now)?;
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query(
+            "SELECT * FROM tasks WHERE status = 'queued' \
+             ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC, \
+                      created_at ASC \
+             LIMIT 16 \
+             FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let worker_set: HashSet<&str> = worker_tags.iter().map(String::as_str).collect();
+        let mut chosen = None;
+        for row in rows {
+            let stored = row_to_stored_task(&row)?;
+            if stored
+                .required_tags
+                .iter()
+                .all(|tag| worker_set.contains(tag.as_str()))
+            {
+                chosen = Some(stored);
+                break;
+            }
+        }
+
+        let Some(mut task) = chosen else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+
+        let next_epoch = task.record.attempt_epoch.as_u64() + 1;
+        let updated = sqlx::query(
+            "UPDATE tasks SET status = 'running', attempt_epoch = $1, started_at = $2, updated_at = $2 \
+             WHERE task_id = $3 AND status = 'queued' \
+             RETURNING task_id",
+        )
+        .bind(next_epoch as i64)
+        .bind(&now_str)
+        .bind(task.record.id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if updated.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+
+        insert_event_tx(
+            &mut tx,
+            RecordEventParams {
+                ts: now,
+                workflow_id: task.record.workflow_id,
+                task_id: Some(task.record.id),
+                attempt_epoch: Some(AttemptEpoch::new(next_epoch)),
+                execution_mode: task.execution_mode,
+                kind: EventKind::TaskStateChanged,
+                detail: json!({
+                    "from": "queued",
+                    "to": "running",
+                    "claimed_by": "skip_locked_dispatcher",
+                }),
+            },
+        )
+        .await?;
+        tx.commit().await?;
+
+        task.record.state = TaskState::Running;
+        task.record.attempt_epoch = AttemptEpoch::new(next_epoch);
+        task.record.updated_at = now;
+        Ok(Some(task))
+    }
+
+    /// Atomic zero-overshoot budget pre-reservation (`INV-04`) locking `workflows` then
+    /// `tasks` in canonical order using `SELECT ... FOR UPDATE`.
+    pub async fn reserve_budget_atomic(
+        &self,
+        workflow_id: WorkflowId,
+        task_id: TaskId,
+        reservation_id: ReservationId,
+        estimated: &BudgetDelta,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        let now_str = format_ts(now)?;
+        let mut tx = self.pool.begin().await?;
+
+        let wf_row = sqlx::query(
+            "SELECT budget_limits_json, budget_usage_json FROM workflows \
+             WHERE workflow_id = $1 FOR UPDATE",
+        )
+        .bind(workflow_id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StateError::NotFound(format!("workflow '{workflow_id}' not found")))?;
+
+        let task_row = sqlx::query(
+            "SELECT budget_limits_json, budget_usage_json FROM tasks \
+             WHERE task_id = $1 FOR UPDATE",
+        )
+        .bind(task_id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StateError::NotFound(format!("task '{task_id}' not found")))?;
+
+        let wf_limits: BudgetLimits =
+            serde_json::from_str(&wf_row.try_get::<String, _>("budget_limits_json")?)?;
+        let wf_usage: BudgetDelta =
+            serde_json::from_str(&wf_row.try_get::<String, _>("budget_usage_json")?)?;
+        let task_limits: BudgetLimits =
+            serde_json::from_str(&task_row.try_get::<String, _>("budget_limits_json")?)?;
+        let task_usage: BudgetDelta =
+            serde_json::from_str(&task_row.try_get::<String, _>("budget_usage_json")?)?;
+
+        let active_rows = sqlx::query(
+            "SELECT task_id, estimated_json FROM budget_reservations WHERE workflow_id = $1",
+        )
+        .bind(workflow_id.as_uuid().to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut wf_reserved = 0u64;
+        let mut task_reserved = 0u64;
+        let task_id_str = task_id.as_uuid().to_string();
+        for r in active_rows {
+            let tid: String = r.try_get("task_id")?;
+            let est: BudgetDelta =
+                serde_json::from_str(&r.try_get::<String, _>("estimated_json")?)?;
+            wf_reserved = wf_reserved.saturating_add(est.cost_nano_usd.as_u64());
+            if tid == task_id_str {
+                task_reserved = task_reserved.saturating_add(est.cost_nano_usd.as_u64());
+            }
+        }
+
+        let est_cost = estimated.cost_nano_usd.as_u64();
+        if let Some(cap) = task_limits.cost_nano_usd {
+            let avail = cap.as_u64().saturating_sub(
+                task_usage
+                    .cost_nano_usd
+                    .as_u64()
+                    .saturating_add(task_reserved),
+            );
+            if est_cost > avail {
+                tx.rollback().await?;
+                return Err(StateError::Core(CoreError::BudgetExceeded {
+                    scope: orbit_core::BudgetScope::Task,
+                    dimension: orbit_core::BudgetDimension::CostNanoUsd,
+                    requested: est_cost,
+                    available: avail,
+                }));
+            }
+        }
+        if let Some(cap) = wf_limits.cost_nano_usd {
+            let avail = cap
+                .as_u64()
+                .saturating_sub(wf_usage.cost_nano_usd.as_u64().saturating_add(wf_reserved));
+            if est_cost > avail {
+                tx.rollback().await?;
+                return Err(StateError::Core(CoreError::BudgetExceeded {
+                    scope: orbit_core::BudgetScope::Workflow,
+                    dimension: orbit_core::BudgetDimension::CostNanoUsd,
+                    requested: est_cost,
+                    available: avail,
+                }));
+            }
+        }
+
+        let est_json = serde_json::to_string(estimated)?;
+        sqlx::query(
+            "INSERT INTO budget_reservations (reservation_id, workflow_id, task_id, estimated_json, created_at) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(reservation_id.as_uuid().to_string())
+        .bind(workflow_id.as_uuid().to_string())
+        .bind(task_id_str)
+        .bind(est_json)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn release_budget_reservation(
+        &self,
+        reservation_id: ReservationId,
+    ) -> Result<(), StateError> {
+        sqlx::query("DELETE FROM budget_reservations WHERE reservation_id = $1")
+            .bind(reservation_id.as_uuid().to_string())
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+pub(super) fn format_ts(ts: OffsetDateTime) -> Result<String, StateError> {
+    ts.format(&Rfc3339)
+        .map_err(|e| StateError::Timestamp(format!("timestamp format failed: {e}")))
+}
+
+pub(super) fn parse_ts(s: &str) -> Result<OffsetDateTime, StateError> {
+    OffsetDateTime::parse(s, &Rfc3339)
+        .map_err(|e| StateError::Timestamp(format!("invalid RFC3339 timestamp '{s}': {e}")))
+}
+
+pub(super) fn parse_uuid_str(s: &str) -> Result<Uuid, StateError> {
+    Uuid::from_str(s).map_err(|e| StateError::InvalidState(format!("invalid UUID '{s}': {e}")))
+}
+
+pub(super) fn state_to_str(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Created => "created",
+        TaskState::Queued => "queued",
+        TaskState::Running => "running",
+        TaskState::WaitingSync => "waiting_sync",
+        TaskState::Paused => "paused",
+        TaskState::Recovering => "recovering",
+        TaskState::Completed => "completed",
+        TaskState::Failed => "failed",
+        TaskState::Cancelled => "cancelled",
+    }
+}
+
+pub(super) fn str_to_state(s: &str) -> Result<TaskState, StateError> {
+    match s {
+        "created" => Ok(TaskState::Created),
+        "queued" => Ok(TaskState::Queued),
+        "running" => Ok(TaskState::Running),
+        "waiting_sync" => Ok(TaskState::WaitingSync),
+        "paused" => Ok(TaskState::Paused),
+        "recovering" => Ok(TaskState::Recovering),
+        "completed" => Ok(TaskState::Completed),
+        "failed" => Ok(TaskState::Failed),
+        "cancelled" => Ok(TaskState::Cancelled),
+        other => Err(StateError::InvalidState(format!(
+            "unknown task state '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn scope_to_str(scope: StateScope) -> &'static str {
+    match scope {
+        StateScope::PrivateAgent => "private_agent",
+        StateScope::Task => "task",
+        StateScope::Workflow => "workflow",
+        StateScope::SharedProject => "shared_project",
+    }
+}
+
+pub(super) fn str_to_scope(s: &str) -> Result<StateScope, StateError> {
+    match s {
+        "private_agent" => Ok(StateScope::PrivateAgent),
+        "task" => Ok(StateScope::Task),
+        "workflow" => Ok(StateScope::Workflow),
+        "shared_project" => Ok(StateScope::SharedProject),
+        other => Err(StateError::InvalidState(format!(
+            "unknown state scope '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn str_to_message_status(s: &str) -> Result<MessageStatus, StateError> {
+    match s {
+        "pending" => Ok(MessageStatus::Pending),
+        "delivered" => Ok(MessageStatus::Delivered),
+        "acked" => Ok(MessageStatus::Acked),
+        "dead_lettered" => Ok(MessageStatus::DeadLettered),
+        "expired" => Ok(MessageStatus::Expired),
+        other => Err(StateError::InvalidState(format!(
+            "unknown message status '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn effect_status_to_str(s: EffectStatus) -> &'static str {
+    match s {
+        EffectStatus::Pending => "pending",
+        EffectStatus::InFlight => "in_flight",
+        EffectStatus::Succeeded => "succeeded",
+        EffectStatus::FailedSafe => "failed_safe",
+        EffectStatus::OutcomeUnknown => "outcome_unknown",
+    }
+}
+
+pub(super) fn str_to_effect_status(s: &str) -> Result<EffectStatus, StateError> {
+    match s {
+        "pending" => Ok(EffectStatus::Pending),
+        "in_flight" => Ok(EffectStatus::InFlight),
+        "succeeded" => Ok(EffectStatus::Succeeded),
+        "failed_safe" => Ok(EffectStatus::FailedSafe),
+        "outcome_unknown" => Ok(EffectStatus::OutcomeUnknown),
+        other => Err(StateError::InvalidState(format!(
+            "unknown effect status '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn execution_mode_to_str(m: ExecutionMode) -> &'static str {
+    match m {
+        ExecutionMode::Live => "live",
+        ExecutionMode::RecordedReplay => "recorded_replay",
+        ExecutionMode::HybridFork => "hybrid_fork",
+    }
+}
+
+pub(super) fn str_to_execution_mode(s: &str) -> ExecutionMode {
+    match s {
+        "recorded_replay" => ExecutionMode::RecordedReplay,
+        "hybrid_fork" => ExecutionMode::HybridFork,
+        _ => ExecutionMode::Live,
+    }
+}
+
+pub(super) fn agent_status_to_str(s: orbit_core::AgentStatus) -> &'static str {
+    match s {
+        orbit_core::AgentStatus::Active => "active",
+        orbit_core::AgentStatus::Paused => "paused",
+        orbit_core::AgentStatus::Deprecated => "deprecated",
+        orbit_core::AgentStatus::Deregistered => "deregistered",
+    }
+}
+
+pub(super) fn str_to_agent_status(s: &str) -> Result<orbit_core::AgentStatus, StateError> {
+    match s {
+        "active" => Ok(orbit_core::AgentStatus::Active),
+        "paused" => Ok(orbit_core::AgentStatus::Paused),
+        "deprecated" => Ok(orbit_core::AgentStatus::Deprecated),
+        "deregistered" => Ok(orbit_core::AgentStatus::Deregistered),
+        other => Err(StateError::InvalidState(format!(
+            "unknown agent status '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn dag_failure_to_str(p: DagFailurePolicy) -> &'static str {
+    match p {
+        DagFailurePolicy::FailFast => "fail_fast",
+        DagFailurePolicy::CancelDownstream => "cancel_downstream",
+        DagFailurePolicy::ContinueWithError => "continue_with_error",
+    }
+}
+
+pub(super) fn str_to_dag_failure(s: &str) -> DagFailurePolicy {
+    match s {
+        "cancel_downstream" => DagFailurePolicy::CancelDownstream,
+        "continue_with_error" => DagFailurePolicy::ContinueWithError,
+        _ => DagFailurePolicy::FailFast,
+    }
+}
+
+pub(super) fn str_to_barrier_status(s: &str) -> BarrierStatus {
+    match s {
+        "satisfied" => BarrierStatus::Satisfied,
+        "failed" => BarrierStatus::Failed,
+        "timed_out" => BarrierStatus::TimedOut,
+        _ => BarrierStatus::Waiting,
+    }
+}
+
+pub(super) fn barrier_timeout_to_str(p: BarrierTimeoutPolicy) -> &'static str {
+    match p {
+        BarrierTimeoutPolicy::Fail => "fail",
+        BarrierTimeoutPolicy::ProceedWithCompleted => "proceed_with_completed",
+    }
+}
+
+pub(super) fn str_to_barrier_timeout(s: &str) -> BarrierTimeoutPolicy {
+    match s {
+        "proceed_with_completed" => BarrierTimeoutPolicy::ProceedWithCompleted,
+        _ => BarrierTimeoutPolicy::Fail,
+    }
+}
+
+pub(super) fn plan_status_to_str(s: orbit_core::PlanStatus) -> &'static str {
+    match s {
+        orbit_core::PlanStatus::Draft => "draft",
+        orbit_core::PlanStatus::Validated => "validated",
+        orbit_core::PlanStatus::Rejected => "rejected",
+        orbit_core::PlanStatus::PausedForApproval => "paused_for_approval",
+        orbit_core::PlanStatus::Executing => "executing",
+        orbit_core::PlanStatus::Replanning => "replanning",
+        orbit_core::PlanStatus::Completed => "completed",
+        orbit_core::PlanStatus::Failed => "failed",
+    }
+}
+
+pub(super) fn tool_kind_to_str(k: ToolKind) -> &'static str {
+    match k {
+        ToolKind::Mcp => "mcp",
+        ToolKind::Http => "http",
+        ToolKind::Filesystem => "filesystem",
+        ToolKind::Wasm => "wasm",
+    }
+}
+
+pub(super) fn str_to_tool_kind(s: &str) -> Result<ToolKind, StateError> {
+    match s {
+        "mcp" => Ok(ToolKind::Mcp),
+        "http" => Ok(ToolKind::Http),
+        "filesystem" => Ok(ToolKind::Filesystem),
+        "wasm" => Ok(ToolKind::Wasm),
+        other => Err(StateError::InvalidState(format!(
+            "unknown tool kind '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn trust_to_str(t: ToolTrustLevel) -> &'static str {
+    match t {
+        ToolTrustLevel::Trusted => "trusted",
+        ToolTrustLevel::ConfidentialInternal => "confidential_internal",
+        ToolTrustLevel::UntrustedExternal => "untrusted_external",
+    }
+}
+
+pub(super) fn str_to_trust(s: &str) -> Result<ToolTrustLevel, StateError> {
+    match s {
+        "trusted" => Ok(ToolTrustLevel::Trusted),
+        "confidential_internal" => Ok(ToolTrustLevel::ConfidentialInternal),
+        "untrusted_external" => Ok(ToolTrustLevel::UntrustedExternal),
+        other => Err(StateError::InvalidState(format!(
+            "unknown trust level '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn side_effect_to_str(c: ToolSideEffectClass) -> &'static str {
+    match c {
+        ToolSideEffectClass::ReadOnly => "read_only",
+        ToolSideEffectClass::Mutating => "mutating",
+    }
+}
+
+pub(super) fn str_to_side_effect(s: &str) -> Result<ToolSideEffectClass, StateError> {
+    match s {
+        "read_only" => Ok(ToolSideEffectClass::ReadOnly),
+        "mutating" => Ok(ToolSideEffectClass::Mutating),
+        other => Err(StateError::InvalidState(format!(
+            "unknown side effect class '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn replay_policy_to_str(p: ToolReplayPolicy) -> &'static str {
+    match p {
+        ToolReplayPolicy::Replay => "replay",
+        ToolReplayPolicy::Block => "block",
+        ToolReplayPolicy::Live => "live",
+    }
+}
+
+pub(super) fn str_to_replay_policy(s: &str) -> Result<ToolReplayPolicy, StateError> {
+    match s {
+        "replay" => Ok(ToolReplayPolicy::Replay),
+        "block" => Ok(ToolReplayPolicy::Block),
+        "live" => Ok(ToolReplayPolicy::Live),
+        other => Err(StateError::InvalidState(format!(
+            "unknown replay policy '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn conflict_policy_to_str(p: ConflictPolicy) -> &'static str {
+    match p {
+        ConflictPolicy::RejectStale => "reject_stale",
+        ConflictPolicy::SerializeQueue => "serialize_queue",
+        ConflictPolicy::ExclusiveLock => "exclusive_lock",
+        ConflictPolicy::StructuredMerge => "structured_merge",
+        ConflictPolicy::Escalate => "escalate",
+    }
+}
+
+pub(super) fn str_to_conflict_policy(s: &str) -> ConflictPolicy {
+    match s {
+        "serialize_queue" => ConflictPolicy::SerializeQueue,
+        "exclusive_lock" => ConflictPolicy::ExclusiveLock,
+        "structured_merge" => ConflictPolicy::StructuredMerge,
+        "escalate" => ConflictPolicy::Escalate,
+        _ => ConflictPolicy::RejectStale,
+    }
+}
+
+pub(super) fn model_tier_to_str(t: ModelCostTier) -> &'static str {
+    match t {
+        ModelCostTier::Economy => "economy",
+        ModelCostTier::Standard => "standard",
+        ModelCostTier::Premium => "premium",
+    }
+}
+
+pub(super) fn str_to_model_tier(s: &str) -> Result<ModelCostTier, StateError> {
+    match s {
+        "economy" => Ok(ModelCostTier::Economy),
+        "standard" => Ok(ModelCostTier::Standard),
+        "premium" => Ok(ModelCostTier::Premium),
+        other => Err(StateError::InvalidState(format!(
+            "unknown model tier '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn model_health_to_str(h: ModelHealthStatus) -> &'static str {
+    match h {
+        ModelHealthStatus::Healthy => "healthy",
+        ModelHealthStatus::Degraded => "degraded",
+        ModelHealthStatus::Unavailable => "unavailable",
+    }
+}
+
+pub(super) fn str_to_model_health(s: &str) -> Result<ModelHealthStatus, StateError> {
+    match s {
+        "healthy" => Ok(ModelHealthStatus::Healthy),
+        "degraded" => Ok(ModelHealthStatus::Degraded),
+        "unavailable" => Ok(ModelHealthStatus::Unavailable),
+        other => Err(StateError::InvalidState(format!(
+            "unknown model health '{other}'"
+        ))),
+    }
+}
+
+pub(super) fn row_to_agent(row: &PgRow) -> Result<AgentSpec, StateError> {
+    let agent_id = AgentId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("agent_id")?)?);
+    let grants: Vec<CapabilityGrant> =
+        serde_json::from_str(&row.try_get::<String, _>("capability_ceiling_json")?)?;
+    let mut ceiling = CapabilitySet::new();
+    for g in grants {
+        ceiling.insert(g)?;
+    }
+    let default_budget: BudgetLimits =
+        serde_json::from_str(&row.try_get::<String, _>("default_budget_json")?)?;
+    Ok(AgentSpec {
+        agent_id,
+        version: row.try_get("version")?,
+        name: row.try_get("name")?,
+        runtime: row.try_get("runtime")?,
+        entrypoint: row.try_get("entrypoint")?,
+        capability_ceiling: ceiling,
+        default_budget,
+        checkpoint_schema_version: row.try_get::<i32, _>("checkpoint_schema_version")? as u32,
+        status: str_to_agent_status(&row.try_get::<String, _>("status")?)?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+    })
+}
+
+pub(super) fn row_to_stored_task(row: &PgRow) -> Result<StoredTask, StateError> {
+    let id = TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?);
+    let workflow_id =
+        WorkflowId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("workflow_id")?)?);
+    let agent_id = AgentId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("agent_id")?)?);
+    let status = str_to_state(&row.try_get::<String, _>("status")?)?;
+    let epoch = AttemptEpoch::new(row.try_get::<i64, _>("attempt_epoch")? as u64);
+    let created_at = parse_ts(&row.try_get::<String, _>("created_at")?)?;
+    let updated_at = parse_ts(&row.try_get::<String, _>("updated_at")?)?;
+    let input_json: serde_json::Value =
+        serde_json::from_str(&row.try_get::<String, _>("input_json")?)?;
+    let output_json: Option<serde_json::Value> = row
+        .try_get::<Option<String>, _>("output_json")?
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?;
+    let budget_limits: BudgetLimits =
+        serde_json::from_str(&row.try_get::<String, _>("budget_limits_json")?)?;
+    let budget_usage: BudgetDelta =
+        serde_json::from_str(&row.try_get::<String, _>("budget_usage_json")?)?;
+    let taint_state: TaintState =
+        serde_json::from_str(&row.try_get::<String, _>("taint_state_json")?)?;
+    let required_tags: Vec<String> =
+        serde_json::from_str(&row.try_get::<String, _>("required_tags_json")?)?;
+    let auto_steer_topics: Vec<String> = row
+        .try_get::<String, _>("auto_steer_topics_json")
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let source_task_id = row
+        .try_get::<Option<String>, _>("source_task_id")?
+        .map(|s| parse_uuid_str(&s).map(TaskId::from_uuid))
+        .transpose()?;
+    let parent_task_id = row
+        .try_get::<Option<String>, _>("parent_task_id")?
+        .map(|s| parse_uuid_str(&s).map(TaskId::from_uuid))
+        .transpose()?;
+    let deadline_at = row
+        .try_get::<Option<String>, _>("deadline_at")?
+        .map(|s| parse_ts(&s))
+        .transpose()?;
+    Ok(StoredTask {
+        record: TaskRecord {
+            id,
+            workflow_id,
+            agent_id,
+            state: status,
+            attempt_epoch: epoch,
+            created_at,
+            updated_at,
+            last_transition_reason: None,
+        },
+        agent_version: row.try_get("agent_version")?,
+        priority: row.try_get("priority")?,
+        idempotency_key: IdempotencyKey::new(row.try_get::<String, _>("idempotency_key")?)?,
+        request_digest: ContentDigest::new(row.try_get::<String, _>("request_digest")?)?,
+        input_json,
+        output_json,
+        budget_limits,
+        budget_usage,
+        execution_mode: str_to_execution_mode(&row.try_get::<String, _>("execution_mode")?),
+        source_task_id,
+        fork_after_step: row.try_get("fork_after_step")?,
+        taint_state,
+        traceparent: row.try_get("traceparent")?,
+        deadline_at,
+        required_tags,
+        auto_steer_topics,
+        parent_task_id,
+        dag_node_key: row.try_get("dag_node_key")?,
+        dag_failure_policy: str_to_dag_failure(&row.try_get::<String, _>("dag_failure_policy")?),
+        supervision_restarts: row.try_get::<i32, _>("supervision_restarts")? as u32,
+    })
+}
+
+pub(super) fn row_to_effect(row: &PgRow) -> Result<EffectRecord, StateError> {
+    let resolution_source = row
+        .try_get::<Option<String>, _>("resolution_json")?
+        .map(|s| serde_json::from_str::<EffectResolutionSource>(&s))
+        .transpose()?;
+    let receipt_ref = row
+        .try_get::<Option<String>, _>("receipt_ref_json")?
+        .map(|s| serde_json::from_str::<PayloadRef>(&s))
+        .transpose()?;
+    Ok(EffectRecord {
+        effect_id: EffectId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("effect_id")?)?),
+        task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+        attempt_epoch: AttemptEpoch::new(row.try_get::<i64, _>("attempt_epoch")? as u64),
+        capability: serde_json::from_str(&row.try_get::<String, _>("capability_json")?)?,
+        idempotency_key: IdempotencyKey::new(row.try_get::<String, _>("idempotency_key")?)?,
+        request_digest: ContentDigest::new(row.try_get::<String, _>("request_digest")?)?,
+        status: str_to_effect_status(&row.try_get::<String, _>("status")?)?,
+        receipt_ref,
+        resolution_source,
+        updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+    })
+}
+
+pub(super) fn row_to_event(row: &PgRow) -> Result<EventRecord, StateError> {
+    let kind: EventKind = serde_json::from_value(json!(row.try_get::<String, _>("event_kind")?))?;
+    Ok(EventRecord {
+        seq_id: EventSeq::new(row.try_get::<i64, _>("seq_id")? as u64),
+        ts: parse_ts(&row.try_get::<String, _>("ts")?)?,
+        workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("workflow_id")?,
+        )?),
+        task_id: row
+            .try_get::<Option<String>, _>("task_id")?
+            .map(|s| parse_uuid_str(&s).map(TaskId::from_uuid))
+            .transpose()?,
+        attempt_epoch: row
+            .try_get::<Option<i64>, _>("attempt_epoch")?
+            .map(|v| AttemptEpoch::new(v as u64)),
+        execution_mode: str_to_execution_mode(&row.try_get::<String, _>("execution_mode")?),
+        kind,
+        detail_json: row.try_get("detail_json")?,
+    })
+}
+
+pub(super) fn row_to_checkpoint(row: &PgRow) -> Result<CheckpointRecord, StateError> {
+    let kind: CheckpointKind = serde_json::from_value(json!(row.try_get::<String, _>("kind")?))?;
+    let request_digest = row
+        .try_get::<Option<String>, _>("request_digest")?
+        .map(ContentDigest::new)
+        .transpose()?;
+    Ok(CheckpointRecord {
+        task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+        step_key: StepKey::new(row.try_get::<String, _>("step_key")?)?,
+        attempt_epoch: AttemptEpoch::new(row.try_get::<i64, _>("attempt_epoch")? as u64),
+        schema_version: row.try_get::<i32, _>("schema_version")? as u32,
+        kind,
+        payload_ref: serde_json::from_str(&row.try_get::<String, _>("payload_ref_json")?)?,
+        payload_digest: ContentDigest::new(row.try_get::<String, _>("payload_digest")?)?,
+        request_digest,
+        cost_nano_usd: NanoUsd::try_from_u64(row.try_get::<i64, _>("cost_nano_usd")? as u64)?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+    })
+}
+
+pub(super) fn row_to_tool(row: &PgRow) -> Result<ToolSpec, StateError> {
+    Ok(ToolSpec {
+        tool_id: ToolId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("tool_id")?)?),
+        name: row.try_get("name")?,
+        kind: str_to_tool_kind(&row.try_get::<String, _>("kind")?)?,
+        description: row.try_get("description")?,
+        input_schema_json: serde_json::from_str(&row.try_get::<String, _>("input_schema_json")?)?,
+        pinned_definition_digest: ContentDigest::new(
+            row.try_get::<String, _>("pinned_definition_digest")?,
+        )?,
+        trust_level: str_to_trust(&row.try_get::<String, _>("trust_level")?)?,
+        side_effect_class: str_to_side_effect(&row.try_get::<String, _>("side_effect_class")?)?,
+        default_replay_policy: str_to_replay_policy(
+            &row.try_get::<String, _>("default_replay_policy")?,
+        )?,
+        endpoint_url: row.try_get("endpoint_url")?,
+        root_dir: row.try_get("root_dir")?,
+        quarantined: row.try_get::<i32, _>("quarantined")? != 0,
+        timeout_ms: row.try_get::<i64, _>("timeout_ms")? as u64,
+        sandbox_policy: row
+            .try_get::<Option<String>, _>("sandbox_policy_json")
+            .ok()
+            .flatten()
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+        wasm_artifact_ref: row
+            .try_get::<Option<String>, _>("wasm_artifact_ref_json")
+            .ok()
+            .flatten()
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+    })
+}
+
+pub(super) fn row_to_model(row: &PgRow) -> Result<StoredModel, StateError> {
+    let caps: Vec<ModelCapability> =
+        serde_json::from_str(&row.try_get::<String, _>("capabilities_json")?)?;
+    Ok(StoredModel {
+        spec: ModelSpec {
+            model_id: row.try_get("model_id")?,
+            provider: row.try_get("provider")?,
+            display_name: row.try_get("display_name")?,
+            capabilities: caps,
+            context_window_tokens: row.try_get::<i32, _>("context_window_tokens")? as u32,
+            cost_tier: str_to_model_tier(&row.try_get::<String, _>("cost_tier")?)?,
+            input_nano_usd_per_token: row.try_get::<i64, _>("input_nano_usd_per_token")? as u64,
+            output_nano_usd_per_token: row.try_get::<i64, _>("output_nano_usd_per_token")? as u64,
+            expected_latency_ms: row.try_get::<i32, _>("expected_latency_ms")? as u32,
+            health: str_to_model_health(&row.try_get::<String, _>("health")?)?,
+            enabled: row.try_get::<i32, _>("enabled")? != 0,
+            upstream_model_id: row
+                .try_get::<Option<String>, _>("upstream_model_id")
+                .ok()
+                .flatten(),
+        },
+        updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+    })
+}
+
+pub(super) fn row_to_barrier(row: &PgRow) -> Result<StoredBarrier, StateError> {
+    let watched_strs: Vec<String> =
+        serde_json::from_str(&row.try_get::<String, _>("watched_task_ids_json")?)?;
+    let mut watched_task_ids = Vec::with_capacity(watched_strs.len());
+    for s in watched_strs {
+        watched_task_ids.push(TaskId::from_uuid(parse_uuid_str(&s)?));
+    }
+    Ok(StoredBarrier {
+        barrier_id: BarrierId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("barrier_id")?)?),
+        workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("workflow_id")?,
+        )?),
+        owner_task_id: TaskId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("owner_task_id")?,
+        )?),
+        barrier_key: row.try_get("barrier_key")?,
+        watched_task_ids,
+        quorum_count: row.try_get::<i32, _>("quorum_count")? as u32,
+        on_timeout: str_to_barrier_timeout(&row.try_get::<String, _>("on_timeout")?),
+        timeout_at: row
+            .try_get::<Option<String>, _>("timeout_at")?
+            .map(|s| parse_ts(&s))
+            .transpose()?,
+        status: str_to_barrier_status(&row.try_get::<String, _>("status")?),
+        result_json: row
+            .try_get::<Option<String>, _>("result_json")?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+        resolved_at: row
+            .try_get::<Option<String>, _>("resolved_at")?
+            .map(|s| parse_ts(&s))
+            .transpose()?,
+    })
+}
+
+pub(super) fn row_to_lease(row: &PgRow) -> Result<StoredLease, StateError> {
+    Ok(StoredLease {
+        resource_key: row.try_get("resource_key")?,
+        workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("workflow_id")?,
+        )?),
+        holder_task_id: TaskId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("holder_task_id")?,
+        )?),
+        attempt_epoch: AttemptEpoch::new(row.try_get::<i64, _>("attempt_epoch")? as u64),
+        fencing_token: row.try_get::<i64, _>("fencing_token")? as u64,
+        acquired_at: parse_ts(&row.try_get::<String, _>("acquired_at")?)?,
+        expires_at: parse_ts(&row.try_get::<String, _>("expires_at")?)?,
+    })
+}
+
+pub(super) fn row_to_mailbox_message(row: &PgRow) -> Result<StoredMailboxMessage, StateError> {
+    let payload_ref: PayloadRef =
+        serde_json::from_str(&row.try_get::<String, _>("payload_ref_json")?)?;
+    let payload = match &payload_ref {
+        PayloadRef::Inline { body, .. } => {
+            serde_json::from_str(body).unwrap_or_else(|_| json!({ "text": body }))
+        }
+        PayloadRef::Blob {
+            digest, byte_len, ..
+        } => json!({
+            "_offloaded": true,
+            "artifact_uri": format!("orbit://artifact/{}", digest.as_str()),
+            "byte_len": byte_len,
+        }),
+    };
+    let expires_at = row
+        .try_get::<Option<String>, _>("expires_at")?
+        .map(|s| parse_ts(&s))
+        .transpose()?;
+    let acked_at = row
+        .try_get::<Option<String>, _>("acked_at")?
+        .map(|s| parse_ts(&s))
+        .transpose()?;
+    let offloaded = matches!(payload_ref, PayloadRef::Blob { .. });
+    Ok(StoredMailboxMessage {
+        message_id: MessageId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("message_id")?)?),
+        workflow_id: WorkflowId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("workflow_id")?,
+        )?),
+        sender_task_id: TaskId::from_uuid(parse_uuid_str(
+            &row.try_get::<String, _>("sender_task_id")?,
+        )?),
+        recipient_mailbox: row.try_get("recipient_mailbox")?,
+        topic: row.try_get("topic")?,
+        message_type: row.try_get("message_type")?,
+        schema_version: row.try_get::<i32, _>("schema_version")? as u32,
+        payload,
+        taint_state: serde_json::from_str(&row.try_get::<String, _>("taint_state_json")?)?,
+        offloaded,
+        delivery_attempts: row.try_get::<i32, _>("delivery_attempts")? as u32,
+        max_deliveries: row.try_get::<i32, _>("max_deliveries")? as u32,
+        status: str_to_message_status(&row.try_get::<String, _>("status")?)?,
+        dlq_reason: row.try_get("dlq_reason")?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+        expires_at,
+        acked_at,
+    })
+}
+
+pub(super) async fn insert_event_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    params: RecordEventParams,
+) -> Result<(), StateError> {
+    let kind_str = serde_json::to_value(params.kind)?
+        .as_str()
+        .unwrap_or("task_state_changed")
+        .to_string();
+    sqlx::query(
+        "INSERT INTO events (ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(format_ts(params.ts)?)
+    .bind(params.workflow_id.as_uuid().to_string())
+    .bind(params.task_id.map(|t| t.as_uuid().to_string()))
+    .bind(params.attempt_epoch.map(|e| e.as_u64() as i64))
+    .bind(execution_mode_to_str(params.execution_mode))
+    .bind(kind_str)
+    .bind(serde_json::to_string(&params.detail)?)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn apply_shared_state_write_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: StateScope,
+    scope_id: &str,
+    key: &str,
+    value: serde_json::Value,
+    expected_version: u64,
+    conflict_policy: Option<ConflictPolicy>,
+    acl: Option<StateAcl>,
+    base_value: Option<serde_json::Value>,
+    ttl_seconds: Option<u64>,
+    summary: Option<&str>,
+    tags: &[String],
+    embedding: Option<&[f32]>,
+    embedding_model: Option<&str>,
+    tenant_id: Option<&orbit_core::TenantId>,
+    caller: &StateCallerContext,
+    now: OffsetDateTime,
+) -> Result<StoredStateEntry, StateError> {
+    validate_state_key_and_namespace(scope, key, scope_id)?;
+    let scope_str = scope_to_str(scope);
+    let now_str = format_ts(now)?;
+
+    let existing_row = sqlx::query(
+        "SELECT * FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 FOR UPDATE",
+    )
+    .bind(scope_str)
+    .bind(scope_id)
+    .bind(key)
+    .fetch_optional(&mut **tx)
+    .await?;
+
+    let (current_version, current_value, stored_acl, stored_policy, stored_taint) =
+        if let Some(ref r) = existing_row {
+            let ver = r.try_get::<i64, _>("version")? as u64;
+            let pref: PayloadRef =
+                serde_json::from_str(&r.try_get::<String, _>("payload_ref_json")?)?;
+            let val = match pref {
+                PayloadRef::Inline { body, .. } => {
+                    serde_json::from_str(&body).unwrap_or(serde_json::Value::Null)
+                }
+                PayloadRef::Blob { .. } => serde_json::Value::Null,
+            };
+            let existing_acl: StateAcl =
+                serde_json::from_str(&r.try_get::<String, _>("acl_json")?)?;
+            let pol = str_to_conflict_policy(&r.try_get::<String, _>("conflict_policy")?);
+            let taint: TaintState =
+                serde_json::from_str(&r.try_get::<String, _>("taint_state_json")?)?;
+            (ver, Some(val), existing_acl, pol, taint)
+        } else {
+            let default_acl = acl.clone().unwrap_or_else(|| StateAcl {
+                owner: caller
+                    .principals
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "system".to_string()),
+                readers: vec!["*".to_string()],
+                writers: vec!["*".to_string()],
+            });
+            (
+                0,
+                None,
+                default_acl,
+                conflict_policy.unwrap_or(ConflictPolicy::RejectStale),
+                TaintState::Clean,
+            )
+        };
+
+    let principal_refs: Vec<&str> = caller.principals.iter().map(String::as_str).collect();
+    authorize_state_write_any(&stored_acl, &principal_refs)?;
+
+    let eff_policy = conflict_policy.unwrap_or(stored_policy);
+    let lease_holder_matches = if eff_policy == ConflictPolicy::ExclusiveLock {
+        let lkey = exclusive_state_lease_key(scope, scope_id, key);
+        if let Some(tid) = caller.task_id {
+            let lr = sqlx::query(
+                "SELECT holder_task_id, expires_at FROM leases WHERE resource_key = $1",
+            )
+            .bind(lkey)
+            .fetch_optional(&mut **tx)
+            .await?;
+            match lr {
+                Some(row) => {
+                    let h: String = row.try_get("holder_task_id")?;
+                    let exp: String = row.try_get("expires_at")?;
+                    h == tid.as_uuid().to_string() && parse_ts(&exp)? > now
+                }
+                None => false,
+            }
+        } else {
+            false
+        }
+    } else {
+        true
+    };
+
+    let decision = evaluate_state_write(StateWriteEvaluationInput {
+        scope,
+        scope_id,
+        key,
+        policy: eff_policy,
+        expected_version,
+        current_version,
+        current_value: current_value.as_ref(),
+        base_value: base_value.as_ref(),
+        incoming_value: &value,
+        caller_has_active_lease: lease_holder_matches,
+    });
+
+    let (new_version, final_value) = match decision {
+        StateConflictDecision::Apply {
+            new_version,
+            merged_value,
+        } => (new_version, merged_value),
+        StateConflictDecision::RejectStale {
+            expected_version,
+            current_version,
+        } => {
+            return Err(StateError::Core(CoreError::ConflictStaleVersion {
+                expected: expected_version,
+                actual: current_version,
+            }));
+        }
+        StateConflictDecision::RequireLease { resource_key } => {
+            return Err(StateError::Core(CoreError::LeaseNotHeld {
+                resource_key,
+                reason: "exclusive_lock policy requires an active lease".to_string(),
+            }));
+        }
+        StateConflictDecision::Escalate {
+            expected_version,
+            current_version,
+            reason,
+        } => {
+            return Err(StateError::Core(CoreError::StateAccessDenied {
+                reason: format!(
+                    "escalated conflict on {scope_str}:{scope_id}:{key} (expected {expected_version}, actual {current_version}): {reason}"
+                ),
+            }));
+        }
+    };
+
+    let serialized = serde_json::to_string(&final_value)?;
+    let pref = PayloadRef::Inline {
+        media_type: "application/json".to_string(),
+        body: serialized,
+    };
+    let pref_json = serde_json::to_string(&pref)?;
+    let final_acl = acl.unwrap_or(stored_acl);
+    let acl_json = serde_json::to_string(&final_acl)?;
+    let taint_json = serde_json::to_string(&stored_taint)?;
+    let expires_at = ttl_seconds.map(|s| now + TimeDuration::seconds(s as i64));
+    let expires_str = expires_at.map(format_ts).transpose()?;
+    let updated_by = caller.task_id.map(|t| t.as_uuid().to_string());
+    let (eff_summary, eff_tags, tags_json, tags_text, searchable_text) =
+        crate::store::prepare_state_search_fields(key, &final_value, summary, tags)?;
+    let (emb_blob, emb_dim, emb_model) =
+        crate::store::prepare_embedding_columns(embedding, embedding_model)?;
+    let resolved_tenant = if let Some(tid) = tenant_id {
+        tid.as_str().to_string()
+    } else if let Some(task_id) = caller.task_id {
+        sqlx::query_scalar::<_, String>("SELECT tenant_id FROM tasks WHERE task_id = $1")
+            .bind(task_id.as_uuid().to_string())
+            .fetch_optional(&mut **tx)
+            .await?
+            .unwrap_or_else(|| "default".to_string())
+    } else {
+        "default".to_string()
+    };
+
+    if existing_row.is_none() {
+        let inserted = sqlx::query(
+            "INSERT INTO shared_state \
+             (scope_kind, scope_id, state_key, version, owner_principal, acl_json, conflict_policy, \
+              payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at, \
+              tenant_id, summary, tags_json, tags_text, searchable_text, \
+              embedding_blob, embedding_dim, embedding_model) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20) \
+             ON CONFLICT (scope_kind, scope_id, state_key) DO NOTHING \
+             RETURNING version",
+        )
+        .bind(scope_str)
+        .bind(scope_id)
+        .bind(key)
+        .bind(new_version as i64)
+        .bind(&final_acl.owner)
+        .bind(&acl_json)
+        .bind(conflict_policy_to_str(eff_policy))
+        .bind(&pref_json)
+        .bind(&taint_json)
+        .bind(&expires_str)
+        .bind(&updated_by)
+        .bind(&now_str)
+        .bind(&resolved_tenant)
+        .bind(&eff_summary)
+        .bind(&tags_json)
+        .bind(&tags_text)
+        .bind(&searchable_text)
+        .bind(&emb_blob)
+        .bind(emb_dim)
+        .bind(&emb_model)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if inserted.is_none() {
+            return Err(StateError::Core(CoreError::ConflictStaleVersion {
+                expected: expected_version,
+                actual: 1,
+            }));
+        }
+    } else {
+        let updated = sqlx::query(
+            "UPDATE shared_state \
+             SET version = $1, acl_json = $2, conflict_policy = $3, payload_ref_json = $4, \
+                 expires_at = $5, updated_by_task_id = $6, updated_at = $7, \
+                 tenant_id = $8, summary = $9, tags_json = $10, tags_text = $11, searchable_text = $12, \
+                 embedding_blob = COALESCE($13, embedding_blob), \
+                 embedding_dim = COALESCE($14, embedding_dim), \
+                 embedding_model = COALESCE($15, embedding_model) \
+             WHERE scope_kind = $16 AND scope_id = $17 AND state_key = $18 AND version = $19 \
+             RETURNING version",
+        )
+        .bind(new_version as i64)
+        .bind(&acl_json)
+        .bind(conflict_policy_to_str(eff_policy))
+        .bind(&pref_json)
+        .bind(&expires_str)
+        .bind(&updated_by)
+        .bind(&now_str)
+        .bind(&resolved_tenant)
+        .bind(&eff_summary)
+        .bind(&tags_json)
+        .bind(&tags_text)
+        .bind(&searchable_text)
+        .bind(&emb_blob)
+        .bind(emb_dim)
+        .bind(&emb_model)
+        .bind(scope_str)
+        .bind(scope_id)
+        .bind(key)
+        .bind(current_version as i64)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if updated.is_none() {
+            return Err(StateError::Core(CoreError::ConflictStaleVersion {
+                expected: expected_version,
+                actual: current_version + 1,
+            }));
+        }
+    }
+
+    Ok(StoredStateEntry {
+        scope,
+        scope_id: scope_id.to_string(),
+        key: key.to_string(),
+        version: new_version,
+        value: final_value,
+        acl: final_acl,
+        conflict_policy: eff_policy,
+        taint_state: stored_taint,
+        offloaded: false,
+        payload_ref: Some(pref),
+        expires_at,
+        updated_by_task_id: caller.task_id,
+        updated_at: now,
+        summary: if eff_summary.is_empty() {
+            None
+        } else {
+            Some(eff_summary)
+        },
+        tags: eff_tags,
+    })
+}
+
+impl PostgresStore {
+    pub(super) async fn check_health_impl(
+        &self,
+        artifacts: &dyn crate::artifact::ArtifactStore,
+    ) -> StorageHealth {
+        let mut details = Vec::new();
+        let artifact_store_ok = match artifacts.health_check().await {
+            Ok(h) if h.healthy => true,
+            Ok(h) => {
+                details.push(format!("artifact_store unhealthy: {}", h.detail));
+                false
+            }
+            Err(e) => {
+                details.push(format!("artifact_store error: {e}"));
+                false
+            }
+        };
+        let mut health = PostgresStore::check_health(self, artifact_store_ok).await;
+        health.artifact_backend = Some(artifacts.backend_name().to_string());
+        if !details.is_empty() {
+            let suffix = details.join("; ");
+            health.detail = Some(match health.detail {
+                Some(existing) => format!("{existing}; {suffix}"),
+                None => suffix,
+            });
+        }
+        health
+    }
+
+    pub(super) async fn reconcile_on_startup_impl(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<StartupReconciliationReport, StateError> {
+        let now_str = format_ts(now)?;
+        let mut tx = self.pool.begin().await?;
+        let mut report = StartupReconciliationReport::default();
+
+        let eff_rows = sqlx::query(
+            "SELECT effect_id, task_id FROM effects WHERE status = 'in_flight' FOR UPDATE",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut paused_tasks = HashSet::new();
+        for er in eff_rows {
+            let eid: String = er.try_get("effect_id")?;
+            let tid: String = er.try_get("task_id")?;
+            sqlx::query(
+                "UPDATE effects SET status = 'outcome_unknown', updated_at = $1 WHERE effect_id = $2",
+            )
+            .bind(&now_str)
+            .bind(&eid)
+            .execute(&mut *tx)
+            .await?;
+            report.effects_marked_unknown += 1;
+            if paused_tasks.insert(tid.clone()) {
+                let res = sqlx::query(
+                    "UPDATE tasks SET status = 'paused', updated_at = $1 \
+                     WHERE task_id = $2 AND status IN ('running', 'recovering')",
+                )
+                .bind(&now_str)
+                .bind(&tid)
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() > 0 {
+                    report.tasks_paused_for_unknown_effect += 1;
+                }
+            }
+        }
+
+        let rec_res = sqlx::query(
+            "UPDATE tasks SET status = 'recovering', last_recovery_started_at = $1, updated_at = $1 \
+             WHERE status = 'running'",
+        )
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await?;
+        report.tasks_marked_recovering = rec_res.rows_affected() as usize;
+
+        let del_res = sqlx::query("DELETE FROM budget_reservations")
+            .execute(&mut *tx)
+            .await?;
+        report.orphaned_reservations_released = del_res.rows_affected() as usize;
+
+        let wk_res = sqlx::query("UPDATE workers SET status = 'offline' WHERE status = 'online'")
+            .execute(&mut *tx)
+            .await?;
+        report.workers_marked_offline = wk_res.rows_affected() as usize;
+
+        tx.commit().await?;
+        Ok(report)
+    }
+
+    pub(super) async fn reconcile_dag_and_barriers_impl(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<SyncReconcileReport, StateError> {
+        let now_str = format_ts(now)?;
+        let mut tx = self.pool.begin().await?;
+        let mut report = SyncReconcileReport::default();
+
+        let b_rows = sqlx::query("SELECT * FROM barriers WHERE status = 'waiting' FOR UPDATE")
+            .fetch_all(&mut *tx)
+            .await?;
+        for br in b_rows {
+            let b = row_to_barrier(&br)?;
+            let mut states = HashMap::new();
+            for wid in &b.watched_task_ids {
+                if let Some(tr) = sqlx::query("SELECT status FROM tasks WHERE task_id = $1")
+                    .bind(wid.as_uuid().to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?
+                {
+                    states.insert(*wid, str_to_state(&tr.try_get::<String, _>("status")?)?);
+                }
+            }
+            let spec = BarrierSpec {
+                barrier_id: b.barrier_id,
+                workflow_id: b.workflow_id,
+                owner_task_id: b.owner_task_id,
+                watched_task_ids: b.watched_task_ids.clone(),
+                quorum_count: b.quorum_count,
+                on_timeout: b.on_timeout,
+                timeout_at: b.timeout_at,
+            };
+            match evaluate_barrier(&spec, &states, now) {
+                BarrierDecision::Waiting => {}
+                BarrierDecision::Satisfied {
+                    completed_ids,
+                    failed_ids,
+                } => {
+                    let res_json = json!({ "status": "satisfied", "completed": completed_ids, "failed": failed_ids });
+                    sqlx::query(
+                        "UPDATE barriers SET status = 'satisfied', result_json = $1, resolved_at = $2 WHERE barrier_id = $3",
+                    )
+                    .bind(res_json.to_string())
+                    .bind(&now_str)
+                    .bind(b.barrier_id.as_uuid().to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE tasks SET status = 'queued', updated_at = $1 WHERE task_id = $2 AND status = 'waiting_sync'",
+                    )
+                    .bind(&now_str)
+                    .bind(b.owner_task_id.as_uuid().to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    report.barriers_resolved += 1;
+                    report.tasks_unblocked += 1;
+                    Self::notify_wakeup_tx(&mut tx, "barrier_released", Some(b.workflow_id)).await;
+                }
+                BarrierDecision::TimedOutProceed {
+                    completed_ids,
+                    failed_ids,
+                } => {
+                    let res_json = json!({ "status": "timed_out", "completed": completed_ids, "failed": failed_ids });
+                    sqlx::query(
+                        "UPDATE barriers SET status = 'timed_out', result_json = $1, resolved_at = $2 WHERE barrier_id = $3",
+                    )
+                    .bind(res_json.to_string())
+                    .bind(&now_str)
+                    .bind(b.barrier_id.as_uuid().to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "UPDATE tasks SET status = 'queued', updated_at = $1 WHERE task_id = $2 AND status = 'waiting_sync'",
+                    )
+                    .bind(&now_str)
+                    .bind(b.owner_task_id.as_uuid().to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    report.barriers_resolved += 1;
+                    report.tasks_unblocked += 1;
+                }
+                BarrierDecision::Failed {
+                    completed_ids,
+                    failed_ids,
+                    reason,
+                } => {
+                    let res_json = json!({ "status": "failed", "completed": completed_ids, "failed": failed_ids, "reason": reason });
+                    sqlx::query(
+                        "UPDATE barriers SET status = 'failed', result_json = $1, resolved_at = $2 WHERE barrier_id = $3",
+                    )
+                    .bind(res_json.to_string())
+                    .bind(&now_str)
+                    .bind(b.barrier_id.as_uuid().to_string())
+                    .execute(&mut *tx)
+                    .await?;
+                    report.barriers_resolved += 1;
+                }
+            }
+        }
+
+        let wf_rows = sqlx::query("SELECT DISTINCT workflow_id FROM task_dependencies")
+            .fetch_all(&mut *tx)
+            .await?;
+        for wr in wf_rows {
+            let wf_str: String = wr.try_get("workflow_id")?;
+            let t_rows = sqlx::query("SELECT * FROM tasks WHERE workflow_id = $1")
+                .bind(&wf_str)
+                .fetch_all(&mut *tx)
+                .await?;
+            let mut snapshots = Vec::new();
+            let mut policy = DagFailurePolicy::FailFast;
+            for tr in &t_rows {
+                let st = row_to_stored_task(tr)?;
+                policy = st.dag_failure_policy;
+                snapshots.push(DagNodeSnapshot {
+                    task_id: st.record.id,
+                    state: st.record.state,
+                    blocked_on_barrier: false,
+                });
+            }
+            let d_rows = sqlx::query(
+                "SELECT task_id, depends_on_task_id FROM task_dependencies WHERE workflow_id = $1",
+            )
+            .bind(&wf_str)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut deps = Vec::new();
+            for dr in d_rows {
+                deps.push((
+                    TaskId::from_uuid(parse_uuid_str(
+                        &dr.try_get::<String, _>("depends_on_task_id")?,
+                    )?),
+                    TaskId::from_uuid(parse_uuid_str(&dr.try_get::<String, _>("task_id")?)?),
+                ));
+            }
+            let decision = evaluate_dag_readiness(&snapshots, &deps, policy);
+            for tid in decision.ready_to_queue {
+                let res = sqlx::query(
+                    "UPDATE tasks SET status = 'queued', updated_at = $1 WHERE task_id = $2 AND status = 'waiting_sync'",
+                )
+                .bind(&now_str)
+                .bind(tid.as_uuid().to_string())
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() > 0 {
+                    report.tasks_unblocked += 1;
+                }
+            }
+            for (tid, _reason) in decision.cancel_tasks {
+                let res = sqlx::query(
+                    "UPDATE tasks SET status = 'cancelled', updated_at = $1 WHERE task_id = $2 AND status IN ('waiting_sync', 'queued')",
+                )
+                .bind(&now_str)
+                .bind(tid.as_uuid().to_string())
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() > 0 {
+                    report.tasks_cancelled += 1;
+                }
+            }
+        }
+
+        tx.commit().await?;
+        Ok(report)
+    }
+
+    pub(super) async fn purge_expired_shared_state_impl(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<u64, StateError> {
+        let now_str = format_ts(now)?;
+        let res = sqlx::query(
+            "DELETE FROM shared_state WHERE expires_at IS NOT NULL AND expires_at <= $1",
+        )
+        .bind(now_str)
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected())
+    }
+
+    pub(super) async fn purge_expired_llm_cache_impl(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<u64, StateError> {
+        let now_str = format_ts(now)?;
+        let res = sqlx::query("DELETE FROM llm_response_cache WHERE expires_at <= $1")
+            .bind(now_str)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    pub(super) async fn purge_events_older_than_impl(
+        &self,
+        cutoff: OffsetDateTime,
+    ) -> Result<u64, StateError> {
+        let cutoff_str = format_ts(cutoff)?;
+        let res = sqlx::query("DELETE FROM events WHERE ts < $1")
+            .bind(cutoff_str)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    pub(super) async fn list_referenced_artifact_digests_impl(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, StateError> {
+        let mut out = std::collections::HashSet::new();
+
+        let cp_rows = sqlx::query("SELECT payload_ref_json, payload_digest FROM checkpoints")
+            .fetch_all(&self.pool)
+            .await?;
+        for r in cp_rows {
+            if let Ok(pref) = r.try_get::<String, _>("payload_ref_json") {
+                crate::store::extract_sha256_digests_into(&pref, &mut out);
+            }
+            if let Ok(dig) = r.try_get::<String, _>("payload_digest") {
+                crate::store::extract_sha256_digests_into(&dig, &mut out);
+            }
+        }
+
+        let ss_rows = sqlx::query(
+            "SELECT payload_ref_json FROM shared_state WHERE payload_ref_json IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for r in ss_rows {
+            if let Ok(Some(pref)) = r.try_get::<Option<String>, _>("payload_ref_json") {
+                crate::store::extract_sha256_digests_into(&pref, &mut out);
+            }
+        }
+
+        let cb_rows = sqlx::query("SELECT bundle_json FROM context_bundles")
+            .fetch_all(&self.pool)
+            .await?;
+        for r in cb_rows {
+            if let Ok(b) = r.try_get::<String, _>("bundle_json") {
+                crate::store::extract_sha256_digests_into(&b, &mut out);
+            }
+        }
+
+        let ev_rows = sqlx::query("SELECT detail_json FROM events")
+            .fetch_all(&self.pool)
+            .await?;
+        for r in ev_rows {
+            if let Ok(d) = r.try_get::<String, _>("detail_json") {
+                crate::store::extract_sha256_digests_into(&d, &mut out);
+            }
+        }
+
+        Ok(out)
+    }
+
+    pub(super) async fn publish_provider_cooldown_impl(
+        &self,
+        payload_json: &str,
+    ) -> Result<(), StateError> {
+        sqlx::query("SELECT pg_notify('orbit_provider_health', $1)")
+            .bind(payload_json)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl StateStore for PostgresStore {
+    async fn check_health(&self, artifacts: &dyn crate::artifact::ArtifactStore) -> StorageHealth {
+        self.check_health_impl(artifacts).await
+    }
+
+    async fn register_agent(&self, spec: &AgentSpec) -> Result<(), StateError> {
+        self.register_agent_impl(spec).await
+    }
+
+    async fn get_agent(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+    ) -> Result<Option<AgentSpec>, StateError> {
+        self.get_agent_impl(agent_id, version).await
+    }
+
+    async fn get_agents_by_id(&self, agent_id: AgentId) -> Result<Vec<AgentSpec>, StateError> {
+        self.get_agents_by_id_impl(agent_id).await
+    }
+
+    async fn list_agents(&self) -> Result<Vec<AgentSpec>, StateError> {
+        self.list_agents_impl().await
+    }
+
+    async fn ensure_workflow(
+        &self,
+        workflow_id: WorkflowId,
+        limits: &BudgetLimits,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.ensure_workflow_impl(workflow_id, limits, now).await
+    }
+
+    async fn submit_task(&self, params: SubmitTaskParams) -> Result<StoredTask, StateError> {
+        self.submit_task_impl(params).await
+    }
+
+    async fn create_replay_task(
+        &self,
+        params: CreateReplayTaskParams,
+    ) -> Result<StoredTask, StateError> {
+        self.create_replay_task_impl(params).await
+    }
+
+    async fn get_task(&self, task_id: TaskId) -> Result<Option<StoredTask>, StateError> {
+        self.get_task_impl(task_id).await
+    }
+
+    async fn list_tasks_by_state(&self, state: TaskState) -> Result<Vec<StoredTask>, StateError> {
+        self.list_tasks_by_state_impl(state).await
+    }
+
+    async fn list_tasks(&self, state: Option<TaskState>) -> Result<Vec<StoredTask>, StateError> {
+        self.list_tasks_impl(state).await
+    }
+
+    async fn count_running_tasks_grouped(
+        &self,
+    ) -> Result<crate::store::RunningTaskCounts, StateError> {
+        self.count_running_tasks_grouped_impl().await
+    }
+
+    async fn get_queued_task_tenants(
+        &self,
+    ) -> Result<std::collections::HashMap<TaskId, orbit_core::TenantId>, StateError> {
+        self.get_queued_task_tenants_impl().await
+    }
+
+    async fn transition_task(
+        &self,
+        task_id: TaskId,
+        trigger: TaskTransitionTrigger,
+        presented_epoch: Option<AttemptEpoch>,
+        now: OffsetDateTime,
+    ) -> Result<TaskRecord, StateError> {
+        self.transition_task_impl(task_id, trigger, presented_epoch, now)
+            .await
+    }
+
+    async fn complete_task_fenced(
+        &self,
+        task_id: TaskId,
+        presented_epoch: AttemptEpoch,
+        output_json: serde_json::Value,
+        now: OffsetDateTime,
+    ) -> Result<TaskRecord, StateError> {
+        self.complete_task_fenced_impl(task_id, presented_epoch, output_json, now)
+            .await
+    }
+
+    async fn commit_checkpoint(
+        &self,
+        cp: &CheckpointRecord,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.commit_checkpoint_impl(cp, now).await
+    }
+
+    async fn list_checkpoints(&self, task_id: TaskId) -> Result<Vec<CheckpointRecord>, StateError> {
+        self.list_checkpoints_impl(task_id).await
+    }
+
+    async fn begin_effect(
+        &self,
+        effect: &EffectRecord,
+        now: OffsetDateTime,
+    ) -> Result<EffectRecord, StateError> {
+        self.begin_effect_impl(effect, now).await
+    }
+
+    async fn transition_effect(
+        &self,
+        effect_id: EffectId,
+        presented_epoch: Option<AttemptEpoch>,
+        trigger: EffectTransition,
+        now: OffsetDateTime,
+    ) -> Result<EffectRecord, StateError> {
+        self.transition_effect_impl(effect_id, presented_epoch, trigger, now)
+            .await
+    }
+
+    async fn get_effect(&self, effect_id: EffectId) -> Result<Option<EffectRecord>, StateError> {
+        self.get_effect_impl(effect_id).await
+    }
+
+    async fn list_effects_for_task(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Vec<EffectRecord>, StateError> {
+        self.list_effects_for_task_impl(task_id).await
+    }
+
+    async fn list_events_for_task(&self, task_id: TaskId) -> Result<Vec<EventRecord>, StateError> {
+        self.list_events_for_task_impl(task_id).await
+    }
+
+    async fn upsert_worker(
+        &self,
+        worker_id: Uuid,
+        runtime: &str,
+        pid: u32,
+        status: &str,
+        capabilities_tags: &[String],
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.upsert_worker_impl(worker_id, runtime, pid, status, capabilities_tags, now)
+            .await
+    }
+
+    async fn heartbeat_worker(
+        &self,
+        worker_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.heartbeat_worker_impl(worker_id, now).await
+    }
+
+    async fn list_workers(&self) -> Result<Vec<StoredWorker>, StateError> {
+        self.list_workers_impl().await
+    }
+
+    async fn upsert_worker_full(
+        &self,
+        params: &crate::store::WorkerRegistrationParams,
+    ) -> Result<(), StateError> {
+        self.upsert_worker_full_impl(params).await
+    }
+
+    async fn update_worker_heartbeat(
+        &self,
+        worker_id: Uuid,
+        telemetry: &crate::store::WorkerTelemetryUpdate,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.update_worker_heartbeat_impl(worker_id, telemetry, now)
+            .await
+    }
+
+    async fn set_worker_draining(
+        &self,
+        worker_id: Uuid,
+        draining: bool,
+        now: OffsetDateTime,
+    ) -> Result<StoredWorker, StateError> {
+        self.set_worker_draining_impl(worker_id, draining, now)
+            .await
+    }
+
+    async fn task_has_inflight_effect(&self, task_id: TaskId) -> Result<bool, StateError> {
+        self.task_has_inflight_effect_impl(task_id).await
+    }
+
+    async fn preempt_task(
+        &self,
+        task_id: TaskId,
+        expected_epoch: AttemptEpoch,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<TaskRecord, StateError> {
+        self.preempt_task_impl(task_id, expected_epoch, reason, now)
+            .await
+    }
+
+    async fn list_capability_grants(&self, task_id: TaskId) -> Result<CapabilitySet, StateError> {
+        self.list_capability_grants_impl(task_id).await
+    }
+
+    async fn revoke_capability_grant(
+        &self,
+        task_id: TaskId,
+        grant_id: GrantId,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.revoke_capability_grant_impl(task_id, grant_id, now)
+            .await
+    }
+
+    async fn get_workflow_limits(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<BudgetLimits>, StateError> {
+        self.get_workflow_limits_impl(workflow_id).await
+    }
+
+    async fn record_event(&self, params: RecordEventParams) -> Result<(), StateError> {
+        self.record_event_impl(params).await
+    }
+
+    async fn reconcile_on_startup(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<StartupReconciliationReport, StateError> {
+        self.reconcile_on_startup_impl(now).await
+    }
+
+    async fn register_tool(&self, spec: &ToolSpec) -> Result<(), StateError> {
+        self.register_tool_impl(spec).await
+    }
+
+    async fn get_tool_by_name(&self, name: &str) -> Result<Option<ToolSpec>, StateError> {
+        self.get_tool_by_name_impl(name).await
+    }
+
+    async fn get_tool_by_id(&self, tool_id: ToolId) -> Result<Option<ToolSpec>, StateError> {
+        self.get_tool_by_id_impl(tool_id).await
+    }
+
+    async fn list_tools(&self) -> Result<Vec<ToolSpec>, StateError> {
+        self.list_tools_impl().await
+    }
+
+    async fn quarantine_tool(
+        &self,
+        tool_id: ToolId,
+        _now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.quarantine_tool_impl(tool_id, _now).await
+    }
+
+    async fn approve_tool_pin(
+        &self,
+        tool_id: ToolId,
+        new_digest: &ContentDigest,
+        _now: OffsetDateTime,
+    ) -> Result<ToolSpec, StateError> {
+        self.approve_tool_pin_impl(tool_id, new_digest, _now).await
+    }
+
+    async fn update_task_taint(
+        &self,
+        task_id: TaskId,
+        taint: &TaintState,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.update_task_taint_impl(task_id, taint, now).await
+    }
+
+    async fn set_task_traceparent(
+        &self,
+        task_id: TaskId,
+        traceparent: Option<String>,
+    ) -> Result<(), StateError> {
+        self.set_task_traceparent_impl(task_id, traceparent).await
+    }
+
+    async fn record_usage(&self, params: UsageRecordParams) -> Result<(), StateError> {
+        self.record_usage_impl(params).await
+    }
+
+    async fn record_events_batch(&self, events: Vec<RecordEventParams>) -> Result<(), StateError> {
+        self.record_events_batch_impl(events).await
+    }
+
+    async fn settle_llm_call_atomic(&self, params: SettleLlmCallParams) -> Result<(), StateError> {
+        self.settle_llm_call_atomic_impl(params).await
+    }
+
+    async fn compute_metrics_snapshot(&self) -> Result<MetricsSnapshot, StateError> {
+        self.compute_metrics_snapshot_impl().await
+    }
+
+    async fn submit_dag(&self, params: SubmitDagParams) -> Result<SubmitDagResult, StateError> {
+        self.submit_dag_impl(params).await
+    }
+
+    async fn spawn_child_task(&self, params: SpawnChildParams) -> Result<StoredTask, StateError> {
+        self.spawn_child_task_impl(params).await
+    }
+
+    async fn create_barrier(
+        &self,
+        params: CreateBarrierParams,
+    ) -> Result<StoredBarrier, StateError> {
+        self.create_barrier_impl(params).await
+    }
+
+    async fn get_barrier(
+        &self,
+        barrier_id: BarrierId,
+    ) -> Result<Option<StoredBarrier>, StateError> {
+        self.get_barrier_impl(barrier_id).await
+    }
+
+    async fn get_workflow_summary(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<WorkflowSummaryData>, StateError> {
+        self.get_workflow_summary_impl(workflow_id).await
+    }
+
+    async fn get_dependency_outputs(
+        &self,
+        task_id: TaskId,
+    ) -> Result<serde_json::Value, StateError> {
+        self.get_dependency_outputs_impl(task_id).await
+    }
+
+    async fn get_barrier_results_for_task(
+        &self,
+        owner_task_id: TaskId,
+    ) -> Result<serde_json::Value, StateError> {
+        self.get_barrier_results_for_task_impl(owner_task_id).await
+    }
+
+    async fn reconcile_dag_and_barriers(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<SyncReconcileReport, StateError> {
+        self.reconcile_dag_and_barriers_impl(now).await
+    }
+
+    async fn read_shared_state(
+        &self,
+        params: ReadStateParams,
+    ) -> Result<Option<StoredStateEntry>, StateError> {
+        self.read_shared_state_impl(params).await
+    }
+
+    async fn list_shared_state(
+        &self,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
+        self.list_shared_state_impl(scope, scope_id, now).await
+    }
+
+    async fn write_shared_state(
+        &self,
+        params: WriteStateParams,
+    ) -> Result<StoredStateEntry, StateError> {
+        self.write_shared_state_impl(params).await
+    }
+
+    async fn delete_shared_state(&self, params: DeleteStateParams) -> Result<(), StateError> {
+        self.delete_shared_state_impl(params).await
+    }
+
+    async fn commit_state_transaction(
+        &self,
+        params: StateTxParams,
+    ) -> Result<StateTxResult, StateError> {
+        self.commit_state_transaction_impl(params).await
+    }
+
+    async fn list_state_conflicts(
+        &self,
+        workflow_id: Option<WorkflowId>,
+        _scope: Option<StateScope>,
+        _scope_id: Option<String>,
+        _key: Option<String>,
+    ) -> Result<Vec<StoredStateConflict>, StateError> {
+        self.list_state_conflicts_impl(workflow_id, _scope, _scope_id, _key)
+            .await
+    }
+
+    async fn search_shared_state(
+        &self,
+        params: crate::store::SearchSharedStateParams,
+    ) -> Result<crate::store::SearchSharedStateResult, StateError> {
+        self.search_shared_state_impl(params).await
+    }
+
+    async fn acquire_lease(&self, params: AcquireLeaseParams) -> Result<StoredLease, StateError> {
+        self.acquire_lease_impl(params).await
+    }
+
+    async fn renew_lease(&self, params: RenewLeaseParams) -> Result<StoredLease, StateError> {
+        self.renew_lease_impl(params).await
+    }
+
+    async fn release_lease(&self, params: ReleaseLeaseParams) -> Result<(), StateError> {
+        self.release_lease_impl(params).await
+    }
+
+    async fn list_leases(&self) -> Result<Vec<StoredLease>, StateError> {
+        self.list_leases_impl().await
+    }
+
+    async fn reap_expired_and_dead_leases(&self, now: OffsetDateTime) -> Result<usize, StateError> {
+        self.reap_expired_and_dead_leases_impl(now).await
+    }
+
+    async fn send_mailbox_message(
+        &self,
+        params: SendMailboxMessageParams,
+    ) -> Result<StoredMailboxMessage, StateError> {
+        self.send_mailbox_message_impl(params).await
+    }
+
+    async fn subscribe_topic(
+        &self,
+        params: SubscribeTopicParams,
+    ) -> Result<StoredTopicSubscription, StateError> {
+        self.subscribe_topic_impl(params).await
+    }
+
+    async fn unsubscribe_topic(
+        &self,
+        workflow_id: WorkflowId,
+        topic: String,
+        mailbox_id: String,
+    ) -> Result<(), StateError> {
+        self.unsubscribe_topic_impl(workflow_id, topic, mailbox_id)
+            .await
+    }
+
+    async fn list_topic_subscriptions(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Vec<StoredTopicSubscription>, StateError> {
+        self.list_topic_subscriptions_impl(workflow_id).await
+    }
+
+    async fn publish_topic_message(
+        &self,
+        params: PublishTopicMessageParams,
+    ) -> Result<Vec<MessageId>, StateError> {
+        self.publish_topic_message_impl(params).await
+    }
+
+    async fn receive_mailbox_messages(
+        &self,
+        params: ReceiveMailboxParams,
+    ) -> Result<Vec<StoredMailboxMessage>, StateError> {
+        self.receive_mailbox_messages_impl(params).await
+    }
+
+    async fn ack_mailbox_message(
+        &self,
+        message_id: MessageId,
+        _task_id: TaskId,
+        _attempt_epoch: AttemptEpoch,
+        now: OffsetDateTime,
+    ) -> Result<StoredMailboxMessage, StateError> {
+        self.ack_mailbox_message_impl(message_id, _task_id, _attempt_epoch, now)
+            .await
+    }
+
+    async fn nack_mailbox_message(
+        &self,
+        message_id: MessageId,
+        _task_id: TaskId,
+        _attempt_epoch: AttemptEpoch,
+        reason: String,
+        _now: OffsetDateTime,
+    ) -> Result<StoredMailboxMessage, StateError> {
+        self.nack_mailbox_message_impl(message_id, _task_id, _attempt_epoch, reason, _now)
+            .await
+    }
+
+    async fn list_dlq_messages(
+        &self,
+        workflow_id: Option<WorkflowId>,
+        _mailbox_id: Option<String>,
+    ) -> Result<Vec<StoredMailboxMessage>, StateError> {
+        self.list_dlq_messages_impl(workflow_id, _mailbox_id).await
+    }
+
+    async fn reap_expired_messages(&self, now: OffsetDateTime) -> Result<usize, StateError> {
+        self.reap_expired_messages_impl(now).await
+    }
+
+    async fn set_workflow_supervision_policy(
+        &self,
+        workflow_id: WorkflowId,
+        policy: SupervisionPolicy,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.set_workflow_supervision_policy_impl(workflow_id, policy, now)
+            .await
+    }
+
+    async fn apply_task_failure_supervision(
+        &self,
+        failed_task_id: TaskId,
+        presented_epoch: Option<AttemptEpoch>,
+        _failure_reason: String,
+        now: OffsetDateTime,
+    ) -> Result<SupervisionOutcome, StateError> {
+        self.apply_task_failure_supervision_impl(
+            failed_task_id,
+            presented_epoch,
+            _failure_reason,
+            now,
+        )
+        .await
+    }
+
+    async fn register_model(
+        &self,
+        spec: &ModelSpec,
+        now: OffsetDateTime,
+    ) -> Result<StoredModel, StateError> {
+        self.register_model_impl(spec, now).await
+    }
+
+    async fn list_models(&self) -> Result<Vec<StoredModel>, StateError> {
+        self.list_models_impl().await
+    }
+
+    async fn get_model(&self, model_id: &str) -> Result<Option<StoredModel>, StateError> {
+        self.get_model_impl(model_id).await
+    }
+
+    async fn set_model_health(
+        &self,
+        model_id: &str,
+        health: ModelHealthStatus,
+        now: OffsetDateTime,
+    ) -> Result<StoredModel, StateError> {
+        self.set_model_health_impl(model_id, health, now).await
+    }
+
+    async fn get_cached_llm_response(
+        &self,
+        cache_key: &ContentDigest,
+        now: OffsetDateTime,
+    ) -> Result<Option<CachedLlmResponse>, StateError> {
+        self.get_cached_llm_response_impl(cache_key, now).await
+    }
+
+    async fn put_cached_llm_response(&self, params: PutCachedLlmParams) -> Result<(), StateError> {
+        self.put_cached_llm_response_impl(params).await
+    }
+
+    async fn save_execution_plan(
+        &self,
+        params: SaveExecutionPlanParams,
+    ) -> Result<StoredExecutionPlan, StateError> {
+        self.save_execution_plan_impl(params).await
+    }
+
+    async fn record_plan_revision(
+        &self,
+        params: RecordPlanRevisionParams,
+    ) -> Result<StoredPlanRevision, StateError> {
+        self.record_plan_revision_impl(params).await
+    }
+
+    async fn get_execution_plan(
+        &self,
+        plan_id: PlanId,
+    ) -> Result<Option<StoredExecutionPlan>, StateError> {
+        self.get_execution_plan_impl(plan_id).await
+    }
+
+    async fn list_execution_plans(&self) -> Result<Vec<StoredExecutionPlan>, StateError> {
+        self.list_execution_plans_impl().await
+    }
+
+    async fn update_execution_plan(
+        &self,
+        params: UpdateExecutionPlanParams,
+    ) -> Result<StoredExecutionPlan, StateError> {
+        self.update_execution_plan_impl(params).await
+    }
+
+    async fn list_plan_revisions(
+        &self,
+        plan_id: PlanId,
+    ) -> Result<Vec<StoredPlanRevision>, StateError> {
+        self.list_plan_revisions_impl(plan_id).await
+    }
+
+    async fn workflow_outcome_unknown_effect(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<EffectId>, StateError> {
+        self.workflow_outcome_unknown_effect_impl(workflow_id).await
+    }
+
+    async fn save_context_bundle(
+        &self,
+        params: SaveContextBundleParams,
+    ) -> Result<ContextBundle, StateError> {
+        self.save_context_bundle_impl(params).await
+    }
+
+    async fn get_context_bundle(
+        &self,
+        bundle_id: ContextBundleId,
+    ) -> Result<Option<ContextBundle>, StateError> {
+        self.get_context_bundle_impl(bundle_id).await
+    }
+
+    async fn list_context_bundles_for_workflow(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Vec<ContextBundle>, StateError> {
+        self.list_context_bundles_for_workflow_impl(workflow_id)
+            .await
+    }
+
+    async fn record_verification(
+        &self,
+        params: RecordVerificationParams,
+    ) -> Result<StoredVerification, StateError> {
+        self.record_verification_impl(params).await
+    }
+
+    async fn get_verification(
+        &self,
+        verification_id: VerificationId,
+    ) -> Result<Option<StoredVerification>, StateError> {
+        self.get_verification_impl(verification_id).await
+    }
+
+    async fn list_verifications_for_workflow(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Vec<StoredVerification>, StateError> {
+        self.list_verifications_for_workflow_impl(workflow_id).await
+    }
+
+    async fn create_tenant(
+        &self,
+        tenant: &orbit_core::TenantRecord,
+    ) -> Result<orbit_core::TenantRecord, StateError> {
+        self.create_tenant_impl(tenant).await
+    }
+
+    async fn get_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Option<orbit_core::TenantRecord>, StateError> {
+        self.get_tenant_impl(tenant_id).await
+    }
+
+    async fn list_tenants(&self) -> Result<Vec<orbit_core::TenantRecord>, StateError> {
+        self.list_tenants_impl().await
+    }
+
+    async fn update_tenant_status(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        status: orbit_core::TenantStatus,
+    ) -> Result<orbit_core::TenantRecord, StateError> {
+        self.update_tenant_status_impl(tenant_id, status).await
+    }
+
+    async fn create_api_key(
+        &self,
+        params: crate::store::CreateApiKeyParams,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        self.create_api_key_impl(params).await
+    }
+
+    async fn lookup_api_key_by_hash(
+        &self,
+        key_hash_sha256: &str,
+    ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
+        self.lookup_api_key_by_hash_impl(key_hash_sha256).await
+    }
+
+    async fn list_api_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
+        self.list_api_keys_impl(tenant_id).await
+    }
+
+    async fn revoke_api_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+        revoked_at: OffsetDateTime,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        self.revoke_api_key_impl(tenant_id, key_id, revoked_at)
+            .await
+    }
+
+    async fn set_agent_tenant(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        self.set_agent_tenant_impl(agent_id, version, tenant_id)
+            .await
+    }
+
+    async fn get_agent_tenant(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        self.get_agent_tenant_impl(agent_id).await
+    }
+
+    async fn list_agents_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<AgentSpec>, StateError> {
+        self.list_agents_for_tenant_impl(tenant_id).await
+    }
+
+    async fn set_workflow_tenant(
+        &self,
+        workflow_id: WorkflowId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        self.set_workflow_tenant_impl(workflow_id, tenant_id).await
+    }
+
+    async fn get_workflow_tenant(
+        &self,
+        workflow_id: WorkflowId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        self.get_workflow_tenant_impl(workflow_id).await
+    }
+
+    async fn set_task_tenant(
+        &self,
+        task_id: TaskId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        self.set_task_tenant_impl(task_id, tenant_id).await
+    }
+
+    async fn get_task_tenant(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        self.get_task_tenant_impl(task_id).await
+    }
+
+    async fn list_tasks_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        status: Option<TaskState>,
+        limit: u32,
+    ) -> Result<Vec<StoredTask>, StateError> {
+        self.list_tasks_for_tenant_impl(tenant_id, status, limit)
+            .await
+    }
+
+    async fn set_plan_tenant(
+        &self,
+        plan_id: PlanId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        self.set_plan_tenant_impl(plan_id, tenant_id).await
+    }
+
+    async fn get_plan_tenant(
+        &self,
+        plan_id: PlanId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        self.get_plan_tenant_impl(plan_id).await
+    }
+
+    async fn set_tool_tenant(
+        &self,
+        tool_id: ToolId,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<(), StateError> {
+        self.set_tool_tenant_impl(tool_id, tenant_id).await
+    }
+
+    async fn get_tool_tenant(
+        &self,
+        tool_id: ToolId,
+    ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        self.get_tool_tenant_impl(tool_id).await
+    }
+
+    async fn list_tools_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<ToolSpec>, StateError> {
+        self.list_tools_for_tenant_impl(tenant_id).await
+    }
+
+    async fn record_tenant_event(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        params: RecordEventParams,
+    ) -> Result<(), StateError> {
+        self.record_tenant_event_impl(tenant_id, params).await
+    }
+
+    async fn export_audit_events(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        since: Option<OffsetDateTime>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError> {
+        self.export_audit_events_impl(tenant_id, since, limit).await
+    }
+
+    async fn list_recent_audit_events(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError> {
+        self.list_recent_audit_events_impl(tenant_id, limit).await
+    }
+
+    async fn list_events_after_seq(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        after_seq_id: i64,
+        workflow_id: Option<WorkflowId>,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<EventRecord>, StateError> {
+        self.list_events_after_seq_impl(tenant_id, after_seq_id, workflow_id, task_id, limit)
+            .await
+    }
+
+    async fn list_pending_outcome_unknown_effects_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<EffectRecord>, StateError> {
+        self.list_pending_outcome_unknown_effects_for_tenant_impl(tenant_id)
+            .await
+    }
+
+    async fn upsert_provider(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        spec: &orbit_core::ProviderSpec,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredProvider, StateError> {
+        self.upsert_provider_impl(tenant_id, spec, now).await
+    }
+
+    async fn get_provider(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<crate::store::StoredProvider>, StateError> {
+        self.get_provider_impl(provider_id).await
+    }
+
+    async fn list_providers(
+        &self,
+        tenant_id: Option<&orbit_core::TenantId>,
+    ) -> Result<Vec<crate::store::StoredProvider>, StateError> {
+        self.list_providers_impl(tenant_id).await
+    }
+
+    async fn delete_provider(&self, provider_id: &str) -> Result<bool, StateError> {
+        self.delete_provider_impl(provider_id).await
+    }
+
+    async fn list_workflow_progress(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: usize,
+    ) -> Result<Vec<crate::store::WorkflowProgressRecord>, StateError> {
+        self.list_workflow_progress_impl(tenant_id, limit).await
+    }
+
+    async fn get_analytics_timeseries(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        range: &str,
+    ) -> Result<crate::store::AnalyticsTimeseriesData, StateError> {
+        self.get_analytics_timeseries_impl(tenant_id, range).await
+    }
+
+    async fn enqueue_steering_directive(
+        &self,
+        params: crate::store::CreateSteeringDirectiveParams,
+    ) -> Result<crate::store::SteeringDirectiveRecord, StateError> {
+        self.enqueue_steering_directive_impl(params).await
+    }
+
+    async fn consume_pending_steering_directives(
+        &self,
+        task_id: TaskId,
+        attempt_epoch: AttemptEpoch,
+        now: OffsetDateTime,
+    ) -> Result<Vec<crate::store::SteeringDirectiveRecord>, StateError> {
+        self.consume_pending_steering_directives_impl(task_id, attempt_epoch, now)
+            .await
+    }
+
+    async fn list_steering_directives(
+        &self,
+        task_id: TaskId,
+    ) -> Result<Vec<crate::store::SteeringDirectiveRecord>, StateError> {
+        self.list_steering_directives_impl(task_id).await
+    }
+
+    async fn clear_persistent_steering(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        directive_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<bool, StateError> {
+        self.clear_persistent_steering_impl(tenant_id, task_id, directive_id, now)
+            .await
+    }
+
+    async fn set_task_auto_steer_topics(
+        &self,
+        task_id: TaskId,
+        topics: &[String],
+    ) -> Result<(), StateError> {
+        self.set_task_auto_steer_topics_impl(task_id, topics).await
+    }
+
+    async fn list_running_tasks_subscribed_to_topic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workflow_id: WorkflowId,
+        topic: &str,
+        exclude_task_id: Option<TaskId>,
+    ) -> Result<Vec<StoredTask>, StateError> {
+        self.list_running_tasks_subscribed_to_topic_impl(
+            tenant_id,
+            workflow_id,
+            topic,
+            exclude_task_id,
+        )
+        .await
+    }
+
+    async fn purge_expired_shared_state(&self, now: OffsetDateTime) -> Result<u64, StateError> {
+        self.purge_expired_shared_state_impl(now).await
+    }
+
+    async fn purge_expired_llm_cache(&self, now: OffsetDateTime) -> Result<u64, StateError> {
+        self.purge_expired_llm_cache_impl(now).await
+    }
+
+    async fn purge_events_older_than(&self, cutoff: OffsetDateTime) -> Result<u64, StateError> {
+        self.purge_events_older_than_impl(cutoff).await
+    }
+
+    async fn list_referenced_artifact_digests(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, StateError> {
+        self.list_referenced_artifact_digests_impl().await
+    }
+
+    async fn publish_provider_cooldown(&self, payload_json: &str) -> Result<(), StateError> {
+        self.publish_provider_cooldown_impl(payload_json).await
+    }
+}
+
+pub(super) fn row_to_provider(row: &PgRow) -> Result<crate::store::StoredProvider, StateError> {
+    let protocol_str: String = row.try_get("protocol")?;
+    let protocol: orbit_core::ProviderProtocol =
+        serde_json::from_value(serde_json::Value::String(protocol_str))?;
+    let auth_scheme: orbit_core::ProviderAuthScheme =
+        serde_json::from_str(&row.try_get::<String, _>("auth_scheme_json")?)?;
+    let default_headers = serde_json::from_str(&row.try_get::<String, _>("default_headers_json")?)?;
+    let quirks: orbit_core::ProviderQuirks =
+        serde_json::from_str(&row.try_get::<String, _>("quirks_json")?)?;
+    Ok(crate::store::StoredProvider {
+        spec: orbit_core::ProviderSpec {
+            provider_id: row.try_get("provider_id")?,
+            display_name: row.try_get("display_name")?,
+            protocol,
+            base_url: row.try_get("base_url")?,
+            env_api_key_names: Vec::new(),
+            secret_prefixes: Vec::new(),
+            auth_scheme,
+            default_headers,
+            quirks,
+            default_rpm: row
+                .try_get::<Option<i32>, _>("default_rpm")?
+                .and_then(|v| u32::try_from(v).ok()),
+            default_tpm: row
+                .try_get::<Option<i32>, _>("default_tpm")?
+                .and_then(|v| u32::try_from(v).ok()),
+            enabled: row.try_get::<i32, _>("enabled")? != 0,
+            builtin: row.try_get::<i32, _>("builtin")? != 0,
+        },
+        tenant_id: orbit_core::TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+        created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+        updated_at: parse_ts(&row.try_get::<String, _>("updated_at")?)?,
+    })
+}
+
+pub(super) fn row_to_pg_tenant(
+    r: &sqlx::postgres::PgRow,
+) -> Result<orbit_core::TenantRecord, StateError> {
+    Ok(orbit_core::TenantRecord {
+        tenant_id: orbit_core::TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
+        display_name: r.try_get("display_name")?,
+        status: serde_json::from_value(json!(r.try_get::<String, _>("status")?))?,
+        quota: serde_json::from_str(&r.try_get::<String, _>("quota_json")?)?,
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+    })
+}
+
+pub(super) fn row_to_pg_api_key(
+    r: &sqlx::postgres::PgRow,
+) -> Result<crate::store::StoredApiKey, StateError> {
+    let expires_str: Option<String> = r.try_get("expires_at")?;
+    let revoked_str: Option<String> = r.try_get("revoked_at")?;
+    Ok(crate::store::StoredApiKey {
+        key_id: parse_uuid_str(&r.try_get::<String, _>("key_id")?)?,
+        tenant_id: orbit_core::TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
+        name: r.try_get("name")?,
+        key_prefix: r.try_get("key_prefix")?,
+        key_hash_sha256: r.try_get("key_hash_sha256")?,
+        roles: serde_json::from_str(&r.try_get::<String, _>("roles_json")?)?,
+        expires_at: expires_str.as_deref().map(parse_ts).transpose()?,
+        revoked_at: revoked_str.as_deref().map(parse_ts).transpose()?,
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+    })
+}

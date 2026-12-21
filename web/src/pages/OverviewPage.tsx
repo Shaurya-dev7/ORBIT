@@ -53,7 +53,9 @@ export default function OverviewPage() {
       shield.taint_blocks +
       shield.mcp_rugpulls_quarantined +
       shield.capability_denials +
-      shield.provider_failovers
+      shield.provider_failovers +
+      (shield.loops_healed ?? 0) +
+      (shield.steering_interventions ?? 0)
     : 0;
 
   const recentEvents =
@@ -121,7 +123,7 @@ export default function OverviewPage() {
         <MetricCard
           label="Safety Interceptions"
           value={String(totalSafetySaves)}
-          sublabel={`${shield?.crashes_recovered ?? 0} crash recoveries · ${shield?.provider_failovers ?? 0} failovers`}
+          sublabel={`${shield?.loops_healed ?? 0} loops healed · ${shield?.crashes_recovered ?? 0} recoveries · ${shield?.steering_interventions ?? 0} steered`}
           delta={
             (summary?.pending_approvals_count ?? 0) > 0
               ? `${summary?.pending_approvals_count} pending`

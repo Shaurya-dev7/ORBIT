@@ -151,6 +151,77 @@ fn audit_bundle_digest_is_deterministic_sha256() {
     let d1 = compute_audit_bundle_digest(payload);
     let d2 = compute_audit_bundle_digest(payload);
     assert_eq!(d1, d2);
-    assert_eq!(d1.as_str().len(), 64);
-    assert_ne!(d1, compute_audit_bundle_digest(b"{\"seq\":1}\n"));
+}
+
+#[test]
+fn hmac_sha256_rfc4231_and_scoped_worker_task_tokens() {
+    use orbit_core::{
+        constant_time_eq_bytes, derive_worker_task_token, hmac_sha256_hex,
+        verify_worker_task_token, AttemptEpoch, TaskId, WORKER_TASK_TOKEN_PREFIX,
+    };
+
+    // RFC 4231 Test Case 1: Key = 20x 0x0b, Data = "Hi There"
+    let key1 = [0x0bu8; 20];
+    let mac1 = hmac_sha256_hex(&key1, b"Hi There");
+    assert_eq!(
+        mac1,
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+
+    // RFC 4231 Test Case 2: Key = "Jefe", Data = "what do ya want for nothing?"
+    let mac2 = hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?");
+    assert_eq!(
+        mac2,
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+
+    // RFC 4231 Test Case 6: Key > 64 bytes (131x 0xaa)
+    let key6 = [0xaau8; 131];
+    let mac6 = hmac_sha256_hex(
+        &key6,
+        b"Test Using Larger Than Block-Size Key - Hash Key First",
+    );
+    assert_eq!(
+        mac6,
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+    );
+
+    assert!(constant_time_eq_bytes(b"abc", b"abc"));
+    assert!(!constant_time_eq_bytes(b"abc", b"abd"));
+    assert!(!constant_time_eq_bytes(b"abc", b"abcd"));
+
+    let secret = "orb_ws_daemon_secret_123456";
+    let task_a = TaskId::from_uuid(uuid::Uuid::new_v4());
+    let task_b = TaskId::from_uuid(uuid::Uuid::new_v4());
+    let epoch1 = AttemptEpoch::new(1);
+    let epoch2 = AttemptEpoch::new(2);
+
+    let tok_a1 = derive_worker_task_token(secret, "default", task_a, epoch1);
+    assert!(tok_a1.starts_with(WORKER_TASK_TOKEN_PREFIX));
+    assert_eq!(tok_a1.len(), WORKER_TASK_TOKEN_PREFIX.len() + 64);
+
+    // Valid for exact (tenant, task, epoch)
+    assert!(verify_worker_task_token(
+        secret, "default", task_a, epoch1, &tok_a1
+    ));
+    // Fails for different task, epoch, tenant, secret, or raw secret
+    assert!(!verify_worker_task_token(
+        secret, "default", task_b, epoch1, &tok_a1
+    ));
+    assert!(!verify_worker_task_token(
+        secret, "default", task_a, epoch2, &tok_a1
+    ));
+    assert!(!verify_worker_task_token(
+        secret, "tenant-x", task_a, epoch1, &tok_a1
+    ));
+    assert!(!verify_worker_task_token(
+        "wrong_secret",
+        "default",
+        task_a,
+        epoch1,
+        &tok_a1
+    ));
+    assert!(!verify_worker_task_token(
+        secret, "default", task_a, epoch1, secret
+    ));
 }

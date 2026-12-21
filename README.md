@@ -25,6 +25,14 @@ ORBIT is a Rust-based userspace execution kernel (`orbitd`) that governs autonom
 | **Phase 4** | Policy-driven Model Router, exact-key cache, untrusted `PlanningEngine`, `ContextBuilderService`, `VerificationEngine`, live NVIDIA NIM proof | Complete |
 | **Phase 5** | Production `PostgresStore` (`SKIP LOCKED` + `LISTEN/NOTIFY`), S3 `ObjectArtifactStore`, mTLS gRPC remote workers, multi-node scheduling, Wasmtime & OCI sandboxes | Complete |
 | **Phase 6** | Multi-tenancy, hashed `orb_` API keys, OIDC/JWT + RBAC + RLS, `OpenAI`/`LangGraph`/`CrewAI` adapters, SSE + React Ops UI, OpenAPI 3.1, Helm/Docker/Fly deploy | Complete |
+| **Phases U1–U5** | Atomic claim verification & surgical repair, BM25 + vector RRF hybrid memory, TTFT/TPOT prefix-affinity routing, `QuarantinedReader` + parameter-bound capabilities + PII guardrails, `VirtualClock` + `http_push` workers + cluster fairness, TS SDK + Web parity, offline Ed25519 licensing & `1.0.0` alignment | Complete |
+
+---
+
+## Offline Commercial Licensing (`ORBIT_LICENSE_KEY`)
+
+- Community mode is active by default with zero configuration (`LicenseStatus::community()`).
+- For air-gapped commercial deployments, set `ORBIT_LICENSE_KEY=orb_lic_v1...` (and optional `ORBIT_LICENSE_PUBLIC_KEY` hex) — verified offline via Ed25519 (`orbit license verify <key>`), with zero phone-home network calls.
 
 ---
 
@@ -70,3 +78,5 @@ See runnable examples under [examples/adapters/](file:///d:/Projects/ORBIT/examp
 - [PHASE3_SWARM_REPORT.md](file:///d:/Projects/ORBIT/docs/PHASE3_SWARM_REPORT.md)
 - [AEGIS_CORE_REALWORLD_REPORT.md](file:///d:/Projects/ORBIT/docs/AEGIS_CORE_REALWORLD_REPORT.md)
 - [PHASE5_DISTRIBUTED_REPORT.md](file:///d:/Projects/ORBIT/docs/PHASE5_DISTRIBUTED_REPORT.md)
+- [Public Production Gauntlet (`benchmarks/orbit_production_gauntlet/`)](benchmarks/orbit_production_gauntlet/README.md) — `$0` reproducible 6-scenario `pass^3` benchmark ([Results](benchmarks/orbit_production_gauntlet/RESULTS.md))
+- [ORBIT Agent Skill (`skills/orbit/SKILL.md`)](skills/orbit/SKILL.md) — Drop-in skill pack for Claude Code, Cursor, and Codex

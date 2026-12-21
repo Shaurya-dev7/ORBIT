@@ -197,6 +197,8 @@ impl TestHarness {
             auth_config: orbit_api::AuthConfig::default(),
             ui_dir: None,
             cors_origins: vec![],
+            draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -485,6 +487,7 @@ async fn untrusted_plan_adversarial_rejections_leave_zero_tasks() {
         grant_id: GrantId::from_uuid(Uuid::new_v4()),
         capability: Capability::fs_read("/workspace", WildcardPolicy::Deny).unwrap(),
         expires_at: now + TimeDuration::hours(1),
+        bound_params: std::collections::BTreeMap::new(),
     }];
 
     // 1. Escalation -> 403 PLAN_CAPABILITY_ESCALATION

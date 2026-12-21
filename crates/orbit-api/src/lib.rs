@@ -2,8 +2,11 @@
 
 pub mod auth;
 pub mod handlers;
+pub mod metrics_prom;
+pub mod rate_limit;
 pub mod router;
 
 pub use auth::{AuthConfig, AuthMode, OidcConfig};
 pub use handlers::AppState;
+pub use rate_limit::{ApiRateLimitConfig, ApiRateLimiter, OpsRuntimeState};
 pub use router::build_router;

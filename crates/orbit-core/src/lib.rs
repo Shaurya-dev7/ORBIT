@@ -8,29 +8,40 @@ pub mod auth;
 pub mod budget;
 pub mod capability;
 pub mod checkpoint;
+pub mod clock;
 pub mod comms;
+pub mod compaction;
 pub mod context_builder;
 pub mod dag;
 pub mod effect;
 pub mod error;
 pub mod event;
+pub mod hybrid_search;
 pub mod ids;
+pub mod license;
+pub mod pii;
 pub mod planning;
 pub mod provider;
+pub mod provider_health;
+pub mod quarantine;
+pub mod responses;
 pub mod routing;
 pub mod sandbox;
 pub mod scheduler;
 pub mod state_coord;
 pub mod task_fsm;
 pub mod tool;
+pub mod tool_ops;
 pub mod verification;
 pub mod watchdog;
 
 pub use agent::{validate_registration, validate_task_admission, AgentSpec, AgentStatus};
 pub use auth::{
-    authorize_action, compute_audit_bundle_digest, role_allows, verify_tenant_active, AuthAction,
-    AuthMethod, AuthPrincipal, ProjectId, Role, TenantId, TenantQuota, TenantRecord, TenantStatus,
-    DEFAULT_PROJECT_ID, DEFAULT_TENANT_ID,
+    authorize_action, compute_audit_bundle_digest, constant_time_eq_bytes,
+    derive_worker_task_token, hmac_sha256_hex, role_allows, verify_tenant_active,
+    verify_worker_task_token, AuthAction, AuthMethod, AuthPrincipal, ProjectId, Role, TenantId,
+    TenantQuota, TenantRecord, TenantStatus, DEFAULT_PROJECT_ID, DEFAULT_TENANT_ID,
+    WORKER_TASK_TOKEN_PREFIX,
 };
 pub use budget::{
     BudgetDelta, BudgetDimension, BudgetHierarchy, BudgetLimits, BudgetReservation, BudgetScope,
@@ -38,13 +49,20 @@ pub use budget::{
     MAX_SAFE_BUDGET_UNITS,
 };
 pub use capability::{
-    AuthorizationDecision, Capability, CapabilityGrant, CapabilitySet, WildcardPolicy,
+    verify_bound_params, AuthorizationDecision, Capability, CapabilityGrant, CapabilitySet,
+    WildcardPolicy,
 };
 pub use checkpoint::{CheckpointKind, CheckpointRecord, ExecutionMode, PayloadRef};
+pub use clock::{OrbitClock, VirtualClock};
 pub use comms::{
     check_mailbox_rate_limit, evaluate_supervision, validate_mailbox_or_topic_name,
     validate_payload_against_schema, MessageDeliveryKind, MessageEnvelope, MessageStatus,
     SupervisionDecision, SupervisionPolicy,
+};
+pub use compaction::{
+    estimate_tokens_approx, plan_context_compaction, plan_context_compaction_with_cache_state,
+    CompactionConfig, CompactionMessage, CompactionPlan, CompactionRole, CompactionStage,
+    OffloadSpan,
 };
 pub use context_builder::{
     assemble_context_bundle, merge_taint_states, sha256_hex, strip_raw_history, ArtifactCandidate,
@@ -59,10 +77,24 @@ pub use effect::{
 };
 pub use error::CoreError;
 pub use event::{EventKind, EventRecord};
+pub use hybrid_search::{
+    binary_quantize_sign, cosine_similarity, decode_embedding_f32_le, encode_embedding_f32_le,
+    fuse_rrf, hamming_distance, validate_embedding, DEFAULT_RRF_K, MAX_EMBEDDING_DIM,
+};
 pub use ids::{
     AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GrantId,
     IdempotencyKey, MessageId, PlanId, ReservationId, StepKey, TaskId, ToolId, VerificationId,
     WorkflowId, MAX_KEY_LEN,
+};
+pub use license::{
+    parse_verifying_key_hex, require_license_tier, sign_license_claims_with_seed,
+    verify_license_key, LicenseClaims, LicenseStatus, LicenseTier,
+    DEFAULT_ORBIT_LICENSE_PUBLIC_KEY_HEX, LICENSE_TOKEN_PREFIX,
+};
+pub use pii::{
+    is_valid_iban, is_valid_luhn, is_valid_verhoeff, scan_and_transform_text, PiiAction,
+    PiiEntityKind, PiiPolicyConfig, PiiRegionPreset, PiiStreamBuffer, PiiTokenVault,
+    PiiTransformResult,
 };
 pub use planning::{
     validate_replan_eligibility, validate_untrusted_plan, ExecutionPlan, PlanStatus,
@@ -72,16 +104,30 @@ pub use provider::{
     builtin_provider_presets, resolve_provider_and_model, validate_provider_id,
     validate_provider_spec, ProviderAuthScheme, ProviderProtocol, ProviderQuirks, ProviderSpec,
 };
+pub use provider_health::{
+    classify_upstream_error, parse_rate_limit_headers, prefix_affinity_key,
+    rank_candidates_by_health, rank_candidates_with_affinity, CircuitState, CircuitTransition,
+    DispatchPermit, EffectiveCircuitState, ParsedRateLimitHint, ProviderCooldownSignal,
+    ProviderHealthConfig, ProviderHealthState, RankedCandidates, UpstreamErrorKind,
+};
+pub use quarantine::{
+    validate_quarantined_output, validate_quarantined_schema, QuarantinedExtractPolicy,
+};
+pub use responses::{
+    chat_response_to_responses_body, chat_sse_chunk_to_responses_sse_frames,
+    responses_request_to_chat_body,
+};
 pub use routing::{
     compute_llm_cache_key, evaluate_budget_pressure, is_cache_eligible, select_model,
     BudgetPolicyThresholds, BudgetPressureState, ModelCapability, ModelCostTier, ModelHealthStatus,
     ModelSpec, RoutingDecision, RoutingMode, RoutingPreference, SkippedModelReason,
 };
 pub use sandbox::{
-    validate_container_mount_path, validate_sandbox_policy, ComputeQuota, IsolationTier,
-    SandboxExecutionMetrics, SandboxPolicy, DEFAULT_CONTAINER_MAX_MEMORY_BYTES,
-    DEFAULT_CONTAINER_MAX_PIDS, DEFAULT_SANDBOX_MAX_OUTPUT_BYTES, DEFAULT_SANDBOX_WALL_TIME_MS,
-    DEFAULT_WASM_MAX_FUEL, DEFAULT_WASM_MAX_MEMORY_BYTES,
+    validate_container_mount_path, validate_http_push_entrypoint, validate_sandbox_policy,
+    ComputeQuota, IsolationTier, OciIsolationRuntime, SandboxExecutionMetrics, SandboxPolicy,
+    DEFAULT_CONTAINER_MAX_MEMORY_BYTES, DEFAULT_CONTAINER_MAX_PIDS,
+    DEFAULT_SANDBOX_MAX_OUTPUT_BYTES, DEFAULT_SANDBOX_WALL_TIME_MS, DEFAULT_WASM_MAX_FUEL,
+    DEFAULT_WASM_MAX_MEMORY_BYTES,
 };
 pub use scheduler::{
     check_admission, effective_priority, normalize_runtime_key, select_best_worker,
@@ -91,20 +137,36 @@ pub use scheduler::{
 };
 pub use state_coord::{
     authorize_state_read, authorize_state_read_any, authorize_state_write,
-    authorize_state_write_any, can_acquire_lease, evaluate_state_write, exclusive_state_lease_key,
-    validate_lease_owner, validate_state_key_and_namespace, ConflictPolicy, LeaseRecord, StateAcl,
-    StateConflictDecision, StateScope, StateWriteEvaluationInput,
+    authorize_state_write_any, build_hydrated_state_preview, build_state_searchable_text,
+    can_acquire_lease, derive_auto_summary, evaluate_state_write, exclusive_state_lease_key,
+    format_swarm_discovery_directive, sanitize_fts5_query, sanitize_pg_or_tsquery,
+    validate_lease_owner, validate_state_key_and_namespace, validate_state_summary,
+    validate_state_tags, ConflictPolicy, LeaseRecord, StateAcl, StateConflictDecision, StateScope,
+    StateSearchQuery, StateWriteEvaluationInput, DEFAULT_STATE_HYDRATE_BYTES,
+    DEFAULT_STATE_SEARCH_LIMIT, DEFAULT_SWARM_DISCOVERY_MAX_CHARS, MAX_STATE_HYDRATE_BYTES,
+    MAX_STATE_HYDRATE_TOP_K, MAX_STATE_SEARCHABLE_BYTES, MAX_STATE_SEARCH_LIMIT,
+    MAX_STATE_SUMMARY_CHARS, MAX_STATE_TAGS, MAX_STATE_TAG_LEN, MAX_SWARM_AUTO_STEERS_PER_TASK,
 };
 pub use task_fsm::{TaskRecord, TaskState, TaskTransitionTrigger};
 pub use tool::{
-    evaluate_taint_policy, verify_definition_pin, TaintState, ToolKind, ToolReplayPolicy,
-    ToolSideEffectClass, ToolSpec, ToolTrustLevel,
+    canonicalize_json_value, compute_canonical_mcp_tool_digest, evaluate_taint_policy,
+    evaluate_taint_policy_with_grant, verify_definition_pin, TaintState, ToolKind,
+    ToolReplayPolicy, ToolSideEffectClass, ToolSpec, ToolTrustLevel,
+};
+pub use tool_ops::{
+    merge_batch_taints, search_authorized_tools, validate_readonly_tool_batch, BatchToolItem,
+    BatchValidationConfig, ToolSearchMatch, ToolSearchQuery, ValidatedToolBatch,
 };
 pub use verification::{
-    decide_verification_verdict, evaluate_deterministic_check, VerificationCheckOutcome,
-    VerificationCheckSpec, VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+    build_surgical_repair_directive, decide_verification_verdict, evaluate_atomic_claim_verdicts,
+    evaluate_deterministic_check, normalize_model_family, select_cross_family_judge_candidates,
+    select_cross_family_judge_model, AtomicClaimVerdict, ClaimEntailmentStatus,
+    SurgicalRepairDirective, VerificationCheckOutcome, VerificationCheckSpec,
+    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
 };
 pub use watchdog::{
-    CallFingerprint, SpiralPattern, TaskWatchdogState, UsageSource, WatchdogConfig,
+    normalize_semantic_text, semantic_signature, simhash64, simhash_similarity,
+    trigram_jaccard_similarity, CallFingerprint, LoopIntervention, SelfHealingConfig,
+    SpiralPattern, TaskWatchdogState, TrajectoryObservation, UsageSource, WatchdogConfig,
     WatchdogOperationKind, WatchdogVerdict,
 };

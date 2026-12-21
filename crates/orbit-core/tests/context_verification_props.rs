@@ -1,10 +1,13 @@
 //! Unit & property-based tests for `orbit-core` Context Builder and Verification Engine (`CAP-012` Step 4.3).
 
 use orbit_core::{
-    assemble_context_bundle, decide_verification_verdict, evaluate_deterministic_check,
-    BlackboardCandidate, ContextBudgetConfig, ContextBundleId, ContextSourceItem, StateScope,
-    TaintState, TaskId, UpstreamCandidate, VerificationCheckSpec, VerificationFailureAction,
-    VerificationPolicy, VerificationVerdict, WorkflowId,
+    assemble_context_bundle, build_surgical_repair_directive, decide_verification_verdict,
+    evaluate_atomic_claim_verdicts, evaluate_deterministic_check, select_cross_family_judge_model,
+    AtomicClaimVerdict, BlackboardCandidate, ClaimEntailmentStatus, ContextBudgetConfig,
+    ContextBundleId, ContextSourceItem, ModelCapability, ModelCostTier, ModelHealthStatus,
+    ModelSpec, RoutingMode, StateScope, TaintState, TaskId, UpstreamCandidate,
+    VerificationCheckSpec, VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+    WorkflowId,
 };
 use proptest::prelude::*;
 use serde_json::json;
@@ -228,6 +231,107 @@ fn deterministic_verification_checks_and_inv05_verdict_escalation() {
     );
 }
 
+#[test]
+fn cross_family_judge_selection_and_retry_with_feedback_verdicts() {
+    let mk_model =
+        |id: &str, provider: &str, tier: ModelCostTier, health: ModelHealthStatus| ModelSpec {
+            model_id: id.to_string(),
+            provider: provider.to_string(),
+            display_name: id.to_string(),
+            capabilities: vec![
+                ModelCapability::Reasoning,
+                ModelCapability::StructuredOutput,
+            ],
+            context_window_tokens: 128_000,
+            cost_tier: tier,
+            input_nano_usd_per_token: 100,
+            output_nano_usd_per_token: 100,
+            expected_latency_ms: 80,
+            health,
+            enabled: true,
+            upstream_model_id: None,
+        };
+
+    let candidates = vec![
+        mk_model(
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            "nvidia",
+            ModelCostTier::Premium,
+            ModelHealthStatus::Healthy,
+        ),
+        mk_model(
+            "nvidia/nemotron-3.5-bolt-e4b",
+            "nvidia",
+            ModelCostTier::Economy,
+            ModelHealthStatus::Healthy,
+        ),
+        mk_model(
+            "qwen/qwen3.8-27b",
+            "groq",
+            ModelCostTier::Standard,
+            ModelHealthStatus::Healthy,
+        ),
+        mk_model(
+            "openai/gpt-oss-120b",
+            "groq",
+            ModelCostTier::Premium,
+            ModelHealthStatus::Healthy,
+        ),
+    ];
+
+    let chosen =
+        select_cross_family_judge_model("nvidia/nemotron-3.5-super-vl-120b-a12b", &candidates)
+            .expect("must pick a cross-family judge");
+    assert_ne!(chosen.provider, "nvidia");
+    assert_eq!(chosen.model_id, "openai/gpt-oss-120b");
+
+    // Same-family-only catalog returns None
+    let same_family_only = candidates[..2].to_vec();
+    assert!(select_cross_family_judge_model(
+        "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        &same_family_only
+    )
+    .is_none());
+
+    // RetryWithFeedback policy honors remediation cap and INV-05
+    let retry_policy = VerificationPolicy {
+        checks: vec![VerificationCheckSpec::LlmJudge {
+            routing_mode: RoutingMode::Fixed {
+                model_id: "openai/gpt-oss-120b".to_string(),
+            },
+            rubric: "Closed-world groundedness".to_string(),
+            acceptance_criteria: vec!["Zero fabricated numbers".to_string()],
+            min_score: 80,
+            enforce_cross_family: true,
+            producer_model_id: Some("nvidia/nemotron-3.5-super-vl-120b-a12b".to_string()),
+            evidence_context_bundle_id: None,
+        }],
+        on_failure: VerificationFailureAction::RetryWithFeedback,
+        max_remediations: 2,
+    };
+    let fail_outcomes = vec![evaluate_deterministic_check(
+        0,
+        &retry_policy.checks[0],
+        &json!({}),
+    )];
+    assert_eq!(
+        decide_verification_verdict(&fail_outcomes, &retry_policy, 0, false),
+        VerificationVerdict::RetryTaskWithFeedback
+    );
+    assert_eq!(
+        decide_verification_verdict(&fail_outcomes, &retry_policy, 1, false),
+        VerificationVerdict::RetryTaskWithFeedback
+    );
+    assert_eq!(
+        decide_verification_verdict(&fail_outcomes, &retry_policy, 2, false),
+        VerificationVerdict::Failed
+    );
+    assert_eq!(
+        decide_verification_verdict(&fail_outcomes, &retry_policy, 0, true),
+        VerificationVerdict::EscalatedForHuman
+    );
+}
+
 proptest! {
     #[test]
     fn prop_context_bundle_never_exceeds_inline_budget_and_preserves_taint(
@@ -269,4 +373,216 @@ proptest! {
         prop_assert!(bundle.total_inline_bytes <= max_inline);
         prop_assert_eq!(bundle.merged_taint.is_tainted(), tainted);
     }
+}
+
+#[test]
+fn inventory_grounding_catches_unlisted_and_passes_clean() {
+    let spec = VerificationCheckSpec::InventoryGrounding {
+        allowed_identifiers: vec!["arxiv:2501.00123".to_string(), "[tool:search]".to_string()],
+        pattern_regex: None,
+        forbid_unlisted: true,
+        max_unlisted: 0,
+    };
+
+    let clean_out = json!({
+        "body": "Grounded in [arxiv:2501.00123] via [tool:search]."
+    });
+    let clean_res = evaluate_deterministic_check(0, &spec, &clean_out);
+    assert!(clean_res.passed, "expected clean pass: {clean_res:?}");
+    assert_eq!(clean_res.kind, "inventory_grounding");
+    assert_eq!(clean_res.score, Some(100));
+
+    let dirty_out = json!({
+        "body": "Grounded in [arxiv:2501.00123] and fabricated [arxiv:9999.99999]."
+    });
+    let dirty_res = evaluate_deterministic_check(0, &spec, &dirty_out);
+    assert!(!dirty_res.passed);
+    assert!(dirty_res.detail.contains("arxiv:9999.99999"));
+}
+
+#[test]
+fn atomic_claim_verdicts_and_surgical_repair_respect_thresholds_estimates_and_inv05() {
+    let verdicts = vec![
+        AtomicClaimVerdict {
+            claim_id: "c1".to_string(),
+            claim_text: "45/45 accuracy achieved".to_string(),
+            span_quote: Some("45/45 accuracy".to_string()),
+            status: ClaimEntailmentStatus::Supported,
+            witness_source_id: Some("bench_metrics".to_string()),
+            reason: "Directly entailed".to_string(),
+        },
+        AtomicClaimVerdict {
+            claim_id: "c2".to_string(),
+            claim_text: "Estimated ~3x speedup on batching".to_string(),
+            span_quote: Some("~3x speedup".to_string()),
+            status: ClaimEntailmentStatus::LabeledEstimate,
+            witness_source_id: None,
+            reason: "Explicitly labeled estimate".to_string(),
+        },
+        AtomicClaimVerdict {
+            claim_id: "c3".to_string(),
+            claim_text: "OpenLux-Chat-7B achieved 112ms on single A100".to_string(),
+            span_quote: Some("OpenLux-Chat-7B achieved 112ms".to_string()),
+            status: ClaimEntailmentStatus::Unsupported,
+            witness_source_id: None,
+            reason: "Not present in evidence".to_string(),
+        },
+    ];
+
+    let (fail_outcome, directive_opt) =
+        evaluate_atomic_claim_verdicts(0, &verdicts, true, 1.0, true, true);
+    assert!(!fail_outcome.passed);
+    assert_eq!(fail_outcome.score, Some(67));
+    assert_eq!(fail_outcome.claims.len(), 3);
+    let directive = directive_opt.expect("expected surgical repair directive");
+    assert_eq!(directive.preserve_claims.len(), 2);
+    assert_eq!(directive.repair_claims.len(), 1);
+    assert_eq!(directive.repair_claims[0].claim_id, "c3");
+    assert!(directive.instructions.contains("PRESERVE"));
+    assert!(directive.instructions.contains("SURGICALLY FIX"));
+
+    // Contradiction fails immediately even if ratio >= min_supported_ratio
+    let contra = vec![
+        verdicts[0].clone(),
+        AtomicClaimVerdict {
+            claim_id: "c4".to_string(),
+            claim_text: "Zero errors observed".to_string(),
+            span_quote: None,
+            status: ClaimEntailmentStatus::Contradicted,
+            witness_source_id: Some("log".to_string()),
+            reason: "Log shows 2 errors".to_string(),
+        },
+    ];
+    let (contra_outcome, _) = evaluate_atomic_claim_verdicts(0, &contra, true, 0.5, true, true);
+    assert!(!contra_outcome.passed);
+
+    // Labeled estimates accepted when allow_labeled_estimates == true, rejected when false
+    let est_only = vec![verdicts[0].clone(), verdicts[1].clone()];
+    let (est_pass, est_dir) = evaluate_atomic_claim_verdicts(0, &est_only, true, 1.0, true, true);
+    assert!(est_pass.passed);
+    assert!(est_dir.is_none());
+    let (est_fail, _) = evaluate_atomic_claim_verdicts(0, &est_only, true, 1.0, true, false);
+    assert!(!est_fail.passed);
+
+    // INV-05: OUTCOME_UNKNOWN escalates instead of RetryTaskWithFeedback
+    let policy = VerificationPolicy {
+        checks: vec![VerificationCheckSpec::AtomicClaims {
+            routing_mode: RoutingMode::Fixed {
+                model_id: "provider-b:model-b".to_string(),
+            },
+            producer_model_id: Some("provider-a:model-a".to_string()),
+            enforce_cross_family: true,
+            evidence_context_bundle_id: ContextBundleId::from_uuid(Uuid::from_u128(99)),
+            max_claims: 24,
+            min_supported_ratio: 1.0,
+            fail_on_contradiction: true,
+            allow_labeled_estimates: true,
+            custom_rubric: None,
+        }],
+        on_failure: VerificationFailureAction::RetryWithFeedback,
+        max_remediations: 2,
+    };
+    assert_eq!(
+        decide_verification_verdict(std::slice::from_ref(&fail_outcome), &policy, 0, false),
+        VerificationVerdict::RetryTaskWithFeedback
+    );
+    assert_eq!(
+        decide_verification_verdict(std::slice::from_ref(&fail_outcome), &policy, 0, true),
+        VerificationVerdict::EscalatedForHuman
+    );
+    let _ = build_surgical_repair_directive(&verdicts);
+}
+
+#[test]
+fn nvidia_aggregator_models_use_underlying_vendor_family_for_cross_family_selection() {
+    use orbit_core::{
+        normalize_model_family, select_cross_family_judge_candidates, ModelCapability,
+        ModelCostTier, ModelHealthStatus, ModelSpec,
+    };
+
+    let (_, fam_super) = normalize_model_family("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
+    let (_, fam_ultra) = normalize_model_family("nvidia:nvidia/nemotron-3-ultra-550b-a55b");
+    let (ven_ds, fam_ds) = normalize_model_family("nvidia:deepseek-ai/deepseek-v4.1-flash");
+    assert_eq!(fam_super, "nemotron");
+    assert_eq!(fam_ultra, "nemotron");
+    assert_eq!(fam_ds, "deepseek");
+    assert_eq!(ven_ds.as_deref(), Some("deepseek-ai"));
+
+    let specs = vec![
+        ModelSpec {
+            model_id: "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(),
+            provider: "nvidia".to_string(),
+            display_name: "Nemotron Super VL".to_string(),
+            capabilities: vec![
+                ModelCapability::Reasoning,
+                ModelCapability::StructuredOutput,
+            ],
+            context_window_tokens: 128_000,
+            cost_tier: ModelCostTier::Premium,
+            input_nano_usd_per_token: 300,
+            output_nano_usd_per_token: 900,
+            expected_latency_ms: 800,
+            health: ModelHealthStatus::Healthy,
+            enabled: true,
+            upstream_model_id: None,
+        },
+        ModelSpec {
+            model_id: "nvidia:nvidia/nemotron-3-ultra-550b-a55b".to_string(),
+            provider: "nvidia".to_string(),
+            display_name: "Nemotron Ultra".to_string(),
+            capabilities: vec![
+                ModelCapability::Reasoning,
+                ModelCapability::StructuredOutput,
+            ],
+            context_window_tokens: 128_000,
+            cost_tier: ModelCostTier::Premium,
+            input_nano_usd_per_token: 600,
+            output_nano_usd_per_token: 1800,
+            expected_latency_ms: 900,
+            health: ModelHealthStatus::Healthy,
+            enabled: true,
+            upstream_model_id: None,
+        },
+        ModelSpec {
+            model_id: "nvidia:deepseek-ai/deepseek-v4.1-flash".to_string(),
+            provider: "nvidia".to_string(),
+            display_name: "DeepSeek V4.1 Flash".to_string(),
+            capabilities: vec![
+                ModelCapability::Reasoning,
+                ModelCapability::StructuredOutput,
+            ],
+            context_window_tokens: 128_000,
+            cost_tier: ModelCostTier::Standard,
+            input_nano_usd_per_token: 150,
+            output_nano_usd_per_token: 450,
+            expected_latency_ms: 500,
+            health: ModelHealthStatus::Healthy,
+            enabled: true,
+            upstream_model_id: None,
+        },
+        ModelSpec {
+            model_id: "nvidia:qwen/qwen4-35b-a3b".to_string(),
+            provider: "nvidia".to_string(),
+            display_name: "Qwen4 35B".to_string(),
+            capabilities: vec![ModelCapability::StructuredOutput],
+            context_window_tokens: 128_000,
+            cost_tier: ModelCostTier::Standard,
+            input_nano_usd_per_token: 120,
+            output_nano_usd_per_token: 360,
+            expected_latency_ms: 600,
+            health: ModelHealthStatus::Healthy,
+            enabled: true,
+            upstream_model_id: None,
+        },
+    ];
+
+    let cands = select_cross_family_judge_candidates(
+        "nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b",
+        &specs,
+    );
+    let ids: Vec<&str> = cands.iter().map(|m| m.model_id.as_str()).collect();
+    assert!(!ids.contains(&"nvidia:nvidia/nemotron-3-ultra-550b-a55b"));
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0], "nvidia:deepseek-ai/deepseek-v4.1-flash");
+    assert_eq!(ids[1], "nvidia:qwen/qwen4-35b-a3b");
 }

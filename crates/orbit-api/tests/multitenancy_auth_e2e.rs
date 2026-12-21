@@ -48,6 +48,8 @@ async fn spawn_test_server(auth_config: AuthConfig) -> (String, Arc<dyn StateSto
         auth_config,
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -116,6 +118,7 @@ async fn api_key_cross_tenant_isolation_rbac_revocation_and_suspension() {
     let (base, store, _dir) = spawn_test_server(AuthConfig {
         mode: AuthMode::ApiKey,
         oidc: OidcConfig::default(),
+        worker_secret: None,
     })
     .await;
 
@@ -312,6 +315,7 @@ async fn oidc_jwt_validation_and_tamper_evident_audit_export() {
             tenant_claim: "tenant_id".into(),
             roles_claim: "roles".into(),
         },
+        worker_secret: None,
     })
     .await;
 

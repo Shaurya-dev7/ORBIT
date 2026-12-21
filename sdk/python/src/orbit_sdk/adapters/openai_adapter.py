@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -53,9 +55,12 @@ def orbit_openai_client_kwargs(
     if cache_policy is not None:
         extra_body["cache_policy"] = cache_policy
 
+    token = getattr(ctx, "_task_token", None) or os.environ.get(
+        "ORBIT_TASK_TOKEN", "orbit-managed"
+    )
     kwargs: dict[str, Any] = {
         "base_url": f"{base}/v1",
-        "api_key": os.environ.get("ORBIT_TASK_TOKEN", "orbit-managed"),
+        "api_key": token,
         "default_headers": headers,
     }
     if extra_body:
@@ -94,6 +99,71 @@ class OrbitChatCompletion:
     orbit_cache_hit: bool
     orbit_cost_nano_usd: int
     raw: dict[str, Any]
+
+
+@dataclass
+class OrbitDeltaMessage:
+    role: str | None = None
+    content: str | None = None
+    reasoning_content: str | None = None
+    tool_calls: list[dict[str, Any]] | None = None
+
+
+@dataclass
+class OrbitStreamChoice:
+    index: int
+    delta: OrbitDeltaMessage
+    finish_reason: str | None = None
+
+
+@dataclass
+class OrbitChatCompletionChunk:
+    id: str
+    model: str
+    choices: list[OrbitStreamChoice]
+    usage: OrbitCompletionUsage | None
+    orbit_replayed: bool
+    orbit_cache_hit: bool
+    raw: dict[str, Any]
+
+
+def _parse_chunk(
+    data: dict[str, Any], headers: httpx.Headers | None = None
+) -> OrbitChatCompletionChunk:
+    raw_choices = data.get("choices") or []
+    choices: list[OrbitStreamChoice] = []
+    for idx, ch in enumerate(raw_choices):
+        d = ch.get("delta") or {}
+        choices.append(
+            OrbitStreamChoice(
+                index=int(ch.get("index", idx)),
+                delta=OrbitDeltaMessage(
+                    role=d.get("role"),
+                    content=d.get("content"),
+                    reasoning_content=d.get("reasoning_content"),
+                    tool_calls=d.get("tool_calls"),
+                ),
+                finish_reason=ch.get("finish_reason"),
+            )
+        )
+    usage_obj: OrbitCompletionUsage | None = None
+    if isinstance(data.get("usage"), dict):
+        u = data["usage"]
+        p = int(u.get("prompt_tokens", 0))
+        c = int(u.get("completion_tokens", 0))
+        t = int(u.get("total_tokens", p + c))
+        usage_obj = OrbitCompletionUsage(prompt_tokens=p, completion_tokens=c, total_tokens=t)
+    replayed = bool(headers is not None and headers.get("x-orbit-replayed", "").lower() == "true")
+    cache_hit = bool(headers is not None and headers.get("x-orbit-cache-hit", "").lower() == "true")
+    return OrbitChatCompletionChunk(
+        id=str(data.get("id", "")),
+        model=str(data.get("model", "")),
+        choices=choices,
+        usage=usage_obj,
+        orbit_replayed=replayed,
+        orbit_cache_hit=cache_hit,
+        raw=data,
+    )
 
 
 def _parse_completion(
@@ -170,11 +240,12 @@ class _SyncCompletions:
         messages: list[dict[str, Any]],
         temperature: float | None = None,
         max_tokens: int = 256,
+        stream: bool = False,
         step_key: str | None = None,
         routing_policy: dict[str, Any] | None = None,
         cache_policy: dict[str, Any] | None = None,
         **extra: Any,
-    ) -> OrbitChatCompletion:
+    ) -> OrbitChatCompletion | Iterator[OrbitChatCompletionChunk]:
         resolved_key = step_key or self._parent._next_step_key()
         headers = {
             "Authorization": f"Bearer {self._parent._token}",
@@ -191,6 +262,8 @@ class _SyncCompletions:
             "max_tokens": max_tokens,
             **extra,
         }
+        if stream:
+            body["stream"] = True
         if temperature is not None:
             body["temperature"] = temperature
         rp = routing_policy if routing_policy is not None else self._parent._routing_policy
@@ -200,6 +273,9 @@ class _SyncCompletions:
         if cp is not None:
             body["cache_policy"] = cp
 
+        if stream:
+            return self._stream_sync(headers, body)
+
         resp = self._parent._http.post(
             f"{self._parent._base}/v1/chat/completions",
             headers=headers,
@@ -208,6 +284,29 @@ class _SyncCompletions:
         )
         _raise_gateway_error(resp)
         return _parse_completion(resp.json(), resp.headers)
+
+    def _stream_sync(
+        self, headers: dict[str, str], body: dict[str, Any]
+    ) -> Iterator[OrbitChatCompletionChunk]:
+        with self._parent._http.stream(
+            "POST",
+            f"{self._parent._base}/v1/chat/completions",
+            headers=headers,
+            json=body,
+            timeout=self._parent._timeout,
+        ) as resp:
+            if not resp.is_success:
+                resp.read()
+                _raise_gateway_error(resp)
+            resp_headers = resp.headers
+            for line in resp.iter_lines():
+                if not line or line.startswith(":"):
+                    continue
+                if line.startswith("data:"):
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    yield _parse_chunk(json.loads(payload), resp_headers)
 
 
 class _SyncChat:
@@ -230,7 +329,9 @@ class OrbitOpenAIClient:
     ) -> None:
         self._ctx = ctx
         self._base = _gateway_base_url(ctx, gateway_url)
-        self._token = os.environ.get("ORBIT_TASK_TOKEN", "orbit-managed")
+        self._token = getattr(ctx, "_task_token", None) or os.environ.get(
+            "ORBIT_TASK_TOKEN", "orbit-managed"
+        )
         self._prefix = step_key_prefix
         self._seq = 0
         self._routing_policy = routing_policy
@@ -260,11 +361,12 @@ class _AsyncCompletions:
         messages: list[dict[str, Any]],
         temperature: float | None = None,
         max_tokens: int = 256,
+        stream: bool = False,
         step_key: str | None = None,
         routing_policy: dict[str, Any] | None = None,
         cache_policy: dict[str, Any] | None = None,
         **extra: Any,
-    ) -> OrbitChatCompletion:
+    ) -> OrbitChatCompletion | AsyncIterator[OrbitChatCompletionChunk]:
         resolved_key = step_key or self._parent._next_step_key()
         headers = {
             "Authorization": f"Bearer {self._parent._token}",
@@ -281,6 +383,8 @@ class _AsyncCompletions:
             "max_tokens": max_tokens,
             **extra,
         }
+        if stream:
+            body["stream"] = True
         if temperature is not None:
             body["temperature"] = temperature
         rp = routing_policy if routing_policy is not None else self._parent._routing_policy
@@ -290,6 +394,9 @@ class _AsyncCompletions:
         if cp is not None:
             body["cache_policy"] = cp
 
+        if stream:
+            return self._stream_async(headers, body)
+
         async with httpx.AsyncClient(timeout=self._parent._timeout) as client:
             resp = await client.post(
                 f"{self._parent._base}/v1/chat/completions",
@@ -298,6 +405,31 @@ class _AsyncCompletions:
             )
         _raise_gateway_error(resp)
         return _parse_completion(resp.json(), resp.headers)
+
+    async def _stream_async(
+        self, headers: dict[str, str], body: dict[str, Any]
+    ) -> AsyncIterator[OrbitChatCompletionChunk]:
+        async with (
+            httpx.AsyncClient(timeout=self._parent._timeout) as client,
+            client.stream(
+                "POST",
+                f"{self._parent._base}/v1/chat/completions",
+                headers=headers,
+                json=body,
+            ) as resp,
+        ):
+                if not resp.is_success:
+                    await resp.aread()
+                    _raise_gateway_error(resp)
+                resp_headers = resp.headers
+                async for line in resp.aiter_lines():
+                    if not line or line.startswith(":"):
+                        continue
+                    if line.startswith("data:"):
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        yield _parse_chunk(json.loads(payload), resp_headers)
 
 
 class _AsyncChat:
@@ -320,7 +452,9 @@ class AsyncOrbitOpenAIClient:
     ) -> None:
         self._ctx = ctx
         self._base = _gateway_base_url(ctx, gateway_url)
-        self._token = os.environ.get("ORBIT_TASK_TOKEN", "orbit-managed")
+        self._token = getattr(ctx, "_task_token", None) or os.environ.get(
+            "ORBIT_TASK_TOKEN", "orbit-managed"
+        )
         self._prefix = step_key_prefix
         self._seq = 0
         self._routing_policy = routing_policy

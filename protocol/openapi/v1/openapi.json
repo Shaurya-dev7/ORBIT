@@ -15,13 +15,27 @@
     }
   ],
   "tags": [
-    { "name": "Health & Ops" },
-    { "name": "Agents & Tasks" },
-    { "name": "DAGs & Coordination" },
-    { "name": "LLM & Tool Syscall Gateway" },
-    { "name": "Planning & Verification" },
-    { "name": "Multi-Tenancy & Governance" },
-    { "name": "Streaming & Dashboard" }
+    {
+      "name": "Health & Ops"
+    },
+    {
+      "name": "Agents & Tasks"
+    },
+    {
+      "name": "DAGs & Coordination"
+    },
+    {
+      "name": "LLM & Tool Syscall Gateway"
+    },
+    {
+      "name": "Planning & Verification"
+    },
+    {
+      "name": "Multi-Tenancy & Governance"
+    },
+    {
+      "name": "Streaming & Dashboard"
+    }
   ],
   "components": {
     "securitySchemes": {
@@ -47,107 +61,1195 @@
     "schemas": {
       "ApiErrorResponse": {
         "type": "object",
-        "required": ["code", "message", "retryable"],
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ],
         "properties": {
-          "code": { "type": "string" },
-          "message": { "type": "string" },
-          "retryable": { "type": "boolean" },
-          "request_id": { "type": ["string", "null"], "format": "uuid" },
-          "details": { "type": ["object", "null"] }
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryable": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "details": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
         }
       },
       "HealthResponse": {
         "type": "object",
-        "required": ["status", "version", "sqlite_version", "wal_enabled"],
+        "required": [
+          "status",
+          "version",
+          "sqlite_version",
+          "wal_enabled"
+        ],
         "properties": {
-          "status": { "type": "string" },
-          "version": { "type": "string" },
-          "sqlite_version": { "type": "string" },
-          "wal_enabled": { "type": "boolean" },
-          "active_concurrency": { "type": "integer" },
-          "queued_count": { "type": "integer" },
-          "auth_mode": { "type": ["string", "null"] },
-          "ui_enabled": { "type": ["boolean", "null"] }
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "sqlite_version": {
+            "type": "string"
+          },
+          "wal_enabled": {
+            "type": "boolean"
+          },
+          "active_concurrency": {
+            "type": "integer"
+          },
+          "queued_count": {
+            "type": "integer"
+          },
+          "auth_mode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ui_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "license": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/LicenseStatusDto" },
+              { "type": "null" }
+            ]
+          }
+        }
+      },
+      "LicenseStatusDto": {
+        "type": "object",
+        "required": ["tier", "valid"],
+        "properties": {
+          "tier": { "type": "string" },
+          "valid": { "type": "boolean" },
+          "license_id": { "type": ["string", "null"] },
+          "subject": { "type": ["string", "null"] },
+          "expires_at": { "type": ["string", "null"] },
+          "max_tenants": { "type": ["integer", "null"] },
+          "max_concurrent_tasks": { "type": ["integer", "null"] },
+          "features": { "type": "array", "items": { "type": "string" } }
         }
       },
       "TaskDto": {
         "type": "object",
-        "required": ["task_id", "workflow_id", "agent_id", "agent_version", "state", "attempt_epoch"],
+        "required": [
+          "task_id",
+          "workflow_id",
+          "agent_id",
+          "agent_version",
+          "state",
+          "attempt_epoch"
+        ],
         "properties": {
-          "task_id": { "type": "string", "format": "uuid" },
-          "workflow_id": { "type": "string", "format": "uuid" },
-          "agent_id": { "type": "string", "format": "uuid" },
-          "agent_version": { "type": "string" },
-          "priority": { "type": "string" },
-          "state": { "type": "string" },
-          "attempt_epoch": { "type": "integer" },
-          "execution_mode": { "type": "string" },
-          "created_at": { "type": "string", "format": "date-time" },
-          "updated_at": { "type": "string", "format": "date-time" }
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "agent_version": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "attempt_epoch": {
+            "type": "integer"
+          },
+          "execution_mode": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hydrated_value": {},
+          "hydrated_truncated": {
+            "type": "boolean",
+            "default": false
+          }
         }
       },
       "WorkerDto": {
         "type": "object",
-        "required": ["worker_id", "runtime", "status", "active_tasks", "max_concurrency"],
+        "required": [
+          "worker_id",
+          "runtime",
+          "status",
+          "active_tasks",
+          "max_concurrency"
+        ],
         "properties": {
-          "worker_id": { "type": "string", "format": "uuid" },
-          "runtime": { "type": "string" },
-          "status": { "type": "string" },
-          "is_remote": { "type": "boolean" },
-          "draining": { "type": "boolean" },
-          "active_tasks": { "type": "integer" },
-          "max_concurrency": { "type": "integer" },
-          "capabilities_tags": { "type": "array", "items": { "type": "string" } }
+          "worker_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "runtime": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "is_remote": {
+            "type": "boolean"
+          },
+          "draining": {
+            "type": "boolean"
+          },
+          "active_tasks": {
+            "type": "integer"
+          },
+          "max_concurrency": {
+            "type": "integer"
+          },
+          "capabilities_tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         }
       },
       "EventItemDto": {
         "type": "object",
-        "required": ["seq_id", "ts", "workflow_id", "execution_mode", "kind", "detail"],
+        "required": [
+          "seq_id",
+          "ts",
+          "workflow_id",
+          "execution_mode",
+          "kind",
+          "detail"
+        ],
         "properties": {
-          "seq_id": { "type": "integer" },
-          "ts": { "type": "string", "format": "date-time" },
-          "workflow_id": { "type": "string", "format": "uuid" },
-          "task_id": { "type": ["string", "null"], "format": "uuid" },
-          "attempt_epoch": { "type": ["integer", "null"] },
-          "execution_mode": { "type": "string" },
-          "kind": { "type": "string" },
-          "detail": { "type": "object" }
+          "seq_id": {
+            "type": "integer"
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "workflow_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "attempt_epoch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "execution_mode": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object"
+          }
+        }
+      },
+      "SteerTaskRequest": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "priority": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "persistent": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "SteeringDirectiveDto": {
+        "type": "object",
+        "required": [
+          "directive_id",
+          "task_id",
+          "source",
+          "actor",
+          "message",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "directive_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "consumed",
+              "cleared"
+            ]
+          },
+          "persistent": {
+            "type": "boolean",
+            "default": false
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "consumed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "consumed_attempt_epoch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "ClearSteeringResponse": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "directive_id",
+          "cleared"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "directive_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "cleared": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ListSteeringResponse": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "directives"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "directives": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SteeringDirectiveDto"
+            }
+          }
+        }
+      },
+      "SafetyShieldDto": {
+        "type": "object",
+        "properties": {
+          "crashes_recovered": {
+            "type": "integer"
+          },
+          "outcome_unknown_paused": {
+            "type": "integer"
+          },
+          "watchdog_loops_stopped": {
+            "type": "integer"
+          },
+          "taint_blocks": {
+            "type": "integer"
+          },
+          "mcp_rugpulls_quarantined": {
+            "type": "integer"
+          },
+          "capability_denials": {
+            "type": "integer"
+          },
+          "provider_failovers": {
+            "type": "integer"
+          },
+          "loops_healed": {
+            "type": "integer"
+          },
+          "steering_interventions": {
+            "type": "integer"
+          }
         }
       },
       "DashboardSummaryResponse": {
         "type": "object",
-        "required": ["tenant_id", "auth_mode", "health", "metrics", "pending_approvals_count"],
+        "required": [
+          "tenant_id",
+          "auth_mode",
+          "health",
+          "metrics",
+          "pending_approvals_count"
+        ],
         "properties": {
-          "tenant_id": { "type": "string" },
-          "auth_mode": { "type": "string" },
-          "health": { "$ref": "#/components/schemas/HealthResponse" },
-          "metrics": { "type": "object" },
-          "active_tasks_count": { "type": "integer" },
-          "queued_tasks_count": { "type": "integer" },
-          "paused_tasks_count": { "type": "integer" },
-          "completed_tasks_count": { "type": "integer" },
-          "failed_tasks_count": { "type": "integer" },
-          "pending_approvals_count": { "type": "integer" },
-          "workers_online": { "type": "integer" },
-          "workers_draining": { "type": "integer" },
-          "workers_remote": { "type": "integer" },
+          "tenant_id": {
+            "type": "string"
+          },
+          "auth_mode": {
+            "type": "string"
+          },
+          "health": {
+            "$ref": "#/components/schemas/HealthResponse"
+          },
+          "metrics": {
+            "type": "object"
+          },
+          "active_tasks_count": {
+            "type": "integer"
+          },
+          "queued_tasks_count": {
+            "type": "integer"
+          },
+          "paused_tasks_count": {
+            "type": "integer"
+          },
+          "completed_tasks_count": {
+            "type": "integer"
+          },
+          "failed_tasks_count": {
+            "type": "integer"
+          },
+          "pending_approvals_count": {
+            "type": "integer"
+          },
+          "workers_online": {
+            "type": "integer"
+          },
+          "workers_draining": {
+            "type": "integer"
+          },
+          "workers_remote": {
+            "type": "integer"
+          },
           "recent_events": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/EventItemDto" }
+            "items": {
+              "$ref": "#/components/schemas/EventItemDto"
+            }
           }
         }
       },
       "AuditExportResponse": {
         "type": "object",
-        "required": ["tenant_id", "exported_at", "event_count", "bundle_digest", "events"],
+        "required": [
+          "tenant_id",
+          "exported_at",
+          "event_count",
+          "bundle_digest",
+          "events"
+        ],
         "properties": {
-          "tenant_id": { "type": "string" },
-          "exported_at": { "type": "string", "format": "date-time" },
-          "event_count": { "type": "integer" },
-          "bundle_digest": { "type": "string" },
+          "tenant_id": {
+            "type": "string"
+          },
+          "exported_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "event_count": {
+            "type": "integer"
+          },
+          "bundle_digest": {
+            "type": "string"
+          },
           "events": {
             "type": "array",
-            "items": { "$ref": "#/components/schemas/EventItemDto" }
+            "items": {
+              "$ref": "#/components/schemas/EventItemDto"
+            }
+          }
+        }
+      },
+      "ProviderHealthDto": {
+        "type": "object",
+        "required": [
+          "circuit_state",
+          "ewma_latency_ms",
+          "error_rate",
+          "in_flight",
+          "cooldown_remaining_secs",
+          "total_requests",
+          "total_failures",
+          "total_rate_limits",
+          "peak_ewma_score"
+        ],
+        "properties": {
+          "circuit_state": {
+            "type": "string",
+            "enum": [
+              "closed",
+              "open",
+              "half_open"
+            ]
+          },
+          "ewma_latency_ms": {
+            "type": "number"
+          },
+          "error_rate": {
+            "type": "number"
+          },
+          "in_flight": {
+            "type": "integer"
+          },
+          "cooldown_remaining_secs": {
+            "type": "integer"
+          },
+          "remaining_requests": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "remaining_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "total_requests": {
+            "type": "integer"
+          },
+          "total_failures": {
+            "type": "integer"
+          },
+          "total_rate_limits": {
+            "type": "integer"
+          },
+          "peak_ewma_score": {
+            "type": "number"
+          }
+        }
+      },
+      "ProviderResponse": {
+        "type": "object",
+        "required": [
+          "provider_id",
+          "display_name",
+          "protocol",
+          "base_url",
+          "env_api_key_names",
+          "auth_scheme",
+          "default_headers",
+          "quirks",
+          "enabled",
+          "builtin",
+          "configured"
+        ],
+        "properties": {
+          "provider_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "env_api_key_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "auth_scheme": {
+            "type": "string"
+          },
+          "default_headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "quirks": {
+            "type": "object"
+          },
+          "default_rpm": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "default_tpm": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "builtin": {
+            "type": "boolean"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "health": {
+            "$ref": "#/components/schemas/ProviderHealthDto"
+          }
+        }
+      },
+      "ListProvidersResponse": {
+        "type": "object",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProviderResponse"
+            }
+          }
+        }
+      },
+      "CompactContextRequest": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "attempt_epoch",
+          "messages"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attempt_epoch": {
+            "type": "integer"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "context_window_tokens": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "preserve_recent_turns": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "CompactedOffloadRefDto": {
+        "type": "object",
+        "required": [
+          "span_id",
+          "digest",
+          "artifact_uri",
+          "byte_len",
+          "message_indices"
+        ],
+        "properties": {
+          "span_id": {
+            "type": "string"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "artifact_uri": {
+            "type": "string"
+          },
+          "byte_len": {
+            "type": "integer"
+          },
+          "message_indices": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          }
+        }
+      },
+      "CompactContextResponse": {
+        "type": "object",
+        "required": [
+          "stage",
+          "original_estimated_tokens",
+          "compacted_estimated_tokens",
+          "tokens_saved",
+          "offloaded_bytes",
+          "prefix_preserved_count",
+          "recent_preserved_count",
+          "offloads",
+          "messages"
+        ],
+        "properties": {
+          "stage": {
+            "type": "string"
+          },
+          "original_estimated_tokens": {
+            "type": "integer"
+          },
+          "compacted_estimated_tokens": {
+            "type": "integer"
+          },
+          "tokens_saved": {
+            "type": "integer"
+          },
+          "offloaded_bytes": {
+            "type": "integer"
+          },
+          "prefix_preserved_count": {
+            "type": "integer"
+          },
+          "recent_preserved_count": {
+            "type": "integer"
+          },
+          "offloads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompactedOffloadRefDto"
+            }
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "SearchToolsRequest": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "attempt_epoch",
+          "query"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attempt_epoch": {
+            "type": "integer"
+          },
+          "query": {
+            "type": "string"
+          },
+          "max_results": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "side_effect_filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "include_schemas": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ToolSearchMatchDto": {
+        "type": "object",
+        "required": [
+          "tool_id",
+          "name",
+          "kind",
+          "side_effect_class",
+          "description",
+          "score",
+          "matched_terms"
+        ],
+        "properties": {
+          "tool_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "side_effect_class": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number"
+          },
+          "matched_terms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "input_schema": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "SearchToolsResponse": {
+        "type": "object",
+        "required": [
+          "query",
+          "total_authorized",
+          "matches"
+        ],
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "total_authorized": {
+            "type": "integer"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ToolSearchMatchDto"
+            }
+          }
+        }
+      },
+      "BatchToolCallDto": {
+        "type": "object",
+        "required": [
+          "tool_name",
+          "step_key",
+          "arguments"
+        ],
+        "properties": {
+          "tool_name": {
+            "type": "string"
+          },
+          "step_key": {
+            "type": "string"
+          },
+          "arguments": {
+            "type": "object"
+          },
+          "observed_definition_digest": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "InvokeToolBatchRequest": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "attempt_epoch",
+          "calls"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "attempt_epoch": {
+            "type": "integer"
+          },
+          "calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchToolCallDto"
+            }
+          },
+          "max_concurrency": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "BatchToolResultDto": {
+        "type": "object",
+        "required": [
+          "index",
+          "tool_name",
+          "step_key",
+          "ok"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "tool_name": {
+            "type": "string"
+          },
+          "step_key": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "result": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "InvokeToolBatchResponse": {
+        "type": "object",
+        "required": [
+          "batch_size",
+          "effective_concurrency",
+          "succeeded",
+          "failed",
+          "replayed_count",
+          "wall_time_ms",
+          "task_taint",
+          "results"
+        ],
+        "properties": {
+          "batch_size": {
+            "type": "integer"
+          },
+          "effective_concurrency": {
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "replayed_count": {
+            "type": "integer"
+          },
+          "wall_time_ms": {
+            "type": "integer"
+          },
+          "task_taint": {
+            "type": "object"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BatchToolResultDto"
+            }
+          }
+        }
+      },
+      "AnalyticsTotalsDto": {
+        "type": "object",
+        "properties": {
+          "spent_measured_nano_usd": {
+            "type": "integer"
+          },
+          "spent_estimated_nano_usd": {
+            "type": "integer"
+          },
+          "saved_replay_nano_usd": {
+            "type": "integer"
+          },
+          "saved_cache_nano_usd": {
+            "type": "integer"
+          },
+          "total_saved_nano_usd": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "cached_tokens": {
+            "type": "integer"
+          },
+          "tokens_per_sec_recent": {
+            "type": "number"
+          },
+          "cost_per_completed_task_nano_usd": {
+            "type": "integer"
+          },
+          "context_offloaded_bytes": {
+            "type": "integer"
+          },
+          "tasks_completed": {
+            "type": "integer"
+          },
+          "tasks_failed": {
+            "type": "integer"
+          },
+          "compactions_triggered": {
+            "type": "integer"
+          },
+          "compaction_tokens_saved": {
+            "type": "integer"
+          },
+          "tool_batches_executed": {
+            "type": "integer"
+          },
+          "tool_batch_items_executed": {
+            "type": "integer"
+          }
+        }
+      },
+      "SearchStateRequest": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "task_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "attempt_epoch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "query": {
+            "type": "string"
+          },
+          "scope_kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scope_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "include_snippet": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "hydrate_top_k": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "max_hydrated_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "StateSearchHitDto": {
+        "type": "object",
+        "required": [
+          "scope_kind",
+          "scope_id",
+          "key",
+          "version",
+          "summary",
+          "tags",
+          "score",
+          "byte_len",
+          "taint_state",
+          "updated_at"
+        ],
+        "properties": {
+          "scope_kind": {
+            "type": "string"
+          },
+          "scope_id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "snippet": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "score": {
+            "type": "number"
+          },
+          "byte_len": {
+            "type": "integer"
+          },
+          "artifact_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taint_state": {
+            "type": "object"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "hydrated_value": {},
+          "hydrated_truncated": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "SearchStateResponse": {
+        "type": "object",
+        "required": [
+          "query",
+          "total_hits",
+          "hits"
+        ],
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "total_hits": {
+            "type": "integer"
+          },
+          "task_taint": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/StateSearchHitDto"
+            }
           }
         }
       }
@@ -157,297 +1259,3683 @@
         "description": "Structured ORBIT kernel error",
         "content": {
           "application/json": {
-            "schema": { "$ref": "#/components/schemas/ApiErrorResponse" }
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            }
+          }
+        }
+      },
+      "ProvidersCoolingDownResponse": {
+        "description": "All eligible upstream providers are cooling down (`PROVIDERS_COOLING_DOWN`)",
+        "headers": {
+          "Retry-After": {
+            "description": "Seconds until the earliest provider cooldown expires",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiErrorResponse"
+            }
+          }
+        }
+      },
+      "AtomicClaimVerdict": {
+        "type": "object",
+        "required": [
+          "claim_id",
+          "claim_text",
+          "status",
+          "reason"
+        ],
+        "properties": {
+          "claim_id": {
+            "type": "string"
+          },
+          "claim_text": {
+            "type": "string"
+          },
+          "span_quote": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "unsupported",
+              "contradicted",
+              "labeled_estimate"
+            ]
+          },
+          "witness_source_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "SurgicalRepairDirective": {
+        "type": "object",
+        "required": [
+          "instructions"
+        ],
+        "properties": {
+          "preserve_claims": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "repair_claims": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtomicClaimVerdict"
+            }
+          },
+          "instructions": {
+            "type": "string"
+          }
+        }
+      },
+      "VerificationCheckSpec": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "json_schema",
+              "required_keywords",
+              "numeric_range",
+              "llm_judge",
+              "inventory_grounding",
+              "atomic_claims"
+            ]
+          },
+          "allowed_identifiers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pattern_regex": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "forbid_unlisted": {
+            "type": "boolean"
+          },
+          "max_unlisted": {
+            "type": "integer"
+          },
+          "routing_mode": {
+            "type": "object"
+          },
+          "producer_model_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enforce_cross_family": {
+            "type": "boolean"
+          },
+          "evidence_context_bundle_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "max_claims": {
+            "type": "integer"
+          },
+          "min_supported_ratio": {
+            "type": "number"
+          },
+          "fail_on_contradiction": {
+            "type": "boolean"
+          },
+          "allow_labeled_estimates": {
+            "type": "boolean"
+          },
+          "custom_rubric": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
     }
   },
   "security": [
-    { "BearerAuth": [] },
-    { "ApiKeyHeader": [] }
+    {
+      "BearerAuth": []
+    },
+    {
+      "ApiKeyHeader": []
+    }
   ],
   "paths": {
-    "/v1/health": {
+    "/v1/agents": {
       "get": {
-        "tags": ["Health & Ops"],
-        "summary": "Kernel health and subsystem diagnostics",
-        "security": [],
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "List registered agents for caller tenant",
         "responses": {
           "200": {
-            "description": "Healthy",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HealthResponse" } } }
+            "description": "Agent list"
           },
-          "503": { "$ref": "#/components/responses/ErrorResponse" }
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
         }
-      }
-    },
-    "/v1/openapi.json": {
-      "get": {
-        "tags": ["Health & Ops"],
-        "summary": "Canonical OpenAPI 3.1.0 specification",
-        "security": [],
-        "responses": { "200": { "description": "OpenAPI JSON" } }
-      }
-    },
-    "/v1/metrics": {
-      "get": {
-        "tags": ["Health & Ops"],
-        "summary": "Kernel metrics snapshot (measured vs estimated usage)",
+      },
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Register an immutable agent blueprint",
         "responses": {
-          "200": { "description": "Metrics snapshot" },
-          "401": { "$ref": "#/components/responses/ErrorResponse" }
+          "201": {
+            "description": "Agent registered"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
         }
       }
     },
-    "/v1/workflows": {
-      "get": { "tags": ["DAGs & Coordination"], "summary": "List tenant-scoped workflows with real-time progress, honest ETA, and savings", "responses": { "200": { "description": "Workflow progress list" } } }
+    "/v1/agents/{agent_id}": {
+      "get": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Get registered agent specification by ID",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "agent_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
     },
     "/v1/analytics/timeseries": {
       "get": {
-        "tags": ["Streaming & Dashboard"],
+        "tags": [
+          "Streaming & Dashboard"
+        ],
         "summary": "Tenant-scoped spend, savings, token mix, and Safety Shield timeseries analytics",
-        "parameters": [{ "name": "range", "in": "query", "schema": { "type": "string", "enum": ["1h", "24h", "7d"] } }],
-        "responses": { "200": { "description": "Analytics timeseries" } }
-      }
-    },
-    "/v1/demo/simulate": {
-      "post": { "tags": ["Agents & Tasks"], "summary": "Spawn a $0 mock demo swarm with crash recovery, replay savings, and OUTCOME_UNKNOWN approval", "responses": { "201": { "description": "Demo simulation started" } } }
-    },
-    "/v1/dashboard/summary": {
-      "get": {
-        "tags": ["Streaming & Dashboard"],
-        "summary": "Consolidated tenant-scoped operator dashboard summary",
+        "parameters": [
+          {
+            "name": "range",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1h",
+                "24h",
+                "7d"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Dashboard summary",
-            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DashboardSummaryResponse" } } }
-          },
-          "401": { "$ref": "#/components/responses/ErrorResponse" }
+            "description": "Analytics timeseries"
+          }
         }
       }
     },
     "/v1/approvals/pending": {
       "get": {
-        "tags": ["Streaming & Dashboard"],
+        "tags": [
+          "Streaming & Dashboard"
+        ],
         "summary": "Pending OUTCOME_UNKNOWN effects, plans, and quarantined tools",
         "responses": {
-          "200": { "description": "Pending approvals" },
-          "401": { "$ref": "#/components/responses/ErrorResponse" }
+          "200": {
+            "description": "Pending approvals"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/artifacts/{digest}/slice": {
+      "get": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Read bounded byte slice of a content-addressed artifact",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "digest",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/audit/export": {
+      "get": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "Export tenant audit events with SHA-256 bundle digest",
+        "responses": {
+          "200": {
+            "description": "Audit bundle",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditExportResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/keys": {
+      "get": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "List non-secret API key metadata",
+        "responses": {
+          "200": {
+            "description": "Key metadata"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "Issue a hashed API key",
+        "responses": {
+          "201": {
+            "description": "Key issued"
+          }
+        }
+      }
+    },
+    "/v1/auth/keys/{key_id}": {
+      "delete": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "Revoke a tenant API key",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/barriers": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Create a quorum fan-out/fan-in barrier",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/barriers/{barrier_id}": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Get quorum barrier status and results",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "barrier_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "OpenAI-compatible drop-in LLM gateway alias",
+        "security": [
+          {
+            "TaskTokenAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chat completion",
+            "headers": {
+              "X-Orbit-Compacted": {
+                "description": "Compaction stage applied (if any)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Orbit-Compaction-Tokens-Saved": {
+                "description": "Tokens saved by context compaction",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProvidersCoolingDownResponse"
+          }
+        }
+      }
+    },
+    "/v1/responses": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "OpenAI Responses API translator over ORBIT LlmGateway",
+        "security": [
+          {
+            "TaskTokenAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Responses object or SSE stream",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/embeddings": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Governed OpenAI-compatible embeddings pass-through",
+        "security": [
+          {
+            "TaskTokenAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Embeddings list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/context/build": {
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Assemble a bounded, taint-tracked cross-model context bundle",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/context/compact": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Reversible prefix-preserving context compaction backed by ArtifactStore",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompactContextRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Compacted conversation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompactContextResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/dashboard/summary": {
+      "get": {
+        "tags": [
+          "Streaming & Dashboard"
+        ],
+        "summary": "Consolidated tenant-scoped operator dashboard summary",
+        "responses": {
+          "200": {
+            "description": "Dashboard summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardSummaryResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/demo/simulate": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Spawn a $0 mock demo swarm with crash recovery, replay savings, and OUTCOME_UNKNOWN approval",
+        "responses": {
+          "201": {
+            "description": "Demo simulation started"
+          }
+        }
+      }
+    },
+    "/v1/dlq": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List dead-lettered and expired mailbox messages",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/effects/{effect_id}/resolve": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Resolve an OUTCOME_UNKNOWN external side effect",
+        "parameters": [
+          {
+            "name": "effect_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Effect resolved"
+          }
         }
       }
     },
     "/v1/events/stream": {
       "get": {
-        "tags": ["Streaming & Dashboard"],
+        "tags": [
+          "Streaming & Dashboard"
+        ],
         "summary": "Real-time tenant-scoped Server-Sent Events (SSE) stream",
         "parameters": [
-          { "name": "workflow_id", "in": "query", "schema": { "type": "string", "format": "uuid" } },
-          { "name": "task_id", "in": "query", "schema": { "type": "string", "format": "uuid" } },
-          { "name": "after_seq_id", "in": "query", "schema": { "type": "integer" } },
-          { "name": "Last-Event-ID", "in": "header", "schema": { "type": "string" } }
+          {
+            "name": "workflow_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "task_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "after_seq_id",
+            "in": "query",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "schema": {
+              "type": "string"
+            }
+          }
         ],
         "responses": {
-          "200": { "description": "text/event-stream", "content": { "text/event-stream": {} } },
-          "401": { "$ref": "#/components/responses/ErrorResponse" }
+          "200": {
+            "description": "text/event-stream",
+            "content": {
+              "text/event-stream": {}
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
         }
       }
     },
-    "/v1/agents": {
+    "/v1/executions/{execution_id}": {
       "get": {
-        "tags": ["Agents & Tasks"],
-        "summary": "List registered agents for caller tenant",
-        "responses": { "200": { "description": "Agent list" }, "401": { "$ref": "#/components/responses/ErrorResponse" } }
-      },
-      "post": {
-        "tags": ["Agents & Tasks"],
-        "summary": "Register an immutable agent blueprint",
-        "responses": { "201": { "description": "Agent registered" }, "409": { "$ref": "#/components/responses/ErrorResponse" } }
-      }
-    },
-    "/v1/tasks": {
-      "get": {
-        "tags": ["Agents & Tasks"],
-        "summary": "List tasks for caller tenant",
-        "responses": { "200": { "description": "Task list" }, "401": { "$ref": "#/components/responses/ErrorResponse" } }
-      },
-      "post": {
-        "tags": ["Agents & Tasks"],
-        "summary": "Idempotently submit a task",
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Get execution state and epoch for a task",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
         "responses": {
-          "201": { "description": "Task admitted", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TaskDto" } } } },
-          "429": { "$ref": "#/components/responses/ErrorResponse" }
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/executions/{execution_id}/checkpoints": {
+      "get": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "List durable checkpoints for an execution",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Commit a fenced durable checkpoint",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
         }
       }
     },
-    "/v1/tasks/{task_id}/cancel": {
-      "post": {
-        "tags": ["Agents & Tasks"],
-        "summary": "Cancel a queued or running task",
-        "parameters": [{ "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Task cancelled" }, "403": { "$ref": "#/components/responses/ErrorResponse" } }
-      }
-    },
-    "/v1/tasks/{task_id}/preempt": {
-      "post": {
-        "tags": ["Agents & Tasks"],
-        "summary": "Cooperatively preempt a running task",
-        "parameters": [{ "name": "task_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Preemption requested" }, "409": { "$ref": "#/components/responses/ErrorResponse" } }
+    "/v1/executions/{execution_id}/effects": {
+      "get": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "List recorded side-effect ledger entries for an execution",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/executions/{execution_id}/events": {
       "get": {
-        "tags": ["Agents & Tasks"],
+        "tags": [
+          "Agents & Tasks"
+        ],
         "summary": "Get append-only causal event journal for an execution",
-        "parameters": [{ "name": "execution_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Execution events" } }
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Execution events"
+          }
+        }
       }
     },
     "/v1/executions/{execution_id}/replay": {
       "post": {
-        "tags": ["Agents & Tasks"],
+        "tags": [
+          "Agents & Tasks"
+        ],
         "summary": "Trigger deterministic recorded replay or hybrid fork",
-        "parameters": [{ "name": "execution_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "201": { "description": "Replay task created" } }
-      }
-    },
-    "/v1/effects/{effect_id}/resolve": {
-      "post": {
-        "tags": ["Agents & Tasks"],
-        "summary": "Resolve an OUTCOME_UNKNOWN external side effect",
-        "parameters": [{ "name": "effect_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Effect resolved" } }
-      }
-    },
-    "/v1/chat/completions": {
-      "post": {
-        "tags": ["LLM & Tool Syscall Gateway"],
-        "summary": "OpenAI-compatible drop-in LLM gateway alias",
-        "security": [{ "TaskTokenAuth": [] }, { "BearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "Chat completion" },
-          "402": { "$ref": "#/components/responses/ErrorResponse" },
-          "409": { "$ref": "#/components/responses/ErrorResponse" }
+          "201": {
+            "description": "Replay task created"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Health & Ops"
+        ],
+        "summary": "Prometheus / OpenMetrics text exposition (0.0.4)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Prometheus metrics text"
+          },
+          "401": {
+            "description": "Unauthorized when ORBIT_METRICS_BEARER_TOKEN is configured"
+          }
+        }
+      }
+    },
+    "/v1/health/live": {
+      "get": {
+        "tags": [
+          "Health & Ops"
+        ],
+        "summary": "Zero-DB liveness probe",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Alive"
+          }
+        }
+      }
+    },
+    "/v1/health/ready": {
+      "get": {
+        "tags": [
+          "Health & Ops"
+        ],
+        "summary": "Readiness probe (503 while draining or unhealthy)",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Ready"
+          },
+          "503": {
+            "description": "Draining or storage unhealthy"
+          }
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "tags": [
+          "Health & Ops"
+        ],
+        "summary": "Kernel health and subsystem diagnostics",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/leases": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List active TTL resource leases",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/leases/acquire": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Acquire a TTL resource lease",
+        "responses": {
+          "200": {
+            "description": "Lease acquired"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/leases/release": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Release a held TTL resource lease",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/leases/renew": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Renew a held TTL resource lease",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
         }
       }
     },
     "/v1/llm/chat/completions": {
       "post": {
-        "tags": ["LLM & Tool Syscall Gateway"],
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
         "summary": "Mandatory ORBIT LLM syscall gateway",
-        "security": [{ "TaskTokenAuth": [] }, { "BearerAuth": [] }],
-        "responses": { "200": { "description": "Chat completion" }, "402": { "$ref": "#/components/responses/ErrorResponse" } }
+        "security": [
+          {
+            "TaskTokenAuth": []
+          },
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Chat completion",
+            "headers": {
+              "X-Orbit-Compacted": {
+                "description": "Compaction stage applied (if any)",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Orbit-Compaction-Tokens-Saved": {
+                "description": "Tokens saved by context compaction",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "402": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProvidersCoolingDownResponse"
+          }
+        }
+      }
+    },
+    "/v1/mailboxes/{mailbox_id}/receive": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Claim and deliver pending mailbox messages",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "mailbox_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/messages/send": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Send typed mailbox message",
+        "responses": {
+          "201": {
+            "description": "Message queued"
+          }
+        }
+      }
+    },
+    "/v1/messages/{message_id}/ack": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Acknowledge delivered mailbox message",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/messages/{message_id}/nack": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Reject mailbox message delivery (routes to DLQ on max deliveries)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "message_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "tags": [
+          "Health & Ops"
+        ],
+        "summary": "Kernel metrics snapshot (measured vs estimated usage)",
+        "responses": {
+          "200": {
+            "description": "Metrics snapshot"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "List registered LLM models",
+        "responses": {
+          "200": {
+            "description": "Model catalog"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Register an LLM model",
+        "responses": {
+          "201": {
+            "description": "Model registered"
+          }
+        }
+      }
+    },
+    "/v1/models/route": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Evaluate policy-driven model selection",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/models/{model_id}/health": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Update runtime health status of a registered model",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "model_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "tags": [
+          "Health & Ops"
+        ],
+        "summary": "Canonical OpenAPI 3.1.0 specification",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI JSON"
+          }
+        }
+      }
+    },
+    "/v1/plans": {
+      "get": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "List execution plans",
+        "responses": {
+          "200": {
+            "description": "Plans list"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Propose and validate a multi-model DAG plan",
+        "responses": {
+          "201": {
+            "description": "Plan created"
+          }
+        }
+      }
+    },
+    "/v1/plans/{plan_id}": {
+      "get": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Get execution plan and immutable revision history",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/plans/{plan_id}/approve": {
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Approve a PAUSED_FOR_APPROVAL execution plan",
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Plan approved"
+          }
+        }
+      }
+    },
+    "/v1/plans/{plan_id}/replan": {
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Trigger bounded replanning after a recoverable failure",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/providers": {
+      "get": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "List built-in and custom LLM providers with live circuit/EWMA health (without secrets)",
+        "responses": {
+          "200": {
+            "description": "Provider catalog",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListProvidersResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Register or override an LLM provider (no raw API keys stored)",
+        "responses": {
+          "201": {
+            "description": "Provider registered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/providers/{provider_id}": {
+      "get": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Get an LLM provider specification, credential readiness, and live health",
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provider specification",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/state": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List versioned blackboard keys",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/state/conflicts": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List recorded blackboard state conflict ledger entries",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/state/search": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Search shared blackboard entries with progressive disclosure, ACL filtering, and taint propagation",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchStateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ranked progressive-disclosure search results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchStateResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/state/tx": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Atomic multi-key blackboard transaction",
+        "responses": {
+          "200": {
+            "description": "Transaction committed"
+          }
+        }
+      }
+    },
+    "/v1/state/{scope_kind}/{scope_id}/{key}": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Read versioned shared blackboard entry",
+        "parameters": [
+          {
+            "name": "scope_kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State entry"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "CAS write to versioned shared blackboard",
+        "parameters": [
+          {
+            "name": "scope_kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "State updated"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Delete a versioned blackboard entry with CAS fencing",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "scope_kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/tasks": {
+      "get": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "List tasks for caller tenant",
+        "responses": {
+          "200": {
+            "description": "Task list"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Idempotently submit a task",
+        "responses": {
+          "201": {
+            "description": "Task admitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDto"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}": {
+      "get": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Get task record by ID",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/tasks/{task_id}/cancel": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Cancel a queued or running task",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Task cancelled"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/capabilities/{grant_id}/revoke": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Revoke a live capability grant on a task",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "grant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/worker-complete": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Fenced completion callback for async http_push serverless workers",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "attempt_epoch",
+                  "output"
+                ],
+                "properties": {
+                  "attempt_epoch": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "output": {}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Task completed cleanly"
+          },
+          "409": {
+            "description": "Stale attempt_epoch (INV-02)"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/worker-fail": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Fenced failure/recovery callback for async http_push serverless workers",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "attempt_epoch",
+                  "error"
+                ],
+                "properties": {
+                  "attempt_epoch": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "error": {
+                    "type": "string"
+                  },
+                  "retryable": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Task failure or recovery recorded"
+          },
+          "409": {
+            "description": "Stale attempt_epoch (INV-02)"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/children": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Dynamically spawn a child task with attenuated capabilities",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/preempt": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Cooperatively preempt a running task",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Preemption requested"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/steer": {
+      "post": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Enqueue a live steering directive for the task's next LLM turn",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SteerTaskRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Steering directive enqueued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SteeringDirectiveDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/steer/{directive_id}": {
+      "delete": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "Unpin/clear a persistent or pending steering directive",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "directive_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Steering directive cleared",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClearSteeringResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/steering": {
+      "get": {
+        "tags": [
+          "Agents & Tasks"
+        ],
+        "summary": "List durable steering directives for a task",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Steering directives",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSteeringResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tenants": {
+      "get": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "List visible tenants",
+        "responses": {
+          "200": {
+            "description": "Tenants list"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "Create a tenant namespace",
+        "responses": {
+          "201": {
+            "description": "Tenant created"
+          }
+        }
+      }
+    },
+    "/v1/tenants/{tenant_id}": {
+      "patch": {
+        "tags": [
+          "Multi-Tenancy & Governance"
+        ],
+        "summary": "Update tenant status",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/v1/tools": {
-      "get": { "tags": ["LLM & Tool Syscall Gateway"], "summary": "List registered tools", "responses": { "200": { "description": "Tools list" } } },
-      "post": { "tags": ["LLM & Tool Syscall Gateway"], "summary": "Register a pinned tool", "responses": { "201": { "description": "Tool registered" } } }
+      "get": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "List registered tools",
+        "responses": {
+          "200": {
+            "description": "Tools list"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Register a pinned tool",
+        "responses": {
+          "201": {
+            "description": "Tool registered"
+          }
+        }
+      }
+    },
+    "/v1/tools/batch": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Bounded concurrent execution of validated ReadOnly tools (INV-05)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvokeToolBatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Batch execution results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvokeToolBatchResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
     },
     "/v1/tools/invoke": {
       "post": {
-        "tags": ["LLM & Tool Syscall Gateway"],
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
         "summary": "Invoke a governed external tool or Wasm sandbox",
-        "responses": { "200": { "description": "Tool result" }, "403": { "$ref": "#/components/responses/ErrorResponse" } }
+        "responses": {
+          "200": {
+            "description": "Tool result"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/v1/tools/search": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Capability-filtered BM25 tool search (INV-06 zero-leakage)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchToolsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized matching tools",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchToolsResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
       }
     },
     "/v1/tools/{tool_id}/approve-pin": {
       "post": {
-        "tags": ["LLM & Tool Syscall Gateway"],
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
         "summary": "Approve updated tool definition pin and clear quarantine",
-        "parameters": [{ "name": "tool_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Pin approved" } }
+        "parameters": [
+          {
+            "name": "tool_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pin approved"
+          }
+        }
       }
     },
-    "/v1/models": {
-      "get": { "tags": ["Planning & Verification"], "summary": "List registered LLM models", "responses": { "200": { "description": "Model catalog" } } },
-      "post": { "tags": ["Planning & Verification"], "summary": "Register an LLM model", "responses": { "201": { "description": "Model registered" } } }
-    },
-    "/v1/providers": {
-      "get": { "tags": ["Planning & Verification"], "summary": "List built-in and custom LLM providers (without secrets)", "responses": { "200": { "description": "Provider catalog" } } },
-      "post": { "tags": ["Planning & Verification"], "summary": "Register or override an LLM provider (no raw API keys stored)", "responses": { "201": { "description": "Provider registered" }, "400": { "$ref": "#/components/responses/ErrorResponse" } } }
-    },
-    "/v1/providers/{provider_id}": {
-      "get": {
-        "tags": ["Planning & Verification"],
-        "summary": "Get an LLM provider specification and credential readiness",
-        "parameters": [{ "name": "provider_id", "in": "path", "required": true, "schema": { "type": "string" } }],
-        "responses": { "200": { "description": "Provider specification" }, "404": { "$ref": "#/components/responses/ErrorResponse" } }
-      }
-    },
-    "/v1/plans": {
-      "get": { "tags": ["Planning & Verification"], "summary": "List execution plans", "responses": { "200": { "description": "Plans list" } } },
-      "post": { "tags": ["Planning & Verification"], "summary": "Propose and validate a multi-model DAG plan", "responses": { "201": { "description": "Plan created" } } }
-    },
-    "/v1/plans/{plan_id}/approve": {
+    "/v1/topics/publish": {
       "post": {
-        "tags": ["Planning & Verification"],
-        "summary": "Approve a PAUSED_FOR_APPROVAL execution plan",
-        "parameters": [{ "name": "plan_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Plan approved" } }
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Publish a typed message to workflow topic subscribers",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
-    "/v1/state/{scope}/{scope_id}/{key}": {
+    "/v1/topics/subscribe": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Subscribe a mailbox to a workflow pub-sub topic",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/topics/unsubscribe": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Unsubscribe a mailbox from a workflow pub-sub topic",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/quarantine/extract": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "CaMeL-style QuarantinedReader (Q-LLM) tool-free structured extraction without tainting parent task",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          },
+          {
+            "TaskTokenAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Quarantine schema or policy violation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/verifications/run": {
+      "post": {
+        "tags": [
+          "Planning & Verification"
+        ],
+        "summary": "Run deterministic (incl. inventory_grounding), llm_judge, or cross-family atomic_claims verification checks with optional RetryWithFeedback surgical repair",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/verifications/{verification_id}": {
       "get": {
-        "tags": ["DAGs & Coordination"],
-        "summary": "Read versioned shared blackboard entry",
-        "parameters": [
-          { "name": "scope", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "scope_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }
+        "tags": [
+          "Planning & Verification"
         ],
-        "responses": { "200": { "description": "State entry" } }
-      },
-      "put": {
-        "tags": ["DAGs & Coordination"],
-        "summary": "CAS write to versioned shared blackboard",
-        "parameters": [
-          { "name": "scope", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "scope_id", "in": "path", "required": true, "schema": { "type": "string" } },
-          { "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }
+        "summary": "Get verification result by ID",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
         ],
-        "responses": { "200": { "description": "State updated" }, "409": { "$ref": "#/components/responses/ErrorResponse" } }
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "verification_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
-    },
-    "/v1/state/tx": {
-      "post": { "tags": ["DAGs & Coordination"], "summary": "Atomic multi-key blackboard transaction", "responses": { "200": { "description": "Transaction committed" } } }
-    },
-    "/v1/leases/acquire": {
-      "post": { "tags": ["DAGs & Coordination"], "summary": "Acquire a TTL resource lease", "responses": { "200": { "description": "Lease acquired" }, "409": { "$ref": "#/components/responses/ErrorResponse" } } }
-    },
-    "/v1/mailboxes/send": {
-      "post": { "tags": ["DAGs & Coordination"], "summary": "Send typed mailbox message", "responses": { "201": { "description": "Message queued" } } }
     },
     "/v1/workers": {
       "get": {
-        "tags": ["Health & Ops"],
+        "tags": [
+          "Health & Ops"
+        ],
         "summary": "List local and remote workers",
-        "responses": { "200": { "description": "Worker list" } }
+        "responses": {
+          "200": {
+            "description": "Worker list"
+          }
+        }
       }
     },
     "/v1/workers/{worker_id}/drain": {
       "post": {
-        "tags": ["Health & Ops"],
+        "tags": [
+          "Health & Ops"
+        ],
         "summary": "Drain or resume a worker node",
-        "parameters": [{ "name": "worker_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
-        "responses": { "200": { "description": "Worker updated" } }
+        "parameters": [
+          {
+            "name": "worker_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Worker updated"
+          }
+        }
       }
     },
-    "/v1/tenants": {
-      "get": { "tags": ["Multi-Tenancy & Governance"], "summary": "List visible tenants", "responses": { "200": { "description": "Tenants list" } } },
-      "post": { "tags": ["Multi-Tenancy & Governance"], "summary": "Create a tenant namespace", "responses": { "201": { "description": "Tenant created" } } }
-    },
-    "/v1/auth/keys": {
-      "get": { "tags": ["Multi-Tenancy & Governance"], "summary": "List non-secret API key metadata", "responses": { "200": { "description": "Key metadata" } } },
-      "post": { "tags": ["Multi-Tenancy & Governance"], "summary": "Issue a hashed API key", "responses": { "201": { "description": "Key issued" } } }
-    },
-    "/v1/audit/export": {
+    "/v1/workflows": {
       "get": {
-        "tags": ["Multi-Tenancy & Governance"],
-        "summary": "Export tenant audit events with SHA-256 bundle digest",
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List tenant-scoped workflows with real-time progress, honest ETA, and savings",
         "responses": {
-          "200": { "description": "Audit bundle", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AuditExportResponse" } } } }
+          "200": {
+            "description": "Workflow progress list"
+          }
         }
+      }
+    },
+    "/v1/workflows/dag": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Validate acyclicity and submit a workflow DAG",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workflows/{workflow_id}": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Get workflow DAG summary, tasks, dependencies, and barriers",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/workflows/{workflow_id}/context-bundles": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List context bundles for a workflow",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/workflows/{workflow_id}/supervision": {
+      "post": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "Configure workflow failure supervision policy",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/workflows/{workflow_id}/verifications": {
+      "get": {
+        "tags": [
+          "DAGs & Coordination"
+        ],
+        "summary": "List verification runs for a workflow",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "401": {
+            "description": "Unauthenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "workflow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     }
   }

@@ -90,6 +90,8 @@ pub enum IpcMessage {
         dependency_outputs: serde_json::Value,
         #[serde(default)]
         barrier_results: serde_json::Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_token: Option<String>,
     },
     TaskWaitSync {
         task_id: TaskId,

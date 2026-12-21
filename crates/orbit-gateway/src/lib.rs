@@ -2,24 +2,32 @@
 
 pub mod anthropic;
 pub mod breaker;
+pub mod compaction;
 pub mod context_builder;
+pub mod health;
 pub mod planner;
 pub mod pricing;
 pub mod proxy;
 pub mod shaper;
+pub mod streaming;
 pub mod tool_gateway;
 pub mod vault;
 pub mod verifier;
 
 pub use breaker::{CircuitBreakerTripped, LoopCircuitBreaker, VelocityWatchdog};
+pub use compaction::{
+    apply_compaction_to_openai_messages, compact_messages_with_artifacts, openai_messages_to_core,
+};
 pub use context_builder::ContextBuilderService;
+pub use health::{DispatchGuard, ProviderHealthRegistry, ProviderHealthSnapshot};
 pub use planner::PlanningEngine;
 pub use pricing::{ModelRate, NormalizedUsage, PricingTable};
 pub use proxy::{
     resolve_provider_env, BudgetCoordinator, GatewayConfig, GatewayError, LlmGateway,
-    LlmProxyRequest, LlmProxyResponse,
+    LlmProxyRequest, LlmProxyResponse, LlmStreamResponse,
 };
 pub use shaper::{RateLimitConfig, RateLimitShaper};
+pub use streaming::{synthesize_openai_sse_frames, SseTeeAccumulator};
 pub use tool_gateway::{
     compute_tool_definition_digest, ToolGateway, ToolGatewayConfig, ToolInvokeInput,
 };

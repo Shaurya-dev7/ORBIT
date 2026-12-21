@@ -9,14 +9,15 @@ use orbit_core::{
     ToolTrustLevel, VerificationId, WorkflowId,
 };
 pub use orbit_core::{
-    BarrierStatus, BarrierTimeoutPolicy, BudgetPolicyThresholds, BudgetPressureState,
-    ConflictPolicy, ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
-    ExecutionPlan, MessageDeliveryKind, MessageStatus, ModelCapability, ModelCostTier,
-    ModelHealthStatus, ModelSpec, PlanStatus, PlannedTaskSpec, PlannerConfig, ProviderAuthScheme,
-    ProviderProtocol, ProviderQuirks, ReplanProposal, RoutingDecision, RoutingMode,
-    RoutingPreference, SandboxPolicy, SkippedModelReason, StateAcl, StateScope,
-    SupervisionDecision, SupervisionPolicy, TaskPriority, VerificationCheckOutcome,
-    VerificationCheckSpec, VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+    AtomicClaimVerdict, BarrierStatus, BarrierTimeoutPolicy, BudgetPolicyThresholds,
+    BudgetPressureState, ClaimEntailmentStatus, ConflictPolicy, ContextBudgetConfig, ContextBundle,
+    ContextSourceItem, DagFailurePolicy, ExecutionPlan, MessageDeliveryKind, MessageStatus,
+    ModelCapability, ModelCostTier, ModelHealthStatus, ModelSpec, PlanStatus, PlannedTaskSpec,
+    PlannerConfig, ProviderAuthScheme, ProviderProtocol, ProviderQuirks, QuarantinedExtractPolicy,
+    ReplanProposal, RoutingDecision, RoutingMode, RoutingPreference, SandboxPolicy,
+    SkippedModelReason, StateAcl, StateScope, SupervisionDecision, SupervisionPolicy,
+    SurgicalRepairDirective, TaskPriority, VerificationCheckOutcome, VerificationCheckSpec,
+    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -43,6 +44,25 @@ pub struct StorageHealthDto {
     pub server_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifact_backend: Option<String>,
+}
+
+/// Offline license status summary returned by `GET /v1/health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LicenseStatusDto {
+    pub tier: String,
+    pub valid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tenants: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_tasks: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
 
 /// `GET /v1/health` response.
@@ -72,6 +92,8 @@ pub struct HealthResponse {
     pub ui_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configured_providers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<LicenseStatusDto>,
 }
 
 /// `POST /v1/agents` request.
@@ -94,6 +116,8 @@ pub struct CapabilityGrantDto {
     pub capability: Capability,
     #[serde(with = "time::serde::rfc3339")]
     pub expires_at: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bound_params: BTreeMap<String, serde_json::Value>,
 }
 
 /// `POST /v1/agents`, `GET /v1/agents/{agent_id}` response.
@@ -138,6 +162,8 @@ pub struct SubmitTaskRequest {
     pub deadline_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub required_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_steer_topics: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervision_policy: Option<SupervisionPolicy>,
 }
@@ -163,6 +189,8 @@ pub struct TaskResponse {
     pub deadline_at: Option<OffsetDateTime>,
     #[serde(default)]
     pub required_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_steer_topics: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_task_id: Option<TaskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -743,7 +771,7 @@ pub struct WorkflowSummaryResponse {
 }
 
 /// Request body for `PUT /v1/state/{scope_kind}/{scope_id}/{key}` (`REQ-STA-001`..`REQ-STA-004`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PutStateRequest {
     pub value: serde_json::Value,
     #[serde(default)]
@@ -756,6 +784,14 @@ pub struct PutStateRequest {
     pub base_value: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding_model: Option<String>,
 }
 
 /// Optional request body for `DELETE /v1/state/{scope_kind}/{scope_id}/{key}`.
@@ -789,6 +825,10 @@ pub struct StateEntryResponse {
     pub updated_by_task_id: Option<TaskId>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Summary entry returned by `GET /v1/state`.
@@ -808,6 +848,10 @@ pub struct StateSummaryDto {
     pub expires_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Single operation inside an atomic multi-key state transaction (`POST /v1/state/tx`, `REQ-TXN-001`).
@@ -829,6 +873,10 @@ pub enum StateTxOp {
         base_value: Option<serde_json::Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ttl_seconds: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tags: Vec<String>,
     },
     Delete {
         scope: StateScope,
@@ -837,6 +885,194 @@ pub enum StateTxOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_version: Option<u64>,
     },
+}
+
+/// Request body for `POST /v1/state/search` (1-level progressive disclosure search).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchStateRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_epoch: Option<u64>,
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_snippet: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hydrate_top_k: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hydrated_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_embedding: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rrf_k: Option<f64>,
+}
+
+/// Single progressive-disclosure search hit returned by `POST /v1/state/search`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StateSearchHitDto {
+    pub scope_kind: String,
+    pub scope_id: String,
+    pub key: String,
+    pub version: u64,
+    pub summary: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    pub score: f64,
+    pub byte_len: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_ref: Option<String>,
+    pub taint_state: serde_json::Value,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hydrated_value: Option<serde_json::Value>,
+    #[serde(default)]
+    pub hydrated_truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vector_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub match_mode: Option<String>,
+}
+
+/// Response body for `POST /v1/state/search`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchStateResponse {
+    pub query: String,
+    pub total_hits: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_taint: Option<serde_json::Value>,
+    pub hits: Vec<StateSearchHitDto>,
+}
+
+/// Request body for `POST /v1/context/compact`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactContextRequest {
+    pub task_id: String,
+    pub attempt_epoch: u64,
+    pub messages: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_recent_turns: Option<usize>,
+}
+
+/// Artifact offload reference produced by staged context compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactedOffloadRefDto {
+    pub span_id: String,
+    pub digest: String,
+    pub artifact_uri: String,
+    pub byte_len: usize,
+    pub message_indices: Vec<usize>,
+}
+
+/// Response body for `POST /v1/context/compact`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CompactContextResponse {
+    pub stage: String,
+    pub original_estimated_tokens: u64,
+    pub compacted_estimated_tokens: u64,
+    pub tokens_saved: u64,
+    pub offloaded_bytes: usize,
+    pub prefix_preserved_count: usize,
+    pub recent_preserved_count: usize,
+    pub offloads: Vec<CompactedOffloadRefDto>,
+    pub messages: Vec<serde_json::Value>,
+}
+
+/// Request body for `POST /v1/tools/search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchToolsRequest {
+    pub task_id: String,
+    pub attempt_epoch: u64,
+    pub query: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_results: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_effect_filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_schemas: Option<bool>,
+}
+
+/// Matched tool entry returned by `POST /v1/tools/search`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolSearchMatchDto {
+    pub tool_id: String,
+    pub name: String,
+    pub kind: String,
+    pub side_effect_class: String,
+    pub description: String,
+    pub score: f64,
+    #[serde(default)]
+    pub matched_terms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
+}
+
+/// Response body for `POST /v1/tools/search`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchToolsResponse {
+    pub query: String,
+    pub total_authorized: usize,
+    pub matches: Vec<ToolSearchMatchDto>,
+}
+
+/// Single read-only tool call in `POST /v1/tools/batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchToolCallDto {
+    pub tool_name: String,
+    pub step_key: String,
+    #[serde(default)]
+    pub arguments: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_definition_digest: Option<String>,
+}
+
+/// Request body for `POST /v1/tools/batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvokeToolBatchRequest {
+    pub task_id: String,
+    pub attempt_epoch: u64,
+    pub calls: Vec<BatchToolCallDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<usize>,
+}
+
+/// Single tool result in `POST /v1/tools/batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchToolResultDto {
+    pub index: usize,
+    pub tool_name: String,
+    pub step_key: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<InvokeToolResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+}
+
+/// Response body for `POST /v1/tools/batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InvokeToolBatchResponse {
+    pub batch_size: usize,
+    pub effective_concurrency: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub replayed_count: usize,
+    pub wall_time_ms: u64,
+    pub task_taint: serde_json::Value,
+    pub results: Vec<BatchToolResultDto>,
 }
 
 /// Request body for `POST /v1/state/tx`.
@@ -973,6 +1209,12 @@ pub struct PublishTopicRequest {
     pub max_deliveries: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl_seconds: Option<u64>,
+    #[serde(default = "default_auto_steer_siblings")]
+    pub auto_steer_siblings: bool,
+}
+
+fn default_auto_steer_siblings() -> bool {
+    true
 }
 
 /// Fan-out result returned by `POST /v1/topics/publish`.
@@ -981,6 +1223,8 @@ pub struct PublishTopicResponse {
     pub topic: String,
     pub published_count: usize,
     pub message_ids: Vec<MessageId>,
+    #[serde(default)]
+    pub auto_steered_tasks: usize,
 }
 
 /// Request body for `POST /v1/mailboxes/{mailbox_id}/receive`.
@@ -1117,6 +1361,28 @@ pub struct RegisterProviderRequest {
     pub enabled: bool,
 }
 
+/// Live Peak-EWMA & circuit-breaker telemetry for a provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderHealthDto {
+    pub circuit_state: String,
+    pub ewma_latency_ms: f64,
+    #[serde(default)]
+    pub ewma_ttft_ms: f64,
+    #[serde(default)]
+    pub ewma_tpot_ms: f64,
+    pub error_rate: f64,
+    pub in_flight: u32,
+    pub cooldown_remaining_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_tokens: Option<u64>,
+    pub total_requests: u64,
+    pub total_failures: u64,
+    pub total_rate_limits: u64,
+    pub peak_ewma_score: f64,
+}
+
 /// Provider metadata DTO (`GET /v1/providers`, `POST /v1/providers`, `GET /v1/providers/{id}`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProviderResponse {
@@ -1136,6 +1402,8 @@ pub struct ProviderResponse {
     pub builtin: bool,
     /// True when `SecretVault` holds a credential for this provider or `auth_scheme` is `none`.
     pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<ProviderHealthDto>,
 }
 
 /// `GET /v1/providers` response.
@@ -1339,6 +1607,10 @@ pub struct VerificationResponse {
     pub verification: VerificationRecordDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replan_triggered_plan: Option<ExecutionPlanResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_directive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surgical_repair: Option<SurgicalRepairDirective>,
 }
 
 /// Response returned by `GET /v1/workflows/{workflow_id}/verifications`.
@@ -1348,6 +1620,48 @@ pub struct ListVerificationsResponse {
 }
 
 // ── Phase 6 Step 6.1: Multi-Tenancy, API Keys & Audit Export DTOs ────────────
+
+/// `POST /v1/quarantine/extract` request (CaMeL-style `Q-LLM` structured extraction).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuarantinedExtractRequest {
+    pub task_id: TaskId,
+    pub attempt_epoch: u64,
+    pub untrusted_text: String,
+    pub extraction_goal: String,
+    pub output_schema: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_policy: Option<RoutingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<QuarantinedExtractPolicy>,
+}
+
+/// `POST /v1/quarantine/extract` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuarantinedExtractResponse {
+    pub extracted: serde_json::Value,
+    pub have_enough_information: bool,
+    pub model_id: String,
+    pub provider_id: String,
+    pub token_usage: serde_json::Value,
+}
+
+/// `POST /v1/tasks/{task_id}/worker-complete` request (serverless `http_push` callback).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WorkerCompleteRequest {
+    pub attempt_epoch: u64,
+    pub output: serde_json::Value,
+}
+
+/// `POST /v1/tasks/{task_id}/worker-fail` request (serverless `http_push` callback).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerFailRequest {
+    pub attempt_epoch: u64,
+    pub error: String,
+    #[serde(default)]
+    pub retryable: bool,
+}
 
 /// `POST /v1/tenants` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1518,6 +1832,14 @@ pub struct AnalyticsTotalsDto {
     pub context_offloaded_bytes: u64,
     pub tasks_completed: u64,
     pub tasks_failed: u64,
+    #[serde(default)]
+    pub compactions_triggered: u64,
+    #[serde(default)]
+    pub compaction_tokens_saved: u64,
+    #[serde(default)]
+    pub tool_batches_executed: u64,
+    #[serde(default)]
+    pub tool_batch_items_executed: u64,
 }
 
 /// Safety & resilience events blocked or recovered by ORBIT (`GET /v1/analytics/timeseries`).
@@ -1530,6 +1852,53 @@ pub struct SafetyShieldDto {
     pub mcp_rugpulls_quarantined: u64,
     pub capability_denials: u64,
     pub provider_failovers: u64,
+    #[serde(default)]
+    pub loops_healed: u64,
+    #[serde(default)]
+    pub steering_interventions: u64,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/steer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteerTaskRequest {
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub persistent: bool,
+}
+
+/// Durable steering directive record returned by steering endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SteeringDirectiveDto {
+    pub directive_id: String,
+    pub task_id: String,
+    pub source: String,
+    pub actor: String,
+    pub message: String,
+    pub status: String,
+    #[serde(default)]
+    pub persistent: bool,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_attempt_epoch: Option<u64>,
+}
+
+/// Response returned by `DELETE /v1/tasks/{task_id}/steer/{directive_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearSteeringResponse {
+    pub task_id: String,
+    pub directive_id: String,
+    pub cleared: bool,
+}
+
+/// Response body for `GET /v1/tasks/{task_id}/steering`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSteeringResponse {
+    pub task_id: String,
+    pub directives: Vec<SteeringDirectiveDto>,
 }
 
 /// Time-bucketed spend, savings, tokens, and task outcomes (`GET /v1/analytics/timeseries`).

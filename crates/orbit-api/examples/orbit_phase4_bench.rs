@@ -287,16 +287,19 @@ async fn main() {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: Capability::llm("*", WildcardPolicy::AllowExplicit).unwrap(),
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         },
         CapabilityGrantDto {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         },
         CapabilityGrantDto {
             grant_id: GrantId::from_uuid(Uuid::new_v4()),
             capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
             expires_at: exp,
+            bound_params: std::collections::BTreeMap::new(),
         },
     ];
     let reg_agent = RegisterAgentRequest {
@@ -428,11 +431,13 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::llm("*", WildcardPolicy::AllowExplicit).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ];
         let sub = SubmitTaskRequest {
@@ -447,6 +452,7 @@ async fn main() {
             deadline_at: None,
             required_tags: vec![],
             supervision_policy: None,
+            auto_steer_topics: Vec::new(),
         };
         let sub_resp = http
             .post(format!("{base_url}/v1/tasks"))
@@ -589,6 +595,9 @@ async fn main() {
                             rubric: "Verify synthesis".to_string(),
                             acceptance_criteria: vec!["Valid summary".to_string()],
                             min_score: 80,
+                            enforce_cross_family: false,
+                            producer_model_id: None,
+                            evidence_context_bundle_id: None,
                         },
                     ],
                     on_failure: VerificationFailureAction::Fail,
@@ -706,31 +715,37 @@ async fn main() {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::llm("economy-fast", WildcardPolicy::Deny).unwrap(),
                 expires_at: plan_exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::llm("standard-coder", WildcardPolicy::Deny).unwrap(),
                 expires_at: plan_exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::llm("standard-backup", WildcardPolicy::Deny).unwrap(),
                 expires_at: plan_exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::llm("premium-reasoner", WildcardPolicy::Deny).unwrap(),
                 expires_at: plan_exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_read("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: plan_exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
             CapabilityGrantDto {
                 grant_id: GrantId::from_uuid(Uuid::new_v4()),
                 capability: Capability::state_write("workflow.*", WildcardPolicy::Deny).unwrap(),
                 expires_at: plan_exp,
+                bound_params: std::collections::BTreeMap::new(),
             },
         ];
         // Step 1: Planning Engine creates & validates 3-node DAG
@@ -971,6 +986,9 @@ async fn main() {
                             rubric: "Verify synthesis".to_string(),
                             acceptance_criteria: vec!["Valid summary".to_string()],
                             min_score: 80,
+                            enforce_cross_family: false,
+                            producer_model_id: None,
+                            evidence_context_bundle_id: None,
                         },
                     ],
                     on_failure: VerificationFailureAction::Fail,

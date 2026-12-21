@@ -1,11 +1,14 @@
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ShieldAlert, X } from "lucide-react";
 import { orbitApi } from "../api/client";
+import type { ResolvedEffectTarget } from "../api/types";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatTimestamp, shortId } from "../lib/format";
 
 export default function ApprovalsPage() {
   const queryClient = useQueryClient();
+  const [pinDigests, setPinDigests] = useState<Record<string, string>>({});
 
   const approvalsQuery = useQuery({
     queryKey: ["pendingApprovals"],
@@ -16,16 +19,16 @@ export default function ApprovalsPage() {
   const resolveEffect = useMutation({
     mutationFn: ({
       effectId,
-      target,
+      resolvedStatus,
     }: {
       effectId: string;
-      target: "succeeded" | "failed";
+      resolvedStatus: ResolvedEffectTarget;
     }) =>
       orbitApi.resolveEffect(
         effectId,
-        target,
+        resolvedStatus,
         "web_operator",
-        `Resolved as ${target} from Approvals Queue`
+        `Resolved as ${resolvedStatus} from Approvals Queue`
       ),
     onSuccess: () => void queryClient.invalidateQueries(),
   });
@@ -36,7 +39,13 @@ export default function ApprovalsPage() {
   });
 
   const approveToolPin = useMutation({
-    mutationFn: (toolId: string) => orbitApi.approveToolPin(toolId),
+    mutationFn: ({
+      toolId,
+      pinnedDefinitionDigest,
+    }: {
+      toolId: string;
+      pinnedDefinitionDigest: string;
+    }) => orbitApi.approveToolPin(toolId, pinnedDefinitionDigest),
     onSuccess: () => void queryClient.invalidateQueries(),
   });
 
@@ -86,7 +95,10 @@ export default function ApprovalsPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    resolveEffect.mutate({ effectId: ef.effect_id, target: "succeeded" })
+                    resolveEffect.mutate({
+                      effectId: ef.effect_id,
+                      resolvedStatus: "succeeded",
+                    })
                   }
                   disabled={resolveEffect.isPending}
                   className="inline-flex items-center gap-1 rounded-md bg-[#10B981] px-3 py-1.5 text-xs font-medium text-[#0B0D12] hover:bg-[#34D399]"
@@ -97,13 +109,16 @@ export default function ApprovalsPage() {
                 <button
                   type="button"
                   onClick={() =>
-                    resolveEffect.mutate({ effectId: ef.effect_id, target: "failed" })
+                    resolveEffect.mutate({
+                      effectId: ef.effect_id,
+                      resolvedStatus: "failed_safe",
+                    })
                   }
                   disabled={resolveEffect.isPending}
                   className="inline-flex items-center gap-1 rounded-md border border-[#F43F5E]/40 bg-[#F43F5E]/10 px-3 py-1.5 text-xs font-medium text-[#FB7185] hover:bg-[#F43F5E]/20"
                 >
                   <X className="h-3.5 w-3.5" />
-                  Mark Failed
+                  Mark Failed Safe
                 </button>
               </div>
             </div>
@@ -157,27 +172,51 @@ export default function ApprovalsPage() {
           Quarantined MCP Tools (Pin Drift) ({tools.length})
         </h2>
         <div className="space-y-2.5">
-          {tools.map((t) => (
-            <div
-              key={t.tool_id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F43F5E]/30 bg-[#0D1017] p-3.5"
-            >
-              <div className="font-mono text-xs">
-                <p className="font-semibold text-white">{t.name}</p>
-                <p className="mt-0.5 text-[11px] text-[#94A3B8]">
-                  {t.kind} · {t.trust_level} · {t.side_effect_class}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => approveToolPin.mutate(t.tool_id)}
-                disabled={approveToolPin.isPending}
-                className="rounded-md border border-[#1F2633] bg-[#161B26] px-3 py-1.5 text-xs font-medium text-white hover:border-[#3B82F6]"
+          {tools.map((t) => {
+            const digestValue = pinDigests[t.tool_id] ?? t.pinned_definition_digest ?? "";
+            return (
+              <div
+                key={t.tool_id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F43F5E]/30 bg-[#0D1017] p-3.5"
               >
-                Approve Updated Pin
-              </button>
-            </div>
-          ))}
+                <div className="min-w-0 flex-1 font-mono text-xs">
+                  <p className="font-semibold text-white">{t.name}</p>
+                  <p className="mt-0.5 text-[11px] text-[#94A3B8]">
+                    {t.kind} · {t.trust_level} · {t.side_effect_class}
+                  </p>
+                  {t.pinned_definition_digest && (
+                    <p className="mt-1 truncate text-[11px] text-[#64748B] tabular-nums">
+                      current pin: {t.pinned_definition_digest}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={digestValue}
+                    onChange={(e) =>
+                      setPinDigests((prev) => ({ ...prev, [t.tool_id]: e.target.value }))
+                    }
+                    aria-label={`Pinned SHA-256 digest for ${t.name}`}
+                    placeholder="64-char SHA-256 digest"
+                    className="w-64 rounded-md border border-[#1F2633] bg-[#0B0D12] px-2.5 py-1.5 font-mono text-[11px] text-white placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      approveToolPin.mutate({
+                        toolId: t.tool_id,
+                        pinnedDefinitionDigest: digestValue.trim(),
+                      })
+                    }
+                    disabled={approveToolPin.isPending || digestValue.trim().length !== 64}
+                    className="rounded-md border border-[#1F2633] bg-[#161B26] px-3 py-1.5 text-xs font-medium text-white hover:border-[#3B82F6] disabled:opacity-50"
+                  >
+                    Approve Updated Pin
+                  </button>
+                </div>
+              </div>
+            );
+          })}
           {tools.length === 0 && (
             <p className="py-4 text-xs text-[#64748B]">
               No quarantined tools detected.

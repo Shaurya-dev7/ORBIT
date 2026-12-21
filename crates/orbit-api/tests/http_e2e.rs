@@ -66,7 +66,7 @@ async fn http_json<B: serde::Serialize, R: serde::de::DeserializeOwned>(
     let raw = resp.into_body().collect().await.unwrap().to_bytes();
     let parsed: R = serde_json::from_slice(&raw).unwrap_or_else(|e| {
         panic!(
-            "failed to parse JSON ({status}): {e} — body: {}",
+            "failed to parse JSON ({status}): {e} Ã¢â‚¬â€ body: {}",
             String::from_utf8_lossy(&raw)
         )
     });
@@ -110,6 +110,8 @@ async fn http_e2e_agent_task_idempotency_and_event_timeline() {
         auth_config: orbit_api::AuthConfig::default(),
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -177,6 +179,7 @@ async fn http_e2e_agent_task_idempotency_and_event_timeline() {
         deadline_at: None,
         required_tags: vec![],
         supervision_policy: None,
+        auto_steer_topics: Vec::new(),
     };
     let (st1, t1): (StatusCode, TaskResponse) = http_json(
         &client,

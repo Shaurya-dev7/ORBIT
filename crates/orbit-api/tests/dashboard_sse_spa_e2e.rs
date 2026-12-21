@@ -57,6 +57,8 @@ async fn spawn_ui_server(
         auth_config,
         ui_dir,
         cors_origins,
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -323,6 +325,7 @@ async fn sse_stream_is_tenant_scoped_and_resumes_via_last_event_id() {
         AuthConfig {
             mode: AuthMode::ApiKey,
             oidc: OidcConfig::default(),
+            worker_secret: None,
         },
         None,
         vec![],
@@ -513,6 +516,8 @@ async fn workflows_analytics_and_demo_simulate_are_tenant_scoped() {
         },
         ui_dir: None,
         cors_origins: vec![],
+        draining: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: std::sync::Arc::new(orbit_api::OpsRuntimeState::default()),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -586,4 +591,18 @@ async fn workflows_analytics_and_demo_simulate_are_tenant_scoped() {
         .unwrap();
     assert_eq!(ts_b.totals.spent_measured_nano_usd, 0);
     assert_eq!(ts_b.totals.total_saved_nano_usd, 0);
+}
+
+#[tokio::test]
+async fn sse_resync_event_formats_lagged_frame() {
+    use axum::response::IntoResponse;
+    let ev = orbit_api::handlers::sse_resync_event(42);
+    let resp = axum::response::Sse::new(tokio_stream::once(Ok::<_, std::convert::Infallible>(ev)))
+        .into_response();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert!(text.contains("event: resync"), "got: {text}");
+    assert!(text.contains(r#""reason":"lagged""#), "got: {text}");
+    assert!(text.contains(r#""skipped":42"#), "got: {text}");
 }

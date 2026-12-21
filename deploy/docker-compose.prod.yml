@@ -13,33 +13,36 @@ services:
       timeout: 3s
       retries: 10
 
-  minio:
-    image: quay.io/minio/minio:latest
-    command: server /data --console-address ":9001"
+  rustfs:
+    image: rustfs/rustfs:latest
     environment:
-      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-change_me_minio_user}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-change_me_minio_password}
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY:-change_me_s3_user}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY:-change_me_s3_password}
+      RUSTFS_CONSOLE_ENABLE: "true"
     volumes:
-      - orbit_minio_data:/data
+      - orbit_rustfs_data:/data
     ports:
       - "9000:9000"
       - "9001:9001"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/health || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  minio-init:
-    image: quay.io/minio/mc:latest
+  rustfs-init:
+    image: amazon/aws-cli:latest
     depends_on:
-      minio:
+      rustfs:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 ${S3_ACCESS_KEY:-change_me_minio_user} ${S3_SECRET_KEY:-change_me_minio_password};
-      mc mb -p local/${S3_BUCKET:-orbit-artifacts} || true;
-      "
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-change_me_s3_user}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-change_me_s3_password}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint:
+      - /bin/sh
+      - -c
+      - aws --endpoint-url http://rustfs:9000 s3 mb s3://${S3_BUCKET:-orbit-artifacts} || true
 
   orbitd:
     build:
@@ -48,7 +51,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      minio-init:
+      rustfs-init:
         condition: service_completed_successfully
     ports:
       - "8080:8080"
@@ -60,16 +63,20 @@ services:
       ORBIT_BOOTSTRAP_ADMIN_KEY: ${ORBIT_BOOTSTRAP_ADMIN_KEY:-orb_change_me_bootstrap_admin}
       ORBIT_DATABASE_URL: postgres://${POSTGRES_USER:-orbit}:${POSTGRES_PASSWORD:-change_me_pg_password}@postgres:5432/${POSTGRES_DB:-orbit}
       ORBIT_ARTIFACT_STORE_URL: s3://${S3_BUCKET:-orbit-artifacts}
-      AWS_ENDPOINT_URL: http://minio:9000
-      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-change_me_minio_user}
-      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-change_me_minio_password}
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-change_me_s3_user}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-change_me_s3_password}
       AWS_REGION: us-east-1
       ORBIT_UI_DIR: /var/lib/orbit/ui
       ORBIT_CORS_ORIGINS: ${ORBIT_CORS_ORIGINS:-http://localhost:8080}
       ORBIT_WORKER_AUTH_TOKEN: ${ORBIT_WORKER_AUTH_TOKEN:-change_me_worker_token}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ORBIT_PII_MODE: ${ORBIT_PII_MODE:-redact}
+      ORBIT_PII_PRESET: ${ORBIT_PII_PRESET:-standard}
+      ORBIT_MAX_TENANT_CONCURRENCY: ${ORBIT_MAX_TENANT_CONCURRENCY:-0}
+      ORBIT_LICENSE_KEY: ${ORBIT_LICENSE_KEY:-}
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/v1/health/ready"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -95,4 +102,4 @@ services:
 
 volumes:
   orbit_pg_data:
-  orbit_minio_data:
+  orbit_rustfs_data:

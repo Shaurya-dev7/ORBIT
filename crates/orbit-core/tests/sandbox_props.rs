@@ -93,6 +93,7 @@ fn network_requires_active_net_egress_grant() {
         },
         required_worker_tags: vec![],
         allowed_env_keys: vec![],
+        ..SandboxPolicy::default_container()
     };
 
     let empty = CapabilitySet::new();
@@ -109,6 +110,7 @@ fn network_requires_active_net_egress_grant() {
         capability: Capability::net_egress("api.example.com", WildcardPolicy::Deny).unwrap(),
         expires_at: now + Duration::seconds(60),
         revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
     });
     assert!(validate_sandbox_policy(&pol, &with_net, now).is_ok());
 
@@ -147,4 +149,40 @@ fn dangerous_container_mount_paths_are_rejected() {
 
     assert!(validate_container_mount_path("/workspace/input").is_ok());
     assert!(validate_container_mount_path("D:\\Projects\\ORBIT\\data").is_ok());
+}
+
+#[test]
+fn strict_kernel_isolation_and_imds_blocking_enforced() {
+    let now = fixed_time(0);
+    let mut pol = SandboxPolicy::default_container();
+    pol.strict_kernel_isolation = true;
+    pol.oci_runtime = orbit_core::OciIsolationRuntime::StandardRunc;
+    assert_eq!(
+        validate_sandbox_policy(&pol, &CapabilitySet::new(), now)
+            .unwrap_err()
+            .code(),
+        "SANDBOX_POLICY_VIOLATION"
+    );
+
+    pol.oci_runtime = orbit_core::OciIsolationRuntime::GVisor;
+    assert!(validate_sandbox_policy(&pol, &CapabilitySet::new(), now).is_ok());
+
+    // IMDS IP/host in egress_allowlist must be rejected when block_cloud_imds=true
+    pol.quota.allow_network = true;
+    pol.block_cloud_imds = true;
+    pol.egress_allowlist = vec!["169.254.169.254".to_string()];
+    let mut net_caps = CapabilitySet::new();
+    let _ = net_caps.insert(CapabilityGrant {
+        id: GrantId::from_uuid(Uuid::new_v4()),
+        capability: Capability::net_egress("api.example.com", WildcardPolicy::Deny).unwrap(),
+        expires_at: now + Duration::seconds(60),
+        revoked: false,
+        bound_params: std::collections::BTreeMap::new(),
+    });
+    assert_eq!(
+        validate_sandbox_policy(&pol, &net_caps, now)
+            .unwrap_err()
+            .code(),
+        "SANDBOX_POLICY_VIOLATION"
+    );
 }

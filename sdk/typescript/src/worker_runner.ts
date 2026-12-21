@@ -2,14 +2,22 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { OrbitIpcConnection, makeEnvelope } from "./ipc.js";
-import { OrbitError, isApiErrorResponse } from "./errors.js";
+import { OrbitClient } from "./client.js";
+import { OrbitError, errorFromApi, isApiErrorResponse } from "./errors.js";
 import type {
+  ChatCompletionChunk,
+  ChatCompletionRequest,
   CheckpointDto,
   ConflictPolicy,
   ExecutionMode,
   IpcEnvelope,
+  QuarantinedExtractPolicy,
+  QuarantinedExtractResponse,
+  SearchStateResponse,
   StateEntryResponse,
   StateScope,
+  ToolBatchResponse,
+  ToolSearchResponse,
 } from "./types.js";
 
 export class TaskContext {
@@ -23,6 +31,7 @@ export class TaskContext {
   public readonly barrierResults: unknown;
   public readonly gatewayUrl: string;
   private readonly ipc: OrbitIpcConnection;
+  private readonly taskToken: string | null;
   private readonly priorCheckpoints: Map<string, CheckpointDto>;
   private readonly abortController = new AbortController();
 
@@ -38,6 +47,7 @@ export class TaskContext {
     barrierResults: unknown;
     ipc: OrbitIpcConnection;
     gatewayUrl: string;
+    taskToken?: string | null;
   }) {
     this.taskId = params.taskId;
     this.attemptEpoch = params.attemptEpoch;
@@ -49,9 +59,20 @@ export class TaskContext {
     this.barrierResults = params.barrierResults;
     this.ipc = params.ipc;
     this.gatewayUrl = params.gatewayUrl.replace(/\/+$/, "");
+    const rawTok =
+      params.taskToken ??
+      process.env.ORBIT_TASK_TOKEN ??
+      process.env.ORBIT_WORKER_TOKEN ??
+      process.env.ORBIT_API_KEY ??
+      null;
+    this.taskToken = rawTok && rawTok.trim().length > 0 ? rawTok.trim() : null;
     this.priorCheckpoints = new Map(
       params.checkpoints.map((cp) => [cp.step_key, cp]),
     );
+  }
+
+  private authHeaders(): Record<string, string> {
+    return this.taskToken ? { Authorization: `Bearer ${this.taskToken}` } : {};
   }
 
   get signal(): AbortSignal {
@@ -126,6 +147,28 @@ export class TaskContext {
     return result;
   }
 
+  private gatewayClient(): OrbitClient {
+    if (!this.gatewayUrl) {
+      throw new OrbitError({
+        code: "GATEWAY_UNCONFIGURED",
+        message: "ORBIT_GATEWAY_URL is not set",
+        retryable: false,
+      });
+    }
+    return new OrbitClient({
+      baseUrl: this.gatewayUrl,
+      apiKey: this.taskToken ?? undefined,
+    });
+  }
+
+  private taskHeaders(): Record<string, string> {
+    return {
+      "X-Orbit-Task-Id": this.taskId,
+      "X-Orbit-Attempt-Epoch": String(this.attemptEpoch),
+      ...this.authHeaders(),
+    };
+  }
+
   async stateWrite(params: {
     scope: StateScope;
     scopeId: string;
@@ -133,6 +176,11 @@ export class TaskContext {
     value: unknown;
     expectedVersion: number;
     conflictPolicy?: ConflictPolicy;
+    summary?: string;
+    tags?: string[];
+    embedding?: number[];
+    embeddingModel?: string;
+    ttlSecs?: number;
   }): Promise<StateEntryResponse> {
     const base = this.gatewayUrl;
     if (!base) {
@@ -148,19 +196,25 @@ export class TaskContext {
         method: "PUT",
         headers: {
           "content-type": "application/json",
-          "X-Orbit-Task-Id": this.taskId,
-          "X-Orbit-Attempt-Epoch": String(this.attemptEpoch),
+          ...this.taskHeaders(),
         },
         body: JSON.stringify({
           value: params.value,
           expected_version: params.expectedVersion,
           conflict_policy: params.conflictPolicy ?? "reject_stale",
+          ...(params.summary !== undefined ? { summary: params.summary } : {}),
+          ...(params.tags !== undefined ? { tags: params.tags } : {}),
+          ...(params.embedding !== undefined ? { embedding: params.embedding } : {}),
+          ...(params.embeddingModel !== undefined
+            ? { embedding_model: params.embeddingModel }
+            : {}),
+          ...(params.ttlSecs !== undefined ? { ttl_secs: params.ttlSecs } : {}),
         }),
       },
     );
     const data = (await resp.json()) as unknown;
     if (!resp.ok) {
-      if (isApiErrorResponse(data)) throw new OrbitError(data);
+      if (isApiErrorResponse(data)) throw errorFromApi(data);
       throw new OrbitError({
         code: `HTTP_${resp.status}`,
         message: JSON.stringify(data),
@@ -184,14 +238,11 @@ export class TaskContext {
       });
     }
     const resp = await fetch(`${base}/v1/state/${scope}/${scopeId}/${key}`, {
-      headers: {
-        "X-Orbit-Task-Id": this.taskId,
-        "X-Orbit-Attempt-Epoch": String(this.attemptEpoch),
-      },
+      headers: this.taskHeaders(),
     });
     const data = (await resp.json()) as unknown;
     if (!resp.ok) {
-      if (isApiErrorResponse(data)) throw new OrbitError(data);
+      if (isApiErrorResponse(data)) throw errorFromApi(data);
       throw new OrbitError({
         code: `HTTP_${resp.status}`,
         message: JSON.stringify(data),
@@ -199,6 +250,94 @@ export class TaskContext {
       });
     }
     return data as StateEntryResponse;
+  }
+
+  async stateSearch(params: {
+    query: string;
+    scopeKind?: StateScope;
+    scopeId?: string;
+    tags?: string[];
+    limit?: number;
+    hydrateTopK?: number;
+    maxHydratedBytes?: number;
+    queryEmbedding?: number[];
+    rrfK?: number;
+  }): Promise<SearchStateResponse> {
+    return this.gatewayClient().searchState({
+      query: params.query,
+      scope_kind: params.scopeKind,
+      scope_id: params.scopeId,
+      tags: params.tags,
+      limit: params.limit,
+      hydrate_top_k: params.hydrateTopK,
+      max_hydrated_bytes: params.maxHydratedBytes,
+      query_embedding: params.queryEmbedding,
+      rrf_k: params.rrfK,
+    });
+  }
+
+  async quarantinedExtract(params: {
+    untrustedText: string;
+    extractionGoal: string;
+    outputSchema: Record<string, unknown>;
+    model?: string;
+    routingPolicy?: Record<string, unknown>;
+    policy?: QuarantinedExtractPolicy;
+  }): Promise<QuarantinedExtractResponse> {
+    return this.gatewayClient().quarantinedExtract({
+      task_id: this.taskId,
+      attempt_epoch: this.attemptEpoch,
+      untrusted_text: params.untrustedText,
+      extraction_goal: params.extractionGoal,
+      output_schema: params.outputSchema,
+      model: params.model,
+      routing_policy: params.routingPolicy,
+      policy: params.policy,
+    });
+  }
+
+  async toolSearch(params: {
+    query: string;
+    maxResults?: number;
+    includeSchemas?: boolean;
+    sideEffectFilter?: "read_only" | "mutating";
+  }): Promise<ToolSearchResponse> {
+    return this.gatewayClient().searchTools({
+      task_id: this.taskId,
+      attempt_epoch: this.attemptEpoch,
+      query: params.query,
+      max_results: params.maxResults,
+      include_schemas: params.includeSchemas,
+      side_effect_filter: params.sideEffectFilter,
+    });
+  }
+
+  async toolBatch(
+    calls: Array<{
+      tool_name: string;
+      step_key?: string;
+      arguments: Record<string, unknown>;
+    }>,
+    maxConcurrency?: number,
+  ): Promise<ToolBatchResponse> {
+    return this.gatewayClient().invokeToolBatch({
+      task_id: this.taskId,
+      attempt_epoch: this.attemptEpoch,
+      calls,
+      max_concurrency: maxConcurrency,
+    });
+  }
+
+  async chatCompletions(
+    req: ChatCompletionRequest,
+  ): Promise<Record<string, unknown>> {
+    return this.gatewayClient().chatCompletions(req, this.taskHeaders());
+  }
+
+  async *streamChatCompletions(
+    req: ChatCompletionRequest,
+  ): AsyncGenerator<ChatCompletionChunk> {
+    yield* this.gatewayClient().streamChatCompletions(req, this.taskHeaders());
   }
 }
 
@@ -321,6 +460,7 @@ export async function runWorkerMain(argv: string[] = process.argv.slice(2)): Pro
       barrierResults: msg.barrier_results ?? {},
       ipc: conn,
       gatewayUrl,
+      taskToken: msg.task_token ?? null,
     });
     activeContexts.set(msg.task_id, ctx);
 

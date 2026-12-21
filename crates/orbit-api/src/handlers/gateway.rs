@@ -1,0 +1,1169 @@
+//! HTTP control plane gateway handlers.
+
+use super::*;
+
+/// `POST /v1/llm/chat/completions` — OpenAI-compatible mandatory LLM syscall gateway.
+pub async fn llm_chat_completions(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let gw = state.gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("LLM gateway is not configured".into()),
+            rid,
+        )
+    })?;
+
+    let task_id = extract_task_header(&headers, rid)?;
+    require_task_access(
+        &state,
+        &principal,
+        task_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+        rid,
+    )
+    .await?;
+
+    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+
+    let step_key = headers
+        .get("x-orbit-step-key")
+        .and_then(|v| v.to_str().ok())
+        .map(StepKey::new)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let priority = headers
+        .get("x-orbit-priority")
+        .and_then(|v| v.to_str().ok())
+        .map(priority_from_str)
+        .unwrap_or(TaskPriority::Normal);
+
+    let wants_stream = body.get("stream").and_then(|v| v.as_bool()) == Some(true);
+    if wants_stream {
+        let stream_res = gw
+            .chat_completions_stream(LlmProxyRequest {
+                task_id,
+                attempt_epoch,
+                step_key,
+                priority,
+                body,
+            })
+            .await
+            .map_err(|e| ApiError::from_gateway(e, rid))?;
+
+        use tokio_stream::StreamExt;
+        let byte_stream = tokio_stream::wrappers::ReceiverStream::new(stream_res.rx)
+            .map(|res| res.map_err(std::io::Error::other));
+        let mut resp = Response::new(axum::body::Body::from_stream(byte_stream));
+        *resp.status_mut() = StatusCode::OK;
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache"),
+        );
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(if stream_res.replayed { "true" } else { "false" })
+        {
+            resp.headers_mut().insert("x-orbit-replayed", val);
+        }
+        if let Ok(val) = axum::http::HeaderValue::from_str(if stream_res.cache_hit {
+            "true"
+        } else {
+            "false"
+        }) {
+            resp.headers_mut().insert("x-orbit-cache-hit", val);
+        }
+        if let Ok(val) = axum::http::HeaderValue::from_str(if stream_res.fallback_used {
+            "true"
+        } else {
+            "false"
+        }) {
+            resp.headers_mut().insert("x-orbit-fallback-used", val);
+        }
+        if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
+            resp.headers_mut().insert("x-orbit-selected-model", val);
+        }
+        if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_provider) {
+            resp.headers_mut().insert("x-orbit-provider", val);
+        }
+        let mode_str = match stream_res.execution_mode {
+            ExecutionMode::Live => "live",
+            ExecutionMode::RecordedReplay => "recorded_replay",
+            ExecutionMode::HybridFork => "hybrid_fork",
+        };
+        if let Ok(val) = axum::http::HeaderValue::from_str(mode_str) {
+            resp.headers_mut().insert("x-orbit-execution-mode", val);
+        }
+        if stream_res.steered {
+            resp.headers_mut().insert(
+                "x-orbit-steered",
+                axum::http::HeaderValue::from_static("true"),
+            );
+        }
+        if let Some(ref stage) = stream_res.compaction_stage {
+            if let Ok(val) = axum::http::HeaderValue::from_str(stage) {
+                resp.headers_mut().insert("x-orbit-compacted", val);
+            }
+            if let Ok(val) =
+                axum::http::HeaderValue::from_str(&stream_res.compaction_tokens_saved.to_string())
+            {
+                resp.headers_mut()
+                    .insert("x-orbit-compaction-tokens-saved", val);
+            }
+        }
+        if stream_res.sticky_provider_used {
+            resp.headers_mut().insert(
+                "x-orbit-sticky-provider",
+                axum::http::HeaderValue::from_static("true"),
+            );
+        }
+        if stream_res.pii_redacted_count > 0 {
+            if let Ok(val) =
+                axum::http::HeaderValue::from_str(&stream_res.pii_redacted_count.to_string())
+            {
+                resp.headers_mut().insert("x-orbit-pii-redacted", val);
+            }
+        }
+        return Ok(resp);
+    }
+
+    let proxy_res = gw
+        .chat_completions(LlmProxyRequest {
+            task_id,
+            attempt_epoch,
+            step_key,
+            priority,
+            body,
+        })
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+
+    let mut resp = Json(proxy_res.body).into_response();
+    if let Ok(val) =
+        axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
+    {
+        resp.headers_mut().insert("x-orbit-replayed", val);
+    }
+    if let Ok(val) =
+        axum::http::HeaderValue::from_str(if proxy_res.cache_hit { "true" } else { "false" })
+    {
+        resp.headers_mut().insert("x-orbit-cache-hit", val);
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(if proxy_res.fallback_used {
+        "true"
+    } else {
+        "false"
+    }) {
+        resp.headers_mut().insert("x-orbit-fallback-used", val);
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
+        resp.headers_mut().insert("x-orbit-selected-model", val);
+    }
+    let mode_str = match proxy_res.execution_mode {
+        ExecutionMode::Live => "live",
+        ExecutionMode::RecordedReplay => "recorded_replay",
+        ExecutionMode::HybridFork => "hybrid_fork",
+    };
+    if let Ok(val) = axum::http::HeaderValue::from_str(mode_str) {
+        resp.headers_mut().insert("x-orbit-execution-mode", val);
+    }
+    if proxy_res.steered {
+        resp.headers_mut().insert(
+            "x-orbit-steered",
+            axum::http::HeaderValue::from_static("true"),
+        );
+    }
+    if let Some(tier) = proxy_res.healing_tier {
+        if let Ok(val) = axum::http::HeaderValue::from_str(&tier.to_string()) {
+            resp.headers_mut().insert("x-orbit-healing-tier", val);
+        }
+    }
+    if let Some(ref stage) = proxy_res.compaction_stage {
+        if let Ok(val) = axum::http::HeaderValue::from_str(stage) {
+            resp.headers_mut().insert("x-orbit-compacted", val);
+        }
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(&proxy_res.compaction_tokens_saved.to_string())
+        {
+            resp.headers_mut()
+                .insert("x-orbit-compaction-tokens-saved", val);
+        }
+    }
+    if proxy_res.cached_prompt_tokens > 0 {
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(&proxy_res.cached_prompt_tokens.to_string())
+        {
+            resp.headers_mut().insert("x-orbit-cache-read-tokens", val);
+        }
+    }
+    if proxy_res.sticky_provider_used {
+        resp.headers_mut().insert(
+            "x-orbit-sticky-provider",
+            axum::http::HeaderValue::from_static("true"),
+        );
+    }
+    if proxy_res.pii_redacted_count > 0 {
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(&proxy_res.pii_redacted_count.to_string())
+        {
+            resp.headers_mut().insert("x-orbit-pii-redacted", val);
+        }
+    }
+    Ok(resp)
+}
+
+/// `POST /v1/responses` — OpenAI Responses API translator routed through `LlmGateway`.
+pub async fn llm_responses(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let gw = state.gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("LLM gateway is not configured".into()),
+            rid,
+        )
+    })?;
+
+    let task_id = extract_task_header(&headers, rid)?;
+    require_task_access(
+        &state,
+        &principal,
+        task_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+        rid,
+    )
+    .await?;
+    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+    let step_key = headers
+        .get("x-orbit-step-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| body.get("step_key").and_then(|v| v.as_str()))
+        .map(StepKey::new)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let priority = headers
+        .get("x-orbit-priority")
+        .and_then(|v| v.to_str().ok())
+        .map(priority_from_str)
+        .unwrap_or(TaskPriority::Normal);
+
+    let chat_body = orbit_core::responses_request_to_chat_body(&body)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let wants_stream = chat_body.get("stream").and_then(|v| v.as_bool()) == Some(true);
+    let response_id = format!("resp_{}", Uuid::new_v4().simple());
+
+    if wants_stream {
+        let stream_res = gw
+            .chat_completions_stream(LlmProxyRequest {
+                task_id,
+                attempt_epoch,
+                step_key,
+                priority,
+                body: chat_body,
+            })
+            .await
+            .map_err(|e| ApiError::from_gateway(e, rid))?;
+
+        let mut upstream_rx = stream_res.rx;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(32);
+        let resp_id_c = response_id.clone();
+        tokio::spawn(async move {
+            let mut buf = String::new();
+            let mut seq: u64 = 0;
+            while let Some(item) = upstream_rx.recv().await {
+                match item {
+                    Ok(bytes) => {
+                        buf.push_str(&String::from_utf8_lossy(&bytes));
+                        while let Some(idx) = buf.find("\n\n") {
+                            let frame = buf[..idx].to_string();
+                            buf = buf[idx + 2..].to_string();
+                            for line in frame.lines() {
+                                let trimmed = line.trim();
+                                let Some(data_str) = trimmed.strip_prefix("data:") else {
+                                    continue;
+                                };
+                                let payload_str = data_str.trim();
+                                if payload_str == "[DONE]" {
+                                    continue;
+                                }
+                                if let Ok(chunk) =
+                                    serde_json::from_str::<serde_json::Value>(payload_str)
+                                {
+                                    for (ev_name, ev_json) in
+                                        orbit_core::chat_sse_chunk_to_responses_sse_frames(
+                                            &chunk, &resp_id_c, &mut seq,
+                                        )
+                                    {
+                                        let sse = format!("event: {ev_name}\ndata: {ev_json}\n\n");
+                                        if tx.send(Ok(axum::body::Bytes::from(sse))).await.is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
+                        return;
+                    }
+                }
+            }
+        });
+
+        let byte_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+        let mut resp = Response::new(axum::body::Body::from_stream(byte_stream));
+        *resp.status_mut() = StatusCode::OK;
+        resp.headers_mut().insert(
+            header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+        resp.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache"),
+        );
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(if stream_res.replayed { "true" } else { "false" })
+        {
+            resp.headers_mut().insert("x-orbit-replayed", val);
+        }
+        return Ok(resp);
+    }
+
+    let proxy_res = gw
+        .chat_completions(LlmProxyRequest {
+            task_id,
+            attempt_epoch,
+            step_key,
+            priority,
+            body: chat_body,
+        })
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+
+    let responses_body = orbit_core::chat_response_to_responses_body(
+        &proxy_res.body,
+        &response_id,
+        OffsetDateTime::now_utc().unix_timestamp(),
+    );
+    let mut resp = Json(responses_body).into_response();
+    if let Ok(val) =
+        axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
+    {
+        resp.headers_mut().insert("x-orbit-replayed", val);
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
+        resp.headers_mut().insert("x-orbit-selected-model", val);
+    }
+    if proxy_res.pii_redacted_count > 0 {
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(&proxy_res.pii_redacted_count.to_string())
+        {
+            resp.headers_mut().insert("x-orbit-pii-redacted", val);
+        }
+    }
+    Ok(resp)
+}
+
+/// `POST /v1/embeddings` — Governed OpenAI-compatible embeddings pass-through.
+pub async fn llm_embeddings(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let gw = state.gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("LLM gateway is not configured".into()),
+            rid,
+        )
+    })?;
+
+    let task_id = extract_task_header(&headers, rid)?;
+    require_task_access(
+        &state,
+        &principal,
+        task_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+        rid,
+    )
+    .await?;
+    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+    let step_key = headers
+        .get("x-orbit-step-key")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| body.get("step_key").and_then(|v| v.as_str()))
+        .map(StepKey::new)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let priority = headers
+        .get("x-orbit-priority")
+        .and_then(|v| v.to_str().ok())
+        .map(priority_from_str)
+        .unwrap_or(TaskPriority::Normal);
+
+    let proxy_res = gw
+        .embeddings(LlmProxyRequest {
+            task_id,
+            attempt_epoch,
+            step_key,
+            priority,
+            body,
+        })
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+
+    let mut resp = Json(proxy_res.body).into_response();
+    if let Ok(val) =
+        axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
+    {
+        resp.headers_mut().insert("x-orbit-replayed", val);
+    }
+    if proxy_res.pii_redacted_count > 0 {
+        if let Ok(val) =
+            axum::http::HeaderValue::from_str(&proxy_res.pii_redacted_count.to_string())
+        {
+            resp.headers_mut().insert("x-orbit-pii-redacted", val);
+        }
+    }
+    Ok(resp)
+}
+
+pub(super) fn tool_to_dto(spec: ToolSpec) -> ToolResponse {
+    let input_schema =
+        serde_json::from_str(&spec.input_schema_json).unwrap_or_else(|_| serde_json::json!({}));
+    ToolResponse {
+        tool_id: spec.tool_id,
+        name: spec.name,
+        kind: spec.kind,
+        description: spec.description,
+        input_schema,
+        pinned_definition_digest: spec.pinned_definition_digest,
+        trust_level: spec.trust_level,
+        side_effect_class: spec.side_effect_class,
+        default_replay_policy: spec.default_replay_policy,
+        endpoint_url: spec.endpoint_url,
+        root_dir: spec.root_dir,
+        quarantined: spec.quarantined,
+        timeout_ms: spec.timeout_ms,
+        sandbox_policy: spec.sandbox_policy,
+        wasm_artifact_ref: spec.wasm_artifact_ref,
+        created_at: spec.created_at,
+    }
+}
+
+pub(super) fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, StateError> {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !cleaned.len().is_multiple_of(4) {
+        return Err(StateError::Core(CoreError::InvalidIdentifier {
+            reason: "invalid base64 length".to_string(),
+        }));
+    }
+    let val = |b: u8| -> Result<u8, StateError> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid base64 character '{}'", b as char),
+            })),
+        }
+    };
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    let (chunks, _) = cleaned.as_chunks::<4>();
+    for chunk in chunks {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2])?;
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3])?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `POST /v1/tools`
+pub async fn register_tool(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterToolRequest>,
+) -> Result<(StatusCode, Json<ToolResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManageTool)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let now = OffsetDateTime::now_utc();
+    let pinned_digest = match req.pinned_definition_digest {
+        Some(d) => d,
+        None => compute_tool_definition_digest(&req.name, &req.description, &req.input_schema)
+            .map_err(|e| ApiError::from_state(e, rid))?,
+    };
+    let input_schema_json = serde_json::to_string(&req.input_schema)
+        .map_err(|e| ApiError::from_state(StateError::Serialization(e), rid))?;
+    let wasm_artifact_ref = if let Some(b64) = req.wasm_bytes_base64.as_deref() {
+        let bytes = decode_base64_bytes(b64).map_err(|e| ApiError::from_state(e, rid))?;
+        let pref = state
+            .artifacts
+            .put_bytes(&bytes)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        Some(pref)
+    } else {
+        None
+    };
+    let sandbox_policy = req.sandbox_policy.or_else(|| {
+        if req.kind == orbit_core::ToolKind::Wasm {
+            Some(orbit_core::SandboxPolicy::default_wasm())
+        } else {
+            None
+        }
+    });
+    let spec = ToolSpec {
+        tool_id: req
+            .tool_id
+            .unwrap_or_else(|| ToolId::from_uuid(Uuid::new_v4())),
+        name: req.name,
+        kind: req.kind,
+        description: req.description,
+        input_schema_json,
+        pinned_definition_digest: pinned_digest,
+        trust_level: req.trust_level,
+        side_effect_class: req.side_effect_class,
+        default_replay_policy: req.default_replay_policy,
+        endpoint_url: req.endpoint_url,
+        root_dir: req.root_dir,
+        quarantined: false,
+        timeout_ms: req.timeout_ms,
+        sandbox_policy,
+        wasm_artifact_ref,
+        created_at: now,
+    };
+
+    state
+        .store
+        .register_tool(&spec)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
+        .store
+        .set_tool_tenant(spec.tool_id, &principal.tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok((StatusCode::CREATED, Json(tool_to_dto(spec))))
+}
+
+/// `GET /v1/tools`
+pub async fn list_tools(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<Json<ListToolsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let tools = state
+        .store
+        .list_tools_for_tenant(&principal.tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(ListToolsResponse {
+        tools: tools.into_iter().map(tool_to_dto).collect(),
+    }))
+}
+
+/// `POST /v1/tools/{tool_id}/approve-pin`
+pub async fn approve_tool_pin(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(tool_id): Path<Uuid>,
+    Json(req): Json<ApproveToolPinRequest>,
+) -> Result<Json<ToolResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = ToolId::from_uuid(tool_id);
+    require_tool_access(&state, &principal, tid, AuthAction::ManageTool, rid).await?;
+    let now = OffsetDateTime::now_utc();
+    let updated = state
+        .store
+        .approve_tool_pin(tid, &req.pinned_definition_digest, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(tool_to_dto(updated)))
+}
+
+/// `POST /v1/tools/invoke`
+pub async fn invoke_tool(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<InvokeToolRequest>,
+) -> Result<Json<InvokeToolResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let tgw = state.tool_gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("Tool gateway is not configured".into()),
+            rid,
+        )
+    })?;
+
+    let task_id = extract_task_header(&headers, rid)?;
+    require_task_access(
+        &state,
+        &principal,
+        task_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+        rid,
+    )
+    .await?;
+    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+
+    let resp = tgw
+        .invoke_tool(ToolInvokeInput {
+            task_id,
+            attempt_epoch,
+            req,
+        })
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+
+    Ok(Json(resp))
+}
+
+/// `GET /v1/artifacts/{digest}/slice`
+pub async fn get_artifact_slice(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(digest_str): Path<String>,
+    Query(query): Query<ArtifactSliceQuery>,
+) -> Result<Json<ArtifactSliceResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let digest = ContentDigest::new(digest_str)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let pref = orbit_core::PayloadRef::Blob {
+        digest: digest.clone(),
+        media_type: "application/octet-stream".to_string(),
+        byte_len: 0,
+    };
+    let bytes = state
+        .artifacts
+        .get_bytes(&pref)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    let total_bytes = bytes.len() as u64;
+    let offset = query.offset.unwrap_or(0).min(total_bytes);
+    let limit = query.limit.unwrap_or(4096).min(1_048_576);
+    let start = offset as usize;
+    let end = (offset.saturating_add(limit)).min(total_bytes) as usize;
+    let slice = &bytes[start..end];
+    let content = String::from_utf8_lossy(slice).into_owned();
+    let eof = (end as u64) >= total_bytes;
+
+    Ok(Json(ArtifactSliceResponse {
+        digest,
+        offset,
+        limit,
+        total_bytes,
+        content,
+        eof,
+    }))
+}
+
+pub(super) fn model_to_dto(m: StoredModel) -> ModelResponse {
+    ModelResponse {
+        model_id: m.spec.model_id,
+        provider: m.spec.provider,
+        display_name: m.spec.display_name,
+        capabilities: m.spec.capabilities,
+        context_window_tokens: m.spec.context_window_tokens,
+        cost_tier: m.spec.cost_tier,
+        input_nano_usd_per_token: m.spec.input_nano_usd_per_token,
+        output_nano_usd_per_token: m.spec.output_nano_usd_per_token,
+        expected_latency_ms: m.spec.expected_latency_ms,
+        health: m.spec.health,
+        enabled: m.spec.enabled,
+        upstream_model_id: m.spec.upstream_model_id,
+        updated_at: m.updated_at,
+    }
+}
+
+/// `POST /v1/models` — Register or update a model in the catalog.
+pub async fn register_model(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterModelRequest>,
+) -> Result<(StatusCode, Json<ModelResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManageTool)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let spec = ModelSpec {
+        model_id: req.model_id,
+        provider: req.provider,
+        display_name: req.display_name,
+        capabilities: req.capabilities,
+        context_window_tokens: req.context_window_tokens,
+        cost_tier: req.cost_tier,
+        input_nano_usd_per_token: req.input_nano_usd_per_token,
+        output_nano_usd_per_token: req.output_nano_usd_per_token,
+        expected_latency_ms: req.expected_latency_ms,
+        health: req.health,
+        enabled: req.enabled,
+        upstream_model_id: req.upstream_model_id,
+    };
+    let stored = state
+        .store
+        .register_model(&spec, OffsetDateTime::now_utc())
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((StatusCode::CREATED, Json(model_to_dto(stored))))
+}
+
+/// `GET /v1/models` — List registered models in the catalog.
+pub async fn list_models(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<Json<orbit_protocol::ListModelsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let models = state
+        .store
+        .list_models()
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(orbit_protocol::ListModelsResponse {
+        models: models.into_iter().map(model_to_dto).collect(),
+    }))
+}
+
+pub(super) fn provider_to_dto(
+    spec: orbit_core::ProviderSpec,
+    gateway: Option<&Arc<orbit_gateway::LlmGateway<dyn orbit_state::StateStore>>>,
+    now: OffsetDateTime,
+) -> orbit_protocol::ProviderResponse {
+    let configured = gateway.is_some_and(|gw| gw.vault().is_provider_configured(&spec));
+    let health = gateway.map(|gw| {
+        let snap = gw
+            .health_registry()
+            .snapshot_provider(&spec.provider_id, now);
+        orbit_protocol::ProviderHealthDto {
+            circuit_state: snap.circuit_state,
+            ewma_latency_ms: snap.ewma_latency_ms,
+            ewma_ttft_ms: snap.ewma_ttft_ms,
+            ewma_tpot_ms: snap.ewma_tpot_ms,
+            error_rate: snap.error_rate,
+            in_flight: snap.in_flight,
+            cooldown_remaining_secs: snap.cooldown_remaining_secs,
+            remaining_requests: snap.remaining_requests,
+            remaining_tokens: snap.remaining_tokens,
+            total_requests: snap.total_requests,
+            total_failures: snap.total_failures,
+            total_rate_limits: snap.total_rate_limits,
+            peak_ewma_score: snap.peak_ewma_score,
+        }
+    });
+    orbit_protocol::ProviderResponse {
+        provider_id: spec.provider_id,
+        display_name: spec.display_name,
+        protocol: spec.protocol,
+        base_url: spec.base_url,
+        env_api_key_names: spec.env_api_key_names,
+        auth_scheme: spec.auth_scheme,
+        default_headers: spec.default_headers,
+        quirks: spec.quirks,
+        default_rpm: spec.default_rpm,
+        default_tpm: spec.default_tpm,
+        enabled: spec.enabled,
+        builtin: spec.builtin,
+        configured,
+        health,
+    }
+}
+
+/// `GET /v1/providers` — List built-in and custom LLM providers (without raw API keys).
+pub async fn list_providers(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<Json<orbit_protocol::ListProvidersResponse>, ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ReadState,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+    let providers = if let Some(ref gw) = state.gateway {
+        gw.effective_providers().await
+    } else {
+        orbit_core::builtin_provider_presets()
+            .into_iter()
+            .map(orbit_gateway::resolve_provider_env)
+            .collect()
+    };
+    let gw_ref = state.gateway.as_ref();
+    let now = OffsetDateTime::now_utc();
+    Ok(Json(orbit_protocol::ListProvidersResponse {
+        providers: providers
+            .into_iter()
+            .map(|p| provider_to_dto(p, gw_ref, now))
+            .collect(),
+    }))
+}
+
+/// `GET /v1/providers/{provider_id}` — Fetch a single provider specification.
+pub async fn get_provider(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+    Path(provider_id): Path<String>,
+) -> Result<Json<orbit_protocol::ProviderResponse>, ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ReadState,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+    let providers = if let Some(ref gw) = state.gateway {
+        gw.effective_providers().await
+    } else {
+        orbit_core::builtin_provider_presets()
+            .into_iter()
+            .map(orbit_gateway::resolve_provider_env)
+            .collect()
+    };
+    let spec = providers
+        .into_iter()
+        .find(|p| p.provider_id == provider_id)
+        .ok_or_else(|| {
+            ApiError::from_state(
+                orbit_state::StateError::NotFound(format!("provider '{provider_id}' not found")),
+                rid,
+            )
+        })?;
+    Ok(Json(provider_to_dto(
+        spec,
+        state.gateway.as_ref(),
+        OffsetDateTime::now_utc(),
+    )))
+}
+
+/// `POST /v1/providers` — Register or override a provider (raw API keys are never stored in DB).
+pub async fn register_provider(
+    State(state): State<AppState>,
+    Extension(principal): Extension<orbit_core::AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<orbit_protocol::RegisterProviderRequest>,
+) -> Result<(StatusCode, Json<orbit_protocol::ProviderResponse>), ApiError> {
+    let rid = req_id(&headers);
+    orbit_core::authorize_action(
+        &principal,
+        &principal.tenant_id,
+        orbit_core::AuthAction::ManageTool,
+    )
+    .map_err(|e| ApiError::from_state(e.into(), rid))?;
+
+    let builtin_preset = orbit_core::builtin_provider_presets()
+        .into_iter()
+        .find(|p| p.provider_id == req.provider_id);
+
+    let spec = orbit_core::ProviderSpec {
+        provider_id: req.provider_id,
+        display_name: req.display_name,
+        protocol: req.protocol,
+        base_url: req.base_url,
+        env_api_key_names: builtin_preset
+            .as_ref()
+            .map(|p| p.env_api_key_names.clone())
+            .unwrap_or_default(),
+        secret_prefixes: builtin_preset
+            .as_ref()
+            .map(|p| p.secret_prefixes.clone())
+            .unwrap_or_default(),
+        auth_scheme: req.auth_scheme,
+        default_headers: req.default_headers,
+        quirks: req.quirks,
+        default_rpm: req.default_rpm,
+        default_tpm: req.default_tpm,
+        enabled: req.enabled,
+        builtin: builtin_preset.is_some(),
+    };
+    orbit_core::validate_provider_spec(&spec).map_err(|e| ApiError::from_state(e.into(), rid))?;
+
+    let now = OffsetDateTime::now_utc();
+    let stored = state
+        .store
+        .upsert_provider(&principal.tenant_id, &spec, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    if let Some(ref gw) = state.gateway {
+        if stored.spec.default_rpm.is_some() || stored.spec.default_tpm.is_some() {
+            gw.shaper().set_provider_limit(
+                &stored.spec.provider_id,
+                orbit_gateway::RateLimitConfig {
+                    rpm: stored.spec.default_rpm.unwrap_or(600),
+                    tpm: stored.spec.default_tpm.unwrap_or(1_000_000),
+                    window: std::time::Duration::from_secs(60),
+                },
+            );
+        }
+    }
+
+    let mut out_spec = stored.spec;
+    if let Some(b) = builtin_preset {
+        out_spec.env_api_key_names = b.env_api_key_names;
+        out_spec.secret_prefixes = b.secret_prefixes;
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(provider_to_dto(out_spec, state.gateway.as_ref(), now)),
+    ))
+}
+
+/// `POST /v1/models/{model_id}/health` — Update a model's runtime health status.
+pub async fn set_model_health(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(model_id): Path<String>,
+    Json(req): Json<SetModelHealthRequest>,
+) -> Result<Json<ModelResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManageWorker)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let updated = state
+        .store
+        .set_model_health(&model_id, req.health, OffsetDateTime::now_utc())
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(model_to_dto(updated)))
+}
+
+/// `POST /v1/models/route` — Evaluate policy-driven model selection.
+pub async fn route_model(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<RouteModelRequest>,
+) -> Result<Json<RoutingDecisionResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(tid) = req.task_id {
+        require_task_access(&state, &principal, tid, AuthAction::ReadState, rid).await?;
+    }
+    let now = OffsetDateTime::now_utc();
+    let models: Vec<ModelSpec> = state
+        .store
+        .list_models()
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .into_iter()
+        .map(|m| m.spec)
+        .collect();
+
+    let cap_set = if let Some(tid) = req.task_id {
+        state
+            .store
+            .list_capability_grants(tid)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+    } else {
+        // Dry-run evaluation without task_id grants every registered model
+        let mut s = CapabilitySet::new();
+        for m in &models {
+            if let Ok(cap) =
+                orbit_core::Capability::llm(&m.model_id, orbit_core::WildcardPolicy::Deny)
+            {
+                let _ = s.insert(CapabilityGrant {
+                    id: GrantId::from_uuid(Uuid::new_v4()),
+                    capability: cap,
+                    expires_at: now + time::Duration::hours(1),
+                    revoked: false,
+                    bound_params: std::collections::BTreeMap::new(),
+                });
+            }
+        }
+        s
+    };
+
+    let dec = select_model(
+        &models,
+        &req.policy,
+        &cap_set,
+        req.budget_pressure_restrict_premium,
+        now,
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    Ok(Json(RoutingDecisionResponse {
+        selected_model_id: dec.selected_model_id,
+        provider: dec.provider,
+        cost_tier: dec.cost_tier,
+        fallback_used: dec.fallback_used,
+        budget_tier_restricted: dec.budget_tier_restricted,
+        reason: dec.reason,
+        skipped_models: dec.skipped_models,
+        candidate_chain: dec.candidate_chain,
+    }))
+}
+
+/// `POST /v1/context/compact` — Reversible prefix-preserving context compaction.
+pub async fn compact_context(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<orbit_protocol::CompactContextRequest>,
+) -> Result<Json<orbit_protocol::CompactContextResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    ensure_task_in_tenant(&state, &principal, &req.task_id, rid).await?;
+    let gw = state.gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("LLM gateway is not configured".into()),
+            rid,
+        )
+    })?;
+    let resp = gw
+        .compact_context(req)
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    Ok(Json(resp))
+}
+
+/// `POST /v1/tools/search` — Capability-filtered BM25 tool search (`INV-06`).
+pub async fn search_tools(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<orbit_protocol::SearchToolsRequest>,
+) -> Result<Json<orbit_protocol::SearchToolsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    ensure_task_in_tenant(&state, &principal, &req.task_id, rid).await?;
+    let tgw = state.tool_gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("Tool gateway is not configured".into()),
+            rid,
+        )
+    })?;
+    let resp = tgw
+        .search_tools(req)
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    Ok(Json(resp))
+}
+
+/// `POST /v1/tools/batch` — Bounded concurrent execution of validated read-only tools (`INV-05`).
+pub async fn invoke_tool_batch(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<orbit_protocol::InvokeToolBatchRequest>,
+) -> Result<Json<orbit_protocol::InvokeToolBatchResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    ensure_task_in_tenant(&state, &principal, &req.task_id, rid).await?;
+    let tgw = state.tool_gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("Tool gateway is not configured".into()),
+            rid,
+        )
+    })?;
+    let resp = tgw
+        .invoke_batch(req)
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    Ok(Json(resp))
+}
+
+/// `POST /v1/quarantine/extract` — CaMeL-style QuarantinedReader (`Q-LLM`) tool-free extraction.
+pub async fn quarantined_extract(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<orbit_protocol::QuarantinedExtractRequest>,
+) -> Result<Json<orbit_protocol::QuarantinedExtractResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_task_access(
+        &state,
+        &principal,
+        req.task_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+        rid,
+    )
+    .await?;
+    let gw = state.gateway.as_ref().ok_or_else(|| {
+        ApiError::from_state(
+            StateError::NotFound("LLM gateway is not configured".into()),
+            rid,
+        )
+    })?;
+    let resp = gw
+        .quarantined_extract(req, OffsetDateTime::now_utc())
+        .await
+        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    Ok(Json(resp))
+}

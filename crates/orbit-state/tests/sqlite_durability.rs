@@ -33,6 +33,7 @@ fn sample_agent() -> AgentSpec {
             capability: Capability::mcp_tool("stripe", "charge", WildcardPolicy::Deny).unwrap(),
             expires_at: ts(10_000),
             revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
         })
         .unwrap();
 
