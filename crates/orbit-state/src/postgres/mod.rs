@@ -2684,6 +2684,72 @@ impl StateStore for PostgresStore {
     async fn publish_provider_cooldown(&self, payload_json: &str) -> Result<(), StateError> {
         self.publish_provider_cooldown_impl(payload_json).await
     }
+
+    async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError> {
+        let wm_unix: Option<i64> = sqlx::query_scalar(
+            "SELECT high_water_unix_secs FROM license_clock_watermark WHERE id = 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let event_max_ts: Option<String> =
+            sqlx::query_scalar::<_, Option<String>>("SELECT MAX(ts) FROM events")
+                .fetch_one(&self.pool)
+                .await?;
+
+        let event_unix = match event_max_ts {
+            Some(ts) => Some(parse_ts(&ts)?.unix_timestamp()),
+            None => None,
+        };
+
+        let combined = match (wm_unix, event_unix) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        combined
+            .map(|secs| {
+                OffsetDateTime::from_unix_timestamp(secs)
+                    .map_err(|e| StateError::Timestamp(format!("invalid watermark timestamp: {e}")))
+            })
+            .transpose()
+    }
+
+    async fn advance_clock_watermark(
+        &self,
+        now: OffsetDateTime,
+        license_id: &str,
+    ) -> Result<OffsetDateTime, StateError> {
+        let now_unix = now.unix_timestamp();
+        let now_str = format_ts(now)?;
+        let stored_unix: i64 = sqlx::query_scalar(
+            "INSERT INTO license_clock_watermark (id, high_water_unix_secs, license_id, updated_at)
+             VALUES (1, $1, $2, $3)
+             ON CONFLICT(id) DO UPDATE SET
+                 high_water_unix_secs = GREATEST(license_clock_watermark.high_water_unix_secs, EXCLUDED.high_water_unix_secs),
+                 license_id = CASE
+                     WHEN EXCLUDED.high_water_unix_secs >= license_clock_watermark.high_water_unix_secs
+                     THEN EXCLUDED.license_id
+                     ELSE license_clock_watermark.license_id
+                 END,
+                 updated_at = CASE
+                     WHEN EXCLUDED.high_water_unix_secs >= license_clock_watermark.high_water_unix_secs
+                     THEN EXCLUDED.updated_at
+                     ELSE license_clock_watermark.updated_at
+                 END
+             RETURNING high_water_unix_secs",
+        )
+        .bind(now_unix)
+        .bind(license_id)
+        .bind(&now_str)
+        .fetch_one(&self.pool)
+        .await?;
+
+        OffsetDateTime::from_unix_timestamp(stored_unix)
+            .map_err(|e| StateError::Timestamp(format!("invalid watermark timestamp: {e}")))
+    }
 }
 
 pub(super) fn row_to_provider(row: &PgRow) -> Result<crate::store::StoredProvider, StateError> {

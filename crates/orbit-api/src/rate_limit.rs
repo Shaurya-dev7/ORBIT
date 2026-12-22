@@ -175,14 +175,25 @@ impl ApiRateLimiter {
     }
 }
 
-/// Shared runtime operational state (rate limiter + GC counters + optional `/metrics` bearer token + license status).
+/// Shared runtime operational state (rate limiter + GC counters + optional `/metrics` bearer token + license guard).
 pub struct OpsRuntimeState {
     pub rate_limiter: Arc<ApiRateLimiter>,
     pub gc_runs_total: AtomicU64,
     pub gc_rows_reclaimed_total: AtomicU64,
     pub gc_artifacts_reclaimed_total: AtomicU64,
     pub metrics_bearer_token: Option<String>,
+    pub clock: Arc<dyn orbit_core::OrbitClock>,
+    pub license_token: std::sync::RwLock<Option<String>>,
+    pub license_keyring: std::sync::RwLock<Vec<(String, [u8; 32])>>,
+    pub deployment_id: std::sync::RwLock<Option<String>>,
     pub license_status: std::sync::RwLock<orbit_core::LicenseStatus>,
+}
+
+fn default_keyring_vec() -> Vec<(String, [u8; 32])> {
+    orbit_core::VERIFYING_KEY_RING
+        .iter()
+        .map(|e| (e.kid.to_string(), e.public_key))
+        .collect()
 }
 
 impl OpsRuntimeState {
@@ -192,12 +203,20 @@ impl OpsRuntimeState {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let deployment_id = std::env::var("ORBIT_DEPLOYMENT_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         Self {
             rate_limiter: Arc::new(ApiRateLimiter::from_env(auth_mode)),
             gc_runs_total: AtomicU64::new(0),
             gc_rows_reclaimed_total: AtomicU64::new(0),
             gc_artifacts_reclaimed_total: AtomicU64::new(0),
             metrics_bearer_token,
+            clock: Arc::new(orbit_state::SystemClock),
+            license_token: std::sync::RwLock::new(None),
+            license_keyring: std::sync::RwLock::new(default_keyring_vec()),
+            deployment_id: std::sync::RwLock::new(deployment_id),
             license_status: std::sync::RwLock::new(orbit_core::LicenseStatus::community()),
         }
     }
@@ -213,7 +232,118 @@ impl OpsRuntimeState {
             gc_rows_reclaimed_total: AtomicU64::new(0),
             gc_artifacts_reclaimed_total: AtomicU64::new(0),
             metrics_bearer_token,
+            clock: Arc::new(orbit_state::SystemClock),
+            license_token: std::sync::RwLock::new(None),
+            license_keyring: std::sync::RwLock::new(default_keyring_vec()),
+            deployment_id: std::sync::RwLock::new(None),
             license_status: std::sync::RwLock::new(orbit_core::LicenseStatus::community()),
+        }
+    }
+
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn orbit_core::OrbitClock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Configures the active offline license token, verifying key ring, deployment binding, and initial status.
+    pub fn configure_license(
+        &self,
+        token: Option<String>,
+        keyring: Vec<(String, [u8; 32])>,
+        deployment_id: Option<String>,
+        status: orbit_core::LicenseStatus,
+    ) {
+        *self
+            .license_token
+            .write()
+            .expect("license_token lock poisoned") = token;
+        *self
+            .license_keyring
+            .write()
+            .expect("license_keyring lock poisoned") = keyring;
+        *self
+            .deployment_id
+            .write()
+            .expect("deployment_id lock poisoned") = deployment_id;
+        *self
+            .license_status
+            .write()
+            .expect("license_status lock poisoned") = status;
+    }
+
+    /// Re-verifies the configured offline license against `self.clock.now()` and the durable DB
+    /// `clock_watermark`, updating `license_status` and advancing the watermark on success.
+    pub async fn verify_and_enforce_license(
+        &self,
+        store: &dyn orbit_state::StateStore,
+    ) -> Result<orbit_core::LicenseStatus, orbit_core::CoreError> {
+        let token_opt = self
+            .license_token
+            .read()
+            .expect("license_token lock poisoned")
+            .clone();
+
+        let Some(raw_token) = token_opt else {
+            if cfg!(feature = "commercial") {
+                return Err(orbit_core::CoreError::LicenseInvalid {
+                    reason: "ORBIT_LICENSE_KEY is required in commercial builds".to_string(),
+                });
+            }
+            return Ok(self
+                .license_status
+                .read()
+                .expect("license_status lock poisoned")
+                .clone());
+        };
+
+        let now = self.clock.now();
+        let watermark = store.get_clock_watermark().await.ok().flatten();
+        let deployment_id = self
+            .deployment_id
+            .read()
+            .expect("deployment_id lock poisoned")
+            .clone();
+        let ctx = orbit_core::LicenseEvalContext {
+            now,
+            clock_watermark: watermark,
+            orbit_version: env!("CARGO_PKG_VERSION").to_string(),
+            deployment_id,
+            max_clock_skew_secs: orbit_core::DEFAULT_MAX_CLOCK_SKEW_SECS,
+        };
+
+        let keyring_owned = self
+            .license_keyring
+            .read()
+            .expect("license_keyring lock poisoned")
+            .clone();
+        let keyring_refs: Vec<(&str, [u8; 32])> = keyring_owned
+            .iter()
+            .map(|(kid, pk)| (kid.as_str(), *pk))
+            .collect();
+
+        match orbit_core::verify_license_against_keyring(&raw_token, &keyring_refs, &ctx) {
+            Ok(status) => {
+                *self
+                    .license_status
+                    .write()
+                    .expect("license_status lock poisoned") = status.clone();
+                if let Some(ref lid) = status.license_id {
+                    let _ = store.advance_clock_watermark(now, lid).await;
+                }
+                Ok(status)
+            }
+            Err(err) => {
+                {
+                    let mut guard = self
+                        .license_status
+                        .write()
+                        .expect("license_status lock poisoned");
+                    guard.valid = false;
+                    guard.detail = Some(err.code().to_string());
+                }
+                Err(err)
+            }
         }
     }
 }

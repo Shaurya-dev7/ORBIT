@@ -1473,6 +1473,78 @@ impl SqliteStore {
         let _ = self.wal_checkpoint(WalCheckpointMode::Passive).await?;
         Ok(true)
     }
+
+    pub(super) async fn get_clock_watermark_impl(
+        &self,
+    ) -> Result<Option<OffsetDateTime>, StateError> {
+        let wm_unix: Option<i64> = sqlx::query_scalar(
+            "SELECT high_water_unix_secs FROM license_clock_watermark WHERE id = 1",
+        )
+        .fetch_optional(&self.reader_pool)
+        .await?;
+
+        let event_max_ts: Option<String> =
+            sqlx::query_scalar::<_, Option<String>>("SELECT MAX(ts) FROM events")
+                .fetch_one(&self.reader_pool)
+                .await?;
+
+        let event_unix = match event_max_ts {
+            Some(ts) => Some(parse_ts(&ts)?.unix_timestamp()),
+            None => None,
+        };
+
+        let combined = match (wm_unix, event_unix) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+
+        combined
+            .map(|secs| {
+                OffsetDateTime::from_unix_timestamp(secs)
+                    .map_err(|e| StateError::Timestamp(format!("invalid watermark timestamp: {e}")))
+            })
+            .transpose()
+    }
+
+    pub(super) async fn advance_clock_watermark_impl(
+        &self,
+        now: OffsetDateTime,
+        license_id: &str,
+    ) -> Result<OffsetDateTime, StateError> {
+        let now_unix = now.unix_timestamp();
+        let now_str = fmt_ts(now)?;
+        sqlx::query(
+            "INSERT INTO license_clock_watermark (id, high_water_unix_secs, license_id, updated_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                 high_water_unix_secs = MAX(license_clock_watermark.high_water_unix_secs, excluded.high_water_unix_secs),
+                 license_id = CASE
+                     WHEN excluded.high_water_unix_secs >= license_clock_watermark.high_water_unix_secs
+                     THEN excluded.license_id
+                     ELSE license_clock_watermark.license_id
+                 END,
+                 updated_at = CASE
+                     WHEN excluded.high_water_unix_secs >= license_clock_watermark.high_water_unix_secs
+                     THEN excluded.updated_at
+                     ELSE license_clock_watermark.updated_at
+                 END",
+        )
+        .bind(now_unix)
+        .bind(license_id)
+        .bind(&now_str)
+        .execute(&self.writer_pool)
+        .await?;
+
+        let stored_unix: i64 = sqlx::query_scalar(
+            "SELECT high_water_unix_secs FROM license_clock_watermark WHERE id = 1",
+        )
+        .fetch_one(&self.writer_pool)
+        .await?;
+        OffsetDateTime::from_unix_timestamp(stored_unix)
+            .map_err(|e| StateError::Timestamp(format!("invalid watermark timestamp: {e}")))
+    }
 }
 
 #[async_trait::async_trait]
@@ -2461,6 +2533,18 @@ impl StateStore for SqliteStore {
 
     async fn wal_checkpoint_passive_if_sqlite(&self) -> Result<bool, StateError> {
         self.wal_checkpoint_passive_if_sqlite_impl().await
+    }
+
+    async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError> {
+        self.get_clock_watermark_impl().await
+    }
+
+    async fn advance_clock_watermark(
+        &self,
+        now: OffsetDateTime,
+        license_id: &str,
+    ) -> Result<OffsetDateTime, StateError> {
+        self.advance_clock_watermark_impl(now, license_id).await
     }
 }
 

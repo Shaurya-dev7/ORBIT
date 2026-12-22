@@ -87,9 +87,13 @@ pub use ids::{
     WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
-    parse_verifying_key_hex, require_license_tier, sign_license_claims_with_seed,
-    verify_license_key, LicenseClaims, LicenseStatus, LicenseTier,
-    DEFAULT_ORBIT_LICENSE_PUBLIC_KEY_HEX, LICENSE_TOKEN_PREFIX,
+    decode_license_claims_unverified, evaluate_license_policy,
+    evaluate_license_policy_with_revoked, parse_seed_hex, parse_verifying_key_hex,
+    require_license_tier, sign_license_claims_with_seed, verify_license_against_keyring,
+    verify_license_against_keyring_with_revoked, verify_license_key, verify_license_with_context,
+    LicenseClaims, LicenseEvalContext, LicenseStatus, LicenseTier, VerifyingKeyEntry,
+    DEFAULT_LICENSE_KID, DEFAULT_MAX_CLOCK_SKEW_SECS, DEFAULT_ORBIT_LICENSE_PUBLIC_KEY_HEX,
+    LICENSE_SIGNING_DOMAIN, LICENSE_TOKEN_PREFIX, REVOKED_LICENSE_IDS, VERIFYING_KEY_RING,
 };
 pub use pii::{
     is_valid_iban, is_valid_luhn, is_valid_verhoeff, scan_and_transform_text, PiiAction,

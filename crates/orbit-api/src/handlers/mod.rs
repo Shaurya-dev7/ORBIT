@@ -174,6 +174,10 @@ impl ApiError {
                     | CoreError::TenantAccessDenied { .. }
                     | CoreError::TenantSuspended { .. }
                     | CoreError::LicenseInvalid { .. }
+                    | CoreError::LicenseRevoked { .. }
+                    | CoreError::LicenseClockRollback { .. }
+                    | CoreError::LicenseBindingMismatch { .. }
+                    | CoreError::LicenseVersionExceeded { .. }
                     | CoreError::LicenseExpired { .. } => StatusCode::FORBIDDEN,
                     CoreError::Unauthenticated { .. } | CoreError::ApiKeyInvalid { .. } => {
                         StatusCode::UNAUTHORIZED
@@ -633,6 +637,8 @@ pub async fn health(
                     dt.format(&time::format_description::well_known::Rfc3339)
                         .ok()
                 }),
+                in_grace_period: lic.in_grace_period,
+                detail: lic.detail.clone(),
                 max_tenants: lic.max_tenants,
                 max_concurrent_tasks: lic.max_concurrent_tasks,
                 features: lic.features.clone(),
@@ -641,6 +647,17 @@ pub async fn health(
     };
 
     (http_status, Json(resp))
+}
+
+pub(super) async fn enforce_runtime_license(
+    state: &AppState,
+    rid: Option<Uuid>,
+) -> Result<orbit_core::LicenseStatus, ApiError> {
+    state
+        .ops
+        .verify_and_enforce_license(state.store.as_ref())
+        .await
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))
 }
 
 pub(super) fn effect_to_response(e: orbit_core::EffectRecord) -> EffectResponse {

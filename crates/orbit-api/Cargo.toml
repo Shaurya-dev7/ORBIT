@@ -3,6 +3,10 @@ name = "orbit-api"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+commercial = []
+
 [dependencies]
 orbit-core = { path = "../orbit-core" }
 orbit-protocol = { path = "../orbit-protocol" }

@@ -594,7 +594,22 @@ async fn run() -> anyhow::Result<()> {
                     );
                 }
                 if let Some(ref lic) = h.license {
-                    println!("license_tier:       {} (valid={})", lic.tier, lic.valid);
+                    println!(
+                        "license_tier:       {} (valid={}, in_grace_period={})",
+                        lic.tier, lic.valid, lic.in_grace_period
+                    );
+                    if let Some(ref id) = lic.license_id {
+                        println!("license_id:         {}", id);
+                    }
+                    if let Some(ref subj) = lic.subject {
+                        println!("license_subject:    {}", subj);
+                    }
+                    if let Some(ref exp) = lic.expires_at {
+                        println!("license_expires_at: {}", exp);
+                    }
+                    if let Some(ref det) = lic.detail {
+                        println!("license_detail:     {}", det);
+                    }
                 }
             }
         }
@@ -1654,6 +1669,7 @@ async fn run() -> anyhow::Result<()> {
                 } else {
                     println!("valid:              {}", status.valid);
                     println!("tier:               {}", status.tier);
+                    println!("in_grace_period:    {}", status.in_grace_period);
                     if let Some(id) = status.license_id {
                         println!("license_id:         {}", id);
                     }
@@ -1662,6 +1678,9 @@ async fn run() -> anyhow::Result<()> {
                     }
                     if let Some(exp) = status.expires_at {
                         println!("expires_at:         {}", exp);
+                    }
+                    if let Some(det) = status.detail {
+                        println!("detail:             {}", det);
                     }
                 }
             }

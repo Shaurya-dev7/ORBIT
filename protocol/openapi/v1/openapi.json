@@ -147,6 +147,8 @@
           "license_id": { "type": ["string", "null"] },
           "subject": { "type": ["string", "null"] },
           "expires_at": { "type": ["string", "null"] },
+          "in_grace_period": { "type": "boolean" },
+          "detail": { "type": ["string", "null"] },
           "max_tenants": { "type": ["integer", "null"] },
           "max_concurrent_tasks": { "type": ["integer", "null"] },
           "features": { "type": "array", "items": { "type": "string" } }

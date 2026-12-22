@@ -189,6 +189,24 @@ pub async fn create_tenant(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ManageTenant)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let lic_status = enforce_runtime_license(&state, rid).await?;
+    if let Some(max_tenants) = lic_status.max_tenants {
+        let existing = state
+            .store
+            .list_tenants()
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        if existing.len() >= max_tenants {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::LicenseTierRequired {
+                    required: format!("max_tenants > {max_tenants}"),
+                    current: lic_status.tier.as_str().to_string(),
+                    feature: "multi_tenancy".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
     if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
         return Err(ApiError::from_state(
             StateError::Core(CoreError::TenantAccessDenied {

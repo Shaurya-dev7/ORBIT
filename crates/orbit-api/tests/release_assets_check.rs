@@ -53,6 +53,10 @@ fn release_assets_exist_non_empty_hardened_and_secret_free() {
     let dockerfile = std::fs::read_to_string(root.join("deploy/Dockerfile.prod")).unwrap();
     assert!(dockerfile.contains("USER 65532:65532"));
     assert!(dockerfile.contains("/v1/health/live"));
+    assert!(
+        !dockerfile.contains("orbit-keygen"),
+        "private orbit-keygen issuer must NEVER be shipped in deploy/Dockerfile.prod"
+    );
 
     let helm_dep =
         std::fs::read_to_string(root.join("deploy/helm/orbit/templates/deployment-orbitd.yaml"))

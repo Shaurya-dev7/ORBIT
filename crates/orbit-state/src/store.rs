@@ -1037,6 +1037,16 @@ pub trait StateStore: Send + Sync {
     async fn publish_provider_cooldown(&self, _payload_json: &str) -> Result<(), StateError> {
         Ok(())
     }
+
+    /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
+    async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
+
+    /// Atomically advances the monotonic license clock watermark (`MAX(high_water_unix_secs, now_unix)`).
+    async fn advance_clock_watermark(
+        &self,
+        now: OffsetDateTime,
+        license_id: &str,
+    ) -> Result<OffsetDateTime, StateError>;
 }
 
 /// Caller identity & epoch context for shared blackboard / lease operations.

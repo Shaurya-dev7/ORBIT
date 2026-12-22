@@ -500,40 +500,124 @@ async fn main() -> anyhow::Result<()> {
 
     let draining = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ops = Arc::new(orbit_api::OpsRuntimeState::from_env(auth_config.mode));
-    if let Ok(raw_lic) = std::env::var("ORBIT_LICENSE_KEY") {
-        let trimmed_lic = raw_lic.trim();
-        if !trimmed_lic.is_empty() {
-            let enforce = std::env::var("ORBIT_LICENSE_ENFORCE")
-                .map(|v| v.trim() != "0" && !v.eq_ignore_ascii_case("false"))
-                .unwrap_or(true);
-            let pub_hex = std::env::var("ORBIT_LICENSE_PUBLIC_KEY")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| orbit_core::DEFAULT_ORBIT_LICENSE_PUBLIC_KEY_HEX.to_string());
-            let verified = orbit_core::parse_verifying_key_hex(&pub_hex).and_then(|pk| {
-                orbit_core::verify_license_key(trimmed_lic, &pk, time::OffsetDateTime::now_utc())
-            });
-            match verified {
+    {
+        let mut keyring: Vec<(String, [u8; 32])> = orbit_core::VERIFYING_KEY_RING
+            .iter()
+            .map(|e| (e.kid.to_string(), e.public_key))
+            .collect();
+        if !cfg!(feature = "commercial") {
+            if let Ok(pub_hex) = std::env::var("ORBIT_LICENSE_PUBLIC_KEY") {
+                let trimmed = pub_hex.trim();
+                if !trimmed.is_empty() {
+                    let pk = orbit_core::parse_verifying_key_hex(trimmed)
+                        .map_err(|e| anyhow::anyhow!("invalid ORBIT_LICENSE_PUBLIC_KEY: {e}"))?;
+                    // Allow override for default kid "k1" in non-commercial dev/test builds.
+                    if let Some(entry) = keyring.iter_mut().find(|(k, _)| k == "k1") {
+                        entry.1 = pk;
+                    } else {
+                        keyring.push(("k1".to_string(), pk));
+                    }
+                }
+            }
+        } else if std::env::var("ORBIT_LICENSE_PUBLIC_KEY")
+            .ok()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            tracing::warn!(
+                "ORBIT_LICENSE_PUBLIC_KEY is ignored in commercial builds; using compiled-in VERIFYING_KEY_RING only"
+            );
+        }
+
+        let raw_lic_opt = std::env::var("ORBIT_LICENSE_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let deployment_id = std::env::var("ORBIT_DEPLOYMENT_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if let Some(raw_lic) = raw_lic_opt {
+            let enforce = cfg!(feature = "commercial")
+                || std::env::var("ORBIT_LICENSE_ENFORCE")
+                    .map(|v| v.trim() != "0" && !v.eq_ignore_ascii_case("false"))
+                    .unwrap_or(true);
+            ops.configure_license(
+                Some(raw_lic),
+                keyring,
+                deployment_id,
+                orbit_core::LicenseStatus::community(),
+            );
+            match ops.verify_and_enforce_license(store.as_ref()).await {
                 Ok(status) => {
                     info!(
                         tier = %status.tier,
                         license_id = status.license_id.as_deref().unwrap_or(""),
                         subject = status.subject.as_deref().unwrap_or(""),
+                        in_grace_period = status.in_grace_period,
                         "verified offline ORBIT license"
                     );
-                    *ops.license_status
-                        .write()
-                        .expect("license_status lock poisoned") = status;
+                    if status.in_grace_period {
+                        tracing::warn!(
+                            license_id = status.license_id.as_deref().unwrap_or(""),
+                            "ORBIT license is in renewal grace period; please renew soon"
+                        );
+                    }
                 }
                 Err(err) => {
                     if enforce {
                         return Err(anyhow::anyhow!("invalid ORBIT_LICENSE_KEY: {err}"));
                     }
                     tracing::warn!(error = %err, "ORBIT_LICENSE_KEY invalid; falling back to community mode because ORBIT_LICENSE_ENFORCE=0");
+                    ops.configure_license(
+                        None,
+                        Vec::new(),
+                        None,
+                        orbit_core::LicenseStatus::community(),
+                    );
                 }
             }
+        } else if cfg!(feature = "commercial") {
+            return Err(anyhow::anyhow!(
+                "ORBIT_LICENSE_KEY is required when orbitd is built with --features commercial"
+            ));
         }
+    }
+
+    // Periodic 60-second runtime license & anti-clock-rollback guard
+    {
+        let lic_store = Arc::clone(&store);
+        let lic_ops = Arc::clone(&ops);
+        let lic_draining = Arc::clone(&draining);
+        let lic_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = lic_shutdown.cancelled() => break,
+                    _ = ticker.tick() => {
+                        if lic_draining.load(std::sync::atomic::Ordering::SeqCst) {
+                            break;
+                        }
+                        match lic_ops.verify_and_enforce_license(lic_store.as_ref()).await {
+                            Ok(status) => {
+                                if status.in_grace_period {
+                                    tracing::warn!(
+                                        license_id = status.license_id.as_deref().unwrap_or(""),
+                                        "ORBIT license is in renewal grace period"
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                tracing::error!(error = %err, "runtime license guard failed; mutating endpoints will fail closed");
+                            }
+                        }
+                    }
+                }
+            }
+        });
     }
 
     let gc_interval_secs: u64 = std::env::var("ORBIT_GC_INTERVAL_SECS")

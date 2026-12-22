@@ -3,6 +3,10 @@ name = "orbitd"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+commercial = ["orbit-api/commercial"]
+
 [dependencies]
 orbit-core = { path = "../orbit-core" }
 orbit-api = { path = "../orbit-api" }

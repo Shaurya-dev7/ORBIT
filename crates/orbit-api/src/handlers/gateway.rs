@@ -16,6 +16,7 @@ pub async fn llm_chat_completions(
         caller_action(&principal, AuthAction::SubmitTask),
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let _ = enforce_runtime_license(&state, rid).await?;
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -239,6 +240,7 @@ pub async fn llm_responses(
         caller_action(&principal, AuthAction::SubmitTask),
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let _ = enforce_runtime_license(&state, rid).await?;
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -402,6 +404,7 @@ pub async fn llm_embeddings(
         caller_action(&principal, AuthAction::SubmitTask),
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let _ = enforce_runtime_license(&state, rid).await?;
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -643,6 +646,7 @@ pub async fn invoke_tool(
         caller_action(&principal, AuthAction::SubmitTask),
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let _ = enforce_runtime_license(&state, rid).await?;
     let tgw = state.tool_gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("Tool gateway is not configured".into()),

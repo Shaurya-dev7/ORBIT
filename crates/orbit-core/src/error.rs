@@ -422,6 +422,34 @@ pub enum CoreError {
     #[error("license invalid: {reason}")]
     LicenseInvalid { reason: String },
 
+    /// Commercial license token has been explicitly revoked.
+    #[error("license '{license_id}' has been revoked")]
+    LicenseRevoked { license_id: String },
+
+    /// System clock appears to have been rolled back behind watermark or issuance time.
+    #[error("license '{license_id}' clock rollback detected: {detail}")]
+    LicenseClockRollback { license_id: String, detail: String },
+
+    /// Commercial license deployment binding does not match this cluster.
+    #[error(
+        "license '{license_id}' deployment binding mismatch: expected '{expected}', got '{actual}'"
+    )]
+    LicenseBindingMismatch {
+        license_id: String,
+        expected: String,
+        actual: String,
+    },
+
+    /// Commercial license max ORBIT version ceiling exceeded.
+    #[error(
+        "license '{license_id}' max_orbit_version '{max_version}' exceeded by '{current_version}'"
+    )]
+    LicenseVersionExceeded {
+        license_id: String,
+        max_version: String,
+        current_version: String,
+    },
+
     /// Commercial license token has passed its expiration timestamp.
     #[error("license '{license_id}' expired at {expired_at}")]
     LicenseExpired {
@@ -528,6 +556,10 @@ impl CoreError {
             Self::ToolNotDisclosed { .. } => "TOOL_NOT_DISCLOSED",
             Self::PiiPolicyBlocked { .. } => "PII_POLICY_BLOCKED",
             Self::LicenseInvalid { .. } => "LICENSE_INVALID",
+            Self::LicenseRevoked { .. } => "LICENSE_REVOKED",
+            Self::LicenseClockRollback { .. } => "LICENSE_CLOCK_ROLLBACK",
+            Self::LicenseBindingMismatch { .. } => "LICENSE_BINDING_MISMATCH",
+            Self::LicenseVersionExceeded { .. } => "LICENSE_VERSION_EXCEEDED",
             Self::LicenseExpired { .. } => "LICENSE_EXPIRED",
             Self::LicenseTierRequired { .. } => "LICENSE_TIER_REQUIRED",
         }

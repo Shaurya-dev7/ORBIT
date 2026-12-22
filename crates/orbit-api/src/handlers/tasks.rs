@@ -128,6 +128,24 @@ pub async fn submit_task(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let lic_status = enforce_runtime_license(&state, rid).await?;
+    if let Some(max_tasks) = lic_status.max_concurrent_tasks {
+        let counts = state
+            .store
+            .count_running_tasks_grouped()
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        if counts.total_running >= max_tasks {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::LicenseTierRequired {
+                    required: format!("max_concurrent_tasks > {max_tasks}"),
+                    current: lic_status.tier.as_str().to_string(),
+                    feature: "concurrent_tasks".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
     let now = OffsetDateTime::now_utc();
 
     state
@@ -716,6 +734,24 @@ pub async fn submit_dag(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let lic_status = enforce_runtime_license(&state, rid).await?;
+    if let Some(max_tasks) = lic_status.max_concurrent_tasks {
+        let counts = state
+            .store
+            .count_running_tasks_grouped()
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        if counts.total_running >= max_tasks {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::LicenseTierRequired {
+                    required: format!("max_concurrent_tasks > {max_tasks}"),
+                    current: lic_status.tier.as_str().to_string(),
+                    feature: "concurrent_tasks".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
     let now = OffsetDateTime::now_utc();
     let traceparent = orbit_observability::inject_current_traceparent().or_else(|| {
         headers

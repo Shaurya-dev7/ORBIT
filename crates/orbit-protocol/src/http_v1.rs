@@ -57,6 +57,10 @@ pub struct LicenseStatusDto {
     pub subject: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
+    #[serde(default)]
+    pub in_grace_period: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tenants: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

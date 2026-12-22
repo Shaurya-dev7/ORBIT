@@ -2316,6 +2316,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-keygen"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "orbit-core",
+ "serde_json",
+ "tempfile",
+ "time",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "orbit-observability"
 version = "1.0.0"
 dependencies = [
