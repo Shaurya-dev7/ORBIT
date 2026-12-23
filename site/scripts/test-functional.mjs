@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -124,7 +124,33 @@ function getFreePort() {
 }
 
 function findBrowserExe() {
+  const envPath = process.env.CHROME_PATH?.trim();
+  if (envPath && fs.existsSync(envPath)) {
+    return envPath;
+  }
+
+  if (process.platform !== "win32") {
+    for (const bin of ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"]) {
+      try {
+        const resolved = execFileSync("which", [bin], {
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+        if (resolved && fs.existsSync(resolved)) {
+          return resolved;
+        }
+      } catch {
+        // try next binary
+      }
+    }
+  }
+
   const candidates = [
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
     "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
   ];
@@ -258,6 +284,7 @@ async function runBrowserAudit(routes) {
       "--disable-gpu",
       "--no-first-run",
       "--no-default-browser-check",
+      ...(process.platform === "linux" ? ["--no-sandbox", "--disable-dev-shm-usage"] : []),
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${userDataDir}`,
       "about:blank",

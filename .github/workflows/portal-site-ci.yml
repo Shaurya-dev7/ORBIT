@@ -1,0 +1,72 @@
+name: Portal & Public Site CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cloud/**"
+      - "admin/**"
+      - "site/**"
+      - ".github/workflows/portal-site-ci.yml"
+  pull_request:
+    paths:
+      - "cloud/**"
+      - "admin/**"
+      - "site/**"
+      - ".github/workflows/portal-site-ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cloud-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: cloud/package-lock.json
+      - run: npm --prefix cloud ci --no-audit --no-fund
+      - run: npm --prefix cloud run typecheck
+      - run: npm --prefix cloud test
+      - run: npm --prefix cloud run build
+
+  admin-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: admin/package-lock.json
+      - run: npm --prefix admin ci --no-audit --no-fund
+      - run: npm --prefix admin run typecheck
+      - run: npm --prefix admin test
+      - run: npm --prefix admin run build
+
+  site-ci:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: site/package-lock.json
+      - name: Install stable Chrome
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v2
+      - name: Verify Chrome binary
+        run: google-chrome --version
+      - run: npm --prefix site ci --no-audit --no-fund
+      - run: npm --prefix site run build
+      - run: npm --prefix site run verify
+      - name: Run site algorithms and live browser functional suite
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: npm --prefix site run test:functional
