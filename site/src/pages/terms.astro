@@ -1,0 +1,151 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import {
+  CONTACT_EMAIL,
+  GOVERNING_LAW_JURISDICTION,
+  GRIEVANCE_OFFICER_EMAIL,
+  LEGAL_BRAND_NAME,
+  LEGAL_EMAIL,
+  LEGAL_ENTITY_NAME,
+  REGISTERED_ADDRESS,
+  SAC_CODE,
+} from "../config/site";
+
+const sections = [
+  { id: "scope", label: "1. Scope & Dual Deployment Model" },
+  { id: "accounts", label: "2. Accounts, Progressive Onboarding & Authority" },
+  { id: "byok", label: "3. Mandatory BYOK & AES-256-GCM Vault" },
+  { id: "credits", label: "4. Prepaid NanoUsd Credits & Hard-Stop Mechanics" },
+  { id: "billing", label: "5. Payment Gateways, GST & Invoicing" },
+  { id: "invariants", label: "6. Kernel Invariants & Execution Boundaries" },
+  { id: "enterprise", label: "7. Self-Hosted Enterprise Licenses" },
+  { id: "liability", label: "8. Warranties, Indemnification & Liability Cap" },
+  { id: "governing-law", label: "9. Termination, Disputes & Governing Law" },
+];
+---
+
+<LegalLayout
+  title="Terms of Service — ORBIT"
+  description="ORBIT Terms of Service for Cloud BYOK, prepaid NanoUsd credits, Razorpay/Dodo billing, GST SAC 998315, INV-01 to INV-06, and Enterprise licenses."
+  path="/terms/"
+  eyebrow="Legal // Terms of Service"
+  heading="Terms of Service"
+  summary="These Terms govern your use of ORBIT Cloud (hosted multi-tenant execution kernel) and commercial self-hosted ORBIT Enterprise deployments operated by ORBIT Systems. ORBIT Cloud is strictly prepaid and BYOK-first: there is no monthly lock-in, $0 idle agent fees, and a deterministic $0.00 hard stop on new requests."
+  sections={sections}
+>
+  <h2 id="scope">1. Scope &amp; Dual Deployment Model</h2>
+  <p>
+    These Terms of Service (&ldquo;Terms&rdquo;) form a legally binding agreement between you (an individual developer or an authorized legal entity, &ldquo;Customer&rdquo;) and <strong>{LEGAL_ENTITY_NAME}</strong>, located at {REGISTERED_ADDRESS} (&ldquo;{LEGAL_BRAND_NAME}&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;).
+  </p>
+  <p>
+    ORBIT operates under two distinct commercial models:
+  </p>
+  <ul>
+    <li><strong>ORBIT Cloud (Hosted SaaS Control Plane):</strong> A multi-tenant hosted deployment of <code>orbitd</code> with Managed Better Auth, per-tenant encrypted BYOK key storage, PostgreSQL row-level isolation, and prepaid <code>NanoUsd</code> credit metering.</li>
+    <li><strong>Self-Hosted / VPC Enterprise:</strong> Commercial binary deployments governed additionally by our <a href="/eula/">Enterprise EULA</a> and offline Ed25519 license keys.</li>
+  </ul>
+  <p>
+    By creating an account, purchasing prepaid credits, or invoking the ORBIT API, you also agree to our <a href="/privacy/">Privacy Policy</a>, <a href="/aup/">Acceptable Use Policy</a>, <a href="/refund-policy/">Refund &amp; Cancellation Policy</a>, and, where processing personal data of third parties, our <a href="/dpa/">Data Processing Addendum (DPA)</a>.
+  </p>
+
+  <h2 id="accounts">2. Accounts, Progressive Onboarding &amp; Authority</h2>
+  <p>
+    Accounts support progressive onboarding as either an <strong>Individual</strong> workspace or an <strong>Organization</strong> workspace. Both share the same isolated <code>tenant_id</code> architecture; upgrading from Individual to Organization updates workspace metadata in place without altering your cryptographic tenant boundary, BYOK keys, or prepaid wallet balance.
+  </p>
+  <p>
+    You are responsible for safeguarding your authentication session, <code>orb_...</code> tenant API keys, and workspace permissions. We do not collect personal Aadhaar, personal PAN, passport numbers, or dates of birth during onboarding. Organization workspaces may optionally supply a business GSTIN and legal billing address solely for tax invoicing.
+  </p>
+
+  <h2 id="byok">3. Mandatory BYOK &amp; AES-256-GCM Vault</h2>
+  <p>
+    ORBIT Cloud enforces <strong>Mandatory Bring-Your-Own-Key (BYOK)</strong> (<code>ORBIT_REQUIRE_TENANT_BYOK=1</code>). You must supply your own upstream LLM provider API keys (for example, OpenAI, Anthropic, Gemini, NVIDIA NIM, or OpenRouter).
+  </p>
+  <ul>
+    <li>Your upstream provider keys are encrypted per tenant using <strong>AES-256-GCM</strong> envelope encryption before storage in <code>tenant_provider_keys</code>.</li>
+    <li>Raw API keys never enter worker environment variables, container filesystems, prompt payloads, or admin responses.</li>
+    <li>You remain directly responsible for all token charges, rate limits, and compliance obligations imposed by your chosen upstream LLM providers.</li>
+  </ul>
+
+  <h2 id="credits">4. Prepaid NanoUsd Credits &amp; Hard-Stop Mechanics</h2>
+  <p>
+    ORBIT Cloud does not charge recurring seat fees or idle agent hosting fees. Usage is metered atomically in fixed-point integer <code>NanoUsd</code> (1 USD = 1,000,000,000 <code>NanoUsd</code>) against your prepaid wallet balance:
+  </p>
+  <table>
+    <thead>
+      <tr>
+        <th>Metered Operation</th>
+        <th>Unit Rate (USD)</th>
+        <th>Billing Behavior</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Gateway LLM Syscall</td>
+        <td class="mono">$0.50 / 1,000 calls</td>
+        <td>Pre-reserved before dispatch; settled on completion</td>
+      </tr>
+      <tr>
+        <td>Durable Step / Tool Call</td>
+        <td class="mono">$1.50 / 1,000 steps</td>
+        <td>Metered per durable checkpointed step</td>
+      </tr>
+      <tr>
+        <td>Security / PII / Verification Check</td>
+        <td class="mono">$2.50 / 1,000 checks</td>
+        <td>Deterministic DLP &amp; cross-family verification</td>
+      </tr>
+      <tr>
+        <td>Wasmtime / OCI Sandbox Execution</td>
+        <td class="mono">$0.001 + $0.00005 / vCPU-s</td>
+        <td>Wall-clock &amp; fuel bounded</td>
+      </tr>
+      <tr>
+        <td>Durable Artifact &amp; State Storage</td>
+        <td class="mono">$0.15 / GB-month</td>
+        <td>Prorated daily against active wallet</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    When your prepaid balance reaches <strong>$0.00</strong>, ORBIT enforces an immediate hard stop on all new task dispatches and gateway calls. A capped <strong>$0.10 in-flight finish buffer</strong> permits already-running atomic steps to settle cleanly without mid-mutation corruption; no unbounded overdrafts or surprise end-of-month bills are permitted.
+  </p>
+
+  <h2 id="billing">5. Payment Gateways, GST &amp; Invoicing</h2>
+  <p>
+    Prepaid credit packs are sold in INR (₹2,000 / ₹8,000 / ₹40,000) for Indian customers via <strong>Razorpay</strong>, and in USD ($25 / $100 / $500) for international customers via <strong>Dodo Payments</strong> acting as Merchant of Record (MoR).
+  </p>
+  <ul>
+    <li><strong>Tax Classification:</strong> Cloud infrastructure and software platform services are classified under Indian GST <strong>SAC {SAC_CODE}</strong> (IT infrastructure &amp; cloud hosting services). Applicable GST (18% for domestic Indian supplies) or local digital sales tax / VAT (collected and remitted by Dodo Payments as MoR for supported international jurisdictions) is itemized on every invoice.</li>
+    <li><strong>B2B GST Input Tax Credit:</strong> Indian businesses supplying a valid 15-character GSTIN in their Organization Billing Profile receive GST-compliant tax invoices with exact integer paisa tax calculation.</li>
+    <li><strong>Idempotent Fulfillment:</strong> Payment webhooks are verified via HMAC-SHA256 / Ed25519 signatures and deduplicated by provider event ID so duplicate retries never double-credit or double-charge.</li>
+  </ul>
+
+  <h2 id="invariants">6. Kernel Invariants &amp; Execution Boundaries</h2>
+  <p>
+    ORBIT enforces six kernel invariants (<code>INV-01</code> through <code>INV-06</code>): durable-first writes, monotonic <code>attempt_epoch</code> fencing, mandatory syscall boundary, atomic zero-overshoot budgets, no blind retry on <code>OUTCOME_UNKNOWN</code>, and default-deny capability attenuation.
+  </p>
+  <p>
+    <strong>Honest Execution Guarantee:</strong> ORBIT provides deterministic runtime control, fencing, and recorded-input replay. Because external third-party APIs and LLM providers operate over non-transactional networks, universal exactly-once external side effects cannot be guaranteed by any software runtime. When a worker crashes mid-effect, ORBIT transitions the effect to <code>OUTCOME_UNKNOWN</code> and pauses execution for explicit reconciliation rather than blindly retrying.
+  </p>
+
+  <h2 id="enterprise">7. Self-Hosted Enterprise Licenses</h2>
+  <p>
+    Commercial self-hosted deployments are licensed via offline Ed25519-signed license keys bound to your organization and optional deployment ID, with a 24-hour renewal grace window and anti-clock-rollback watermark protection. Under our <strong>No Data Hostage</strong> policy, if a commercial license expires, write/dispatch operations pause while read access, state export, and audit verification remain permanently accessible. Full terms are set out in the <a href="/eula/">Enterprise EULA</a>.
+  </p>
+
+  <h2 id="liability">8. Warranties, Indemnification &amp; Liability Cap</h2>
+  <p>
+    THE SERVICE IS PROVIDED &ldquo;AS IS&rdquo; AND &ldquo;AS AVAILABLE&rdquo; TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW. EXCEPT FOR BREACHES OF CONFIDENTIALITY OR PAYMENT OBLIGATIONS, NEITHER PARTY SHALL BE LIABLE FOR INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES, OR LOSS OF PROFITS OR DATA.
+  </p>
+  <p>
+    TO THE MAXIMUM EXTENT PERMITTED BY LAW, ORBIT&rsquo;S TOTAL AGGREGATE LIABILITY ARISING OUT OF OR RELATED TO THESE TERMS SHALL NOT EXCEED THE GREATER OF (A) THE PREPAID FEES ACTUALLY PAID BY YOU TO ORBIT IN THE TWELVE (12) MONTHS PRECEDING THE CLAIM, OR (B) ONE HUNDRED US DOLLARS (USD $100) / INR ₹8,500.
+  </p>
+
+  <h2 id="governing-law">9. Termination, Disputes &amp; Governing Law</h2>
+  <p>
+    You may cease using ORBIT Cloud and delete your workspace keys at any time. We may suspend or terminate access immediately for material violations of the <a href="/aup/">Acceptable Use Policy</a> or fraudulent payment chargebacks.
+  </p>
+  <p>
+    These Terms are governed by the laws of <strong>{GOVERNING_LAW_JURISDICTION}</strong>, without regard to conflict-of-law principles. For legal notices contact <a href={`mailto:${LEGAL_EMAIL}`}>{LEGAL_EMAIL}</a>; for billing or technical support contact <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>; for statutory privacy/DPDP grievances contact <a href={`mailto:${GRIEVANCE_OFFICER_EMAIL}`}>{GRIEVANCE_OFFICER_EMAIL}</a>.
+  </p>
+</LegalLayout>

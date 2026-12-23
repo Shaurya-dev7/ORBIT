@@ -1,0 +1,190 @@
+---
+import BaseLayout, { type BreadcrumbItem } from "../layouts/BaseLayout.astro";
+import { LEGAL_EFFECTIVE_DATE, LEGAL_ENTITY_NAME, LEGAL_VERSION } from "../config/site";
+
+export interface LegalSection {
+  id: string;
+  label: string;
+}
+
+interface Props {
+  title: string;
+  description: string;
+  path: string;
+  eyebrow: string;
+  heading: string;
+  summary: string;
+  sections: LegalSection[];
+  breadcrumbs?: BreadcrumbItem[];
+  extraGraphNodes?: Record<string, unknown>[];
+}
+
+const {
+  title,
+  description,
+  path,
+  eyebrow,
+  heading,
+  summary,
+  sections,
+  breadcrumbs = [
+    { name: "Home", path: "/" },
+    { name: "Legal", path: "/compliance/" },
+    { name: heading, path },
+  ],
+  extraGraphNodes = [],
+} = Astro.props;
+
+const legalDirectory = [
+  { href: "/about/", label: "About ORBIT" },
+  { href: "/terms/", label: "Terms of Service" },
+  { href: "/privacy/", label: "Privacy Policy" },
+  { href: "/refund-policy/", label: "Refund Policy" },
+  { href: "/shipping-policy/", label: "Digital Delivery" },
+  { href: "/aup/", label: "Acceptable Use" },
+  { href: "/dpa/", label: "DPA" },
+  { href: "/subprocessors/", label: "Subprocessors" },
+  { href: "/eula/", label: "Enterprise EULA" },
+  { href: "/compliance/", label: "Security & Trust" },
+];
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  path={path}
+  breadcrumbs={breadcrumbs}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div style="max-width: 74ch;">
+        <nav aria-label="Breadcrumb" class="mono" style="font-size: 0.75rem; color: var(--ink-muted); margin-bottom: 1rem;">
+          <a href="/" style="color: var(--ink-secondary); text-decoration: none;">Home</a>
+          <span aria-hidden="true"> / </span>
+          <a href="/compliance/" style="color: var(--ink-secondary); text-decoration: none;">Legal &amp; Trust</a>
+          <span aria-hidden="true"> / </span>
+          <span style="color: var(--ink-primary);">{heading}</span>
+        </nav>
+
+        <div style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; margin-bottom: 1rem;">
+          <span class="eyebrow">
+            <span class="ember-dot" aria-hidden="true"></span>
+            <span>{eyebrow}</span>
+          </span>
+          <span
+            class="mono"
+            style="font-size: 0.72rem; color: var(--ink-secondary); border: 1px solid var(--border-hairline); background: var(--bg-surface); padding: 0.25rem 0.6rem; border-radius: 999px;"
+          >
+            VERSION {LEGAL_VERSION} · EFFECTIVE {LEGAL_EFFECTIVE_DATE.toUpperCase()}
+          </span>
+        </div>
+
+        <h1 style="font-size: clamp(2rem, 4vw, 2.85rem); margin: 0 0 0.75rem;">
+          {heading}
+        </h1>
+        <p class="mono" style="font-size: 0.8125rem; color: var(--ink-muted); margin: 0 0 1.5rem;">
+          Entity: {LEGAL_ENTITY_NAME}
+        </p>
+
+        <div
+          class="panel-surface"
+          style="border-left: 3px solid var(--accent-amber, #FBBF24); margin-bottom: 1.75rem;"
+        >
+          <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.06em; color: #FBBF24; margin-bottom: 0.45rem;">
+            PLAIN-ENGLISH SUMMARY — NOT A SUBSTITUTE FOR FULL TERMS
+          </div>
+          <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem; line-height: 1.6;">
+            {summary}
+          </p>
+        </div>
+
+        {sections.length > 0 && (
+          <nav
+            aria-label="Document sections"
+            class="panel-surface"
+            style="background: var(--bg-trench); margin-bottom: 2rem; padding: 1rem 1.25rem;"
+          >
+            <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.6rem;">
+              ON THIS PAGE
+            </div>
+            <ol style="margin: 0; padding-left: 1.25rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.35rem 1rem; font-size: 0.875rem;">
+              {sections.map((s) => (
+                <li>
+                  <a href={`#${s.id}`} style="color: var(--ink-secondary); text-decoration: none;">
+                    {s.label}
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </nav>
+        )}
+
+        <div class="prose-narrow legal-prose" style="max-width: 74ch;">
+          <slot />
+        </div>
+
+        <hr class="divider-hairline" />
+
+        <nav aria-label="Legal and trust directory" style="margin-top: 1.5rem;">
+          <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.75rem;">
+            LEGAL &amp; TRUST DIRECTORY
+          </div>
+          <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+            {legalDirectory.map((item) => {
+              const active = item.href === path;
+              return (
+                <a
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  class="mono"
+                  style={`font-size: 0.75rem; padding: 0.38rem 0.7rem; border-radius: 6px; border: 1px solid ${active ? "#F5F6F8" : "var(--border-hairline)"}; color: ${active ? "#F5F6F8" : "var(--ink-secondary)"}; background: ${active ? "var(--bg-elevated)" : "var(--bg-surface)"}; text-decoration: none;`}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
+    </div>
+  </section>
+</BaseLayout>
+
+<style>
+  .legal-prose :global(h2) {
+    font-size: 1.25rem;
+    color: var(--ink-primary);
+    margin: 2.25rem 0 0.7rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-hairline);
+  }
+  .legal-prose :global(h3) {
+    font-size: 1.02rem;
+    color: var(--ink-primary);
+    margin: 1.35rem 0 0.5rem;
+  }
+  .legal-prose :global(p),
+  .legal-prose :global(li) {
+    color: var(--ink-secondary);
+    line-height: 1.68;
+    font-size: 0.95rem;
+  }
+  .legal-prose :global(ul),
+  .legal-prose :global(ol) {
+    margin: 0.5rem 0 1.25rem;
+    padding-left: 1.35rem;
+    display: grid;
+    gap: 0.45rem;
+  }
+  .legal-prose :global(strong) {
+    color: var(--ink-primary);
+  }
+  .legal-prose :global(.table-wrap) {
+    overflow-x: auto;
+    border: 1px solid var(--border-hairline);
+    border-radius: 8px;
+    background: var(--bg-surface);
+    margin: 1rem 0 1.5rem;
+  }
+</style>

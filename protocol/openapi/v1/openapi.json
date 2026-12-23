@@ -4135,6 +4135,531 @@
         }
       }
     },
+    "/v1/tenants/{tenant_id}/credits/topup": {
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Idempotently top up a tenant prepaid credit balance (Global Admin)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/credits/meter-storage": {
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Idempotently debit daily storage usage from a tenant credit account (Global Admin)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" }, "402": { "description": "Credits exhausted" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/tenant/provider-keys": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "List masked BYOK provider key metadata for the caller's tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
+      }
+    },
+    "/v1/tenant/provider-keys/{provider}": {
+      "put": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Encrypt and store a BYOK provider API key for the caller's tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "provider", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" }, "503": { "description": "Vault master key missing" } }
+      },
+      "delete": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Delete a BYOK provider API key for the caller's tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "provider", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
+      }
+    },
+    "/v1/tenant/credits": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Get prepaid credit balance, soft-grace status, and recent ledger entries",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
+      }
+    },
+    "/v1/tenant/guardrails": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Get dynamic per-tenant PII and guardrail policy",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
+      },
+      "put": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Update dynamic per-tenant PII and guardrail policy",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
+      }
+    },
+    "/v1/public/site-config": {
+      "get": {
+        "tags": ["Public"],
+        "summary": "Get public read-only site configuration and announcement banner",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/admin/overview": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Get global platform KPIs, credit float, and audit chain integrity",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "List cross-tenant directory with balances and activity counts",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Inspect tenant metadata, credits, masked BYOK hints, guardrails, and API key metadata",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/status": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Suspend or restore a tenant (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/quotas": {
+      "put": {
+        "tags": ["Super Admin"],
+        "summary": "Update tenant concurrency and quota ceilings (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/guardrails": {
+      "put": {
+        "tags": ["Super Admin"],
+        "summary": "Override tenant PII and guardrail policy (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Force-revoke any tenant API key (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/credits/adjust": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Idempotently grant, top up, adjust, or refund tenant credits (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/audit-log": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Query immutable hash-chained admin audit log",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/audit-log/verify": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Verify SHA-256 hash-chain integrity of admin_audit_log",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/platform-settings": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Get global platform settings",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      },
+      "put": {
+        "tags": ["Super Admin"],
+        "summary": "Update global platform settings (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/kill-switches": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Get global drain mode and sandbox kill switches",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      },
+      "put": {
+        "tags": ["Super Admin"],
+        "summary": "Update global drain mode or sandbox kill switch (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/fleet/tasks": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Cross-tenant live task and swarm radar",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/kill-all": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Cancel all active tasks and release leases for a tenant (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tasks/{task_id}/steer": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Inject live admin steering directive into any tenant task (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "201": { "description": "Created" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/tasks/{task_id}/cancel": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Force-cancel any tenant task (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/providers": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Inspect live health and circuit overrides across all 24+ LLM providers",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/providers/{provider_id}/circuit": {
+      "put": {
+        "tags": ["Super Admin"],
+        "summary": "Set manual circuit override (auto, force_open, force_closed) for a provider (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/pricing": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Get live metered credit rates and model pricing overrides",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      },
+      "put": {
+        "tags": ["Super Admin"],
+        "summary": "Live-reload metered credit rates and model pricing overrides (requires X-Admin-Reason)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Missing X-Admin-Reason" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/security/shield": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Cross-tenant Security Shield event feed and aggregated counts",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/system/vitals": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Live host CPU, RAM, disk, uptime, and Oracle Always Free watchdog vitals",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/tenant/profile": {
+      "get": {
+        "tags": ["Cloud Portal"],
+        "summary": "Get tenant onboarding, DPDP consent, and GST billing profile",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      },
+      "put": {
+        "tags": ["Cloud Portal"],
+        "summary": "Upsert tenant onboarding, DPDP consent, and GST billing profile",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "400": { "description": "Invalid input" } }
+      }
+    },
+    "/v1/public/enterprise-leads": {
+      "post": {
+        "tags": ["Public"],
+        "summary": "Submit a public enterprise VPC pilot lead inquiry",
+        "responses": {
+          "201": { "description": "Lead created" },
+          "202": { "description": "Accepted" },
+          "400": { "description": "Invalid input" }
+        }
+      }
+    },
+    "/v1/tenant/invoices": {
+      "get": {
+        "tags": ["Cloud Tenants"],
+        "summary": "List CGST Rule 46 sequential invoices and export receipts for the caller tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/tenant/invoices/{invoice_id}": {
+      "get": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Get a specific invoice or receipt belonging to the caller tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "invoice_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/v1/tenant/privacy/export": {
+      "get": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Export zero-secret DPDP JSON data bundle for the caller tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/tenant/privacy/withdraw-consent": {
+      "post": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Withdraw DPDP consent, suspend execution, and revoke API keys",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Consent withdrawn" } }
+      }
+    },
+    "/v1/tenant/privacy/delete-workspace": {
+      "post": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Schedule workspace deletion, shred BYOK keys, and preserve 8-year tax invoices",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Deletion scheduled" }, "400": { "description": "Confirmation mismatch" } }
+      }
+    },
+    "/v1/tenant/activation": {
+      "get": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Get live 5-step onboarding and first-call activation progress",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/tenant/team": {
+      "get": {
+        "tags": ["Cloud Tenants"],
+        "summary": "List active workspace members and pending/past team invites",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/tenant/team/invites": {
+      "post": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Create a one-time Organization team invite token",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "201": { "description": "Created" }, "400": { "description": "Organization required" } }
+      }
+    },
+    "/v1/tenant/team/invites/{invite_id}/revoke": {
+      "post": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Revoke a pending team invite",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "invite_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Revoked" } }
+      }
+    },
+    "/v1/tenant/team/members/{member_id}": {
+      "delete": {
+        "tags": ["Cloud Tenants"],
+        "summary": "Remove an active workspace member (last Admin protected)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "member_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Removed" }, "400": { "description": "Last admin protected" } }
+      }
+    },
+    "/v1/public/status": {
+      "get": {
+        "tags": ["Public"],
+        "summary": "Public sanitized kernel and provider health status",
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/admin/webhooks/deliveries": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Record a payment webhook delivery outcome",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "201": { "description": "Recorded" }, "403": { "description": "Forbidden" } }
+      },
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "List recorded Razorpay and Dodo webhook deliveries",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/webhooks/deliveries/{delivery_id}/replay": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Idempotently replay a verified payment webhook delivery",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "delivery_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Replayed" },
+          "400": { "description": "Unverified signature or missing reason" },
+          "403": { "description": "Forbidden" },
+          "404": { "description": "Not found" }
+        }
+      }
+    },
+    "/v1/admin/billing/orders": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Persist a server-created Razorpay or Dodo checkout order",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "201": { "description": "Created" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/billing/orders/{order_id}": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "Fetch a server-stored checkout order for signature verification",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "order_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Not found" } }
+      },
+      "patch": {
+        "tags": ["Super Admin"],
+        "summary": "Update checkout order status and external payment ID",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "order_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/v1/admin/billing/invoices/issue": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Idempotently issue a CGST Rule 46 sequential invoice or export receipt",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Issued or idempotent existing" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/billing/invoices": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "List all issued CGST Rule 46 invoices across tenants",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/alerts/low-balance/claim": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Atomically claim due low-balance and exhausted credit alerts",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Claimed alerts" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/team/invites/accept": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Atomically accept a team invite token on behalf of an authenticated user",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Accepted" }, "403": { "description": "Email mismatch" } }
+      }
+    },
+    "/v1/admin/team/memberships": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "List active workspace memberships for a verified user email",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/admin/enterprise/leads": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "List enterprise VPC pilot CRM leads",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/enterprise/leads/{lead_id}": {
+      "patch": {
+        "tags": ["Super Admin"],
+        "summary": "Update enterprise CRM lead status, tenant assignment, or notes",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "lead_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated" }, "403": { "description": "Forbidden" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/v1/admin/enterprise/licenses": {
+      "get": {
+        "tags": ["Super Admin"],
+        "summary": "List enterprise license registry metadata",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      },
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Register a commercial license and generate offline orbit-keygen CLI commands",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "201": { "description": "Created" }, "403": { "description": "Forbidden" } }
+      }
+    },
+    "/v1/admin/enterprise/licenses/{registry_id}": {
+      "patch": {
+        "tags": ["Super Admin"],
+        "summary": "Update enterprise license registry status, GHCR token flag, or EULA acceptance",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "registry_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Updated" }, "403": { "description": "Forbidden" }, "404": { "description": "Not found" } }
+      }
+    },
+    "/v1/admin/enterprise/licenses/command-preview": {
+      "post": {
+        "tags": ["Super Admin"],
+        "summary": "Preview offline orbit-keygen CLI commands without persisting",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" }, "403": { "description": "Forbidden" } }
+      }
+    },
     "/v1/tenants/{tenant_id}": {
       "patch": {
         "tags": [

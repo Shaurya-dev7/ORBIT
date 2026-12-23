@@ -124,11 +124,25 @@ pub async fn submit_task(
     Extension(principal): Extension<AuthPrincipal>,
     headers: HeaderMap,
     Json(req): Json<SubmitTaskRequest>,
-) -> Result<(StatusCode, Json<TaskResponse>), ApiError> {
+) -> Result<(StatusCode, HeaderMap, Json<TaskResponse>), ApiError> {
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(reason) = state.ops.drain_mode_reason() {
+        return Err(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorResponse::new("PLATFORM_DRAIN_MODE", reason, true, rid),
+        });
+    }
     let lic_status = enforce_runtime_license(&state, rid).await?;
+    let credit_debit = enforce_and_debit_credits(
+        &state,
+        &principal.tenant_id,
+        orbit_core::MeteredOperation::DurableStep,
+        "POST /v1/tasks",
+        rid,
+    )
+    .await?;
     if let Some(max_tasks) = lic_status.max_concurrent_tasks {
         let counts = state
             .store
@@ -264,7 +278,13 @@ pub async fn submit_task(
             ApiError::from_state(StateError::NotFound("task disappeared".into()), rid)
         })?;
 
-    Ok((StatusCode::CREATED, Json(stored_task_to_dto(refreshed))))
+    let mut resp_headers = HeaderMap::new();
+    apply_credit_headers_to_map(&mut resp_headers, &credit_debit);
+    Ok((
+        StatusCode::CREATED,
+        resp_headers,
+        Json(stored_task_to_dto(refreshed)),
+    ))
 }
 
 /// Query parameters for `GET /v1/tasks`.
@@ -734,6 +754,12 @@ pub async fn submit_dag(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(reason) = state.ops.drain_mode_reason() {
+        return Err(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorResponse::new("PLATFORM_DRAIN_MODE", reason, true, rid),
+        });
+    }
     let lic_status = enforce_runtime_license(&state, rid).await?;
     if let Some(max_tasks) = lic_status.max_concurrent_tasks {
         let counts = state

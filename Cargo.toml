@@ -28,6 +28,7 @@ uuid = { version = "1.11", features = ["v4", "v7", "serde"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 ed25519-dalek = { version = "3.0.0", features = ["zeroize"] }
 base64 = "0.22"
+aes-gcm = "0.11.1"
 
 # Kernel daemon (orbitd)
 tokio = { version = "1.43", features = ["full"] }

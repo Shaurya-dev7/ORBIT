@@ -464,6 +464,23 @@ pub enum CoreError {
         current: String,
         feature: String,
     },
+
+    /// Tenant prepaid credit balance and soft grace period are both exhausted.
+    #[error(
+        "tenant '{tenant_id}' prepaid credits exhausted (balance: {balance_nano_usd} nano-USD)"
+    )]
+    TenantCreditsExhausted {
+        tenant_id: String,
+        balance_nano_usd: i64,
+    },
+
+    /// Hosted BYOK vault master key (`ORBIT_VAULT_MASTER_KEY`) is not configured.
+    #[error("tenant BYOK vault master key is not configured")]
+    VaultMasterKeyMissing,
+
+    /// Invalid input or cryptographic authentication failure.
+    #[error("invalid input: {reason}")]
+    InvalidInput { reason: String },
 }
 
 impl CoreError {
@@ -562,6 +579,9 @@ impl CoreError {
             Self::LicenseVersionExceeded { .. } => "LICENSE_VERSION_EXCEEDED",
             Self::LicenseExpired { .. } => "LICENSE_EXPIRED",
             Self::LicenseTierRequired { .. } => "LICENSE_TIER_REQUIRED",
+            Self::TenantCreditsExhausted { .. } => "TENANT_CREDITS_EXHAUSTED",
+            Self::VaultMasterKeyMissing => "VAULT_MASTER_KEY_MISSING",
+            Self::InvalidInput { .. } => "INVALID_INPUT",
         }
     }
 

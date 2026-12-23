@@ -7,8 +7,8 @@ use std::sync::{Arc, RwLock};
 use orbit_core::{
     rank_candidates_by_health, rank_candidates_with_affinity, CircuitState, CircuitTransition,
     DispatchPermit, EffectiveCircuitState, ModelCostTier, OrbitClock, ParsedRateLimitHint,
-    ProviderCooldownSignal, ProviderHealthConfig, ProviderHealthState, RankedCandidates,
-    UpstreamErrorKind,
+    ProviderCircuitMode, ProviderCircuitOverride, ProviderCooldownSignal, ProviderHealthConfig,
+    ProviderHealthState, RankedCandidates, UpstreamErrorKind,
 };
 use orbit_state::SystemClock;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ pub struct ProviderHealthRegistry {
     instance_id: String,
     cfg: ProviderHealthConfig,
     states: Arc<RwLock<BTreeMap<String, ProviderHealthState>>>,
+    manual_overrides: Arc<RwLock<BTreeMap<String, ProviderCircuitOverride>>>,
     publisher: RwLock<Option<CooldownPublisher>>,
     clock: Arc<dyn OrbitClock>,
 }
@@ -63,6 +64,7 @@ impl ProviderHealthRegistry {
             instance_id: instance_id.into(),
             cfg,
             states: Arc::new(RwLock::new(BTreeMap::new())),
+            manual_overrides: Arc::new(RwLock::new(BTreeMap::new())),
             publisher: RwLock::new(None),
             clock: Arc::new(SystemClock),
         }
@@ -117,12 +119,95 @@ impl ProviderHealthRegistry {
         self.cfg
     }
 
+    /// Sets or clears a manual circuit override for `override_cfg.provider_id`.
+    pub fn set_manual_override(&self, override_cfg: ProviderCircuitOverride) {
+        let mut guard = self
+            .manual_overrides
+            .write()
+            .expect("manual_overrides lock poisoned");
+        if override_cfg.mode == ProviderCircuitMode::Auto {
+            guard.remove(&override_cfg.provider_id);
+        } else {
+            guard.insert(override_cfg.provider_id.clone(), override_cfg);
+        }
+    }
+
+    /// Returns the active (unexpired) manual override for `provider_id`, if any.
+    #[must_use]
+    pub fn get_manual_override(
+        &self,
+        provider_id: &str,
+        now: OffsetDateTime,
+    ) -> Option<ProviderCircuitOverride> {
+        let guard = self
+            .manual_overrides
+            .read()
+            .expect("manual_overrides lock poisoned");
+        guard
+            .get(provider_id)
+            .filter(|ov| ov.expires_at.map(|exp| exp > now).unwrap_or(true))
+            .cloned()
+    }
+
+    /// Lists live health snapshots alongside any active manual override for each provider ID.
+    #[must_use]
+    pub fn list_provider_admin_statuses(
+        &self,
+        provider_ids: &[String],
+        now: OffsetDateTime,
+    ) -> Vec<(ProviderHealthSnapshot, Option<ProviderCircuitOverride>)> {
+        let mut all_ids: std::collections::BTreeSet<String> =
+            provider_ids.iter().cloned().collect();
+        if let Ok(states) = self.states.read() {
+            all_ids.extend(states.keys().cloned());
+        }
+        if let Ok(ov) = self.manual_overrides.read() {
+            all_ids.extend(ov.keys().cloned());
+        }
+        all_ids
+            .into_iter()
+            .map(|pid| {
+                let snap = self.snapshot_provider(&pid, now);
+                let ov = self.get_manual_override(&pid, now);
+                (snap, ov)
+            })
+            .collect()
+    }
+
     /// Attempts to acquire a dispatch permit for `provider_id`, returning an RAII [`DispatchGuard`].
     pub fn try_acquire(
         &self,
         provider_id: &str,
         now: OffsetDateTime,
     ) -> Result<DispatchGuard, DispatchPermit> {
+        if let Some(ov) = self.get_manual_override(provider_id, now) {
+            match ov.mode {
+                ProviderCircuitMode::ForceOpen => {
+                    let retry_after_secs = ov
+                        .expires_at
+                        .map(|e| (e - now).whole_seconds().max(1) as u64)
+                        .unwrap_or(300);
+                    return Err(DispatchPermit::BlockedCooldown { retry_after_secs });
+                }
+                ProviderCircuitMode::ForceClosed => {
+                    let mut guard = self.states.write().expect("provider health lock poisoned");
+                    guard
+                        .entry(provider_id.to_string())
+                        .or_insert_with(|| ProviderHealthState::new(provider_id, &self.cfg));
+                    let pub_cb = self.publisher.read().ok().and_then(|g| g.clone());
+                    return Ok(DispatchGuard {
+                        provider_id: provider_id.to_string(),
+                        instance_id: self.instance_id.clone(),
+                        is_half_open_probe: false,
+                        cfg: self.cfg,
+                        states: Arc::clone(&self.states),
+                        publisher: pub_cb,
+                        finished: false,
+                    });
+                }
+                ProviderCircuitMode::Auto => {}
+            }
+        }
         let mut guard = self.states.write().expect("provider health lock poisoned");
         let entry = guard
             .entry(provider_id.to_string())
@@ -152,7 +237,22 @@ impl ProviderHealthRegistry {
         now: OffsetDateTime,
         preserve_tier_order: bool,
     ) -> RankedCandidates {
-        let borrowed: Vec<(usize, &str, ModelCostTier)> = candidates
+        let filtered: Vec<(usize, String, ModelCostTier)> = candidates
+            .iter()
+            .filter(|(_, pid, _)| {
+                !matches!(
+                    self.get_manual_override(pid, now).map(|o| o.mode),
+                    Some(ProviderCircuitMode::ForceOpen)
+                )
+            })
+            .cloned()
+            .collect();
+        let active = if filtered.is_empty() {
+            candidates
+        } else {
+            &filtered
+        };
+        let borrowed: Vec<(usize, &str, ModelCostTier)> = active
             .iter()
             .map(|(idx, pid, tier)| (*idx, pid.as_str(), *tier))
             .collect();
@@ -171,7 +271,22 @@ impl ProviderHealthRegistry {
         sticky_bonus_factor: f64,
         max_sticky_in_flight: u32,
     ) -> RankedCandidates {
-        let borrowed: Vec<(usize, &str, ModelCostTier)> = candidates
+        let filtered: Vec<(usize, String, ModelCostTier)> = candidates
+            .iter()
+            .filter(|(_, pid, _)| {
+                !matches!(
+                    self.get_manual_override(pid, now).map(|o| o.mode),
+                    Some(ProviderCircuitMode::ForceOpen)
+                )
+            })
+            .cloned()
+            .collect();
+        let active = if filtered.is_empty() {
+            candidates
+        } else {
+            &filtered
+        };
+        let borrowed: Vec<(usize, &str, ModelCostTier)> = active
             .iter()
             .map(|(idx, pid, tier)| (*idx, pid.as_str(), *tier))
             .collect();

@@ -100,6 +100,7 @@ pub struct ToolGateway<S: StateStore + ?Sized> {
     wasm_sandbox: Arc<WasmSandboxExecutor>,
     readonly_dedup_cache: Arc<Mutex<ReadonlyDedupMap>>,
     disclosed_tools: Arc<Mutex<DisclosedToolsMap>>,
+    sandbox_kill_switch: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<S: StateStore + ?Sized> Clone for ToolGateway<S> {
@@ -115,6 +116,7 @@ impl<S: StateStore + ?Sized> Clone for ToolGateway<S> {
             wasm_sandbox: Arc::clone(&self.wasm_sandbox),
             readonly_dedup_cache: Arc::clone(&self.readonly_dedup_cache),
             disclosed_tools: Arc::clone(&self.disclosed_tools),
+            sandbox_kill_switch: Arc::clone(&self.sandbox_kill_switch),
         }
     }
 }
@@ -139,6 +141,7 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             wasm_sandbox,
             readonly_dedup_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             disclosed_tools: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            sandbox_kill_switch: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -146,6 +149,17 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
     pub fn with_watchdog(mut self, watchdog: Arc<VelocityWatchdog>) -> Self {
         self.watchdog = watchdog;
         self
+    }
+
+    #[must_use]
+    pub fn with_sandbox_kill_switch(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.sandbox_kill_switch = flag;
+        self
+    }
+
+    #[must_use]
+    pub fn sandbox_kill_switch_handle(&self) -> Arc<std::sync::atomic::AtomicBool> {
+        Arc::clone(&self.sandbox_kill_switch)
     }
 
     pub async fn invoke_tool(
@@ -1439,6 +1453,14 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                 }
             }
             ToolKind::Wasm => {
+                if self
+                    .sandbox_kill_switch
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return Err(GatewayError::Core(CoreError::InvalidInput {
+                        reason: "SANDBOX_KILL_SWITCH_ACTIVE: sandbox execution is disabled by platform administrator".to_string(),
+                    }));
+                }
                 let wasm_ref = tool.wasm_artifact_ref.as_ref().ok_or_else(|| {
                     StateError::NotFound(format!(
                         "Wasm tool {} missing wasm_artifact_ref",

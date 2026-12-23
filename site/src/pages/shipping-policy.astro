@@ -1,0 +1,49 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import { CONTACT_EMAIL, LEGAL_ENTITY_NAME } from "../config/site";
+---
+
+<LegalLayout
+  title="Shipping & Digital Delivery Policy — Orbit"
+  description="Digital delivery policy for ORBIT Cloud prepaid credits, tenant API keys, and self-hosted Enterprise Ed25519 license keys. Zero physical shipping."
+  path="/shipping-policy/"
+  eyebrow="BILLING & FULFILLMENT"
+  heading="Shipping & Digital Delivery Policy"
+  summary="ORBIT is 100% digital software and cloud infrastructure. No physical goods are shipped, and no shipping fees apply. Cloud credits provision within seconds; Enterprise offline keys deliver within 1 business day."
+  sections={[
+    { id: "no-physical", label: "Zero Physical Shipping" },
+    { id: "cloud-delivery", label: "ORBIT Cloud Credits & API Keys" },
+    { id: "enterprise-delivery", label: "Enterprise VPC Licenses" },
+    { id: "delays", label: "Delayed Delivery Escalation" },
+  ]}
+>
+  <h2 id="no-physical">1. Zero Physical Shipping</h2>
+  <p>
+    All products, prepaid execution credits, and commercial software licenses sold by{" "}
+    {LEGAL_ENTITY_NAME} are delivered exclusively by electronic means. No physical media, hardware,
+    or parcels are shipped, and zero shipping charges apply.
+  </p>
+
+  <h2 id="cloud-delivery">2. ORBIT Cloud Prepaid Credits &amp; API Keys</h2>
+  <ul>
+    <li><strong>Prepaid Top-Ups:</strong> Upon successful HMAC-verified webhook confirmation from Razorpay (INR) or Dodo Payments (USD), credits are recorded idempotently in your <code>tenant_credit_ledger</code>—typically within seconds, and up to 15 minutes during payment gateway settlement retries.</li>
+    <li><strong>API Credentials:</strong> Tenant-scoped <code>orb_...</code> API keys and AES-256-GCM BYOK vault bindings are provisioned instantaneously inside the ORBIT Cloud Portal.</li>
+  </ul>
+
+  <h2 id="enterprise-delivery">3. Self-Hosted Enterprise / VPC Licenses</h2>
+  <p>
+    Offline Ed25519 license keys (<code>orb_lic_v1...</code>) and private container registry pull
+    instructions for <code>orbitd --features commercial</code> are delivered electronically to your
+    designated work email within <strong>1 business day</strong> of agreement execution or payment
+    confirmation.
+  </p>
+
+  <h2 id="delays">4. Delayed Delivery &amp; Reconciliation</h2>
+  <p>
+    If a verified payment has not reflected in your ORBIT Cloud balance after 15 minutes, email{" "}
+    <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> with your <code>tenant_id</code> and
+    payment reference (<code>rzp:...</code> or <code>dodo:...</code>). Our support team operates
+    under a <strong>&lt; 24-hour business-day SLA</strong> and can trigger idempotent webhook
+    reconciliation immediately.
+  </p>
+</LegalLayout>

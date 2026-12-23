@@ -1,0 +1,104 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { SITE_URL } from "../config/site";
+
+const extraGraphNodes = [
+  {
+    "@type": "WebPage",
+    name: "ORBIT System Status",
+    url: new URL("/status/", SITE_URL).toString(),
+  },
+];
+---
+
+<BaseLayout
+  title="System Status — ORBIT"
+  description="Live operational status for the ORBIT Execution Kernel, 24-Provider AI Gateway, Cloud Portal & Auth, and CGST Rule 46 Billing & Invoicing."
+  path="/status/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Status", path: "/status/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div class="eyebrow">Telemetry // System Status</div>
+      <h1 style="margin: 0.5rem 0 0.75rem;">ORBIT System Status</h1>
+      <p id="status-summary" style="color: var(--ink-secondary); margin: 0;">
+        All core subsystems are nominal. Live telemetry refreshes automatically when connected to a public status endpoint.
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container">
+      <div class="hairline-grid cols-2">
+        <div class="hairline-cell">
+          <div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">KERNEL</div>
+            <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">ORBIT Execution Kernel</h2>
+            <p id="status-kernel" class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+          </div>
+        </div>
+        <div class="hairline-cell">
+          <div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">GATEWAY</div>
+            <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">24-Provider AI Gateway</h2>
+            <p id="status-providers" class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+          </div>
+        </div>
+        <div class="hairline-cell">
+          <div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">CONTROL PLANE</div>
+            <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">Cloud Portal &amp; Auth</h2>
+            <p class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+          </div>
+        </div>
+        <div class="hairline-cell">
+          <div>
+            <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">TREASURY</div>
+            <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">Billing &amp; Rule 46 Invoicing</h2>
+            <p class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    (async () => {
+      const apiBase = document.body?.dataset?.orbitApiBase || "";
+      if (!apiBase) return;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      try {
+        const res = await fetch(`${apiBase.replace(/\/+$/, "")}/api/public/status`, {
+          signal: ctrl.signal,
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        const summaryEl = document.getElementById("status-summary");
+        const kernelEl = document.getElementById("status-kernel");
+        const provEl = document.getElementById("status-providers");
+        if (summaryEl && data.status) {
+          summaryEl.textContent = `Status: ${String(data.status).toUpperCase()} · Version ${String(data.version ?? "1.0.0")} · Uptime ${String(data.uptime_secs ?? 0)}s`;
+        }
+        if (kernelEl) {
+          kernelEl.textContent = data.drain_mode
+            ? "Maintenance (Drain Mode)"
+            : data.storage_healthy
+              ? "Operational"
+              : "Degraded (Storage)";
+        }
+        if (provEl && typeof data.providers_total === "number") {
+          provEl.textContent = `${data.providers_healthy ?? 0}/${data.providers_total} Healthy`;
+        }
+      } catch {
+        // Silent fallback to static operational baseline when offline
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+  </script>
+</BaseLayout>

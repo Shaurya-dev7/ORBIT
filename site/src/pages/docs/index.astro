@@ -1,0 +1,101 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { API_BASE_URL, CLOUD_PORTAL_URL, SITE_URL } from "../../config/site";
+
+const extraGraphNodes = [
+  {
+    "@type": "TechArticle",
+    headline: "ORBIT Developer Documentation Hub",
+    url: new URL("/docs/", SITE_URL).toString(),
+  },
+];
+---
+
+<BaseLayout
+  title="Developer Docs & Quickstart — ORBIT"
+  description="5-minute ORBIT SDK quickstart (Python, TypeScript, LangGraph, CrewAI, cURL), kernel primitives, error code reference, and self-hosted Enterprise setup."
+  path="/docs/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Docs", path: "/docs/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div class="eyebrow">Documentation // v1.0.0</div>
+      <h1 style="margin: 0.5rem 0 0.75rem;">ORBIT Developer Documentation</h1>
+      <p style="max-width: 68ch; color: var(--ink-secondary); margin: 0;">
+        Swap two lines in your existing OpenAI, Vercel AI SDK, LangGraph, or CrewAI client to route inference through ORBIT&rsquo;s deterministic Rust execution kernel.
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.5rem; max-width: 78ch;">
+      <article id="quickstart" style="min-width: 0;">
+        <h2>1. 5-Minute Quickstart</h2>
+        <p style="color: var(--ink-secondary);">
+          Point any OpenAI-compatible SDK at ORBIT&rsquo;s <code>/v1/chat/completions</code> or <code>/v1/responses</code> gateway with your scoped <code>orb_...</code> tenant API key.
+        </p>
+        <pre class="mono" style="background: var(--bg-trench); border: 1px solid var(--border-hairline); border-radius: 6px; padding: 1rem; overflow-x: auto; font-size: 0.84rem;"><code># Python (OpenAI SDK drop-in)
+from openai import OpenAI
+client = OpenAI(base_url="{API_BASE_URL}/v1", api_key="orb_live_...")
+
+# TypeScript (Vercel AI SDK / OpenAI)
+import OpenAI from "openai";
+const client = new OpenAI(&#123; baseURL: "{API_BASE_URL}/v1", apiKey: process.env.ORBIT_API_KEY &#125;);
+
+# cURL
+curl -s {API_BASE_URL}/v1/chat/completions \
+  -H "X-API-Key: orb_live_..." -H "Content-Type: application/json" \
+  -d '&#123;"model":"gpt-4o-mini","messages":[&#123;"role":"user","content":"ping"&#125;]&#125;'</code></pre>
+      </article>
+
+      <article id="primitives">
+        <h2>2. Kernel Primitives</h2>
+        <ul>
+          <li><code>ctx.step(name, fn)</code>: Durable checkpointed step with monotonic <code>attempt_epoch</code> fencing (<code>INV-02</code>) and <code>$0</code> deterministic replay.</li>
+          <li><code>ctx.effect(idempotency_key, fn)</code>: Side-effect ledger guarding external mutations; mid-flight crashes transition to <code>OUTCOME_UNKNOWN</code> (<code>INV-05</code>) rather than blindly retrying.</li>
+          <li><code>ctx.state_search(query, hydrate_top_k)</code>: 1-RTT ACID hybrid memory retrieval fusing SQLite FTS5 / PostgreSQL <code>tsvector</code> BM25 with vector RRF.</li>
+          <li><code>ctx.quarantined_extract(untrusted_text, schema)</code>: CaMeL-style quarantined reader preventing untrusted prompt injection from tainting parameter-bound capabilities.</li>
+          <li><code>orbit steer</code> / <code>orbit replay</code>: Live mid-flight task steering and deterministic recorded-input replay.</li>
+        </ul>
+      </article>
+
+      <article id="errors" style="min-width: 0;">
+        <h2>3. HTTP Error Code Reference</h2>
+        <div class="table-wrap">
+        <table class="table-swiss">
+          <thead>
+            <tr>
+              <th>Status &amp; Code</th>
+              <th>Meaning &amp; Recovery</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td class="mono">401 AUTH_DENIED</td><td>Missing or invalid <code>orb_...</code> API key, JWT, or HMAC worker token.</td></tr>
+            <tr><td class="mono">402 TENANT_CREDITS_EXHAUSTED</td><td>Prepaid wallet reached <code>$0.00</code> hard stop. Top up in <a href={CLOUD_PORTAL_URL}>Cloud Portal</a>.</td></tr>
+            <tr><td class="mono">403 CAPABILITY_DENIED / TAINT_POLICY_BLOCKED</td><td>Task attempted a tool or parameter outside its capability ceiling or taint policy (<code>INV-06</code>).</td></tr>
+            <tr><td class="mono">409 STALE_EPOCH / TOOL_DEFINITION_DRIFT / BLIND_RETRY_FORBIDDEN</td><td>Fenced zombie write rejected (<code>INV-02</code>), MCP tool schema mutated, or <code>OUTCOME_UNKNOWN</code> requires human reconciliation.</td></tr>
+            <tr><td class="mono">429 BACKPRESSURE</td><td>Per-tenant or upstream RPM/TPM shaper limit reached; retry with exponential backoff.</td></tr>
+            <tr><td class="mono">503 PLATFORM_DRAIN_MODE / SANDBOX_KILL_SWITCH_ACTIVE</td><td>Scheduled maintenance drain or emergency sandbox kill switch active.</td></tr>
+          </tbody>
+        </table>
+        </div>
+      </article>
+
+      <article id="self-hosted" style="min-width: 0;">
+        <h2>4. Self-Hosted Enterprise VPC Quickstart</h2>
+        <p style="color: var(--ink-secondary);">
+          Commercial builds (<code>orbitd --features commercial</code>) verify offline Ed25519 licenses (<code>ORBIT_LICENSE_KEY=orb_lic_v1...</code>) with zero external phone-home calls and PostgreSQL 17 RLS isolation.
+        </p>
+        <pre class="mono" style="background: var(--bg-trench); border: 1px solid var(--border-hairline); border-radius: 6px; padding: 1rem; overflow-x: auto; font-size: 0.84rem;"><code>docker run -p 8080:8080 \
+  -e ORBIT_AUTH_MODE=api_key \
+  -e ORBIT_LICENSE_KEY="orb_lic_v1..." \
+  -e ORBIT_DATABASE_URL="postgres://..." \
+  ghcr.io/orbit-kernel/orbitd:1.0.0</code></pre>
+      </article>
+    </div>
+  </section>
+</BaseLayout>

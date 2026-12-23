@@ -1,0 +1,66 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { SITE_URL } from "../config/site";
+
+const extraGraphNodes = [
+  {
+    "@type": "WebPage",
+    name: "ORBIT Release Changelog",
+    url: new URL("/changelog/", SITE_URL).toString(),
+  },
+];
+---
+
+<BaseLayout
+  title="Release Changelog — ORBIT"
+  description="Release timeline for ORBIT v1.0.0 Core Kernel, v1.1 Adaptive 24-Provider Gateway, and Cloud & Enterprise Platform milestones."
+  path="/changelog/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Changelog", path: "/changelog/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div class="eyebrow">Releases // Changelog</div>
+      <h1 style="margin: 0.5rem 0 0.75rem;">ORBIT Changelog</h1>
+      <p style="max-width: 68ch; color: var(--ink-secondary); margin: 0;">
+        Verified engineering milestones across the ORBIT Rust execution kernel, adaptive AI gateway, and multi-tenant Cloud control plane.
+      </p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="container" style="display: grid; gap: 2rem; max-width: 74ch;">
+      <article style="border-left: 2px solid var(--border-hairline); padding-left: 1.25rem;">
+        <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">CLOUD &amp; ENTERPRISE PLATFORM</div>
+        <h2 style="margin: 0.25rem 0 0.5rem;">BYOK Vault, Prepaid Ledger, CGST Invoicing &amp; DPDP Rights</h2>
+        <ul style="color: var(--ink-secondary);">
+          <li>Per-tenant AES-256-GCM BYOK vault (`ORBIT_REQUIRE_TENANT_BYOK=1`), `$0.00` hard-stop prepaid `NanoUsd` ledger, and PostgreSQL RLS isolation.</li>
+          <li>Progressive Individual &amp; Organization onboarding, DPDP Rule 3 itemised consent (`2026-12-v1`), self-serve JSON data export, consent withdrawal, and immediate BYOK shredding.</li>
+          <li>Razorpay INR &amp; Dodo Payments USD checkout, CGST Rule 46 sequential invoicing (`ORB/26-27/XXXX`), Organization RBAC team invites, and 5-step Activation Checklist.</li>
+        </ul>
+      </article>
+
+      <article style="border-left: 2px solid var(--border-hairline); padding-left: 1.25rem;">
+        <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">V1.1 // ADAPTIVE GATEWAY &amp; HYBRID MEMORY</div>
+        <h2 style="margin: 0.25rem 0 0.5rem;">24-Provider Peak-EWMA Routing, Self-Healing &amp; CaMeL Security</h2>
+        <ul style="color: var(--ink-secondary);">
+          <li>Peak-EWMA latency/error routing, 3-state circuit breakers, shared `Retry-After` cooldowns, and 4-tier loop self-healing.</li>
+          <li>1-RTT hybrid memory retrieval fusing SQLite FTS5 / PostgreSQL `tsvector` BM25 with vector RRF (`hydrate_top_k`), plus CaMeL-style `QuarantinedReader` and `bound_params`.</li>
+          <li>True SSE streaming pass-through (`stream: true`), `POST /v1/responses`, and `POST /v1/embeddings`.</li>
+        </ul>
+      </article>
+
+      <article style="border-left: 2px solid var(--border-hairline); padding-left: 1.25rem;">
+        <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">V1.0.0 // CORE KERNEL</div>
+        <h2 style="margin: 0.25rem 0 0.5rem;">6 Kernel Invariants (`INV-01`–`INV-06`) &amp; 6/6 `pass^3` Gauntlet</h2>
+        <ul style="color: var(--ink-secondary);">
+          <li>Durable-first FSM, monotonic `attempt_epoch` fencing, mandatory syscall boundary, atomic `NanoUsd` budgets (`$0.00` overshoot), `OUTCOME_UNKNOWN` side-effect safety, and default-deny capability attenuation.</li>
+          <li>Verified `6/6` `pass^3` Production Gauntlet reliability (`0` duplicate receipts vs `2` unmanaged) and `5/5` Linux CI workflows.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+</BaseLayout>

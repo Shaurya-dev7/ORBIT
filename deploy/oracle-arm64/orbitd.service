@@ -1,0 +1,35 @@
+[Unit]
+Description=ORBIT Userspace Execution Kernel Daemon (orbitd)
+Documentation=https://orbitkernel.dev/docs/
+After=network-online.target postgresql.service chrony.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User=orbit
+Group=orbit
+WorkingDirectory=/var/lib/orbit
+EnvironmentFile=/etc/orbit/orbitd.env
+ExecStart=/usr/local/bin/orbitd --auth-mode api_key
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+KillSignal=SIGTERM
+LimitNOFILE=65536
+
+# Kernel & filesystem hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/orbit
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

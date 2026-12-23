@@ -16,7 +16,7 @@ venv/
 dist/
 build/
 
-# SQLite & Local State
+# SQLite, Keys & Local State
 *.db
 *.db-wal
 *.db-shm
@@ -25,18 +25,28 @@ build/
 *.sqlite-wal
 *.sqlite-shm
 *.sqlite-journal
+*.key
+*.pem
 
 # Environment & Secrets
 .env
 .env.*
 !.env.example
 !.env.*.example
+.dev.vars
+*.dev.vars
+target/local_live_keys.ps1
 
-# Node / TypeScript
+# Node / TypeScript / Cloudflare / Astro
 node_modules/
 *.tsbuildinfo
 sdk/typescript/dist/
 web/dist/
+cloud/dist/
+admin/dist/
+site/dist/
+.astro/
+.wrangler/
 
 # Local runtime & report artifacts
 .orbit-data/
@@ -46,3 +56,4 @@ target/*_report*.json
 # OS / Editor
 .DS_Store
 Thumbs.db
+.neon

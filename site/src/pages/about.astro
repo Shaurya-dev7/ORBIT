@@ -1,0 +1,70 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import {
+  CONTACT_EMAIL,
+  LEGAL_ENTITY_NAME,
+  REGISTERED_ADDRESS,
+  SAC_CODE,
+} from "../config/site";
+---
+
+<LegalLayout
+  title="About ORBIT — Userspace Rust Execution Kernel"
+  description="Learn about ORBIT Systems, our userspace Rust execution kernel (INV-01 to INV-06), dual BYOK Cloud and Self-Hosted VPC model, and verified entity details."
+  path="/about/"
+  eyebrow="COMPANY & ARCHITECTURE"
+  heading="About ORBIT"
+  summary="ORBIT builds a deterministic userspace Rust execution kernel (orbitd) for production AI agents—available as ORBIT Cloud (BYOK + prepaid NanoUsd governance) or air-gapped Self-Hosted Enterprise VPC software."
+  sections={[
+    { id: "mission", label: "What ORBIT Builds" },
+    { id: "invariants", label: "6 Kernel Invariants" },
+    { id: "delivery", label: "Dual Delivery Model" },
+    { id: "reliability", label: "Honest Reliability Boundaries" },
+    { id: "entity", label: "Merchant & Entity Details" },
+  ]}
+>
+  <h2 id="mission">1. What ORBIT Builds</h2>
+  <p>
+    ORBIT is a zero-trust, language-neutral userspace execution kernel written in Rust
+    (<code>orbitd</code>) for autonomous AI agents running across Python, TypeScript, and
+    HTTP/JSON workflows. Instead of embedding brittle retry loops, API keys, and budget math inside
+    application scripts, ORBIT enforces durable state transitions, capability attenuation, and
+    syscall-level governance out of band.
+  </p>
+
+  <h2 id="invariants">2. The 6 Kernel Invariants (INV-01–INV-06)</h2>
+  <ul>
+    <li><strong>INV-01 Durable-First:</strong> Task state transitions, external effect <code>IN_FLIGHT</code> records, and checkpoints are persisted durably before acknowledgment.</li>
+    <li><strong>INV-02 Fencing (<code>attempt_epoch</code>):</strong> Every dispatch increments a monotonic epoch; stale writes are rejected with <code>409 STALE_EPOCH</code>.</li>
+    <li><strong>INV-03 Mandatory Syscall Boundary:</strong> LLM and tool calls pass through ORBIT&apos;s gateway; raw provider API keys never enter worker environment variables or prompts.</li>
+    <li><strong>INV-04 Atomic Zero-Overshoot Budgets:</strong> Integer <code>NanoUsd</code> budgets pre-reserve before dispatch and settle on completion with <code>$0.00</code> concurrent overshoot.</li>
+    <li><strong>INV-05 No Blind Retry on <code>OUTCOME_UNKNOWN</code>:</strong> Crashes during in-flight side effects pause for safe reconciliation or explicit human approval.</li>
+    <li><strong>INV-06 Capability Attenuation:</strong> Default-deny permissions; child tasks strictly satisfy <code>child_caps &sube; parent_caps</code>.</li>
+  </ul>
+
+  <h2 id="delivery">3. Dual Delivery Model</h2>
+  <ul>
+    <li><strong>ORBIT Cloud (Hosted):</strong> Mandatory Bring-Your-Own-Key (<code>ORBIT_REQUIRE_TENANT_BYOK=1</code>, AES-256-GCM encrypted vault), zero monthly lock-in, <code>$0</code> idle agents, and transparent prepaid <code>NanoUsd</code> metering.</li>
+    <li><strong>ORBIT Enterprise (Self-Hosted VPC):</strong> Offline asymmetric Ed25519 timed license keys (<code>orb_lic_v1...</code>) with zero phone-home telemetry for regulated AWS, GCP, or on-prem clusters.</li>
+  </ul>
+
+  <h2 id="reliability">4. Honest Reliability Boundaries</h2>
+  <p>
+    ORBIT guarantees deterministic kernel control, durable checkpointing, and recorded-input replay.
+    ORBIT does not promise deterministic fresh LLM reasoning, upstream LLM provider uptime, or
+    universal exactly-once execution of arbitrary third-party APIs—which is why <code>INV-05</code>
+    surfaces <code>OUTCOME_UNKNOWN</code> explicitly.
+  </p>
+
+  <h2 id="entity">5. Merchant &amp; Entity Details</h2>
+  <ul>
+    <li><strong>Legal Entity:</strong> {LEGAL_ENTITY_NAME}</li>
+    <li><strong>Registered Address:</strong> {REGISTERED_ADDRESS}</li>
+    <li><strong>GST Service Accounting Code (SAC):</strong> <code>{SAC_CODE}</code> (SaaS / Cloud Hosting)</li>
+    <li><strong>Support:</strong> <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a></li>
+  </ul>
+  <p>
+    Explore <a href="/benchmarks/">Gauntlet Benchmarks</a>, <a href="/pricing/">Pricing</a>,{" "}
+    <a href="/compliance/">Security &amp; Compliance</a>, or <a href="/contact/">Contact &amp; 14-Day Pilot</a>.
+  </p>
+</LegalLayout>

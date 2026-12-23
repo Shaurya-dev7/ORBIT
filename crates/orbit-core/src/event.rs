@@ -97,6 +97,11 @@ pub enum EventKind {
     ToolSurfaceViolation,
     PiiRedacted,
     SwarmDiscoveryBroadcast,
+    TenantProviderKeyUpserted,
+    TenantProviderKeyDeleted,
+    TenantCreditsCredited,
+    TenantCreditsGraceEntered,
+    TenantGuardrailsUpdated,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

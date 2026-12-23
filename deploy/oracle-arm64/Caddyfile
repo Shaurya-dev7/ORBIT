@@ -1,0 +1,36 @@
+{
+	# Strip Server header globally
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+{$ORBIT_API_DOMAIN:api.orbitkernel.dev} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	# Health probes (fast-path)
+	handle /v1/health/* {
+		reverse_proxy 127.0.0.1:8080
+	}
+
+	# Main ORBIT API, SSE gateway streaming (/v1/chat/completions, /v1/responses),
+	# and real-time event stream (/v1/events/stream)
+	reverse_proxy 127.0.0.1:8080 {
+		# Disable response buffering so SSE chunks flush immediately
+		flush_interval -1
+
+		transport http {
+			read_timeout 24h
+			response_header_timeout 24h
+			dial_timeout 10s
+		}
+	}
+}

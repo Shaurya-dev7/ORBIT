@@ -1039,6 +1039,81 @@ class OrbitClient:
         _raise_for_orbit_error(resp)
         return resp.json()
 
+    def upsert_provider_key(self, provider: str, api_key: str) -> dict[str, Any]:
+        resp = self._client.put(
+            f"/v1/tenant/provider-keys/{provider}",
+            json={"api_key": api_key},
+        )
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
+    def list_provider_keys(self) -> dict[str, Any]:
+        resp = self._client.get("/v1/tenant/provider-keys")
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
+    def delete_provider_key(self, provider: str) -> dict[str, Any]:
+        resp = self._client.delete(f"/v1/tenant/provider-keys/{provider}")
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
+    def get_credits(self) -> dict[str, Any]:
+        resp = self._client.get("/v1/tenant/credits")
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
+    def topup_tenant_credits(
+        self,
+        tenant_id: str,
+        *,
+        amount_nano_usd: int,
+        external_ref: str | None = None,
+        kind: str | None = None,
+        description: str | None = None,
+        enforce_credits: bool | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"amount_nano_usd": amount_nano_usd}
+        if external_ref is not None:
+            payload["external_ref"] = external_ref
+        if kind is not None:
+            payload["kind"] = kind
+        if description is not None:
+            payload["description"] = description
+        if enforce_credits is not None:
+            payload["enforce_credits"] = enforce_credits
+        resp = self._client.post(f"/v1/tenants/{tenant_id}/credits/topup", json=payload)
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
+    def get_guardrails(self) -> dict[str, Any]:
+        resp = self._client.get("/v1/tenant/guardrails")
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
+    def update_guardrails(
+        self,
+        *,
+        pii_mode: str | None = None,
+        pii_preset: str | None = None,
+        daily_spend_cap_nano_usd: int | None = None,
+        enforce_loop_healing: bool | None = None,
+        enforce_disclosed_tool_surface: bool | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if pii_mode is not None:
+            payload["pii_mode"] = pii_mode
+        if pii_preset is not None:
+            payload["pii_preset"] = pii_preset
+        if daily_spend_cap_nano_usd is not None:
+            payload["daily_spend_cap_nano_usd"] = daily_spend_cap_nano_usd
+        if enforce_loop_healing is not None:
+            payload["enforce_loop_healing"] = enforce_loop_healing
+        if enforce_disclosed_tool_surface is not None:
+            payload["enforce_disclosed_tool_surface"] = enforce_disclosed_tool_surface
+        resp = self._client.put("/v1/tenant/guardrails", json=payload)
+        _raise_for_orbit_error(resp)
+        return resp.json()
+
     def create_api_key(
         self,
         *,

@@ -17,6 +17,14 @@ pub async fn llm_chat_completions(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let credit_debit = enforce_and_debit_credits(
+        &state,
+        &principal.tenant_id,
+        orbit_core::MeteredOperation::GatewayCall,
+        "POST /v1/chat/completions",
+        rid,
+    )
+    .await?;
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -223,7 +231,7 @@ pub async fn llm_chat_completions(
             resp.headers_mut().insert("x-orbit-pii-redacted", val);
         }
     }
-    Ok(resp)
+    Ok(apply_credit_headers_to_response(resp, &credit_debit))
 }
 
 /// `POST /v1/responses` — OpenAI Responses API translator routed through `LlmGateway`.
@@ -241,6 +249,14 @@ pub async fn llm_responses(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let credit_debit = enforce_and_debit_credits(
+        &state,
+        &principal.tenant_id,
+        orbit_core::MeteredOperation::GatewayCall,
+        "POST /v1/responses",
+        rid,
+    )
+    .await?;
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -387,7 +403,7 @@ pub async fn llm_responses(
             resp.headers_mut().insert("x-orbit-pii-redacted", val);
         }
     }
-    Ok(resp)
+    Ok(apply_credit_headers_to_response(resp, &credit_debit))
 }
 
 /// `POST /v1/embeddings` — Governed OpenAI-compatible embeddings pass-through.
@@ -405,6 +421,14 @@ pub async fn llm_embeddings(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let credit_debit = enforce_and_debit_credits(
+        &state,
+        &principal.tenant_id,
+        orbit_core::MeteredOperation::GatewayCall,
+        "POST /v1/embeddings",
+        rid,
+    )
+    .await?;
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -459,7 +483,7 @@ pub async fn llm_embeddings(
             resp.headers_mut().insert("x-orbit-pii-redacted", val);
         }
     }
-    Ok(resp)
+    Ok(apply_credit_headers_to_response(resp, &credit_debit))
 }
 
 pub(super) fn tool_to_dto(spec: ToolSpec) -> ToolResponse {
@@ -638,7 +662,7 @@ pub async fn invoke_tool(
     Extension(principal): Extension<AuthPrincipal>,
     headers: HeaderMap,
     Json(req): Json<InvokeToolRequest>,
-) -> Result<Json<InvokeToolResponse>, ApiError> {
+) -> Result<(HeaderMap, Json<InvokeToolResponse>), ApiError> {
     let rid = req_id(&headers);
     authorize_action(
         &principal,
@@ -647,6 +671,14 @@ pub async fn invoke_tool(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let credit_debit = enforce_and_debit_credits(
+        &state,
+        &principal.tenant_id,
+        orbit_core::MeteredOperation::SecurityCheck,
+        "POST /v1/tools/invoke",
+        rid,
+    )
+    .await?;
     let tgw = state.tool_gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("Tool gateway is not configured".into()),
@@ -674,7 +706,9 @@ pub async fn invoke_tool(
         .await
         .map_err(|e| ApiError::from_gateway(e, rid))?;
 
-    Ok(Json(resp))
+    let mut resp_headers = HeaderMap::new();
+    apply_credit_headers_to_map(&mut resp_headers, &credit_debit);
+    Ok((resp_headers, Json(resp)))
 }
 
 /// `GET /v1/artifacts/{digest}/slice`

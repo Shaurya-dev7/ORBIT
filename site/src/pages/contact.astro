@@ -1,0 +1,313 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import {
+  CLOUD_PORTAL_URL,
+  CONTACT_EMAIL,
+  GRIEVANCE_OFFICER_EMAIL,
+  GRIEVANCE_OFFICER_NAME,
+  LEGAL_ENTITY_NAME,
+  LEGAL_JURISDICTION,
+  REGISTERED_ADDRESS,
+  SAC_CODE,
+  SITE_URL,
+  SUPPORT_PHONE,
+} from "../config/site";
+
+const extraGraphNodes = [
+  {
+    "@type": "ContactPage",
+    name: "Contact & 14-Day Pilot Intake — Orbit",
+    url: new URL("/contact/", SITE_URL).toString(),
+  },
+];
+---
+
+<BaseLayout
+  title="Contact & 14-Day Pilot Intake — Orbit"
+  description="Contact ORBIT Systems for ORBIT Cloud billing support (<24h SLA), DPDP grievance redressal, or a 14-day Enterprise Self-Hosted VPC pilot."
+  path="/contact/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Contact", path: "/contact/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.9rem;">
+        <span class="ember-dot" aria-hidden="true"></span>
+        <span>B2B PILOT &amp; MERCHANT SUPPORT</span>
+      </div>
+      <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem;">
+        Contact &amp; 14-Day Pilot Intake
+      </h1>
+      <p style="color: var(--ink-secondary); max-width: 64ch; margin: 0 0 2.5rem; font-size: 1.0625rem;">
+        Start self-serve in Orbit Cloud in 60 seconds, or request a 14-day offline Ed25519 pilot key
+        for your private VPC.
+      </p>
+
+      <div class="split-2" style="margin-bottom: 3rem;">
+        <div class="panel-surface">
+          <h2 style="font-size: 1.2rem; margin-bottom: 0.45rem;">14-Day Enterprise VPC Pilot &amp; Live Gauntlet Demo</h2>
+          <p style="color: var(--ink-secondary); font-size: 0.9375rem; margin: 0 0 1.25rem;">
+            Deploy <span class="mono">orbitd --features commercial</span> inside your own AWS, GCP, or on-prem cluster with zero external phone-home calls.
+          </p>
+          <a href="#pilot-intake" class="btn btn-primary">Complete Pilot Intake Form</a>
+        </div>
+
+        <div class="panel-surface">
+          <h2 style="font-size: 1.2rem; margin-bottom: 0.45rem;">Orbit Cloud Billing &amp; Support (&lt; 24h SLA)</h2>
+          <p style="color: var(--ink-secondary); font-size: 0.9375rem; margin: 0 0 1rem;">
+            For Dodo/Razorpay billing, refund inquiries, or security disclosures, reach us directly:
+          </p>
+          <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
+            <a class="btn btn-secondary mono" href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>
+            <button type="button" id="copy-email-btn" class="btn btn-secondary" data-email={CONTACT_EMAIL}>Copy Email</button>
+            <a class="btn btn-primary" href={CLOUD_PORTAL_URL}>Open Cloud Portal</a>
+          </div>
+          <div id="copy-email-status" class="mono" style="font-size: 0.75rem; color: var(--accent-amber); min-height: 1.2rem; margin-top: 0.5rem;" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div id="pilot-intake" class="split-2">
+        <div class="panel-surface">
+          <h2 style="font-size: 1.25rem; margin-bottom: 1.25rem;">14-Day Pilot Intake Form</h2>
+          <form id="pilot-form" novalidate data-email={CONTACT_EMAIL} style="display: grid; gap: 1rem;">
+            <div>
+              <label for="pilot-company" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Company / Organization
+              </label>
+              <input id="pilot-company" class="field" type="text" required placeholder="Acme FinTech Inc." />
+            </div>
+            <div>
+              <label for="pilot-contact-name" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Your Name
+              </label>
+              <input id="pilot-contact-name" class="field" type="text" required placeholder="Jane Doe" />
+            </div>
+            <div style="position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden;" aria-hidden="true">
+              <label for="pilot-website">Website</label>
+              <input id="pilot-website" name="website" type="text" tabindex="-1" autocomplete="off" />
+            </div>
+            <div>
+              <label for="pilot-email" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Work Email
+              </label>
+              <input id="pilot-email" class="field" type="email" required placeholder="cto@acmefintech.com" />
+            </div>
+            <div class="split-2" style="gap: 1rem;">
+              <div>
+                <label for="pilot-tier" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                  Deployment Model
+                </label>
+                <select id="pilot-tier" class="field">
+                  <option value="vpc_self_hosted">Enterprise Self-Hosted VPC (Offline Ed25519)</option>
+                  <option value="dedicated_cloud">Dedicated ORBIT Cloud (BYOK)</option>
+                  <option value="hybrid">Hybrid (Cloud Control + VPC Workers)</option>
+                </select>
+              </div>
+              <div>
+                <label for="pilot-agents" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                  Est. Concurrent Agents
+                </label>
+                <input id="pilot-agents" class="field mono" type="number" min="1" step="1" placeholder="100" />
+              </div>
+            </div>
+            <div>
+              <label for="pilot-compliance" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Primary Compliance Preset
+              </label>
+              <select id="pilot-compliance" class="field">
+                <option value="India DPDP">India DPDP</option>
+                <option value="EU GDPR">EU GDPR</option>
+                <option value="US HIPAA">US HIPAA</option>
+                <option value="CCPA / Strict All">CCPA / Strict All</option>
+              </select>
+            </div>
+            <div>
+              <label for="pilot-notes" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Workload &amp; Target Providers
+              </label>
+              <textarea
+                id="pilot-notes"
+                class="field"
+                rows="3"
+                placeholder="e.g. 500 concurrent agents across OpenAI + Anthropic + NVIDIA NIM"
+              ></textarea>
+            </div>
+            <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+              <button id="pilot-submit" class="btn btn-primary" type="submit">Submit Pilot Request</button>
+              <button id="pilot-copy" class="btn btn-secondary" type="button">Copy Formatted Inquiry Brief</button>
+              <a id="pilot-mailto" class="btn btn-secondary" href={`mailto:${CONTACT_EMAIL}?subject=Orbit%2014-Day%20Pilot%20Request`}>
+                Open Email Draft (mailto:)
+              </a>
+            </div>
+            <div id="pilot-status" class="mono" style="font-size: 0.8125rem; color: var(--accent-amber); min-height: 1.2rem;" aria-live="polite"></div>
+          </form>
+        </div>
+
+        <div class="panel-surface">
+          <h2 style="font-size: 1.2rem; margin-bottom: 0.75rem;">Merchant &amp; Legal Transparency</h2>
+          <div style="color: var(--ink-secondary); font-size: 0.9375rem; display: grid; gap: 0.5rem; margin-bottom: 1.5rem;">
+            <div><strong>Legal Entity:</strong> {LEGAL_ENTITY_NAME}</div>
+            <div><strong>Registered Address:</strong> {REGISTERED_ADDRESS}</div>
+            <div><strong>Jurisdiction:</strong> {LEGAL_JURISDICTION} (GST SAC {SAC_CODE})</div>
+            <div><strong>Support Email:</strong> <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a></div>
+            <div><strong>Support Phone:</strong> {SUPPORT_PHONE}</div>
+            <div><strong>Support Hours:</strong> Mon&ndash;Sat, 09:00&ndash;20:00 IST (&lt;24h SLA)</div>
+            <div><strong>Grievance Officer (DPDP Act):</strong> {GRIEVANCE_OFFICER_NAME} (<a href={`mailto:${GRIEVANCE_OFFICER_EMAIL}`}>{GRIEVANCE_OFFICER_EMAIL}</a>)</div>
+            <div><strong>Product:</strong> ORBIT Agent Execution Kernel (Cloud SaaS &amp; Self-Hosted)</div>
+          </div>
+          <div style="display: flex; gap: 0.85rem 1.15rem; flex-wrap: wrap; font-size: 0.875rem;">
+            <a href="/about/">About</a>
+            <a href="/terms/">Terms of Service</a>
+            <a href="/privacy/">Privacy Policy</a>
+            <a href="/refund-policy/">Refund Policy</a>
+            <a href="/shipping-policy/">Digital Delivery</a>
+            <a href="/aup/">Acceptable Use</a>
+            <a href="/dpa/">DPA</a>
+            <a href="/subprocessors/">Subprocessors</a>
+            <a href="/eula/">Enterprise EULA</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    import {
+      buildEnterpriseLeadPayload,
+      buildPilotBrief,
+      buildPilotMailto,
+      normalizeDeploymentModel,
+      validatePilotForm,
+      type PilotFormInput,
+    } from "../lib/contact-form";
+    import { copyText } from "../lib/ui-utils";
+
+    const copyEmailBtn = document.getElementById("copy-email-btn") as HTMLButtonElement | null;
+    const copyEmailStatus = document.getElementById("copy-email-status");
+    copyEmailBtn?.addEventListener("click", async () => {
+      const email = copyEmailBtn.dataset.email || "";
+      const ok = await copyText(email);
+      if (copyEmailStatus) {
+        copyEmailStatus.textContent = ok ? "Email copied to clipboard." : "Clipboard unavailable.";
+      }
+      if (ok) {
+        const prev = copyEmailBtn.textContent || "Copy Email";
+        copyEmailBtn.textContent = "Copied";
+        window.setTimeout(() => {
+          copyEmailBtn.textContent = prev;
+        }, 1600);
+      }
+    });
+
+    const form = document.getElementById("pilot-form") as HTMLFormElement | null;
+    const submitBtn = document.getElementById("pilot-submit") as HTMLButtonElement | null;
+    const copyBtn = document.getElementById("pilot-copy") as HTMLButtonElement | null;
+    const mailtoLink = document.getElementById("pilot-mailto") as HTMLAnchorElement | null;
+    const statusEl = document.getElementById("pilot-status");
+
+    function readForm(): PilotFormInput {
+      return {
+        companyName: (document.getElementById("pilot-company") as HTMLInputElement | null)?.value || "",
+        contactName: (document.getElementById("pilot-contact-name") as HTMLInputElement | null)?.value || "",
+        email: (document.getElementById("pilot-email") as HTMLInputElement | null)?.value || "",
+        deploymentModel: normalizeDeploymentModel(
+          (document.getElementById("pilot-tier") as HTMLSelectElement | null)?.value || "vpc_self_hosted",
+        ),
+        estimatedAgents: (document.getElementById("pilot-agents") as HTMLInputElement | null)?.value || "",
+        compliancePreset: (document.getElementById("pilot-compliance") as HTMLSelectElement | null)?.value || "India DPDP",
+        notes: (document.getElementById("pilot-notes") as HTMLTextAreaElement | null)?.value || "",
+        website: (document.getElementById("pilot-website") as HTMLInputElement | null)?.value || "",
+      };
+    }
+
+    function syncMailto() {
+      if (!form || !mailtoLink) return;
+      const targetEmail = form.dataset.email || "support@orbit-os.example.com";
+      mailtoLink.href = buildPilotMailto(targetEmail, readForm());
+    }
+
+    form?.querySelectorAll("input, select, textarea").forEach((el) => {
+      el.addEventListener("input", syncMailto);
+      el.addEventListener("change", syncMailto);
+    });
+    syncMailto();
+
+    form?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = readForm();
+      const validation = validatePilotForm(input);
+      if (!validation.ok) {
+        const firstErr = Object.values(validation.errors)[0] || "Please check required fields.";
+        if (statusEl) statusEl.textContent = firstErr;
+        return;
+      }
+
+      const apiBase = document.body.dataset.orbitApiBase?.trim() || "";
+      if (apiBase) {
+        if (submitBtn) {
+          submitBtn.disabled = true;
+          submitBtn.textContent = "Submitting...";
+        }
+        const ctrl = new AbortController();
+        const timer = window.setTimeout(() => ctrl.abort(), 4000);
+        try {
+          const payload = buildEnterpriseLeadPayload(input);
+          const res = await fetch(`${apiBase}/api/public/enterprise-leads`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload),
+            signal: ctrl.signal,
+          });
+          if (res.ok) {
+            const data = (await res.json().catch(() => ({}))) as { lead_id?: string };
+            if (statusEl) {
+              statusEl.textContent = data.lead_id
+                ? `Inquiry logged directly into ORBIT Enterprise queue (ID: ${data.lead_id}).`
+                : "Inquiry logged directly into ORBIT Enterprise queue.";
+            }
+            return;
+          }
+          if (statusEl) {
+            statusEl.textContent = `Direct API returned ${res.status} — use Open Email Draft (mailto:) or Copy Formatted Inquiry Brief.`;
+          }
+          return;
+        } catch {
+          if (statusEl) {
+            statusEl.textContent = "Direct intake API unreachable — use Open Email Draft (mailto:) or Copy Formatted Inquiry Brief.";
+          }
+          return;
+        } finally {
+          window.clearTimeout(timer);
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "Submit Pilot Request";
+          }
+        }
+      }
+
+      syncMailto();
+      if (statusEl) {
+        statusEl.textContent = "Ready — click Open Email Draft (mailto:) or Copy Formatted Inquiry Brief.";
+      }
+    });
+
+    copyBtn?.addEventListener("click", async () => {
+      const ok = await copyText(buildPilotBrief(readForm()));
+      if (statusEl) {
+        statusEl.textContent = ok
+          ? "Formatted pilot brief copied to clipboard."
+          : "Clipboard unavailable — use Open Email Draft (mailto:).";
+      }
+      if (ok && copyBtn) {
+        const prev = copyBtn.textContent || "Copy Formatted Inquiry Brief";
+        copyBtn.textContent = "Copied";
+        window.setTimeout(() => {
+          copyBtn.textContent = prev;
+        }, 1600);
+      }
+    });
+  </script>
+</BaseLayout>

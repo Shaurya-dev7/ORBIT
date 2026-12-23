@@ -499,7 +499,17 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let draining = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ops = Arc::new(orbit_api::OpsRuntimeState::from_env(auth_config.mode));
+    let ops_raw = orbit_api::OpsRuntimeState::from_env(auth_config.mode)
+        .with_sandbox_disabled_flag(tool_gateway.sandbox_kill_switch_handle());
+    let boot_now = time::OffsetDateTime::now_utc();
+    if let Ok(ks) = store.get_platform_kill_switches(boot_now).await {
+        ops_raw.apply_kill_switches(ks);
+    }
+    if let Ok(ro) = store.get_platform_rate_overrides(boot_now).await {
+        gateway.update_model_pricing_overrides(&ro.model_pricing_overrides);
+        ops_raw.apply_rate_overrides(ro);
+    }
+    let ops = Arc::new(ops_raw);
     {
         let mut keyring: Vec<(String, [u8; 32])> = orbit_core::VERIFYING_KEY_RING
             .iter()

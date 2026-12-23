@@ -60,11 +60,15 @@ use std::path::PathBuf;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+mod admin;
+mod cloud;
 mod coord;
 mod gateway;
 mod ops;
 mod tasks;
 
+pub use admin::*;
+pub use cloud::*;
 pub use coord::*;
 pub use gateway::*;
 pub use ops::*;
@@ -214,14 +218,15 @@ impl ApiError {
                     | CoreError::TenantNotFound { .. } => StatusCode::NOT_FOUND,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
-                    | CoreError::LicenseTierRequired { .. } => StatusCode::PAYMENT_REQUIRED,
+                    | CoreError::LicenseTierRequired { .. }
+                    | CoreError::TenantCreditsExhausted { .. } => StatusCode::PAYMENT_REQUIRED,
                     CoreError::RateLimited { .. }
                     | CoreError::Backpressure { .. }
                     | CoreError::VelocityWatchdogTripped { .. }
                     | CoreError::MailboxRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
-                    CoreError::TransientStore { .. } | CoreError::SandboxUnavailable { .. } => {
-                        StatusCode::SERVICE_UNAVAILABLE
-                    }
+                    CoreError::TransientStore { .. }
+                    | CoreError::SandboxUnavailable { .. }
+                    | CoreError::VaultMasterKeyMissing => StatusCode::SERVICE_UNAVAILABLE,
                     CoreError::ToolTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
                     CoreError::EpochOverflow { .. }
                     | CoreError::BudgetOverflow { .. }
@@ -233,6 +238,20 @@ impl ApiError {
                     | CoreError::InvalidToolBatch { .. }
                     | CoreError::QuarantineSchemaViolation { .. }
                     | CoreError::PiiPolicyBlocked { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+                    CoreError::InvalidInput { ref reason }
+                        if reason.starts_with("SANDBOX_KILL_SWITCH_ACTIVE") =>
+                    {
+                        return Self {
+                            status: StatusCode::SERVICE_UNAVAILABLE,
+                            body: ApiErrorResponse::new(
+                                "SANDBOX_KILL_SWITCH_ACTIVE",
+                                reason.clone(),
+                                true,
+                                request_id,
+                            ),
+                        };
+                    }
+                    CoreError::InvalidInput { .. } => StatusCode::BAD_REQUEST,
                 };
                 Self {
                     status,
@@ -658,6 +677,75 @@ pub(super) async fn enforce_runtime_license(
         .verify_and_enforce_license(state.store.as_ref())
         .await
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))
+}
+
+pub(super) async fn enforce_and_debit_credits(
+    state: &AppState,
+    tenant_id: &orbit_core::TenantId,
+    op: orbit_core::MeteredOperation,
+    description: &str,
+    rid: Option<Uuid>,
+) -> Result<orbit_state::CreditDebitResult, ApiError> {
+    let cost = state.ops.credit_pricing_snapshot().cost_for(op);
+    let now = state.ops.clock.now();
+    let res = state
+        .store
+        .debit_tenant_credits_atomic(tenant_id, cost, description, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    if let orbit_core::CreditAccessOutcome::AllowedInGrace {
+        grace_ends_at,
+        started_now: true,
+    } = res.outcome
+    {
+        let _ = state
+            .store
+            .record_event(orbit_state::RecordEventParams {
+                workflow_id: orbit_core::WorkflowId::from_uuid(Uuid::nil()),
+                task_id: None,
+                attempt_epoch: None,
+                execution_mode: orbit_core::ExecutionMode::Live,
+                kind: orbit_core::EventKind::TenantCreditsGraceEntered,
+                detail: serde_json::json!({
+                    "tenant_id": tenant_id.as_str(),
+                    "balance_nano_usd": res.account.balance_nano_usd,
+                    "grace_ends_at": grace_ends_at.format(&time::format_description::well_known::Rfc3339).unwrap_or_else(|_| grace_ends_at.to_string()),
+                }),
+                ts: now,
+            })
+            .await;
+    }
+    Ok(res)
+}
+
+pub(super) fn apply_credit_headers_to_map(
+    headers: &mut HeaderMap,
+    debit: &orbit_state::CreditDebitResult,
+) {
+    if !debit.account.enforced {
+        return;
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(&debit.account.balance_nano_usd.to_string())
+    {
+        headers.insert("x-orbit-credits-remaining-nano-usd", val);
+    }
+    if matches!(
+        debit.outcome,
+        orbit_core::CreditAccessOutcome::AllowedInGrace { .. }
+    ) {
+        headers.insert(
+            "x-orbit-credits-grace",
+            axum::http::HeaderValue::from_static("true"),
+        );
+    }
+}
+
+pub(super) fn apply_credit_headers_to_response(
+    mut resp: Response,
+    debit: &orbit_state::CreditDebitResult,
+) -> Response {
+    apply_credit_headers_to_map(resp.headers_mut(), debit);
+    resp
 }
 
 pub(super) fn effect_to_response(e: orbit_core::EffectRecord) -> EffectResponse {

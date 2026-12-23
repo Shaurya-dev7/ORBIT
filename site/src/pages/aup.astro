@@ -1,0 +1,50 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import { LEGAL_EMAIL, SECURITY_EMAIL } from "../config/site";
+---
+
+<LegalLayout
+  title="Acceptable Use Policy — Orbit"
+  description="Acceptable Use Policy for ORBIT Cloud and commercial Enterprise deployments: prohibited infrastructure abuse, AI safety limits, and billing integrity."
+  path="/aup/"
+  eyebrow="PLATFORM SAFETY"
+  heading="Acceptable Use Policy"
+  summary="You may not use ORBIT to mine crypto, probe or escape sandboxes, attack internal metadata networks, run autonomous malware/fraud, or farm promotional credits. ORBIT may suspend or kill-switch abusive workloads immediately."
+  sections={[
+    { id: "infra-abuse", label: "Prohibited Infrastructure Abuse" },
+    { id: "ai-conduct", label: "Prohibited AI & Agent Conduct" },
+    { id: "billing-auth", label: "Billing & Auth Integrity" },
+    { id: "enforcement", label: "Enforcement & Kill Switches" },
+  ]}
+>
+  <h2 id="infra-abuse">1. Prohibited Infrastructure &amp; Sandbox Abuse</h2>
+  <ul>
+    <li>Cryptocurrency mining, proof-of-work hashing, or unrelated batch compute arbitrage.</li>
+    <li>Probing, bypassing, or attempting to escape Wasmtime/WASI or OCI/gVisor/Kata sandboxes.</li>
+    <li>Network scanning, DDoS/flooding, or Server-Side Request Forgery (SSRF) targeting internal or cloud metadata endpoints (such as <code>169.254.169.254</code>).</li>
+    <li>Intentional resource exhaustion, fork bombs, or denial-of-service against shared control planes.</li>
+  </ul>
+
+  <h2 id="ai-conduct">2. Prohibited AI &amp; Agent Conduct</h2>
+  <ul>
+    <li>Generating or operating autonomous malware, exploit payloads, or credential-stuffing bots.</li>
+    <li>Unauthorized automated scraping in violation of applicable law, spam, or phishing campaigns.</li>
+    <li>Child sexual abuse material (CSAM), non-consensual surveillance, or deceptive automated financial fraud.</li>
+  </ul>
+
+  <h2 id="billing-auth">3. Billing &amp; Authentication Integrity</h2>
+  <ul>
+    <li>Creating multiple accounts to farm promotional or starter credits.</li>
+    <li>Circumventing <code>ORBIT_REQUIRE_TENANT_BYOK</code> or reselling single-tenant credentials as an unauthorized public proxy.</li>
+    <li>Forging, stripping watermarks from, or bypassing anti-clock-rollback checks on <code>orb_lic_v1...</code> license keys.</li>
+  </ul>
+
+  <h2 id="enforcement">4. Enforcement &amp; Emergency Kill Switches</h2>
+  <p>
+    To protect multi-tenant stability, ORBIT reserves the right to throttle concurrency, suspend a
+    tenant, activate the global Sandbox Kill Switch, or terminate active tasks immediately upon
+    detecting violations, with notice and audit logs provided where lawful. Report abuse to{" "}
+    <a href={`mailto:${SECURITY_EMAIL}`}>{SECURITY_EMAIL}</a> or{" "}
+    <a href={`mailto:${LEGAL_EMAIL}`}>{LEGAL_EMAIL}</a>.
+  </p>
+</LegalLayout>

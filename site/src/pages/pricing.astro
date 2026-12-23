@@ -1,0 +1,247 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { CLOUD_PORTAL_URL, CONTACT_EMAIL } from "../config/site";
+import { calculateOrbitPricing, INR_PER_USD } from "../lib/pricing-calc";
+
+const initial = calculateOrbitPricing({
+  gatewayCalls: 100000,
+  durableSteps: 25000,
+  securityChecks: 20000,
+  sandboxRuns: 500,
+  storageGbMonths: 5,
+});
+
+const pricingFaqs = [
+  {
+    q: "Does Orbit add markup to OpenAI, Anthropic, or NVIDIA token prices?",
+    a: "No. With Orbit BYOK, you pay your LLM provider directly at cost. Orbit charges only transparent NanoUsd governance rates starting at $0.50 per 1,000 gateway calls.",
+  },
+  {
+    q: "What happens when my prepaid credit balance reaches $0.00?",
+    a: "Orbit enforces a strict $0.00 hard stop on new requests (402 TENANT_CREDITS_EXHAUSTED) so you can never incur runaway surprise bills, with a $0.10 capped buffer so active in-flight steps finish cleanly.",
+  },
+];
+
+const extraGraphNodes = [
+  {
+    "@type": "FAQPage",
+    mainEntity: pricingFaqs.map((f) => ({
+      "@type": "Question",
+      name: f.q,
+      acceptedAnswer: { "@type": "Answer", text: f.a },
+    })),
+  },
+];
+---
+
+<BaseLayout
+  title="Pricing & Prepaid Calculator — Orbit Cloud"
+  description="Transparent BYOK-first NanoUsd pricing with $0.00 hard stop, $25 USD / ₹2,000 INR prepaid packs, and Self-Hosted Enterprise VPC licensing."
+  path="/pricing/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Pricing", path: "/pricing/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.9rem;">
+        <span class="ember-dot" aria-hidden="true"></span>
+        <span>TRANSPARENT NANOUSD PRICING</span>
+      </div>
+      <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem;">
+        Pay for governance, never token markup.
+      </h1>
+      <p style="color: var(--ink-secondary); max-width: 62ch; margin: 0 0 2.5rem; font-size: 1.0625rem;">
+        Bring your own LLM keys via AES-256-GCM BYOK. Orbit meters deterministic checkpoints, PII
+        scans, sandboxes, and storage in integer NanoUsd with a strict $0.00 hard stop.
+      </p>
+
+      <div class="split-2" style="margin-bottom: 3rem;">
+        <div class="panel-surface">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem;">
+            <h2 style="font-size: 1.25rem;">Interactive Prepaid Calculator</h2>
+            <div role="group" aria-label="Display currency" style="display: inline-flex; gap: 0.35rem;">
+              <button id="currency-usd" type="button" class="btn btn-sm btn-primary" aria-pressed="true">USD ($)</button>
+              <button id="currency-inr" type="button" class="btn btn-sm btn-secondary" aria-pressed="false">INR (₹)</button>
+            </div>
+          </div>
+          <div style="display: grid; gap: 1rem;">
+            <div>
+              <label for="calc-calls" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Gateway Calls / month ($0.50 / 1,000)
+              </label>
+              <input id="calc-calls" class="field mono" type="number" min="0" step="1000" value="100000" />
+            </div>
+            <div>
+              <label for="calc-steps" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Durable Steps / month ($1.50 / 1,000)
+              </label>
+              <input id="calc-steps" class="field mono" type="number" min="0" step="500" value="25000" />
+            </div>
+            <div>
+              <label for="calc-sec" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Security / PII Checks / month ($2.50 / 1,000)
+              </label>
+              <input id="calc-sec" class="field mono" type="number" min="0" step="500" value="20000" />
+            </div>
+            <div>
+              <label for="calc-sbx" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Sandbox Runs / month ($0.001 + 5 vCPU-s avg)
+              </label>
+              <input id="calc-sbx" class="field mono" type="number" min="0" step="50" value="500" />
+            </div>
+            <div>
+              <label for="calc-stg" style="display: block; font-size: 0.875rem; font-weight: 500; margin-bottom: 0.35rem;">
+                Artifact &amp; DB Storage (GB-month at $0.15 / GB-mo)
+              </label>
+              <input id="calc-stg" class="field mono" type="number" min="0" step="1" value="5" />
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-surface" style="display: flex; flex-direction: column; justify-content: space-between; gap: 1.5rem;">
+          <div>
+            <div class="eyebrow" style="margin-bottom: 0.5rem;">ESTIMATED MONTHLY TOTAL</div>
+            <div id="calc-primary" class="mono" style="font-size: 2.5rem; font-weight: 700; color: var(--accent-amber);" aria-live="polite">
+              ${initial.totalUsd.toFixed(2)}
+            </div>
+            <div id="calc-secondary" class="mono" style="font-size: 0.9375rem; color: var(--ink-secondary); margin-top: 0.25rem;" aria-live="polite">
+              &approx; ₹{initial.totalInr.toLocaleString("en-IN")} / month (at {INR_PER_USD} INR/USD)
+            </div>
+            <div id="calc-pack" class="mono" style="font-size: 0.8125rem; color: var(--ink-primary); margin-top: 0.75rem; padding: 0.5rem 0.75rem; border: 1px solid var(--border-hairline); border-radius: 6px; background: var(--bg-trench);" aria-live="polite">
+              Recommended Pack: {initial.recommendedUsdPack}
+            </div>
+            <hr style="border: none; border-top: 1px solid var(--border-hairline); margin: 1.25rem 0;" />
+            <div class="mono" style="font-size: 0.8125rem; color: var(--ink-secondary); display: grid; gap: 0.35rem; margin-bottom: 1.25rem;">
+              <div style="display: flex; justify-content: space-between;"><span>Gateway Calls</span><span id="bd-gateway">${initial.gatewayUsd.toFixed(2)}</span></div>
+              <div style="display: flex; justify-content: space-between;"><span>Durable Steps</span><span id="bd-steps">${initial.stepsUsd.toFixed(2)}</span></div>
+              <div style="display: flex; justify-content: space-between;"><span>Security / PII</span><span id="bd-sec">${initial.securityUsd.toFixed(2)}</span></div>
+              <div style="display: flex; justify-content: space-between;"><span>Sandboxes</span><span id="bd-sbx">${initial.sandboxUsd.toFixed(2)}</span></div>
+              <div style="display: flex; justify-content: space-between;"><span>Storage</span><span id="bd-stg">${initial.storageUsd.toFixed(2)}</span></div>
+            </div>
+            <h3 style="font-size: 1rem; margin-bottom: 0.6rem;">Prepaid Credit Packs</h3>
+            <ul style="margin: 0; padding-left: 1.15rem; color: var(--ink-secondary); font-size: 0.9375rem; display: grid; gap: 0.35rem;">
+              <li><strong>USD (Dodo Payments):</strong> $25 Starter &middot; $100 Growth &middot; $500 Scale</li>
+              <li><strong>INR (Razorpay UPI/Cards):</strong> ₹2,000 &middot; ₹8,000 &middot; ₹40,000</li>
+            </ul>
+          </div>
+          <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+            <a class="btn btn-primary" href={CLOUD_PORTAL_URL}>Top Up in Cloud Portal</a>
+            <a class="btn btn-secondary" href={`mailto:${CONTACT_EMAIL}?subject=ORBIT%20Enterprise%20VPC%20License`}>Enterprise VPC Quote</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-surface" style="padding: 0; overflow-x: auto; margin-bottom: 3rem;">
+        <table class="table-swiss">
+          <thead>
+            <tr>
+              <th>Metered Operation</th>
+              <th>Unit Rate (USD)</th>
+              <th>Exact Integer NanoUsd</th>
+            </tr>
+          </thead>
+          <tbody class="mono">
+            <tr><td>LLM Gateway Call (BYOK)</td><td>$0.50 / 1,000 calls</td><td>500,000</td></tr>
+            <tr><td>Durable Task / Step</td><td>$1.50 / 1,000 steps</td><td>1,500,000</td></tr>
+            <tr><td>PII / AtomicClaims / Quarantine Check</td><td>$2.50 / 1,000 checks</td><td>2,500,000</td></tr>
+            <tr><td>Tier-2 Sandbox Start + Compute</td><td>$0.001 + $0.00005 / vCPU-s</td><td>1,000,000 + 50,000/s</td></tr>
+            <tr><td>Artifact &amp; DB Storage</td><td>$0.005 / GB-day (~$0.15 / GB-mo)</td><td>5,000,000 / GB-day</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div style="display: grid; gap: 1rem;">
+        {pricingFaqs.map((f, idx) => (
+          <details class="faq-details" open={idx === 0}>
+            <summary>{f.q}</summary>
+            <p>{f.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <script>
+    import { calculateOrbitPricing, clampNonNegative, INR_PER_USD } from "../lib/pricing-calc";
+
+    const ids = ["calc-calls", "calc-steps", "calc-sec", "calc-sbx", "calc-stg"];
+    const usdBtn = document.getElementById("currency-usd");
+    const inrBtn = document.getElementById("currency-inr");
+    let currency: "USD" | "INR" = "USD";
+
+    function fmtAmt(usd: number): string {
+      if (currency === "INR") {
+        return "₹" + Math.round(usd * INR_PER_USD).toLocaleString("en-IN");
+      }
+      return "$" + usd.toFixed(2);
+    }
+
+    function recalc() {
+      const getVal = (id: string) =>
+        clampNonNegative((document.getElementById(id) as HTMLInputElement | null)?.value);
+
+      const res = calculateOrbitPricing({
+        gatewayCalls: getVal("calc-calls"),
+        durableSteps: getVal("calc-steps"),
+        securityChecks: getVal("calc-sec"),
+        sandboxRuns: getVal("calc-sbx"),
+        storageGbMonths: getVal("calc-stg"),
+      });
+
+      const primaryEl = document.getElementById("calc-primary");
+      const secondaryEl = document.getElementById("calc-secondary");
+      const packEl = document.getElementById("calc-pack");
+
+      if (currency === "USD") {
+        if (primaryEl) primaryEl.textContent = "$" + res.totalUsd.toFixed(2);
+        if (secondaryEl) {
+          secondaryEl.textContent = `≈ ₹${res.totalInr.toLocaleString("en-IN")} / month (at ${INR_PER_USD} INR/USD)`;
+        }
+        if (packEl) packEl.textContent = `Recommended Pack: ${res.recommendedUsdPack}`;
+      } else {
+        if (primaryEl) primaryEl.textContent = "₹" + res.totalInr.toLocaleString("en-IN");
+        if (secondaryEl) {
+          secondaryEl.textContent = `≈ $${res.totalUsd.toFixed(2)} USD / month (at ${INR_PER_USD} INR/USD)`;
+        }
+        if (packEl) packEl.textContent = `Recommended Pack: ${res.recommendedInrPack}`;
+      }
+
+      const map: [string, number][] = [
+        ["bd-gateway", res.gatewayUsd],
+        ["bd-steps", res.stepsUsd],
+        ["bd-sec", res.securityUsd],
+        ["bd-sbx", res.sandboxUsd],
+        ["bd-stg", res.storageUsd],
+      ];
+      for (const [id, val] of map) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = fmtAmt(val);
+      }
+    }
+
+    function setCurrency(next: "USD" | "INR") {
+      currency = next;
+      if (usdBtn && inrBtn) {
+        usdBtn.setAttribute("aria-pressed", next === "USD" ? "true" : "false");
+        inrBtn.setAttribute("aria-pressed", next === "INR" ? "true" : "false");
+        usdBtn.classList.toggle("btn-primary", next === "USD");
+        usdBtn.classList.toggle("btn-secondary", next !== "USD");
+        inrBtn.classList.toggle("btn-primary", next === "INR");
+        inrBtn.classList.toggle("btn-secondary", next !== "INR");
+      }
+      recalc();
+    }
+
+    usdBtn?.addEventListener("click", () => setCurrency("USD"));
+    inrBtn?.addEventListener("click", () => setCurrency("INR"));
+    ids.forEach((id) => {
+      const el = document.getElementById(id);
+      el?.addEventListener("input", recalc);
+      el?.addEventListener("change", recalc);
+    });
+    recalc();
+  </script>
+</BaseLayout>

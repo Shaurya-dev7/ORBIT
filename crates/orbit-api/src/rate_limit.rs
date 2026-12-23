@@ -187,6 +187,29 @@ pub struct OpsRuntimeState {
     pub license_keyring: std::sync::RwLock<Vec<(String, [u8; 32])>>,
     pub deployment_id: std::sync::RwLock<Option<String>>,
     pub license_status: std::sync::RwLock<orbit_core::LicenseStatus>,
+    pub vault_master_key: std::sync::RwLock<Option<[u8; 32]>>,
+    pub cloud_credits_enabled: std::sync::atomic::AtomicBool,
+    pub credit_pricing: std::sync::RwLock<orbit_core::CreditPricingSchedule>,
+    pub kill_switches: std::sync::RwLock<orbit_core::PlatformKillSwitches>,
+    pub sandbox_disabled: Arc<std::sync::atomic::AtomicBool>,
+    pub rate_overrides: std::sync::RwLock<orbit_core::PlatformRateOverrides>,
+    pub started_at: std::time::Instant,
+    pub sysinfo_system: Arc<std::sync::Mutex<sysinfo::System>>,
+}
+
+fn vault_master_key_from_env() -> Option<[u8; 32]> {
+    let raw = std::env::var("ORBIT_VAULT_MASTER_KEY").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    orbit_core::parse_vault_master_key_hex(trimmed).ok()
+}
+
+fn cloud_credits_from_env() -> bool {
+    std::env::var("ORBIT_CLOUD_CREDITS_ENABLED")
+        .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
 }
 
 fn default_keyring_vec() -> Vec<(String, [u8; 32])> {
@@ -207,6 +230,10 @@ impl OpsRuntimeState {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let now = time::OffsetDateTime::now_utc();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
         Self {
             rate_limiter: Arc::new(ApiRateLimiter::from_env(auth_mode)),
             gc_runs_total: AtomicU64::new(0),
@@ -218,6 +245,18 @@ impl OpsRuntimeState {
             license_keyring: std::sync::RwLock::new(default_keyring_vec()),
             deployment_id: std::sync::RwLock::new(deployment_id),
             license_status: std::sync::RwLock::new(orbit_core::LicenseStatus::community()),
+            vault_master_key: std::sync::RwLock::new(vault_master_key_from_env()),
+            cloud_credits_enabled: std::sync::atomic::AtomicBool::new(cloud_credits_from_env()),
+            credit_pricing: std::sync::RwLock::new(orbit_core::CreditPricingSchedule::default()),
+            kill_switches: std::sync::RwLock::new(orbit_core::PlatformKillSwitches::default_at(
+                now,
+            )),
+            sandbox_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rate_overrides: std::sync::RwLock::new(orbit_core::PlatformRateOverrides::default_at(
+                now,
+            )),
+            started_at: std::time::Instant::now(),
+            sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
         }
     }
 
@@ -226,6 +265,10 @@ impl OpsRuntimeState {
         rate_limiter: Arc<ApiRateLimiter>,
         metrics_bearer_token: Option<String>,
     ) -> Self {
+        let now = time::OffsetDateTime::now_utc();
+        let mut sys = sysinfo::System::new();
+        sys.refresh_cpu_usage();
+        sys.refresh_memory();
         Self {
             rate_limiter,
             gc_runs_total: AtomicU64::new(0),
@@ -237,12 +280,117 @@ impl OpsRuntimeState {
             license_keyring: std::sync::RwLock::new(default_keyring_vec()),
             deployment_id: std::sync::RwLock::new(None),
             license_status: std::sync::RwLock::new(orbit_core::LicenseStatus::community()),
+            vault_master_key: std::sync::RwLock::new(vault_master_key_from_env()),
+            cloud_credits_enabled: std::sync::atomic::AtomicBool::new(cloud_credits_from_env()),
+            credit_pricing: std::sync::RwLock::new(orbit_core::CreditPricingSchedule::default()),
+            kill_switches: std::sync::RwLock::new(orbit_core::PlatformKillSwitches::default_at(
+                now,
+            )),
+            sandbox_disabled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            rate_overrides: std::sync::RwLock::new(orbit_core::PlatformRateOverrides::default_at(
+                now,
+            )),
+            started_at: std::time::Instant::now(),
+            sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
         }
+    }
+
+    pub fn apply_kill_switches(&self, ks: orbit_core::PlatformKillSwitches) {
+        self.sandbox_disabled.store(
+            ks.sandbox_execution_disabled,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        if let Ok(mut guard) = self.kill_switches.write() {
+            *guard = ks;
+        }
+    }
+
+    #[must_use]
+    pub fn kill_switches_snapshot(&self) -> orbit_core::PlatformKillSwitches {
+        self.kill_switches
+            .read()
+            .expect("kill_switches lock poisoned")
+            .clone()
+    }
+
+    #[must_use]
+    pub fn drain_mode_reason(&self) -> Option<String> {
+        let guard = self
+            .kill_switches
+            .read()
+            .expect("kill_switches lock poisoned");
+        if guard.global_drain_mode {
+            Some(
+                guard
+                    .drain_reason
+                    .clone()
+                    .unwrap_or_else(|| "platform is in global drain mode".to_string()),
+            )
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn is_sandbox_disabled(&self) -> bool {
+        self.sandbox_disabled
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub fn apply_rate_overrides(&self, ro: orbit_core::PlatformRateOverrides) {
+        let schedule = match &ro.credit_schedule {
+            Some(ov) => ov.apply_to(orbit_core::CreditPricingSchedule::default()),
+            None => orbit_core::CreditPricingSchedule::default(),
+        };
+        if let Ok(mut p) = self.credit_pricing.write() {
+            *p = schedule;
+        }
+        if let Ok(mut guard) = self.rate_overrides.write() {
+            *guard = ro;
+        }
+    }
+
+    #[must_use]
+    pub fn rate_overrides_snapshot(&self) -> orbit_core::PlatformRateOverrides {
+        self.rate_overrides
+            .read()
+            .expect("rate_overrides lock poisoned")
+            .clone()
+    }
+
+    #[must_use]
+    pub fn credit_pricing_snapshot(&self) -> orbit_core::CreditPricingSchedule {
+        *self
+            .credit_pricing
+            .read()
+            .expect("credit_pricing lock poisoned")
+    }
+
+    #[must_use]
+    pub fn with_vault_master_key(self, key: Option<[u8; 32]>) -> Self {
+        *self
+            .vault_master_key
+            .write()
+            .expect("vault_master_key lock poisoned") = key;
+        self
+    }
+
+    #[must_use]
+    pub fn with_cloud_credits_enabled(self, enabled: bool) -> Self {
+        self.cloud_credits_enabled
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        self
     }
 
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn orbit_core::OrbitClock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    #[must_use]
+    pub fn with_sandbox_disabled_flag(mut self, flag: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.sandbox_disabled = flag;
         self
     }
 

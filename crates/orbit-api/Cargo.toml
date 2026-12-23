@@ -24,10 +24,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+base64 = { workspace = true }
+getrandom = "0.3"
 jsonwebtoken = "9"
 time = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
+sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -1,0 +1,179 @@
+---
+// Pure inline SVG monumental brushed-titanium ORBIT wordmark + 3D smoked-glass gyroscope
+// Zero external image fetches, zero WebGL, GPU-only transform rotation, CLS = 0.000
+---
+
+<div class="kinetic-hero" aria-hidden="true">
+  <!-- Layer 1: Monumental Brushed-Titanium Wordmark -->
+  <svg
+    class="wordmark-svg"
+    viewBox="0 0 1200 280"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+    focusable="false"
+  >
+    <defs>
+      <linearGradient id="titanium-fill" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#363B47" />
+        <stop offset="48%" stop-color="#1C1F27" />
+        <stop offset="100%" stop-color="#0D0F14" />
+      </linearGradient>
+      <linearGradient id="titanium-rim" x1="0" y1="0" x2="1" y2="0.4">
+        <stop offset="0%" stop-color="rgba(255,255,255,0.22)" />
+        <stop offset="68%" stop-color="rgba(255,255,255,0.12)" />
+        <stop offset="100%" stop-color="rgba(217,119,6,0.28)" />
+      </linearGradient>
+    </defs>
+    <text
+      x="600"
+      y="236"
+      text-anchor="middle"
+      font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
+      font-weight="800"
+      font-size="258"
+      letter-spacing="-10"
+      fill="url(#titanium-fill)"
+      stroke="url(#titanium-rim)"
+      stroke-width="1.5"
+    >ORBIT</text>
+  </svg>
+
+  <!-- Layer 2: Centered 3D Smoked-Glass & Machined-Metal Gyroscope -->
+  <div class="gyro-stage">
+    <svg
+      class="gyro-svg"
+      viewBox="0 0 360 360"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <defs>
+        <radialGradient id="glass-core" cx="38%" cy="35%" r="62%">
+          <stop offset="0%" stop-color="#262B36" stop-opacity="0.72" />
+          <stop offset="45%" stop-color="#0C0E13" stop-opacity="0.88" />
+          <stop offset="100%" stop-color="#06070A" stop-opacity="0.96" />
+        </radialGradient>
+        <linearGradient id="steel-ring" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#8B94A6" />
+          <stop offset="45%" stop-color="#454C5C" />
+          <stop offset="82%" stop-color="#252A35" />
+          <stop offset="100%" stop-color="#D97706" />
+        </linearGradient>
+        <linearGradient id="amber-rim" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#8B94A6" stop-opacity="0.45" />
+          <stop offset="55%" stop-color="#D97706" stop-opacity="0.85" />
+          <stop offset="100%" stop-color="#F59E0B" stop-opacity="0.95" />
+        </linearGradient>
+        <radialGradient id="nucleus-metal" cx="35%" cy="32%" r="65%">
+          <stop offset="0%" stop-color="#6B7280" />
+          <stop offset="50%" stop-color="#1F242D" />
+          <stop offset="100%" stop-color="#07080B" />
+        </radialGradient>
+      </defs>
+
+      <!-- Outer Calibrated Azimuth Ring -->
+      <circle cx="180" cy="180" r="142" stroke="#454C5C" stroke-width="2" />
+      <circle cx="180" cy="180" r="136" stroke="url(#steel-ring)" stroke-width="1" stroke-dasharray="2 8" />
+
+      <!-- Axis Calibration Pins -->
+      <line x1="180" y1="18" x2="180" y2="44" stroke="#8B94A6" stroke-width="1.5" />
+      <line x1="180" y1="316" x2="180" y2="342" stroke="#454C5C" stroke-width="1.5" />
+      <line x1="18" y1="180" x2="44" y2="180" stroke="#454C5C" stroke-width="1.5" />
+      <line x1="316" y1="180" x2="342" y2="180" stroke="#D97706" stroke-width="1.5" />
+
+      <!-- Rotating Gimbal Ring A (18s) -->
+      <g class="gimbal-a">
+        <ellipse cx="180" cy="180" rx="126" ry="52" transform="rotate(-28 180 180)" stroke="url(#steel-ring)" stroke-width="4" />
+        <ellipse cx="180" cy="180" rx="122" ry="48" transform="rotate(-28 180 180)" stroke="rgba(255,255,255,0.22)" stroke-width="1" stroke-dasharray="1 6" />
+        <circle cx="290" cy="121" r="4" fill="#F59E0B" />
+      </g>
+
+      <!-- Rotating Gimbal Ring B (26s reverse) -->
+      <g class="gimbal-b">
+        <ellipse cx="180" cy="180" rx="116" ry="44" transform="rotate(34 180 180)" stroke="url(#amber-rim)" stroke-width="3" />
+        <ellipse cx="180" cy="180" rx="112" ry="40" transform="rotate(34 180 180)" stroke="rgba(255,255,255,0.16)" stroke-width="1" />
+        <circle cx="84" cy="244" r="3.5" fill="#F5F6F8" />
+      </g>
+
+      <!-- Central Smoked Optical-Glass Sphere -->
+      <circle cx="180" cy="180" r="76" fill="url(#glass-core)" stroke="rgba(255,255,255,0.18)" stroke-width="1.25" />
+      <!-- Upper-Left White Specular Glass Reflection -->
+      <path d="M126 154 A62 62 0 0 1 196 116" stroke="rgba(255,255,255,0.38)" stroke-width="2.2" stroke-linecap="round" />
+      <!-- Right-Wall Copper-Amber Refraction Crescent -->
+      <path d="M236 146 A66 66 0 0 1 218 232" stroke="url(#amber-rim)" stroke-width="2.5" stroke-linecap="round" />
+
+      <!-- Dark Machined Nucleus & Spindle -->
+      <line x1="138" y1="222" x2="222" y2="138" stroke="#6B7280" stroke-width="2" />
+      <circle cx="180" cy="180" r="24" fill="url(#nucleus-metal)" stroke="rgba(255,255,255,0.2)" stroke-width="1" />
+      <circle cx="172" cy="172" r="5" fill="rgba(255,255,255,0.26)" />
+    </svg>
+  </div>
+</div>
+
+<style>
+  .kinetic-hero {
+    position: relative;
+    width: 100%;
+    min-height: clamp(230px, 31vw, 370px);
+    display: grid;
+    place-items: center;
+    padding-top: clamp(0.75rem, 2vw, 1.5rem);
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .wordmark-svg {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 1180px;
+    height: auto;
+    display: block;
+  }
+
+  .gyro-stage {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+  }
+
+  .gyro-svg {
+    width: clamp(195px, 25vw, 320px);
+    height: auto;
+    transform: translateY(10%);
+  }
+
+  .gimbal-a {
+    transform-origin: 180px 180px;
+    animation: orbit-spin-cw 18s linear infinite;
+    will-change: transform;
+  }
+
+  .gimbal-b {
+    transform-origin: 180px 180px;
+    animation: orbit-spin-ccw 26s linear infinite;
+    will-change: transform;
+  }
+
+  @keyframes orbit-spin-cw {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+
+  @keyframes orbit-spin-ccw {
+    from { transform: rotate(360deg); }
+    to { transform: rotate(0deg); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .gimbal-a,
+    .gimbal-b {
+      animation: none;
+    }
+  }
+</style>

@@ -3,12 +3,15 @@
 //! Owns pure domain types, Task FSM, atomic budget math, capability attenuation rules,
 //! agent registry models, checkpoints, side-effect ledger, and event envelopes.
 
+pub mod admin;
 pub mod agent;
 pub mod auth;
+pub mod billing;
 pub mod budget;
 pub mod capability;
 pub mod checkpoint;
 pub mod clock;
+pub mod cloud;
 pub mod comms;
 pub mod compaction;
 pub mod context_builder;
@@ -35,6 +38,19 @@ pub mod tool_ops;
 pub mod verification;
 pub mod watchdog;
 
+pub use admin::{
+    build_offline_keygen_commands, classify_vps_vitals, compute_admin_audit_hash,
+    find_first_broken_audit_seq_id, inr_paise_to_nano_usd, usd_cents_to_nano_usd,
+    validate_admin_reason, validate_enterprise_lead_submission, verify_admin_audit_chain,
+    AdminAuditEntry, CreditMeteringScheduleOverride, EnterpriseDeploymentModel, EnterpriseLead,
+    EnterpriseLeadStatus, EnterpriseLicenseRecord, EnterpriseLicenseStatus, LicenseCommandSpec,
+    ModelPricingOverride, OfflineKeygenCommands, PaymentProvider, PaymentWebhookDelivery,
+    PlatformKillSwitches, PlatformRateOverrides, PlatformSettings, ProviderCircuitMode,
+    ProviderCircuitOverride, PublicSiteConfig, SignupMode, SiteAnnouncementBanner,
+    VpsWatchdogStatus, WebhookDeliveryStatus, ADMIN_AUDIT_GENESIS_HASH,
+    DEFAULT_INR_PER_USD_RATE_MILLIS, DEFAULT_MIN_TOPUP_INR_PAISE, DEFAULT_MIN_TOPUP_USD_CENTS,
+    MAX_ADMIN_REASON_CHARS, MAX_BANNER_MESSAGE_CHARS, MIN_ADMIN_REASON_CHARS,
+};
 pub use agent::{validate_registration, validate_task_admission, AgentSpec, AgentStatus};
 pub use auth::{
     authorize_action, compute_audit_bundle_digest, constant_time_eq_bytes,
@@ -42,6 +58,12 @@ pub use auth::{
     verify_worker_task_token, AuthAction, AuthMethod, AuthPrincipal, ProjectId, Role, TenantId,
     TenantQuota, TenantRecord, TenantStatus, DEFAULT_PROJECT_ID, DEFAULT_TENANT_ID,
     WORKER_TASK_TOKEN_PREFIX,
+};
+pub use billing::{
+    compute_invoice_tax_breakdown, format_invoice_number, indian_financial_year_code,
+    BillingInvoiceRecord, CheckoutOrderRecord, CheckoutOrderStatus, InvoiceDocumentKind,
+    InvoiceTaxBreakdown, InvoiceTaxMode, SupplierTaxConfig, DEFAULT_GST_RATE_BPS,
+    DEFAULT_SUPPLIER_SAC_CODE, MAX_RULE46_INVOICE_NUMBER_LEN,
 };
 pub use budget::{
     BudgetDelta, BudgetDimension, BudgetHierarchy, BudgetLimits, BudgetReservation, BudgetScope,
@@ -54,6 +76,19 @@ pub use capability::{
 };
 pub use checkpoint::{CheckpointKind, CheckpointRecord, ExecutionMode, PayloadRef};
 pub use clock::{OrbitClock, VirtualClock};
+pub use cloud::{
+    compute_data_export_digest, decide_low_balance_alert, decrypt_tenant_secret,
+    encrypt_tenant_secret, evaluate_credit_access, evaluate_credit_access_with_mode,
+    evaluate_invite_acceptance, hash_invite_token, mask_secret_hint, parse_vault_master_key_hex,
+    redact_profile_for_deletion, validate_and_normalize_gstin, validate_team_invite_role,
+    validate_workspace_deletion_confirmation, AccountType, CreditAccessOutcome, CreditLedgerKind,
+    CreditPricingSchedule, DpdpConsentRecord, LowBalanceAlertKind, MeteredOperation,
+    TenantActivationStatus, TenantBillingProfile, TenantCreditAccount, TenantGuardrailPolicy,
+    TenantInviteRecord, TenantInviteStatus, TenantMemberRecord, TenantProfile,
+    DEFAULT_CREDIT_GRACE_HOURS, DEFAULT_DELETION_PURGE_DAYS, DEFAULT_DPDP_NOTICE_PURPOSES,
+    DEFAULT_LOW_BALANCE_THRESHOLD_NANO_USD, DEFAULT_MAX_INFLIGHT_OVERDRAFT_NANO_USD,
+    LOW_BALANCE_WARNING_THRESHOLD_NANO_USD,
+};
 pub use comms::{
     check_mailbox_rate_limit, evaluate_supervision, validate_mailbox_or_topic_name,
     validate_payload_against_schema, MessageDeliveryKind, MessageEnvelope, MessageStatus,

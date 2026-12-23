@@ -1234,6 +1234,12 @@ pub async fn create_plan(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ManagePlan)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(reason) = state.ops.drain_mode_reason() {
+        return Err(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorResponse::new("PLATFORM_DRAIN_MODE", reason, true, rid),
+        });
+    }
     let planner = require_planner(&state, rid)?;
     let now = OffsetDateTime::now_utc();
     let resp = planner

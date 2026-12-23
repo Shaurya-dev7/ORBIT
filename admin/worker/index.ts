@@ -1,0 +1,168 @@
+import { authenticateAdminRequest } from "./auth";
+import { AdminEnv, adminErrorResponse, adminJsonResponse } from "./types";
+
+interface RouteRule {
+  method: string;
+  pattern: RegExp;
+  reasonExempt?: boolean;
+}
+
+const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
+  // Overview & Vitals
+  { method: "GET", pattern: /^\/v1\/admin\/overview$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/system\/vitals$/ },
+  // Tenants
+  { method: "GET", pattern: /^\/v1\/admin\/tenants$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/tenants\/[^/]+$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/status$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/tenants\/[^/]+\/quotas$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/tenants\/[^/]+\/guardrails$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/api-keys\/[^/]+\/revoke$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/credits\/adjust$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/kill-all$/ },
+  // Kill Switches & Fleet
+  { method: "GET", pattern: /^\/v1\/admin\/kill-switches$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/kill-switches$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/fleet\/tasks$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tasks\/[^/]+\/steer$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tasks\/[^/]+\/cancel$/ },
+  // Providers & Pricing
+  { method: "GET", pattern: /^\/v1\/admin\/providers$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/providers\/[^/]+\/circuit$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/pricing$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/pricing$/ },
+  // Billing & Webhooks
+  { method: "GET", pattern: /^\/v1\/admin\/webhooks\/deliveries$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/webhooks\/deliveries\/[^/]+\/replay$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/billing\/invoices$/ },
+  // Enterprise CRM & Licenses
+  { method: "GET", pattern: /^\/v1\/admin\/enterprise\/leads$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/enterprise\/leads\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/enterprise\/licenses$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/enterprise\/licenses$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/enterprise\/licenses\/[^/]+$/ },
+  {
+    method: "POST",
+    pattern: /^\/v1\/admin\/enterprise\/licenses\/command-preview$/,
+    reasonExempt: true,
+  },
+  // Security, Website Controls & Audit Log
+  { method: "GET", pattern: /^\/v1\/admin\/security\/shield$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/platform-settings$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/platform-settings$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/audit-log$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/audit-log\/verify$/ },
+];
+
+function matchAllowlistedRoute(method: string, targetPath: string): RouteRule | null {
+  if (
+    targetPath.includes("..") ||
+    targetPath.includes("\\") ||
+    targetPath.includes("//") ||
+    !/^\/v1\/admin\/[A-Za-z0-9\-._~/%]+$/.test(targetPath)
+  ) {
+    return null;
+  }
+  const upper = method.toUpperCase();
+  for (const rule of ADMIN_ROUTE_ALLOWLIST) {
+    if (rule.method === upper && rule.pattern.test(targetPath)) {
+      return rule;
+    }
+  }
+  return null;
+}
+
+export async function handleAdminRequest(
+  req: Request,
+  env: AdminEnv,
+  fetchFn: typeof fetch = fetch,
+): Promise<Response> {
+  const url = new URL(req.url);
+  const path = url.pathname;
+
+  if (!path.startsWith("/api/")) {
+    if (env.ASSETS) {
+      return env.ASSETS.fetch(req);
+    }
+    return adminErrorResponse("NOT_FOUND", "Static assets binding unavailable", 404);
+  }
+
+  if (!path.startsWith("/api/admin/")) {
+    return adminErrorResponse("NOT_FOUND", "Unknown API route", 404);
+  }
+
+  const principalOrResp = await authenticateAdminRequest(req, env, fetchFn);
+  if (principalOrResp instanceof Response) {
+    return principalOrResp;
+  }
+  const principal = principalOrResp;
+
+  if (path === "/api/admin/session" && req.method === "GET") {
+    return adminJsonResponse({
+      actor_email: principal.email,
+      cf_access_verified: principal.cfAccessVerified,
+      auth_mode: principal.authMode,
+      orbit_api_configured: Boolean(env.ORBIT_API_BASE_URL && env.ORBIT_ADMIN_API_KEY),
+    });
+  }
+
+  const suffix = path.slice("/api/admin".length);
+  const targetPath = `/v1/admin${suffix}`;
+  const matched = matchAllowlistedRoute(req.method, targetPath);
+  if (!matched) {
+    return adminErrorResponse(
+      "NOT_FOUND",
+      `Admin route ${req.method} ${path} is not allowlisted`,
+      404,
+    );
+  }
+
+  const isMutating = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method.toUpperCase());
+  const reason = req.headers.get("x-admin-reason")?.trim() ?? "";
+  if (isMutating && !matched.reasonExempt) {
+    if (reason.length < 3 || reason.length > 500) {
+      return adminErrorResponse(
+        "ADMIN_REASON_REQUIRED",
+        "X-Admin-Reason header (3..=500 chars) is required for admin mutations",
+        400,
+      );
+    }
+  }
+
+  if (!env.ORBIT_API_BASE_URL || !env.ORBIT_ADMIN_API_KEY) {
+    return adminErrorResponse(
+      "ORBIT_ADMIN_UNCONFIGURED",
+      "ORBIT_API_BASE_URL or ORBIT_ADMIN_API_KEY is not configured",
+      500,
+    );
+  }
+
+  const base = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
+  const headers = new Headers();
+  headers.set("authorization", `Bearer ${env.ORBIT_ADMIN_API_KEY}`);
+  headers.set("x-orbit-admin-actor", principal.email);
+  if (reason) {
+    headers.set("x-admin-reason", reason);
+  }
+  const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
+  let body: string | undefined;
+  if (hasBody) {
+    headers.set("content-type", "application/json");
+    body = await req.text();
+  }
+
+  const upstream = await fetchFn(`${base}${targetPath}${url.search}`, {
+    method: req.method,
+    headers,
+    body,
+  });
+
+  const payload = await upstream.json().catch(() => ({}));
+  return adminJsonResponse(payload, upstream.status);
+}
+
+export default {
+  async fetch(req: Request, env: AdminEnv): Promise<Response> {
+    return handleAdminRequest(req, env);
+  },
+};

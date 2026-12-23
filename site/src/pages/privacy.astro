@@ -1,0 +1,125 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import {
+  GRIEVANCE_OFFICER_EMAIL,
+  GRIEVANCE_OFFICER_NAME,
+  LEGAL_BRAND_NAME,
+  LEGAL_ENTITY_NAME,
+  PRIVACY_EMAIL,
+  REGISTERED_ADDRESS,
+} from "../config/site";
+
+const sections = [
+  { id: "overview", label: "1. Privacy Architecture & Data Minimization" },
+  { id: "data-collected", label: "2. Categories of Data We Process" },
+  { id: "byok-isolation", label: "3. BYOK Vault & Zero-Knowledge Controls" },
+  { id: "legal-bases", label: "4. Legal Bases (DPDP Act 2023, GDPR & CCPA)" },
+  { id: "subprocessors", label: "5. Authorized Subprocessors & Transfers" },
+  { id: "retention", label: "6. Retention, Deletion & No Data Hostage" },
+  { id: "rights", label: "7. Your Rights & Grievance Redressal" },
+];
+---
+
+<LegalLayout
+  title="Privacy Policy (DPDP & GDPR) — ORBIT"
+  description="ORBIT Privacy Policy covering DPDP Act 2023/2025, GDPR, CCPA, data minimization, AES-256-GCM BYOK isolation, 5 subprocessors, and Grievance Officer."
+  path="/privacy/"
+  eyebrow="Legal // Privacy Policy"
+  heading="Privacy Policy"
+  summary="ORBIT is engineered for strict data minimization. We collect only the minimum account and billing metadata needed to operate your workspace, never collect personal Aadhaar/PAN/passport/DOB records, encrypt your BYOK keys with AES-256-GCM, and never sell personal data or train models on your payloads."
+  sections={sections}
+>
+  <h2 id="overview">1. Privacy Architecture &amp; Data Minimization</h2>
+  <p>
+    This Privacy Policy explains how <strong>{LEGAL_ENTITY_NAME}</strong> (&ldquo;{LEGAL_BRAND_NAME}&rdquo;, &ldquo;we&rdquo;, &ldquo;us&rdquo;), headquartered at {REGISTERED_ADDRESS}, collects, uses, stores, and protects personal data in compliance with India&rsquo;s <strong>Digital Personal Data Protection Act, 2023 (DPDP Act)</strong> and DPDP Rules, the EU/UK <strong>General Data Protection Regulation (GDPR)</strong>, and the <strong>California Consumer Privacy Act / CPRA (CCPA)</strong>.
+  </p>
+  <p>
+    ORBIT does <strong>not</strong> sell personal data, does <strong>not</strong> run third-party advertising trackers on our documentation or cloud portal, and does <strong>not</strong> use customer prompts, agent checkpoints, or tool outputs to train foundation models.
+  </p>
+
+  <h2 id="data-collected">2. Categories of Data We Process</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Category</th>
+        <th>Specific Data Elements</th>
+        <th>Purpose &amp; Minimization</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Account &amp; Identity</td>
+        <td>Email address, display name, auth user ID, workspace type (<code>individual</code> or <code>organization</code>)</td>
+        <td>Managed Better Auth login &amp; tenant isolation. Zero Aadhaar, personal PAN, passport, or DOB collected.</td>
+      </tr>
+      <tr>
+        <td>Organization Billing (Optional)</td>
+        <td>Company legal name, optional 15-char GSTIN, business billing address, country</td>
+        <td>B2B GST invoicing (SAC 998315) &amp; MoR tax compliance only.</td>
+      </tr>
+      <tr>
+        <td>Consent &amp; Audit Records</td>
+        <td>Versioned DPDP Rule 3 consent (<code>consent_version = "2026-12-v1"</code>), itemised <code>notice_purposes</code> (<code>account_authentication</code>, <code>agent_execution_telemetry</code>, <code>billing_and_security_audit</code>), timestamp, optional withdrawal timestamp, and SHA-256 hash-chained admin audit logs</td>
+        <td>Regulatory accountability &amp; immutable security auditing.</td>
+      </tr>
+      <tr>
+        <td>Runtime Telemetry &amp; Ledger</td>
+        <td><code>NanoUsd</code> credit debits, task/step counts, latency metrics, error classes</td>
+        <td>Prepaid metering, <code>$0.00</code> hard-stop enforcement, and Peak-EWMA routing.</td>
+      </tr>
+      <tr>
+        <td>BYOK Credentials &amp; Artifacts</td>
+        <td>AES-256-GCM encrypted provider keys, workflow checkpoints, shared state</td>
+        <td>Customer-controlled execution inside your isolated tenant boundary.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="byok-isolation">3. BYOK Vault &amp; Zero-Knowledge Controls</h2>
+  <p>
+    Upstream LLM API keys added to ORBIT Cloud are encrypted immediately using <strong>AES-256-GCM</strong> authenticated encryption keyed per tenant and stored solely as ciphertext in <code>tenant_provider_keys</code>. Platform administrators cannot read decrypted BYOK keys or plaintext <code>orb_...</code> tenant API keys; administrative interfaces expose only non-sensitive metadata and masked key prefixes.
+  </p>
+  <p>
+    Additionally, ORBIT&rsquo;s gateway includes a streaming deterministic PII/DLP redactor that masks sensitive tokens (such as <code>[AADHAAR_REDACTED]</code>, <code>[PAN_REDACTED]</code>, <code>[CARD_REDACTED]</code>, and <code>[EMAIL_REDACTED]</code>) before logs or untrusted external boundaries are written.
+  </p>
+
+  <h2 id="legal-bases">4. Legal Bases (DPDP Act 2023, GDPR &amp; CCPA)</h2>
+  <ul>
+    <li><strong>Consent (DPDP Act Sec. 6 &amp; Rule 3 / GDPR Art. 6(1)(a)):</strong> Captured explicitly via unchecked, itemised consent checkboxes (<code>consent_version = "2026-12-v1"</code>; purposes: <code>account_authentication</code>, <code>agent_execution_telemetry</code>, <code>billing_and_security_audit</code>) during workspace onboarding and recorded with immutable timestamps. You may withdraw consent at any time without affecting prior lawful processing.</li>
+    <li><strong>Contractual Necessity (GDPR Art. 6(1)(b)):</strong> Processing authentication tokens, prepaid <code>NanoUsd</code> debits, and task dispatches required to deliver the service you requested.</li>
+    <li><strong>Legal Obligation (DPDP Act Sec. 7 / GDPR Art. 6(1)(c)):</strong> Retaining GST tax invoices and payment gateway audit records required under Indian tax and accounting laws.</li>
+    <li><strong>CCPA Notice:</strong> ORBIT is a &ldquo;Service Provider&rdquo; for customer execution payloads and does not &ldquo;sell&rdquo; or &ldquo;share&rdquo; personal information for cross-context behavioral advertising.</li>
+  </ul>
+
+  <h2 id="subprocessors">5. Authorized Subprocessors &amp; Transfers</h2>
+  <p>
+    We engage a strictly limited set of <strong>5 authorized subprocessors</strong> (Cloudflare, Oracle Cloud Infrastructure, Neon Auth, Razorpay, and Dodo Payments) to deliver edge hosting, compute, authentication, and payment processing. Your chosen BYOK LLM providers (e.g., OpenAI, Anthropic, Gemini, NVIDIA) are third-party processors you configure directly under your own API keys.
+  </p>
+  <p>
+    View the complete subprocessor register, roles, and regions on our <a href="/subprocessors/">Subprocessors page</a>. Cross-border transfers under GDPR are governed by Standard Contractual Clauses (SCCs) incorporated into our <a href="/dpa/">Data Processing Addendum (DPA)</a>.
+  </p>
+
+  <h2 id="retention">6. Retention, Cookies &amp; Age Eligibility</h2>
+  <ul>
+    <li><strong>Workspace &amp; BYOK Keys:</strong> Retained while your account is active. You may delete individual BYOK keys or revoke API keys immediately via the portal or API.</li>
+    <li><strong>Security &amp; DPDP Audit Logs:</strong> ICT security logs are retained for <strong>180 days</strong> (CERT-In readiness), and DPDP consent/access records are retained for at least <strong>1 year</strong> as required by DPDP Rules 2025.</li>
+    <li><strong>Ephemeral Artifacts:</strong> Automatically pruned according to workspace TTL retention policies by <code>orbitd</code> background garbage collection.</li>
+    <li><strong>Statutory Billing Records:</strong> Tax invoices and payment ledger entries are retained for <strong>8 years</strong> as mandated by Indian GST and accounting statutes.</li>
+    <li><strong>Account Deletion:</strong> Request full workspace erasure at <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>. Active runtime data and encrypted BYOK keys are purged within <strong>30 days</strong>.</li>
+    <li><strong>Cookies Notice:</strong> This marketing &amp; documentation site (<code>site/</code>) sets <strong>zero advertising or tracking cookies</strong>. The Cloud Portal and Admin Console use strictly necessary authentication session tokens/cookies only.</li>
+    <li><strong>18+ / B2B Eligibility:</strong> ORBIT is intended strictly for adults (18+) and authorized business representatives; we do not knowingly collect data from minors.</li>
+  </ul>
+
+  <h2 id="rights">7. Your Rights &amp; Grievance Redressal</h2>
+  <p>
+    Under the DPDP Act 2023, GDPR, and CCPA, you have the right to access your personal data, request correction or erasure, withdraw consent, nominate a representative (DPDP Sec. 14), and lodge a complaint with a supervisory authority or the Data Protection Board of India.
+  </p>
+  <p>
+    <strong>Designated Grievance Officer (DPDP Act Sec. 13):</strong><br />
+    Name: {GRIEVANCE_OFFICER_NAME}<br />
+    Email: <a href={`mailto:${GRIEVANCE_OFFICER_EMAIL}`}>{GRIEVANCE_OFFICER_EMAIL}</a><br />
+    Privacy Team: <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a><br />
+    Address: {REGISTERED_ADDRESS}<br />
+    Response SLA: Acknowledgment within 24 hours; resolution within 15 business days (and no later than statutory DPDP timelines).
+  </p>
+</LegalLayout>

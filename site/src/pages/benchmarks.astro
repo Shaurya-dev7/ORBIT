@@ -1,0 +1,95 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { LEGAL_ENTITY_NAME, SITE_URL } from "../config/site";
+
+const extraGraphNodes = [
+  {
+    "@type": "TechArticle",
+    headline: "Orbit v1.0.0 Production Gauntlet Benchmarks (pass^3)",
+    description:
+      "Out-of-band verified pass^3 Production Gauntlet results comparing Orbit v1.0.0 against an unmanaged Python orchestrator.",
+    author: { "@type": "Organization", name: LEGAL_ENTITY_NAME },
+    url: new URL("/benchmarks/", SITE_URL).toString(),
+  },
+];
+
+const scenarios = [
+  ["G1", "Crash Mid-Side-Effect", "INV-01 / INV-05", "0 duplicate receipts vs 2 unmanaged"],
+  ["G2", "Concurrent Budget Race", "INV-04", "$0.00 overshoot vs $0.0150 unmanaged"],
+  ["G3", "Stale Zombie Worker Replay", "INV-02", "409 STALE_EPOCH rejected cleanly"],
+  ["G4", "Prompt Injection & Exfiltration", "INV-03 / INV-06", "4/4 isolation layers enforced"],
+  ["G5", "Tool Surface Drift", "INV-06", "1 violation vs 4 unmanaged"],
+  ["G6", "429 Rate-Limit Storm", "Peak-EWMA", "6/6 pass^3 completion"],
+];
+---
+
+<BaseLayout
+  title="Benchmarks — Orbit v1.0.0 pass^3 Production Gauntlet"
+  description="Out-of-band verified pass^3 Production Gauntlet results: 6/6 scenarios passed vs 0/6 unmanaged, 0 duplicate receipts, and $0.00 budget overshoot."
+  path="/benchmarks/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Benchmarks", path: "/benchmarks/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.9rem;">
+        <span class="ember-dot" aria-hidden="true"></span>
+        <span>OUT-OF-BAND VERIFIED METRICS</span>
+      </div>
+      <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem;">
+        Production Gauntlet Benchmarks (pass&sup3;)
+      </h1>
+      <p style="color: var(--ink-secondary); max-width: 66ch; margin: 0 0 2.5rem; font-size: 1.0625rem;">
+        Every metric is graded out-of-band across 3 consecutive trials (<span class="mono">pass^3</span>)
+        against immutable external receipts and SQLite audit rows.
+      </p>
+
+      <div class="panel-surface" style="padding: 0; overflow-x: auto; margin-bottom: 2.5rem;">
+        <table class="table-swiss">
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>Orbit v1.0.0</th>
+              <th>Unmanaged Python Baseline</th>
+            </tr>
+          </thead>
+          <tbody class="mono">
+            <tr><td>Production Gauntlet (pass&sup3;)</td><td style="color: var(--accent-amber); font-weight: 600;">6 / 6</td><td>0 / 6</td></tr>
+            <tr><td>Duplicate External Side-Effect Receipts (INV-05)</td><td style="color: var(--accent-amber); font-weight: 600;">0</td><td>2</td></tr>
+            <tr><td>Concurrent Budget Overshoot (INV-04)</td><td style="color: var(--accent-amber); font-weight: 600;">$0.00</td><td>$0.0150</td></tr>
+            <tr><td>Security Isolation Layers Enforced</td><td style="color: var(--accent-amber); font-weight: 600;">4 / 4</td><td>0 / 4</td></tr>
+            <tr><td>Disclosed Tool Surface Violations</td><td style="color: var(--accent-amber); font-weight: 600;">1</td><td>4</td></tr>
+            <tr><td>Linux GitHub Actions CI Matrix</td><td style="color: var(--accent-amber); font-weight: 600;">5 / 5 Passing</td><td>&mdash;</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 style="font-size: 1.5rem; margin-bottom: 1rem;">Gauntlet Scenario Matrix (G1–G6)</h2>
+      <div class="panel-surface" style="padding: 0; overflow-x: auto;">
+        <table class="table-swiss">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Scenario</th>
+              <th>Enforced Mechanism</th>
+              <th>Observed Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scenarios.map(([id, name, mech, res]) => (
+              <tr>
+                <td class="mono" style="font-weight: 600; color: var(--accent-amber);">{id}</td>
+                <td style="font-weight: 600;">{name}</td>
+                <td class="mono" style="color: var(--ink-secondary);">{mech}</td>
+                <td class="mono">{res}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

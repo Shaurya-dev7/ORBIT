@@ -133,6 +133,73 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/tenants"),
         ("GET", "/v1/tenants"),
         ("PATCH", "/v1/tenants/{tenant_id}"),
+        ("POST", "/v1/tenants/{tenant_id}/credits/topup"),
+        ("POST", "/v1/tenants/{tenant_id}/credits/meter-storage"),
+        ("PUT", "/v1/tenant/provider-keys/{provider}"),
+        ("GET", "/v1/tenant/provider-keys"),
+        ("DELETE", "/v1/tenant/provider-keys/{provider}"),
+        ("GET", "/v1/tenant/credits"),
+        ("GET", "/v1/tenant/guardrails"),
+        ("PUT", "/v1/tenant/guardrails"),
+        ("GET", "/v1/tenant/profile"),
+        ("PUT", "/v1/tenant/profile"),
+        ("GET", "/v1/tenant/invoices"),
+        ("GET", "/v1/tenant/invoices/{invoice_id}"),
+        ("GET", "/v1/tenant/privacy/export"),
+        ("POST", "/v1/tenant/privacy/withdraw-consent"),
+        ("POST", "/v1/tenant/privacy/delete-workspace"),
+        ("GET", "/v1/tenant/activation"),
+        ("GET", "/v1/tenant/team"),
+        ("POST", "/v1/tenant/team/invites"),
+        ("POST", "/v1/tenant/team/invites/{invite_id}/revoke"),
+        ("DELETE", "/v1/tenant/team/members/{member_id}"),
+        ("GET", "/v1/public/site-config"),
+        ("GET", "/v1/public/status"),
+        ("POST", "/v1/public/enterprise-leads"),
+        ("GET", "/v1/admin/overview"),
+        ("GET", "/v1/admin/tenants"),
+        ("GET", "/v1/admin/tenants/{tenant_id}"),
+        ("POST", "/v1/admin/tenants/{tenant_id}/status"),
+        ("PUT", "/v1/admin/tenants/{tenant_id}/quotas"),
+        ("PUT", "/v1/admin/tenants/{tenant_id}/guardrails"),
+        (
+            "POST",
+            "/v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke",
+        ),
+        ("POST", "/v1/admin/tenants/{tenant_id}/credits/adjust"),
+        ("GET", "/v1/admin/audit-log"),
+        ("GET", "/v1/admin/audit-log/verify"),
+        ("GET", "/v1/admin/platform-settings"),
+        ("PUT", "/v1/admin/platform-settings"),
+        ("GET", "/v1/admin/kill-switches"),
+        ("PUT", "/v1/admin/kill-switches"),
+        ("GET", "/v1/admin/fleet/tasks"),
+        ("POST", "/v1/admin/tenants/{tenant_id}/kill-all"),
+        ("POST", "/v1/admin/tasks/{task_id}/steer"),
+        ("POST", "/v1/admin/tasks/{task_id}/cancel"),
+        ("GET", "/v1/admin/providers"),
+        ("PUT", "/v1/admin/providers/{provider_id}/circuit"),
+        ("GET", "/v1/admin/pricing"),
+        ("PUT", "/v1/admin/pricing"),
+        ("GET", "/v1/admin/security/shield"),
+        ("GET", "/v1/admin/system/vitals"),
+        ("POST", "/v1/admin/webhooks/deliveries"),
+        ("GET", "/v1/admin/webhooks/deliveries"),
+        ("POST", "/v1/admin/webhooks/deliveries/{delivery_id}/replay"),
+        ("POST", "/v1/admin/billing/orders"),
+        ("GET", "/v1/admin/billing/orders/{order_id}"),
+        ("PATCH", "/v1/admin/billing/orders/{order_id}"),
+        ("POST", "/v1/admin/billing/invoices/issue"),
+        ("GET", "/v1/admin/billing/invoices"),
+        ("POST", "/v1/admin/alerts/low-balance/claim"),
+        ("POST", "/v1/admin/team/invites/accept"),
+        ("GET", "/v1/admin/team/memberships"),
+        ("GET", "/v1/admin/enterprise/leads"),
+        ("PATCH", "/v1/admin/enterprise/leads/{lead_id}"),
+        ("GET", "/v1/admin/enterprise/licenses"),
+        ("POST", "/v1/admin/enterprise/licenses"),
+        ("PATCH", "/v1/admin/enterprise/licenses/{registry_id}"),
+        ("POST", "/v1/admin/enterprise/licenses/command-preview"),
         ("POST", "/v1/auth/keys"),
         ("GET", "/v1/auth/keys"),
         ("DELETE", "/v1/auth/keys/{key_id}"),
@@ -335,6 +402,203 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/tenants/{tenant_id}", patch(handlers::update_tenant))
         .route(
+            "/v1/tenants/{tenant_id}/credits/topup",
+            post(handlers::topup_tenant_credits),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/credits/meter-storage",
+            post(handlers::meter_tenant_storage),
+        )
+        .route(
+            "/v1/tenant/provider-keys",
+            get(handlers::list_tenant_provider_keys),
+        )
+        .route(
+            "/v1/tenant/provider-keys/{provider}",
+            axum::routing::put(handlers::upsert_tenant_provider_key)
+                .delete(handlers::delete_tenant_provider_key),
+        )
+        .route("/v1/tenant/credits", get(handlers::get_tenant_credits))
+        .route(
+            "/v1/tenant/guardrails",
+            get(handlers::get_tenant_guardrails).put(handlers::update_tenant_guardrails),
+        )
+        .route(
+            "/v1/tenant/profile",
+            get(handlers::get_tenant_profile).put(handlers::upsert_tenant_profile),
+        )
+        .route("/v1/tenant/invoices", get(handlers::list_tenant_invoices))
+        .route(
+            "/v1/tenant/invoices/{invoice_id}",
+            get(handlers::get_tenant_invoice),
+        )
+        .route(
+            "/v1/tenant/privacy/export",
+            get(handlers::export_tenant_privacy_data),
+        )
+        .route(
+            "/v1/tenant/privacy/withdraw-consent",
+            post(handlers::withdraw_tenant_consent),
+        )
+        .route(
+            "/v1/tenant/privacy/delete-workspace",
+            post(handlers::delete_tenant_workspace),
+        )
+        .route(
+            "/v1/tenant/activation",
+            get(handlers::get_tenant_activation),
+        )
+        .route("/v1/tenant/team", get(handlers::list_tenant_team))
+        .route(
+            "/v1/tenant/team/invites",
+            post(handlers::create_tenant_invite),
+        )
+        .route(
+            "/v1/tenant/team/invites/{invite_id}/revoke",
+            post(handlers::revoke_tenant_invite),
+        )
+        .route(
+            "/v1/tenant/team/members/{member_id}",
+            delete(handlers::remove_tenant_member),
+        )
+        .route("/v1/public/site-config", get(handlers::public_site_config))
+        .route("/v1/public/status", get(handlers::public_status))
+        .route(
+            "/v1/public/enterprise-leads",
+            post(handlers::public_submit_enterprise_lead),
+        )
+        .route("/v1/admin/overview", get(handlers::admin_overview))
+        .route("/v1/admin/tenants", get(handlers::admin_list_tenants))
+        .route(
+            "/v1/admin/tenants/{tenant_id}",
+            get(handlers::admin_get_tenant),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/status",
+            post(handlers::admin_update_tenant_status),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/quotas",
+            axum::routing::put(handlers::admin_update_tenant_quotas),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/guardrails",
+            axum::routing::put(handlers::admin_update_tenant_guardrails),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke",
+            post(handlers::admin_revoke_tenant_api_key),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/credits/adjust",
+            post(handlers::admin_adjust_tenant_credits),
+        )
+        .route("/v1/admin/audit-log", get(handlers::admin_list_audit_log))
+        .route(
+            "/v1/admin/audit-log/verify",
+            get(handlers::admin_verify_audit_log),
+        )
+        .route(
+            "/v1/admin/platform-settings",
+            get(handlers::admin_get_platform_settings)
+                .put(handlers::admin_update_platform_settings),
+        )
+        .route(
+            "/v1/admin/kill-switches",
+            get(handlers::admin_get_kill_switches).put(handlers::admin_update_kill_switches),
+        )
+        .route(
+            "/v1/admin/fleet/tasks",
+            get(handlers::admin_list_fleet_tasks),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/kill-all",
+            post(handlers::admin_tenant_kill_all),
+        )
+        .route(
+            "/v1/admin/tasks/{task_id}/steer",
+            post(handlers::admin_steer_task),
+        )
+        .route(
+            "/v1/admin/tasks/{task_id}/cancel",
+            post(handlers::admin_cancel_task),
+        )
+        .route("/v1/admin/providers", get(handlers::admin_list_providers))
+        .route(
+            "/v1/admin/providers/{provider_id}/circuit",
+            axum::routing::put(handlers::admin_set_provider_circuit),
+        )
+        .route(
+            "/v1/admin/pricing",
+            get(handlers::admin_get_pricing).put(handlers::admin_update_pricing),
+        )
+        .route(
+            "/v1/admin/security/shield",
+            get(handlers::admin_security_shield),
+        )
+        .route(
+            "/v1/admin/system/vitals",
+            get(handlers::admin_system_vitals),
+        )
+        .route(
+            "/v1/admin/webhooks/deliveries",
+            post(handlers::admin_record_webhook_delivery)
+                .get(handlers::admin_list_webhook_deliveries),
+        )
+        .route(
+            "/v1/admin/webhooks/deliveries/{delivery_id}/replay",
+            post(handlers::admin_replay_webhook_delivery),
+        )
+        .route(
+            "/v1/admin/billing/orders",
+            post(handlers::admin_create_billing_order),
+        )
+        .route(
+            "/v1/admin/billing/orders/{order_id}",
+            get(handlers::admin_get_billing_order).patch(handlers::admin_update_billing_order),
+        )
+        .route(
+            "/v1/admin/billing/invoices/issue",
+            post(handlers::admin_issue_billing_invoice),
+        )
+        .route(
+            "/v1/admin/billing/invoices",
+            get(handlers::admin_list_billing_invoices),
+        )
+        .route(
+            "/v1/admin/alerts/low-balance/claim",
+            post(handlers::admin_claim_low_balance_alerts),
+        )
+        .route(
+            "/v1/admin/team/invites/accept",
+            post(handlers::admin_accept_tenant_invite),
+        )
+        .route(
+            "/v1/admin/team/memberships",
+            get(handlers::admin_list_user_memberships),
+        )
+        .route(
+            "/v1/admin/enterprise/leads",
+            get(handlers::admin_list_enterprise_leads),
+        )
+        .route(
+            "/v1/admin/enterprise/leads/{lead_id}",
+            patch(handlers::admin_update_enterprise_lead),
+        )
+        .route(
+            "/v1/admin/enterprise/licenses",
+            get(handlers::admin_list_enterprise_licenses)
+                .post(handlers::admin_create_enterprise_license),
+        )
+        .route(
+            "/v1/admin/enterprise/licenses/{registry_id}",
+            patch(handlers::admin_update_enterprise_license),
+        )
+        .route(
+            "/v1/admin/enterprise/licenses/command-preview",
+            post(handlers::admin_preview_license_commands),
+        )
+        .route(
             "/v1/auth/keys",
             post(handlers::create_api_key).get(handlers::list_api_keys),
         )
@@ -432,6 +696,9 @@ async fn auth_and_trace_middleware(
         || req.uri().path() == "/v1/health/live"
         || req.uri().path() == "/v1/health/ready"
         || req.uri().path() == "/v1/openapi.json"
+        || req.uri().path() == "/v1/public/site-config"
+        || req.uri().path() == "/v1/public/status"
+        || req.uri().path() == "/v1/public/enterprise-leads"
         || (state.ui_dir.is_some() && !req.uri().path().starts_with("/v1"));
     let is_rate_exempt = matches!(
         req.uri().path(),

@@ -1,0 +1,333 @@
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from "jose";
+import { clearJwksCacheForTest } from "../worker/auth";
+import { handleAdminRequest } from "../worker/index";
+import type { AdminEnv } from "../worker/types";
+
+let neonPrivKey: KeyLike;
+let neonJwks: { keys: JWK[] };
+let cfPrivKey: KeyLike;
+let cfJwks: { keys: JWK[] };
+
+const NEON_ISS = "https://auth.orbit.example.com";
+const NEON_JWKS_URL = `${NEON_ISS}/.well-known/jwks.json`;
+const CF_DOMAIN = "orbit-admin.cloudflareaccess.com";
+const CF_ISS = `https://${CF_DOMAIN}`;
+const CF_AUD = "cf-access-aud-12345";
+const CF_JWKS_URL = `${CF_ISS}/cdn-cgi/access/certs`;
+
+function baseEnv(overrides: Partial<AdminEnv> = {}): AdminEnv {
+  return {
+    ORBIT_API_BASE_URL: "http://orbitd.internal:8080",
+    ORBIT_ADMIN_API_KEY: "orb_super_secret_admin_key",
+    NEON_AUTH_BASE_URL: NEON_JWKS_URL.replace("/.well-known/jwks.json", ""),
+    NEON_AUTH_JWKS_URL: NEON_JWKS_URL,
+    ADMIN_EMAILS: "founder@orbit.dev,ops@orbit.dev",
+    ...overrides,
+  };
+}
+
+async function signNeonJwt(email: string, sub = "user_1"): Promise<string> {
+  return new SignJWT({ email })
+    .setProtectedHeader({ alg: "EdDSA", kid: "neon-k1" })
+    .setIssuer(NEON_ISS)
+    .setSubject(sub)
+    .setIssuedAt()
+    .setExpirationTime("10m")
+    .sign(neonPrivKey);
+}
+
+async function signCfJwt(
+  email: string,
+  aud: string = CF_AUD,
+  iss: string = CF_ISS,
+): Promise<string> {
+  return new SignJWT({ email })
+    .setProtectedHeader({ alg: "RS256", kid: "cf-k1" })
+    .setIssuer(iss)
+    .setAudience(aud)
+    .setSubject("cf_1")
+    .setIssuedAt()
+    .setExpirationTime("10m")
+    .sign(cfPrivKey);
+}
+
+describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
+  beforeAll(async () => {
+    const neonPair = await generateKeyPair("EdDSA", { crv: "Ed25519" });
+    neonPrivKey = neonPair.privateKey;
+    const neonPubJwk = await exportJWK(neonPair.publicKey);
+    neonPubJwk.kid = "neon-k1";
+    neonPubJwk.alg = "EdDSA";
+    neonJwks = { keys: [neonPubJwk] };
+
+    const cfPair = await generateKeyPair("RS256");
+    cfPrivKey = cfPair.privateKey;
+    const cfPubJwk = await exportJWK(cfPair.publicKey);
+    cfPubJwk.kid = "cf-k1";
+    cfPubJwk.alg = "RS256";
+    cfJwks = { keys: [cfPubJwk] };
+  });
+
+  beforeEach(() => {
+    clearJwksCacheForTest();
+  });
+
+  it("1. fails closed (403 ADMIN_ALLOWLIST_UNCONFIGURED) when ADMIN_EMAILS is empty/unset", async () => {
+    const token = await signNeonJwt("founder@orbit.dev");
+    const res = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      baseEnv({ ADMIN_EMAILS: "" }),
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("ADMIN_ALLOWLIST_UNCONFIGURED");
+  });
+
+  it("2. rejects missing or invalid Neon Auth JWT with 401", async () => {
+    const noAuth = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session"),
+      baseEnv(),
+    );
+    expect(noAuth.status).toBe(401);
+
+    const badJwt = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: "Bearer not.a.valid.jwt" },
+      }),
+      baseEnv(),
+      async (url) => {
+        if (String(url) === NEON_JWKS_URL) {
+          return new Response(JSON.stringify(neonJwks), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      },
+    );
+    expect(badJwt.status).toBe(401);
+  });
+
+  it("3. rejects valid Neon Auth JWT when email is NOT in ADMIN_EMAILS (403 ADMIN_EMAIL_FORBIDDEN)", async () => {
+    const token = await signNeonJwt("intruder@other.io");
+    const res = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${token}` },
+      }),
+      baseEnv(),
+      async (url) => {
+        if (String(url) === NEON_JWKS_URL) {
+          return new Response(JSON.stringify(neonJwks), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      },
+    );
+    expect(res.status).toBe(403);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("ADMIN_EMAIL_FORBIDDEN");
+  });
+
+  it("4. enforces Cloudflare Access Lock 2 (401 missing, 403 mismatch/wrong aud, 200 when both match)", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const envWithCf = baseEnv({
+      CF_ACCESS_TEAM_DOMAIN: CF_DOMAIN,
+      CF_ACCESS_AUD: CF_AUD,
+      REQUIRE_CF_ACCESS: "1",
+    });
+    const jwksFetch: typeof fetch = async (url) => {
+      const s = String(url);
+      if (s === NEON_JWKS_URL) return new Response(JSON.stringify(neonJwks), { status: 200 });
+      if (s === CF_JWKS_URL) return new Response(JSON.stringify(cfJwks), { status: 200 });
+      return new Response("{}", { status: 404 });
+    };
+
+    // Missing Cf-Access-Jwt-Assertion -> 401
+    const missingCf = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      envWithCf,
+      jwksFetch,
+    );
+    expect(missingCf.status).toBe(401);
+
+    // Wrong aud -> 403
+    const wrongAudCf = await signCfJwt("founder@orbit.dev", "wrong-aud");
+    const badAudRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "cf-access-jwt-assertion": wrongAudCf,
+        },
+      }),
+      envWithCf,
+      jwksFetch,
+    );
+    expect(badAudRes.status).toBe(403);
+
+    // Mismatched email (valid allowlisted ops@orbit.dev in CF vs founder@orbit.dev in Neon) -> 403
+    const mismatchCf = await signCfJwt("ops@orbit.dev");
+    const mismatchRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "cf-access-jwt-assertion": mismatchCf,
+        },
+      }),
+      envWithCf,
+      jwksFetch,
+    );
+    expect(mismatchRes.status).toBe(403);
+
+    // Both valid and matching -> 200
+    const goodCf = await signCfJwt("founder@orbit.dev");
+    const okRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "cf-access-jwt-assertion": goodCf,
+        },
+      }),
+      envWithCf,
+      jwksFetch,
+    );
+    expect(okRes.status).toBe(200);
+    const session = (await okRes.json()) as {
+      actor_email: string;
+      cf_access_verified: boolean;
+      auth_mode: string;
+    };
+    expect(session.actor_email).toBe("founder@orbit.dev");
+    expect(session.cf_access_verified).toBe(true);
+    expect(session.auth_mode).toBe("neon_jwt_plus_cf_access");
+  });
+
+  it("5. rejects mutating /api/admin/* missing X-Admin-Reason with 400 before hitting orbitd", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    let hitUpstream = false;
+    const res = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/status", {
+        method: "POST",
+        headers: { authorization: `Bearer ${neonJwt}` },
+        body: JSON.stringify({ status: "suspended" }),
+      }),
+      baseEnv(),
+      async (url) => {
+        if (String(url) === NEON_JWKS_URL) {
+          return new Response(JSON.stringify(neonJwks), { status: 200 });
+        }
+        hitUpstream = true;
+        return new Response("{}", { status: 200 });
+      },
+    );
+    expect(res.status).toBe(400);
+    expect(hitUpstream).toBe(false);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toBe("ADMIN_REASON_REQUIRED");
+  });
+
+  it("6. blocks path traversal / non-allowlisted paths and never leaks ORBIT_ADMIN_API_KEY", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const jwksOnly: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      throw new Error("Should not hit upstream for non-allowlisted path");
+    };
+
+    const traversal = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/../secrets", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      jwksOnly,
+    );
+    expect(traversal.status).toBe(404);
+
+    const sessionRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      jwksOnly,
+    );
+    const sessionText = await sessionRes.text();
+    expect(sessionText).not.toContain("orb_super_secret_admin_key");
+  });
+
+  it("7. proxies GET /api/admin/overview and POST /api/admin/tenants/t1/status with no-store & headers", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const captured: Array<{ url: string; headers: Headers; body?: string }> = [];
+
+    const mockFetch: typeof fetch = async (url, init) => {
+      const s = String(url);
+      if (s === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      captured.push({
+        url: s,
+        headers: new Headers(init?.headers),
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const ovRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/overview", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(ovRes.status).toBe(200);
+    expect(ovRes.headers.get("cache-control")).toBe("no-store");
+    expect(captured[0].url).toBe("http://orbitd.internal:8080/v1/admin/overview");
+    expect(captured[0].headers.get("authorization")).toBe("Bearer orb_super_secret_admin_key");
+
+    const mutRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/status", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Abuse ticket #99",
+        },
+        body: JSON.stringify({ status: "suspended" }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(mutRes.status).toBe(200);
+    expect(captured[1].url).toBe("http://orbitd.internal:8080/v1/admin/tenants/t1/status");
+    expect(captured[1].headers.get("x-admin-reason")).toBe("Abuse ticket #99");
+    expect(captured[1].headers.get("x-orbit-admin-actor")).toBe("founder@orbit.dev");
+  });
+
+  it("8. allows POST /api/admin/enterprise/licenses/command-preview without X-Admin-Reason", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const res = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/enterprise/licenses/command-preview", {
+        method: "POST",
+        headers: { authorization: `Bearer ${neonJwt}` },
+        body: JSON.stringify({
+          kid: "k1",
+          subject: "Acme Pilot",
+          tier: "startup",
+          days: 14,
+        }),
+      }),
+      baseEnv(),
+      async (url) => {
+        if (String(url) === NEON_JWKS_URL) {
+          return new Response(JSON.stringify(neonJwks), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify({ powershell: "orbit-keygen.exe issue ...", bash: "./orbit-keygen issue ..." }),
+          { status: 200 },
+        );
+      },
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { powershell: string };
+    expect(body.powershell).toContain("orbit-keygen.exe");
+  });
+});

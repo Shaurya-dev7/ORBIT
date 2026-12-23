@@ -1,0 +1,137 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+---
+
+<BaseLayout
+  title="Security & Compliance Architecture — Orbit"
+  description="Per-tenant AES-256-GCM BYOK encryption, DPDP/GDPR/HIPAA/CCPA PII Shield, PostgreSQL Row-Level Security, and air-gapped Ed25519 licensing."
+  path="/compliance/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Security & Compliance", path: "/compliance/" },
+  ]}
+>
+  <section id="security" class="section-band">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.9rem;">
+        <span class="ember-dot" aria-hidden="true"></span>
+        <span>ZERO-TRUST SECURITY ARCHITECTURE</span>
+      </div>
+      <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem;">
+        Compliance &amp; Zero-Trust Isolation
+      </h1>
+      <p style="color: var(--ink-secondary); max-width: 64ch; margin: 0 0 2.5rem; font-size: 1.0625rem;">
+        Engineered for regulated teams deploying AI agents under India DPDP, EU GDPR, US HIPAA, and CCPA.
+      </p>
+
+      <div class="hairline-grid-2x2">
+        <div class="hairline-cell">
+          <div>
+            <h2 style="font-size: 1.125rem; margin-bottom: 0.45rem;">Per-Tenant AES-256-GCM BYOK Vault</h2>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+              Provider keys are encrypted with AES-256-GCM using Authenticated Associated Data (AAD)
+              bound strictly to <span class="mono">(tenant_id, provider)</span>, decrypted into <span class="mono">Zeroizing</span> memory, and scrubbed from all logs.
+            </p>
+          </div>
+        </div>
+
+        <div class="hairline-cell">
+          <div>
+            <h2 style="font-size: 1.125rem; margin-bottom: 0.45rem;">Dynamic Bidirectional PII Shield</h2>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+              Outbound prompts and live SSE streams are scanned per tenant, replacing sensitive identifiers
+              with <span class="mono">[AADHAAR_REDACTED]</span>, <span class="mono">[PAN_REDACTED]</span>, <span class="mono">[CARD_REDACTED]</span>, and <span class="mono">[EMAIL_REDACTED]</span>.
+            </p>
+          </div>
+        </div>
+
+        <div id="sandbox" class="hairline-cell">
+          <div>
+            <h2 style="font-size: 1.125rem; margin-bottom: 0.45rem;">PostgreSQL RLS &amp; Tier-2 Sandboxes</h2>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+              Multi-tenant tables enforce PostgreSQL <span class="mono">orbit_tenant_isolation</span> RLS policies, while untrusted tool execution runs inside Wasmtime/WASI or hardened OCI sandboxes.
+            </p>
+          </div>
+        </div>
+
+        <div class="hairline-cell">
+          <div>
+            <h2 style="font-size: 1.125rem; margin-bottom: 0.45rem;">Air-Gapped Ed25519 VPC Licensing</h2>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+              Commercial builds (<span class="mono">orbitd --features commercial</span>) verify offline licenses using <span class="mono">verify_strict</span> and monotonic DB anti-clock-rollback watermarks.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" style="padding-top: 0;">
+    <div class="container">
+      <div class="section-header" style="margin-bottom: 1.5rem;">
+        <div class="eyebrow">Legal &amp; Trust Center</div>
+        <h2>Governance, Billing &amp; Privacy Directory</h2>
+        <p style="max-width: 68ch; color: var(--ink-secondary);">
+          Complete commercial, regulatory, and security documentation for ORBIT Cloud (BYOK SaaS) and Self-Hosted Enterprise deployments.
+        </p>
+      </div>
+
+      <div class="hairline-grid cols-3">
+        <a href="/about/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">About ORBIT &amp; Merchant Info</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Legal entity, registered address, SAC 998315 classification, and product architecture.</p>
+          </div>
+        </a>
+        <a href="/terms/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Terms of Service</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">BYOK vault, prepaid NanoUsd metering, $0.00 hard stop, and INV-01 to INV-06 guarantees.</p>
+          </div>
+        </a>
+        <a href="/privacy/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Privacy Policy</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">DPDP Act 2023/2025, GDPR, CCPA, data minimization, and Grievance Officer details.</p>
+          </div>
+        </a>
+        <a href="/refund-policy/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Refund &amp; Cancellation</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">7-day unused pack refunds, 2-day dispute audit, and 5&ndash;7 business day settlement.</p>
+          </div>
+        </a>
+        <a href="/shipping-policy/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Digital Delivery Policy</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Instant credit provisioning (&lt;60s) and offline Ed25519 license delivery.</p>
+          </div>
+        </a>
+        <a href="/aup/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Acceptable Use Policy</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Prohibited abuse, autonomous cyberattacks, and sandbox fairness rules.</p>
+          </div>
+        </a>
+        <a href="/dpa/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Data Processing Addendum</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">DPDP &amp; GDPR Art. 28 processor terms, SCCs, and 72-hour breach notice.</p>
+          </div>
+        </a>
+        <a href="/subprocessors/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Subprocessors</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">5 authorized infrastructure, auth, and payment subprocessors (plus customer BYOK).</p>
+          </div>
+        </a>
+        <a href="/eula/" class="hairline-cell" style="text-decoration: none; color: inherit;">
+          <div>
+            <h3 style="font-size: 1.05rem; margin-bottom: 0.35rem;">Enterprise EULA</h3>
+            <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Self-hosted commercial binary terms, 24h grace, and No Data Hostage guarantee.</p>
+          </div>
+        </a>
+      </div>
+    </div>
+  </section>
+</BaseLayout>

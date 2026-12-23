@@ -1,0 +1,79 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import { CONTACT_EMAIL, LEGAL_EMAIL } from "../config/site";
+
+const sections = [
+  { id: "prepaid-packs", label: "1. Prepaid Credit Packs (7-Day Unused Refund)" },
+  { id: "metering-disputes", label: "2. Metering Disputes & 2-Day Kernel Ledger Audit" },
+  { id: "enterprise-licenses", label: "3. Self-Hosted Enterprise Licenses" },
+  { id: "cancellation", label: "4. Zero Lock-In Cancellation" },
+  { id: "how-to-request", label: "5. How to Request a Refund & Timelines" },
+];
+---
+
+<LegalLayout
+  title="Refund & Cancellation Policy — ORBIT"
+  description="ORBIT Refund & Cancellation Policy: 7-day unused pack refunds, 2-day dispute window, 5-7 business day settlement, and self-hosted license terms."
+  path="/refund-policy/"
+  eyebrow="Legal // Refund & Cancellation"
+  heading="Refund & Cancellation Policy"
+  summary="ORBIT Cloud uses transparent prepaid credits with zero recurring subscriptions. Unused prepaid credit packs are eligible for a 100% refund within 7 calendar days of purchase. Confirmed duplicate charges or kernel metering defects are refunded within 5–7 business days."
+  sections={sections}
+>
+  <h2 id="prepaid-packs">1. Prepaid Credit Packs (7-Day Unused Refund)</h2>
+  <p>
+    ORBIT Cloud prepaid credit packs (INR ₹2,000 / ₹8,000 / ₹40,000 via Razorpay; USD $25 / $100 / $500 via Dodo Payments) do not auto-renew.
+  </p>
+  <ul>
+    <li><strong>Full Refund (Within 7 Calendar Days):</strong> If you purchased a prepaid credit pack and have <strong>not consumed any credits</strong> from that pack (or if consumption is strictly zero), you may request a <strong>100% full refund</strong> within <strong>7 calendar days</strong> of the transaction timestamp.</li>
+    <li><strong>Partially Used Packs:</strong> Once credits from a pack have been consumed for live gateway calls, durable steps, sandboxes, or storage, the consumed portion is non-refundable. If a workspace is permanently closed due to a verified service failure on our part, remaining unused whole-pack balances may be refunded on a pro-rata basis at our discretion.</li>
+    <li><strong>Promotional &amp; Pilot Credits:</strong> Free trial, hackathon, or promotional bonus credits have no cash value and are non-refundable.</li>
+  </ul>
+
+  <h2 id="metering-disputes">2. Metering Disputes &amp; 2-Day Kernel Ledger Audit</h2>
+  <p>
+    Every debit on ORBIT Cloud is backed by an immutable <code>NanoUsd</code> ledger entry and task execution trace. If you believe a charge resulted from a duplicate webhook, a kernel metering defect, or an unrequested platform failure:
+  </p>
+  <ul>
+    <li>Submit a billing dispute within <strong>2 business days</strong> (or up to 7 calendar days for invoice reconciliation) with the affected <code>task_id</code> or payment reference ID.</li>
+    <li>We audit the deterministic kernel event journal and payment webhook log. Confirmed overcharges or duplicate charges are credited back immediately or refunded to the original payment method.</li>
+    <li><strong>BYOK Upstream Provider Charges:</strong> Because you supply your own LLM API keys (BYOK), token fees billed directly by OpenAI, Anthropic, Google, NVIDIA, or other upstream providers are governed by those providers&rsquo; billing policies and cannot be refunded by ORBIT.</li>
+  </ul>
+
+  <h2 id="enterprise-licenses">3. Self-Hosted Enterprise Licenses</h2>
+  <p>
+    Commercial self-hosted / VPC Enterprise licenses issued as offline Ed25519 keys are eligible for a full refund within <strong>7 calendar days</strong> of purchase only if the license key has not been activated in a production cluster or if a documented, reproducible P0 kernel defect prevents deployment on a supported Linux/Docker environment and cannot be patched within 5 business days.
+  </p>
+
+  <h2 id="cancellation">4. Zero Lock-In Cancellation</h2>
+  <p>
+    ORBIT Cloud has <strong>no monthly subscriptions and no cancellation penalties</strong>. You can stop all workloads at any time, delete your BYOK keys immediately, and export your state. Idle agents incur <strong>$0.00</strong> compute charges.
+  </p>
+
+  <h2 id="how-to-request">5. How to Request a Refund &amp; Timelines</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Step</th>
+        <th>Channel &amp; SLA</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Submit Request</td>
+        <td>Email <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a> (or <a href={`mailto:${LEGAL_EMAIL}`}>{LEGAL_EMAIL}</a>) with your workspace <code>tenant_id</code> and Razorpay / Dodo Payments receipt ID.</td>
+      </tr>
+      <tr>
+        <td>Review &amp; Approval</td>
+        <td>Reviewed within <strong>24 hours</strong> (1 business day).</td>
+      </tr>
+      <tr>
+        <td>Settlement Window</td>
+        <td>Approved refunds are initiated immediately and settle back to your original payment method within <strong>5&ndash;7 business days</strong> (subject to Razorpay / Dodo Payments / issuing bank clearing times).</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Please contact our support team before initiating a bank chargeback so we can resolve any duplicate or erroneous charge cleanly and issue a GST credit note where applicable.
+  </p>
+</LegalLayout>

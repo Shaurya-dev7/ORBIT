@@ -1,0 +1,57 @@
+import type { APIRoute } from "astro";
+import { CLOUD_PORTAL_URL, CONTACT_EMAIL, LEGAL_ENTITY_NAME, LEGAL_JURISDICTION, SITE_URL } from "../config/site";
+
+export const prerender = true;
+
+export const GET: APIRoute = () => {
+  const origin = SITE_URL.replace(/\/+$/, "");
+  const body = `# Orbit (v1.0.0) — Complete Technical & Commercial Reference
+
+Canonical URL: ${origin}/
+Cloud Portal: ${CLOUD_PORTAL_URL}
+Contact: ${CONTACT_EMAIL}
+Legal Entity: ${LEGAL_ENTITY_NAME} (${LEGAL_JURISDICTION})
+
+## 1. The 6 Kernel Invariants (INV-01 to INV-06)
+- INV-01 Durable-First: Every legal task state transition, external effect IN_FLIGHT record, and checkpoint is durably persisted before acknowledgment and emits an append-only causal event.
+- INV-02 Fencing (attempt_epoch): Every task dispatch increments a monotonic attempt_epoch; stale writes with epoch < current_epoch are rejected with 409 STALE_EPOCH.
+- INV-03 Mandatory Syscall Boundary: All LLM inference and external tool/MCP calls pass through Orbit's gateway boundary with out-of-band capability, budget, taint, and secret-vault enforcement. Raw API keys never enter worker env vars, files, or prompts.
+- INV-04 Atomic Zero-Overshoot Budgets: Nested Fleet -> Workflow -> Agent/Task budgets in integer NanoUsd use atomic pre-reservation before dispatch and settle/refund actual cost on completion ($0.00 overshoot under concurrent races).
+- INV-05 No Blind Retry on OUTCOME_UNKNOWN: If a worker crashes while an external side effect is IN_FLIGHT, its ledger state becomes OUTCOME_UNKNOWN and transitions to PAUSED for explicit human reconciliation.
+- INV-06 Capability Attenuation: Default-deny agents; child tasks satisfy child_caps subseteq parent_caps.
+
+## 2. Verified v1.0.0 Benchmark Proof (pass^3 Production Gauntlet)
+- Reliability (pass^3 across 3 consecutive trials): 6/6 scenarios passed on Orbit v1.0.0 vs 0/6 on unmanaged Python.
+- External Side-Effect Duplicate Receipts: 0 on Orbit vs 2 on unmanaged Python.
+- Concurrent Budget Overshoot: $0.00 on Orbit vs $0.0150 on unmanaged Python.
+- Security Layers Enforced: 4/4 active (SecretVault boundary-aware redaction, PII Shield, CaMeL QuarantinedReader + bound_params, Wasmtime/OCI sandboxing).
+- Tool Discovery Efficiency: 1 BM25 capability-filtered hit vs 4 unfiltered tool hits.
+- Linux CI Matrix: 5/5 workflows green (ci.yml, postgres-ci.yml, s3-ci.yml, sandbox-ci.yml, web-ci.yml).
+
+## 3. Prepaid NanoUsd Metering Schedule
+- Gateway LLM Call Routing: $0.50 per 1,000 calls (500,000 NanoUsd / call)
+- Durable Step / Checkpoint: $1.50 per 1,000 steps (1,500,000 NanoUsd / step)
+- Security Check (PII / AtomicClaims / QuarantinedReader): $2.50 per 1,000 checks (2,500,000 NanoUsd / check)
+- Sandbox Execution (Wasmtime / OCI): $0.001 per execution (1,000,000 NanoUsd / exec)
+- Hard Stop: 402 TENANT_CREDITS_EXHAUSTED at $0.00 balance.
+
+## 4. PII Shield & SecretVault Placeholders
+- Supported redaction tokens: [AADHAAR_REDACTED], [PAN_REDACTED], [CARD_REDACTED], [EMAIL_REDACTED], [REDACTED_KEY].
+- BYOK credentials encrypted at rest using AES-256-GCM with per-tenant Additional Authenticated Data (AAD).
+- Self-hosted Enterprise VPC licensing uses offline, zero-phone-home Ed25519 signatures (24-hour renewal grace, anti-clock-rollback watermark, No Data Hostage read/export guarantee).
+
+## 5. Legal, Tax & Subprocessor Governance
+- GST Classification: SAC 998315 (IT infrastructure & cloud hosting services).
+- Payment Gateways: Razorpay (INR packs: ₹2,000 / ₹8,000 / ₹40,000) and Dodo Payments Merchant of Record (USD packs: $25 / $100 / $500).
+- Refund Policy: 100% refund on unused packs within 7 calendar days; 2-day metering dispute window; 5-7 business day settlement.
+- Authorized Subprocessors (5): Cloudflare (edge), Oracle Cloud Infrastructure (compute/storage), Neon Auth (identity), Razorpay (INR), Dodo Payments (USD MoR).
+- Legal Directory: ${origin}/about/, ${origin}/terms/, ${origin}/privacy/, ${origin}/refund-policy/, ${origin}/shipping-policy/, ${origin}/aup/, ${origin}/dpa/, ${origin}/subprocessors/, ${origin}/eula/, ${origin}/.well-known/security.txt.
+- Developer Hub: ${origin}/docs/, ${origin}/status/, ${origin}/changelog/.
+`;
+
+  return new Response(body, {
+    headers: {
+      "content-type": "text/plain; charset=utf-8",
+    },
+  });
+};

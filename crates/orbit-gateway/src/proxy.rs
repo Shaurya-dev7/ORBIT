@@ -396,12 +396,14 @@ pub struct LlmGateway<S: StateStore + ?Sized> {
     health_registry: Arc<crate::health::ProviderHealthRegistry>,
     artifacts: Option<Arc<dyn orbit_state::ArtifactStore>>,
     compaction_config: orbit_core::CompactionConfig,
-    pricing: PricingTable,
+    pricing: Arc<std::sync::RwLock<PricingTable>>,
     budget: Mutex<BudgetCoordinator>,
     http: reqwest::Client,
     task_cache_stats: Arc<std::sync::Mutex<HashMap<TaskId, (u64, f64)>>>,
     prefix_affinity: Arc<std::sync::Mutex<HashMap<String, String>>>,
     pii_policy: Arc<std::sync::RwLock<orbit_core::PiiPolicyConfig>>,
+    vault_master_key: Arc<std::sync::RwLock<Option<[u8; 32]>>>,
+    require_tenant_byok: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
@@ -445,13 +447,184 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             health_registry: Arc::new(crate::health::ProviderHealthRegistry::default()),
             artifacts: None,
             compaction_config: orbit_core::CompactionConfig::default(),
-            pricing,
+            pricing: Arc::new(std::sync::RwLock::new(pricing)),
             budget: Mutex::new(budget),
             http,
             task_cache_stats: Arc::new(std::sync::Mutex::new(HashMap::new())),
             prefix_affinity: Arc::new(std::sync::Mutex::new(HashMap::new())),
             pii_policy: Arc::new(std::sync::RwLock::new(pii_policy_from_env())),
+            vault_master_key: Arc::new(std::sync::RwLock::new(vault_master_key_from_env())),
+            require_tenant_byok: Arc::new(std::sync::atomic::AtomicBool::new(
+                std::env::var("ORBIT_REQUIRE_TENANT_BYOK")
+                    .map(|v| v.trim() == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false),
+            )),
         })
+    }
+
+    /// Updates per-model pricing overrides in-place without restarting `orbitd`.
+    pub fn update_model_pricing_overrides(&self, overrides: &[orbit_core::ModelPricingOverride]) {
+        if let Ok(mut guard) = self.pricing.write() {
+            for ov in overrides {
+                let rate = ModelRate {
+                    input_nano_usd_per_1m: (ov.input_nano_usd_per_token.max(0) as u64)
+                        .saturating_mul(1_000_000),
+                    output_nano_usd_per_1m: (ov.output_nano_usd_per_token.max(0) as u64)
+                        .saturating_mul(1_000_000),
+                };
+                guard.set_rate(ov.model_id.clone(), rate);
+                guard.set_rate(format!("{}:{}", ov.provider_id, ov.model_id), rate);
+            }
+        }
+    }
+
+    /// Returns a point-in-time clone of the active [`PricingTable`].
+    #[must_use]
+    pub fn pricing_snapshot(&self) -> PricingTable {
+        self.pricing.read().expect("pricing lock poisoned").clone()
+    }
+
+    #[must_use]
+    pub fn with_vault_master_key(self, key: Option<[u8; 32]>) -> Self {
+        if let Ok(mut guard) = self.vault_master_key.write() {
+            *guard = key;
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn with_require_tenant_byok(self, require: bool) -> Self {
+        self.require_tenant_byok
+            .store(require, std::sync::atomic::Ordering::Relaxed);
+        self
+    }
+
+    async fn resolve_task_tenant_id(&self, task_id: TaskId) -> orbit_core::TenantId {
+        self.store
+            .get_task_tenant(task_id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(orbit_core::TenantId::default_tenant)
+    }
+
+    async fn resolve_provider_secret_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        provider: &str,
+    ) -> Result<Option<zeroize::Zeroizing<String>>, GatewayError> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+
+        if let Some(enc) = self
+            .store
+            .get_tenant_provider_key_encrypted(tenant_id, provider)
+            .await?
+        {
+            let master_key =
+                self.vault_master_key
+                    .read()
+                    .ok()
+                    .and_then(|g| *g)
+                    .ok_or(GatewayError::Core(
+                        orbit_core::CoreError::VaultMasterKeyMissing,
+                    ))?;
+            let nonce_bytes = URL_SAFE_NO_PAD.decode(&enc.nonce_b64).map_err(|e| {
+                GatewayError::Core(orbit_core::CoreError::InvalidInput {
+                    reason: format!("invalid BYOK nonce base64: {e}"),
+                })
+            })?;
+            let nonce: [u8; 12] = nonce_bytes.try_into().map_err(|_| {
+                GatewayError::Core(orbit_core::CoreError::InvalidInput {
+                    reason: "invalid BYOK nonce length".to_string(),
+                })
+            })?;
+            let ct = URL_SAFE_NO_PAD.decode(&enc.ciphertext_b64).map_err(|e| {
+                GatewayError::Core(orbit_core::CoreError::InvalidInput {
+                    reason: format!("invalid BYOK ciphertext base64: {e}"),
+                })
+            })?;
+            let plaintext =
+                orbit_core::decrypt_tenant_secret(&master_key, &nonce, tenant_id, provider, &ct)?;
+            self.vault.register_scrub_only(&plaintext);
+            return Ok(Some(zeroize::Zeroizing::new(plaintext)));
+        }
+
+        if self
+            .require_tenant_byok
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(GatewayError::Core(orbit_core::CoreError::PermissionDenied {
+                action: format!(
+                    "byok_key_required: tenant '{tenant_id}' must configure a BYOK API key for provider '{provider}'"
+                ),
+            }));
+        }
+        Ok(self.vault.get(provider).map(zeroize::Zeroizing::new))
+    }
+
+    async fn apply_provider_auth(
+        &self,
+        mut http_req: reqwest::RequestBuilder,
+        tenant_id: &orbit_core::TenantId,
+        provider: &str,
+        scheme: &ProviderAuthScheme,
+    ) -> Result<reqwest::RequestBuilder, GatewayError> {
+        match scheme {
+            ProviderAuthScheme::None => {}
+            ProviderAuthScheme::Bearer => {
+                if let Some(secret) = self
+                    .resolve_provider_secret_for_tenant(tenant_id, provider)
+                    .await?
+                {
+                    http_req = http_req.bearer_auth(&*secret);
+                }
+            }
+            ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                if let Some(secret) = self
+                    .resolve_provider_secret_for_tenant(tenant_id, provider)
+                    .await?
+                {
+                    http_req = http_req.header(header_name.as_str(), &*secret);
+                }
+            }
+        }
+        Ok(http_req)
+    }
+
+    async fn effective_pii_policy_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> orbit_core::PiiPolicyConfig {
+        let mut cfg = self.pii_policy();
+        if let Ok(Some(guardrails)) = self.store.get_tenant_guardrails(tenant_id).await {
+            if let Some(ref mode) = guardrails.pii_mode {
+                match mode.trim().to_ascii_lowercase().as_str() {
+                    "off" | "disabled" => {
+                        cfg.enabled = false;
+                    }
+                    "mask" => {
+                        cfg.enabled = true;
+                        cfg.action = orbit_core::PiiAction::Mask;
+                    }
+                    "refuse" => {
+                        cfg.enabled = true;
+                        cfg.action = orbit_core::PiiAction::Refuse;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ref preset) = guardrails.pii_preset {
+                cfg.preset = match preset.trim().to_ascii_lowercase().as_str() {
+                    "dpdp" => orbit_core::PiiRegionPreset::Dpdp,
+                    "gdpr" => orbit_core::PiiRegionPreset::Gdpr,
+                    "hipaa" => orbit_core::PiiRegionPreset::Hipaa,
+                    "ccpa" => orbit_core::PiiRegionPreset::Ccpa,
+                    _ => orbit_core::PiiRegionPreset::Custom,
+                };
+            }
+        }
+        cfg
     }
 
     #[must_use]
@@ -1342,11 +1515,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .and_then(|v| v.as_u64())
             .unwrap_or(self.config.default_max_output_tokens);
         let est_in_tokens = ((req_bytes.len() as u64) / 4).max(1);
-        let est_cost = self.pricing.compute_cost_with_rate(
-            selected_rate_override.unwrap_or_else(|| self.pricing.rate_for(&model)),
-            est_in_tokens,
-            max_out_tokens,
-        )?;
+        let est_cost = {
+            let pricing_guard = self.pricing.read().expect("pricing lock poisoned");
+            pricing_guard.compute_cost_with_rate(
+                selected_rate_override.unwrap_or_else(|| pricing_guard.rate_for(&model)),
+                est_in_tokens,
+                max_out_tokens,
+            )?
+        };
 
         // Progress-aware velocity watchdog (oscillating loops & zero-progress stalls)
         if let WatchdogVerdict::PauseForInspection {
@@ -1681,7 +1857,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         }
 
         // Bidirectional PII Outbound Scan (Pre-Egress)
-        let pii_cfg = self.pii_policy();
+        let tenant_id = self.resolve_task_tenant_id(req.task_id).await;
+        let pii_cfg = self.effective_pii_policy_for_tenant(&tenant_id).await;
         let mut pii_vault = orbit_core::PiiTokenVault::new();
         let mut pii_redacted_count: usize = 0;
         if pii_cfg.enabled && pii_cfg.scan_outbound {
@@ -1858,19 +2035,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 for (hk, hv) in &cand_headers {
                     http_req = http_req.header(hk.as_str(), hv.as_str());
                 }
-                match &cand_auth {
-                    ProviderAuthScheme::None => {}
-                    ProviderAuthScheme::Bearer => {
-                        if let Some(secret) = self.vault.get(&cand_provider) {
-                            http_req = http_req.bearer_auth(secret);
-                        }
-                    }
-                    ProviderAuthScheme::ApiKeyHeader { header_name } => {
-                        if let Some(secret) = self.vault.get(&cand_provider) {
-                            http_req = http_req.header(header_name.as_str(), secret);
-                        }
-                    }
-                }
+                http_req = self
+                    .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
+                    .await?;
                 let resp_res = http_req.send().await;
                 latency_ms = start.elapsed().as_millis() as u64;
 
@@ -2252,19 +2419,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     for (hk, hv) in t_headers {
                         retry_req = retry_req.header(hk.as_str(), hv.as_str());
                     }
-                    match t_auth {
-                        ProviderAuthScheme::None => {}
-                        ProviderAuthScheme::Bearer => {
-                            if let Some(secret) = self.vault.get(t_prov) {
-                                retry_req = retry_req.bearer_auth(secret);
-                            }
-                        }
-                        ProviderAuthScheme::ApiKeyHeader { header_name } => {
-                            if let Some(secret) = self.vault.get(t_prov) {
-                                retry_req = retry_req.header(header_name.as_str(), secret);
-                            }
-                        }
-                    }
+                    retry_req = self
+                        .apply_provider_auth(retry_req, &tenant_id, t_prov, t_auth)
+                        .await?;
                     if let Ok(resp) = retry_req.send().await {
                         if resp.status().is_success() {
                             if let Ok(rt) = resp.text().await {
@@ -2449,13 +2606,17 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         .saturating_mul(1_000_000),
                 }),
         };
-        let usage = self.pricing.extract_usage_with_rate(
-            &active_model,
-            active_rate_override,
-            &parsed_json,
-            latency_ms,
-            est_in_tokens,
-        )?;
+        let usage = self
+            .pricing
+            .read()
+            .expect("pricing lock poisoned")
+            .extract_usage_with_rate(
+                &active_model,
+                active_rate_override,
+                &parsed_json,
+                latency_ms,
+                est_in_tokens,
+            )?;
         self.watchdog.record_settled_spend(
             req.task_id,
             usage.cost_nano_usd.as_u64(),
@@ -2902,7 +3063,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         }
 
         // Outbound PII redaction / refusal on `input` (string or string[])
-        let pii_cfg = self.pii_policy();
+        let tenant_id = self.resolve_task_tenant_id(req.task_id).await;
+        let pii_cfg = self.effective_pii_policy_for_tenant(&tenant_id).await;
         let mut pii_redacted_count: usize = 0;
         if pii_cfg.enabled && pii_cfg.scan_outbound {
             let mut pii_vault = orbit_core::PiiTokenVault::new();
@@ -3013,19 +3175,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         for (hk, hv) in &cand_headers {
             http_req = http_req.header(hk.as_str(), hv.as_str());
         }
-        match &cand_auth {
-            ProviderAuthScheme::Bearer => {
-                if let Some(secret) = self.vault.get(&cand_provider) {
-                    http_req = http_req.bearer_auth(secret);
-                }
-            }
-            ProviderAuthScheme::ApiKeyHeader { header_name } => {
-                if let Some(secret) = self.vault.get(&cand_provider) {
-                    http_req = http_req.header(header_name.as_str(), secret);
-                }
-            }
-            ProviderAuthScheme::None => {}
-        }
+        http_req = self
+            .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
+            .await?;
 
         let t_up = Instant::now();
         let resp_res = http_req.send().await;
@@ -3627,7 +3779,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         }
 
         // Bidirectional PII Outbound Scan (Pre-Egress) for Streaming
-        let pii_cfg = self.pii_policy();
+        let tenant_id = self.resolve_task_tenant_id(req.task_id).await;
+        let pii_cfg = self.effective_pii_policy_for_tenant(&tenant_id).await;
         let mut pii_vault_out = orbit_core::PiiTokenVault::new();
         let mut outbound_pii_count: usize = 0;
         if pii_cfg.enabled && pii_cfg.scan_outbound {
@@ -3669,17 +3822,18 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .and_then(|v| v.as_u64())
             .unwrap_or(self.config.default_max_output_tokens)
             .max(1);
-        let selected_rate = catalog_models
-            .iter()
-            .find(|m| m.model_id == model)
-            .map(|m| ModelRate {
-                input_nano_usd_per_1m: m.input_nano_usd_per_token.saturating_mul(1_000_000),
-                output_nano_usd_per_1m: m.output_nano_usd_per_token.saturating_mul(1_000_000),
-            })
-            .unwrap_or_else(|| self.pricing.rate_for(&model));
-        let est_cost =
-            self.pricing
-                .compute_cost_with_rate(selected_rate, est_in_tokens, max_out_tokens)?;
+        let est_cost = {
+            let pricing_guard = self.pricing.read().expect("pricing lock poisoned");
+            let selected_rate = catalog_models
+                .iter()
+                .find(|m| m.model_id == model)
+                .map(|m| ModelRate {
+                    input_nano_usd_per_1m: m.input_nano_usd_per_token.saturating_mul(1_000_000),
+                    output_nano_usd_per_1m: m.output_nano_usd_per_token.saturating_mul(1_000_000),
+                })
+                .unwrap_or_else(|| pricing_guard.rate_for(&model));
+            pricing_guard.compute_cost_with_rate(selected_rate, est_in_tokens, max_out_tokens)?
+        };
         let estimated_delta = BudgetDelta {
             cost_nano_usd: est_cost,
             input_tokens: est_in_tokens,
@@ -3858,19 +4012,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             for (hk, hv) in &cand_headers {
                 http_req = http_req.header(hk.as_str(), hv.as_str());
             }
-            match &cand_auth {
-                ProviderAuthScheme::None => {}
-                ProviderAuthScheme::Bearer => {
-                    if let Some(secret) = self.vault.get(&cand_provider) {
-                        http_req = http_req.bearer_auth(secret);
-                    }
-                }
-                ProviderAuthScheme::ApiKeyHeader { header_name } => {
-                    if let Some(secret) = self.vault.get(&cand_provider) {
-                        http_req = http_req.header(header_name.as_str(), secret);
-                    }
-                }
-            }
+            http_req = self
+                .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
+                .await?;
 
             match http_req.send().await {
                 Ok(mut resp) if resp.status().is_success() => {
@@ -4179,13 +4323,18 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             guard.insert(req.task_id, (cached_tok, cache_ratio));
                         }
 
-                        let Ok(usage) = gw.pricing.extract_usage_with_rate(
-                            &active_model,
-                            active_rate,
-                            &parsed_json,
-                            latency_ms,
-                            est_in_tokens,
-                        ) else {
+                        let Ok(usage) = gw
+                            .pricing
+                            .read()
+                            .expect("pricing lock poisoned")
+                            .extract_usage_with_rate(
+                                &active_model,
+                                active_rate,
+                                &parsed_json,
+                                latency_ms,
+                                est_in_tokens,
+                            )
+                        else {
                             budget_guard.settled = true;
                             gw.release_and_audit(
                                 res_id,
@@ -4591,6 +4740,15 @@ pub fn extract_cached_prompt_tokens(body: &serde_json::Value) -> u64 {
         .get("cache_read_input_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0)
+}
+
+fn vault_master_key_from_env() -> Option<[u8; 32]> {
+    let raw = std::env::var("ORBIT_VAULT_MASTER_KEY").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    orbit_core::parse_vault_master_key_hex(trimmed).ok()
 }
 
 fn pii_policy_from_env() -> orbit_core::PiiPolicyConfig {

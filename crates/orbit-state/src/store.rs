@@ -4,22 +4,43 @@
 use std::collections::{BTreeMap, HashMap};
 
 use orbit_core::{
-    AgentId, AgentSpec, AttemptEpoch, BarrierId, BarrierStatus, BarrierTimeoutPolicy, BudgetDelta,
-    BudgetLimits, Capability, CapabilityGrant, CapabilitySet, CheckpointRecord, ConflictPolicy,
-    ContentDigest, ContextBundle, ContextBundleId, DagFailurePolicy, EffectId, EffectRecord,
-    EffectTransition, EventKind, EventRecord, ExecutionMode, ExecutionPlan, GrantId,
-    IdempotencyKey, MessageId, MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef,
-    PlanId, PlanStatus, PlannerConfig, PriorityCounts, ProviderSpec, ReservationId, Role, StateAcl,
-    StateScope, SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState,
-    TaskTransitionTrigger, TenantId, TenantRecord, TenantStatus, ThresholdCrossed, ToolId,
-    ToolSpec, UsageSource, VerificationCheckOutcome, VerificationId, VerificationPolicy,
-    VerificationVerdict, WorkflowId,
+    AdminAuditEntry, AgentId, AgentSpec, AttemptEpoch, BarrierId, BarrierStatus,
+    BarrierTimeoutPolicy, BillingInvoiceRecord, BudgetDelta, BudgetLimits, Capability,
+    CapabilityGrant, CapabilitySet, CheckoutOrderRecord, CheckoutOrderStatus, CheckpointRecord,
+    ConflictPolicy, ContentDigest, ContextBundle, ContextBundleId, CreditAccessOutcome,
+    CreditLedgerKind, DagFailurePolicy, EffectId, EffectRecord, EffectTransition, EnterpriseLead,
+    EnterpriseLeadStatus, EnterpriseLicenseRecord, EnterpriseLicenseStatus, EventKind, EventRecord,
+    ExecutionMode, ExecutionPlan, GrantId, IdempotencyKey, LowBalanceAlertKind, MessageId,
+    MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef, PaymentProvider,
+    PaymentWebhookDelivery, PlanId, PlanStatus, PlannerConfig, PlatformKillSwitches,
+    PlatformRateOverrides, PlatformSettings, PriorityCounts, ProviderSpec, ReservationId, Role,
+    StateAcl, StateScope, SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord,
+    TaskState, TaskTransitionTrigger, TenantActivationStatus, TenantCreditAccount,
+    TenantGuardrailPolicy, TenantId, TenantInviteRecord, TenantMemberRecord, TenantProfile,
+    TenantQuota, TenantRecord, TenantStatus, ThresholdCrossed, ToolId, ToolSpec, UsageSource,
+    VerificationCheckOutcome, VerificationId, VerificationPolicy, VerificationVerdict,
+    WebhookDeliveryStatus, WorkflowId,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::artifact::ArtifactStore;
 use crate::error::StateError;
+
+/// Parameters for idempotent CGST Rule 46 sequential invoice issuance.
+#[derive(Debug, Clone)]
+pub struct IssueInvoiceParams {
+    pub invoice_id: String,
+    pub tenant_id: TenantId,
+    pub external_ref: String,
+    pub provider: PaymentProvider,
+    pub external_payment_id: String,
+    pub currency: String,
+    pub amount_minor_units: i64,
+    pub credited_nano_usd: i64,
+    pub line_description: String,
+    pub now: OffsetDateTime,
+}
 
 /// Cluster-wide grouped running task counts for multi-replica fairness enforcement.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1047,6 +1068,612 @@ pub trait StateStore: Send + Sync {
         now: OffsetDateTime,
         license_id: &str,
     ) -> Result<OffsetDateTime, StateError>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upsert_tenant_provider_key(
+        &self,
+        tenant_id: &TenantId,
+        provider: &str,
+        key_hint: &str,
+        nonce_b64: &str,
+        ciphertext_b64: &str,
+        key_version: i32,
+        now: OffsetDateTime,
+    ) -> Result<StoredProviderKeyMeta, StateError>;
+
+    async fn list_tenant_provider_keys(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredProviderKeyMeta>, StateError>;
+
+    async fn get_tenant_provider_key_encrypted(
+        &self,
+        tenant_id: &TenantId,
+        provider: &str,
+    ) -> Result<Option<StoredProviderKeyEncrypted>, StateError>;
+
+    async fn delete_tenant_provider_key(
+        &self,
+        tenant_id: &TenantId,
+        provider: &str,
+    ) -> Result<bool, StateError>;
+
+    async fn get_or_create_credit_account(
+        &self,
+        tenant_id: &TenantId,
+        default_enforced: bool,
+        now: OffsetDateTime,
+    ) -> Result<TenantCreditAccount, StateError>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn credit_tenant_balance_idempotent(
+        &self,
+        tenant_id: &TenantId,
+        kind: CreditLedgerKind,
+        amount_nano_usd: i64,
+        external_ref: Option<&str>,
+        description: &str,
+        enforce_credits: Option<bool>,
+        now: OffsetDateTime,
+    ) -> Result<CreditTopupResult, StateError>;
+
+    async fn debit_tenant_credits_atomic(
+        &self,
+        tenant_id: &TenantId,
+        amount_nano_usd: i64,
+        description: &str,
+        now: OffsetDateTime,
+    ) -> Result<CreditDebitResult, StateError>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn debit_tenant_credits_idempotent(
+        &self,
+        tenant_id: &TenantId,
+        amount_nano_usd: i64,
+        external_ref: &str,
+        description: &str,
+        is_inflight: bool,
+        now: OffsetDateTime,
+    ) -> Result<CreditDebitIdempotentResult, StateError>;
+
+    async fn list_credit_ledger(
+        &self,
+        tenant_id: &TenantId,
+        limit: usize,
+    ) -> Result<Vec<CreditLedgerEntry>, StateError>;
+
+    async fn upsert_tenant_guardrails(
+        &self,
+        policy: &TenantGuardrailPolicy,
+    ) -> Result<TenantGuardrailPolicy, StateError>;
+
+    async fn get_tenant_guardrails(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Option<TenantGuardrailPolicy>, StateError>;
+
+    async fn get_tenant_profile(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Option<TenantProfile>, StateError>;
+
+    async fn upsert_tenant_profile(
+        &self,
+        profile: &TenantProfile,
+    ) -> Result<TenantProfile, StateError>;
+
+    async fn create_checkout_order(
+        &self,
+        order: &CheckoutOrderRecord,
+    ) -> Result<CheckoutOrderRecord, StateError>;
+
+    async fn get_checkout_order(
+        &self,
+        order_id: &str,
+    ) -> Result<Option<CheckoutOrderRecord>, StateError>;
+
+    async fn update_checkout_order_status(
+        &self,
+        order_id: &str,
+        status: CheckoutOrderStatus,
+        external_payment_id: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<CheckoutOrderRecord, StateError>;
+
+    async fn issue_or_get_billing_invoice(
+        &self,
+        params: IssueInvoiceParams,
+    ) -> Result<(BillingInvoiceRecord, bool), StateError>;
+
+    async fn list_tenant_billing_invoices(
+        &self,
+        tenant_id: &TenantId,
+        limit: usize,
+    ) -> Result<Vec<BillingInvoiceRecord>, StateError>;
+
+    async fn get_tenant_billing_invoice(
+        &self,
+        tenant_id: &TenantId,
+        invoice_id: &str,
+    ) -> Result<Option<BillingInvoiceRecord>, StateError>;
+
+    async fn list_admin_billing_invoices(
+        &self,
+        fy_code: Option<&str>,
+        tenant_id: Option<&TenantId>,
+        limit: usize,
+    ) -> Result<Vec<BillingInvoiceRecord>, StateError>;
+
+    async fn delete_all_tenant_provider_keys(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<u64, StateError>;
+
+    async fn revoke_all_api_keys_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        now: OffsetDateTime,
+    ) -> Result<u64, StateError>;
+
+    async fn reset_tenant_alert_watermarks_on_credit(
+        &self,
+        tenant_id: &TenantId,
+        new_balance_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn claim_due_low_balance_alerts(
+        &self,
+        threshold_nano_usd: i64,
+        limit: u32,
+        now: OffsetDateTime,
+    ) -> Result<Vec<LowBalanceAlertCandidate>, StateError>;
+
+    async fn upsert_tenant_member(
+        &self,
+        member: &TenantMemberRecord,
+    ) -> Result<TenantMemberRecord, StateError>;
+
+    async fn list_tenant_members(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<TenantMemberRecord>, StateError>;
+
+    async fn remove_tenant_member(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+    ) -> Result<bool, StateError>;
+
+    async fn list_memberships_for_email(
+        &self,
+        email: &str,
+    ) -> Result<Vec<TenantMemberRecord>, StateError>;
+
+    async fn create_tenant_invite(
+        &self,
+        invite: &TenantInviteRecord,
+    ) -> Result<TenantInviteRecord, StateError>;
+
+    async fn list_tenant_invites(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<TenantInviteRecord>, StateError>;
+
+    async fn revoke_tenant_invite(
+        &self,
+        tenant_id: &TenantId,
+        invite_id: &str,
+    ) -> Result<bool, StateError>;
+
+    async fn accept_tenant_invite_by_token_hash(
+        &self,
+        token_sha256: &str,
+        accepting_email: &str,
+        now: OffsetDateTime,
+    ) -> Result<TenantMemberRecord, StateError>;
+
+    async fn get_tenant_activation_status(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<TenantActivationStatus, StateError>;
+
+    async fn append_admin_audit_entry(
+        &self,
+        params: AppendAdminAuditParams,
+    ) -> Result<AdminAuditEntry, StateError>;
+
+    async fn list_admin_audit_entries(
+        &self,
+        filter: &AdminAuditFilter,
+    ) -> Result<Vec<AdminAuditEntry>, StateError>;
+
+    async fn verify_admin_audit_log(&self) -> Result<AdminAuditVerifyReport, StateError>;
+
+    async fn get_platform_settings(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<PlatformSettings, StateError>;
+
+    async fn upsert_platform_settings(
+        &self,
+        settings: &PlatformSettings,
+    ) -> Result<PlatformSettings, StateError>;
+
+    async fn get_admin_overview_stats(&self) -> Result<AdminOverviewStats, StateError>;
+
+    async fn list_admin_tenant_summaries(
+        &self,
+        status_filter: Option<TenantStatus>,
+        search: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<AdminTenantSummary>, StateError>;
+
+    async fn update_tenant_status_and_quotas(
+        &self,
+        tenant_id: &TenantId,
+        status: Option<TenantStatus>,
+        quota: Option<&TenantQuota>,
+        now: OffsetDateTime,
+    ) -> Result<TenantRecord, StateError>;
+
+    async fn list_api_keys_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredApiKey>, StateError>;
+
+    async fn get_platform_kill_switches(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<PlatformKillSwitches, StateError>;
+
+    async fn upsert_platform_kill_switches(
+        &self,
+        switches: &PlatformKillSwitches,
+    ) -> Result<PlatformKillSwitches, StateError>;
+
+    async fn get_platform_rate_overrides(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<PlatformRateOverrides, StateError>;
+
+    async fn upsert_platform_rate_overrides(
+        &self,
+        overrides: &PlatformRateOverrides,
+    ) -> Result<PlatformRateOverrides, StateError>;
+
+    async fn list_admin_live_tasks(
+        &self,
+        filter: &AdminLiveTasksFilter,
+    ) -> Result<Vec<AdminLiveTaskSummary>, StateError>;
+
+    async fn cancel_all_active_tasks_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<TenantKillAllResult, StateError>;
+
+    async fn list_admin_security_shield_events(
+        &self,
+        filter: &AdminSecurityShieldFilter,
+    ) -> Result<AdminSecurityShieldReport, StateError>;
+
+    async fn record_payment_webhook_delivery(
+        &self,
+        record: &PaymentWebhookDelivery,
+    ) -> Result<PaymentWebhookDelivery, StateError>;
+
+    async fn get_payment_webhook_delivery(
+        &self,
+        delivery_id: &str,
+    ) -> Result<Option<PaymentWebhookDelivery>, StateError>;
+
+    async fn list_payment_webhook_deliveries(
+        &self,
+        filter: &AdminWebhookFilter,
+    ) -> Result<Vec<PaymentWebhookDelivery>, StateError>;
+
+    async fn update_payment_webhook_replay_result(
+        &self,
+        delivery_id: &str,
+        status: WebhookDeliveryStatus,
+        error_message: Option<&str>,
+        replayed_at: OffsetDateTime,
+    ) -> Result<PaymentWebhookDelivery, StateError>;
+
+    async fn create_enterprise_lead(
+        &self,
+        lead: &EnterpriseLead,
+    ) -> Result<EnterpriseLead, StateError>;
+
+    async fn list_enterprise_leads(
+        &self,
+        filter: &AdminLeadFilter,
+    ) -> Result<Vec<EnterpriseLead>, StateError>;
+
+    async fn get_enterprise_lead(
+        &self,
+        lead_id: &str,
+    ) -> Result<Option<EnterpriseLead>, StateError>;
+
+    async fn update_enterprise_lead(
+        &self,
+        lead_id: &str,
+        patch: &UpdateEnterpriseLeadParams,
+    ) -> Result<EnterpriseLead, StateError>;
+
+    async fn create_enterprise_license_record(
+        &self,
+        record: &EnterpriseLicenseRecord,
+    ) -> Result<EnterpriseLicenseRecord, StateError>;
+
+    async fn list_enterprise_license_records(
+        &self,
+        filter: &AdminLicenseFilter,
+    ) -> Result<Vec<EnterpriseLicenseRecord>, StateError>;
+
+    async fn get_enterprise_license_record(
+        &self,
+        registry_id: &str,
+    ) -> Result<Option<EnterpriseLicenseRecord>, StateError>;
+
+    async fn update_enterprise_license_record(
+        &self,
+        registry_id: &str,
+        patch: &UpdateEnterpriseLicenseParams,
+    ) -> Result<EnterpriseLicenseRecord, StateError>;
+}
+
+/// Parameters to append an immutable hash-chained entry to `admin_audit_log`.
+#[derive(Debug, Clone)]
+pub struct AppendAdminAuditParams {
+    pub entry_id: String,
+    pub actor: String,
+    pub actor_ip: Option<String>,
+    pub action: String,
+    pub target_tenant_id: Option<String>,
+    pub target_resource: Option<String>,
+    pub reason: String,
+    pub before_json: Option<serde_json::Value>,
+    pub after_json: Option<serde_json::Value>,
+    pub now: OffsetDateTime,
+}
+
+/// Filter parameters for querying `admin_audit_log`.
+#[derive(Debug, Clone, Default)]
+pub struct AdminAuditFilter {
+    pub limit: usize,
+    pub action: Option<String>,
+    pub target_tenant_id: Option<String>,
+    pub ascending: bool,
+}
+
+/// Verification report for `admin_audit_log` SHA-256 chain integrity.
+#[derive(Debug, Clone)]
+pub struct AdminAuditVerifyReport {
+    pub verified: bool,
+    pub total_entries: u64,
+    pub latest_hash: String,
+    pub first_broken_seq_id: Option<i64>,
+}
+
+/// Cross-tenant platform KPIs for `/v1/admin/overview`.
+#[derive(Debug, Clone, Default)]
+pub struct AdminOverviewStats {
+    pub total_tenants: u64,
+    pub active_tenants: u64,
+    pub suspended_tenants: u64,
+    pub active_tasks: u64,
+    pub paused_tasks: u64,
+    pub failed_tasks: u64,
+    pub total_credit_float_nano_usd: i64,
+    pub total_lifetime_credited_nano_usd: i64,
+    pub total_lifetime_debited_nano_usd: i64,
+    pub total_active_api_keys: u64,
+    pub total_byok_keys: u64,
+}
+
+/// Cross-tenant summary row for `/v1/admin/tenants`.
+#[derive(Debug, Clone)]
+pub struct AdminTenantSummary {
+    pub tenant_id: TenantId,
+    pub display_name: String,
+    pub status: TenantStatus,
+    pub balance_nano_usd: i64,
+    pub enforced: bool,
+    pub active_tasks: u64,
+    pub active_api_keys: u64,
+    pub byok_provider_count: u64,
+    pub created_at: OffsetDateTime,
+    pub account_type: Option<String>,
+    pub workspace_name: Option<String>,
+    pub organization_name: Option<String>,
+    pub onboarding_completed: bool,
+    pub country_code: Option<String>,
+    pub has_gstin: bool,
+    pub consent_withdrawn: bool,
+    pub deletion_requested_at: Option<OffsetDateTime>,
+    pub scheduled_purge_at: Option<OffsetDateTime>,
+}
+
+/// Claimed low-balance alert candidate for spam-proof email delivery.
+#[derive(Debug, Clone)]
+pub struct LowBalanceAlertCandidate {
+    pub tenant_id: TenantId,
+    pub alert_kind: LowBalanceAlertKind,
+    pub balance_nano_usd: i64,
+    pub threshold_nano_usd: i64,
+    pub workspace_name: Option<String>,
+    pub recipient_email: Option<String>,
+}
+
+/// Filter parameters for cross-tenant live task radar (`/v1/admin/fleet/tasks`).
+#[derive(Debug, Clone, Default)]
+pub struct AdminLiveTasksFilter {
+    pub tenant_id: Option<String>,
+    pub status: Option<String>,
+    pub limit: usize,
+}
+
+/// Cross-tenant task summary row for `/v1/admin/fleet/tasks`.
+#[derive(Debug, Clone)]
+pub struct AdminLiveTaskSummary {
+    pub task_id: TaskId,
+    pub tenant_id: TenantId,
+    pub workflow_id: WorkflowId,
+    pub agent_id: AgentId,
+    pub status: String,
+    pub attempt_epoch: AttemptEpoch,
+    pub priority: String,
+    pub error_code: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Result of `POST /v1/admin/tenants/{tenant_id}/kill-all`.
+#[derive(Debug, Clone, Default)]
+pub struct TenantKillAllResult {
+    pub cancelled_tasks: u64,
+    pub released_leases: u64,
+}
+
+/// Filter parameters for `/v1/admin/security/shield`.
+#[derive(Debug, Clone, Default)]
+pub struct AdminSecurityShieldFilter {
+    pub tenant_id: Option<String>,
+    pub kind: Option<String>,
+    pub limit: usize,
+}
+
+/// Filter for listing payment webhook deliveries.
+#[derive(Debug, Clone, Default)]
+pub struct AdminWebhookFilter {
+    pub provider: Option<String>,
+    pub status: Option<String>,
+    pub tenant_id: Option<String>,
+    pub limit: usize,
+}
+
+/// Filter for listing enterprise CRM leads.
+#[derive(Debug, Clone, Default)]
+pub struct AdminLeadFilter {
+    pub status: Option<String>,
+    pub search: Option<String>,
+    pub limit: usize,
+}
+
+/// Patch parameters for updating an enterprise CRM lead.
+#[derive(Debug, Clone)]
+pub struct UpdateEnterpriseLeadParams {
+    pub status: Option<EnterpriseLeadStatus>,
+    pub assigned_tenant_id: Option<String>,
+    pub notes: Option<String>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Filter for listing enterprise license registry records.
+#[derive(Debug, Clone)]
+pub struct AdminLicenseFilter {
+    pub status: Option<String>,
+    pub expiring_within_days: Option<u32>,
+    pub now: OffsetDateTime,
+    pub limit: usize,
+}
+
+/// Patch parameters for updating an enterprise license registry record.
+#[derive(Debug, Clone)]
+pub struct UpdateEnterpriseLicenseParams {
+    pub status: Option<EnterpriseLicenseStatus>,
+    pub ghcr_pull_token_issued: Option<bool>,
+    pub eula_accepted_at: Option<OffsetDateTime>,
+    pub notes: Option<String>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Cross-tenant security/abuse event row.
+#[derive(Debug, Clone)]
+pub struct AdminSecurityShieldEvent {
+    pub seq_id: i64,
+    pub tenant_id: String,
+    pub workflow_id: String,
+    pub task_id: Option<String>,
+    pub event_kind: String,
+    pub detail_json: String,
+    pub ts: OffsetDateTime,
+}
+
+/// Aggregated count by security `event_kind`.
+#[derive(Debug, Clone)]
+pub struct AdminSecurityShieldKindCount {
+    pub event_kind: String,
+    pub count: u64,
+}
+
+/// Cross-tenant Security Shield feed + aggregated counts.
+#[derive(Debug, Clone, Default)]
+pub struct AdminSecurityShieldReport {
+    pub events: Vec<AdminSecurityShieldEvent>,
+    pub totals_by_kind: Vec<AdminSecurityShieldKindCount>,
+}
+
+/// Safe metadata-only view of a tenant's BYOK provider key (never contains ciphertext).
+#[derive(Debug, Clone)]
+pub struct StoredProviderKeyMeta {
+    pub tenant_id: TenantId,
+    pub provider: String,
+    pub key_hint: String,
+    pub key_version: i32,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Internal encrypted BYOK provider key record for `LlmGateway` decryption.
+#[derive(Debug, Clone)]
+pub struct StoredProviderKeyEncrypted {
+    pub tenant_id: TenantId,
+    pub provider: String,
+    pub key_hint: String,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+    pub key_version: i32,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Immutable credit ledger entry.
+#[derive(Debug, Clone)]
+pub struct CreditLedgerEntry {
+    pub entry_id: Uuid,
+    pub tenant_id: TenantId,
+    pub kind: CreditLedgerKind,
+    pub amount_nano_usd: i64,
+    pub balance_after_nano_usd: i64,
+    pub external_ref: Option<String>,
+    pub description: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// Result of an idempotent credit top-up.
+#[derive(Debug, Clone)]
+pub struct CreditTopupResult {
+    pub account: TenantCreditAccount,
+    pub entry: CreditLedgerEntry,
+    pub idempotent_replay: bool,
+}
+
+/// Result of an atomic credit debit.
+#[derive(Debug, Clone)]
+pub struct CreditDebitResult {
+    pub account: TenantCreditAccount,
+    pub outcome: CreditAccessOutcome,
+    pub entry: Option<CreditLedgerEntry>,
+}
+
+/// Result of an idempotent credit debit (e.g. daily storage metering).
+#[derive(Debug, Clone)]
+pub struct CreditDebitIdempotentResult {
+    pub account: TenantCreditAccount,
+    pub entry: Option<CreditLedgerEntry>,
+    pub idempotent_replay: bool,
 }
 
 /// Caller identity & epoch context for shared blackboard / lease operations.

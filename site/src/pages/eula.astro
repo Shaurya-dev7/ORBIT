@@ -1,0 +1,50 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import { CONTACT_EMAIL, LEGAL_ENTITY_NAME } from "../config/site";
+---
+
+<LegalLayout
+  title="Enterprise Self-Hosted EULA — Orbit"
+  description="End-User License Agreement for commercial orbitd --features commercial binaries and air-gapped Ed25519 timed license keys (orb_lic_v1)."
+  path="/eula/"
+  eyebrow="COMMERCIAL LICENSING"
+  heading="Enterprise Self-Hosted EULA"
+  summary="Governs commercial orbitd binaries and offline Ed25519 license keys. Air-gapped zero phone-home verification, 24-hour grace window, and a No Data Hostage guarantee preserving read/export access to your database on expiry."
+  sections={[
+    { id: "grant", label: "License Grant & Scope" },
+    { id: "pilots-grace", label: "14-Day Pilots & Air-Gap Verification" },
+    { id: "restrictions", label: "Restrictions" },
+    { id: "no-hostage", label: "No Data Hostage Guarantee" },
+  ]}
+>
+  <h2 id="grant">1. License Grant &amp; Scope</h2>
+  <p>
+    Subject to a valid commercial license key (<code>orb_lic_v1...</code>) issued by{" "}
+    {LEGAL_ENTITY_NAME}, Customer is granted a non-exclusive, non-transferable, non-sublicensable
+    license to deploy <code>orbitd --features commercial</code> inside Customer&apos;s private VPC or
+    on-premises infrastructure within the licensed <code>tier</code>, <code>max_tenants</code>,{" "}
+    <code>max_concurrent_tasks</code>, and <code>features</code> bounds.
+  </p>
+
+  <h2 id="pilots-grace">2. 14-Day Pilots, Grace Window &amp; Zero Phone-Home</h2>
+  <ul>
+    <li><strong>14-Day Pilot vs. Annual Term:</strong> Pilot keys evaluate ORBIT with zero obligation. Paid terms run for the duration specified in the Order Form.</li>
+    <li><strong>Offline Ed25519 Verification:</strong> License validation uses <code>verify_strict</code> against compiled public keys with <strong>zero phone-home telemetry</strong>.</li>
+    <li><strong>24-Hour Grace &amp; Clock Guard:</strong> Commercial keys include a 24-hour renewal grace period and monotonic database anti-clock-rollback watermarks.</li>
+  </ul>
+
+  <h2 id="restrictions">3. Restrictions</h2>
+  <p>
+    Customer shall not: (a) remove or alter the customer deployment watermark; (b) bypass Ed25519
+    signature verification or clock-rollback guards; or (c) redistribute or sublicense{" "}
+    <code>orbitd --features commercial</code> as a competing multi-tenant hosted execution service.
+  </p>
+
+  <h2 id="no-hostage">4. No Data Hostage Guarantee</h2>
+  <p>
+    Upon license expiry, <code>orbitd</code> cleanly stops admitting new workloads while Customer
+    retains 100% ownership and uninterrupted read/export access to their PostgreSQL database, S3
+    artifacts, and SHA-256 audit bundles. Licensing inquiries:{" "}
+    <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a>.
+  </p>
+</LegalLayout>

@@ -1,0 +1,384 @@
+---
+import "../styles/global.css";
+import {
+  CLOUD_PORTAL_URL,
+  CONTACT_EMAIL,
+  LEGAL_ENTITY_NAME,
+  LEGAL_JURISDICTION,
+  PUBLIC_SITE_CONFIG_URL,
+  REGISTERED_ADDRESS,
+  SITE_URL,
+} from "../config/site";
+
+export interface BreadcrumbItem {
+  name: string;
+  path: string;
+}
+
+interface Props {
+  title: string;
+  description: string;
+  path?: string;
+  noindex?: boolean;
+  breadcrumbs?: BreadcrumbItem[];
+  extraGraphNodes?: Record<string, unknown>[];
+}
+
+const {
+  title,
+  description,
+  path = "/",
+  noindex = false,
+  breadcrumbs,
+  extraGraphNodes = [],
+} = Astro.props;
+
+const canonicalUrl = new URL(path, SITE_URL).toString();
+const ogImageUrl = new URL("/og-image.png", SITE_URL).toString();
+const orgId = new URL("/#organization", SITE_URL).toString();
+const siteId = new URL("/#website", SITE_URL).toString();
+
+const navItems = [
+  { label: "Docs", href: "/docs/" },
+  { label: "Benchmarks", href: "/benchmarks/" },
+  { label: "Pricing", href: "/pricing/" },
+  { label: "Status", href: "/status/" },
+  { label: "Security", href: "/compliance/" },
+  { label: "Contact", href: "/contact/" },
+];
+
+const publicApiBase = (() => {
+  const explicit = PUBLIC_SITE_CONFIG_URL.trim();
+  if (explicit) return explicit.replace(/\/+$/, "");
+  const cloud = CLOUD_PORTAL_URL.trim();
+  if (cloud.startsWith("https://") && !cloud.endsWith(".example.com")) {
+    return cloud.replace(/\/+$/, "");
+  }
+  return "";
+})();
+
+const graph: Record<string, unknown>[] = [
+  {
+    "@type": "Organization",
+    "@id": orgId,
+    name: LEGAL_ENTITY_NAME,
+    url: SITE_URL,
+    email: CONTACT_EMAIL,
+    logo: ogImageUrl,
+  },
+  {
+    "@type": "WebSite",
+    "@id": siteId,
+    name: "ORBIT",
+    url: SITE_URL,
+    publisher: { "@id": orgId },
+  },
+  {
+    "@type": "WebPage",
+    "@id": canonicalUrl,
+    url: canonicalUrl,
+    name: title,
+    description,
+    isPartOf: { "@id": siteId },
+  },
+];
+
+if (breadcrumbs && breadcrumbs.length > 0) {
+  graph.push({
+    "@type": "BreadcrumbList",
+    itemListElement: breadcrumbs.map((b, idx) => ({
+      "@type": "ListItem",
+      position: idx + 1,
+      name: b.name,
+      item: new URL(b.path, SITE_URL).toString(),
+    })),
+  });
+}
+
+for (const node of extraGraphNodes) {
+  graph.push(node);
+}
+
+const jsonLd = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": graph,
+});
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonicalUrl} />
+    <meta name="theme-color" content="#08090C" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="describedby" type="text/markdown" href="/llms.txt" />
+
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ORBIT" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={ogImageUrl} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+
+    <script type="application/ld+json" set:html={jsonLd} />
+  </head>
+  <body data-orbit-api-base={publicApiBase}>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <div
+      id="orbit-announcement-banner"
+      role="region"
+      aria-label="Site announcement"
+      hidden
+      style="padding: 0.55rem 1rem; font-size: 0.8125rem; text-align: center; border-bottom: 1px solid rgba(255,255,255,0.12); background: #141926; color: #F5F6F8;"
+    >
+      <span id="orbit-announcement-text"></span>
+      <a
+        id="orbit-announcement-cta"
+        hidden
+        style="margin-left: 0.75rem; font-weight: 600; text-decoration: underline; color: inherit;"
+      ></a>
+    </div>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand-link" href="/" aria-label="ORBIT Home">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9.5" stroke="#8F99AD" stroke-width="1.25" />
+            <circle cx="12" cy="12" r="5.5" stroke="#F5F6F8" stroke-width="1.25" />
+            <circle cx="12" cy="12" r="2" fill="#F5F6F8" />
+          </svg>
+          <span>ORBIT</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const active =
+              item.href !== "/#capabilities" && path === item.href;
+            return (
+              <a
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+              >
+                {item.label}
+              </a>
+            );
+          })}
+        </nav>
+
+        <div class="header-actions">
+          <a
+            class="btn-primary btn-sm header-cta-desktop"
+            href={CLOUD_PORTAL_URL}
+            data-orbit-signup-cta
+          >
+            Start Free
+          </a>
+          <button
+            id="mobile-menu-toggle"
+            class="mobile-menu-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="mobile-drawer"
+            aria-label="Toggle navigation menu"
+          >
+            <svg width="20" height="20" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3 5.5h14M3 10h14M3 14.5h14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div id="mobile-drawer" class="mobile-drawer" hidden>
+      <nav aria-label="Mobile navigation">
+        {navItems.map((item) => (
+          <a href={item.href}>{item.label}</a>
+        ))}
+        <a
+          href={CLOUD_PORTAL_URL}
+          data-orbit-signup-cta
+          style="color: var(--ink-primary); font-weight: 600; border-bottom: none;"
+        >
+          Start Free &rarr;
+        </a>
+      </nav>
+    </div>
+
+    <main id="main-content">
+      <slot />
+    </main>
+
+    <footer class="site-footer">
+      <div class="container">
+        <div class="footer-grid">
+          <div>
+            <a class="brand-link" href="/" style="min-height: auto; margin-bottom: 0.75rem;">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <circle cx="12" cy="12" r="9.5" stroke="#8F99AD" stroke-width="1.25" />
+                <circle cx="12" cy="12" r="5.5" stroke="#F5F6F8" stroke-width="1.25" />
+                <circle cx="12" cy="12" r="2" fill="#F5F6F8" />
+              </svg>
+              <span>ORBIT</span>
+            </a>
+            <p style="margin: 0 0 0.9rem; font-size: 0.875rem; color: var(--ink-secondary); max-width: 30ch;">
+              Zero-trust Rust execution kernel for production AI agents.
+            </p>
+            <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted); display: grid; gap: 0.35rem;">
+              <a href={`mailto:${CONTACT_EMAIL}`} style="color: var(--ink-secondary);">{CONTACT_EMAIL}</a>
+              <span>{LEGAL_ENTITY_NAME}</span>
+              <span>{REGISTERED_ADDRESS} &middot; {LEGAL_JURISDICTION}</span>
+            </div>
+          </div>
+
+          <div>
+            <div class="footer-col-title">Product</div>
+            <ul class="footer-list">
+              <li><a href="/">Overview</a></li>
+              <li><a href="/about/">About &amp; Merchant Info</a></li>
+              <li><a href="/pricing/">Pricing &amp; Calculator</a></li>
+              <li><a href="/benchmarks/">Gauntlet Benchmarks</a></li>
+              <li><a href={CLOUD_PORTAL_URL}>Launch ORBIT Cloud</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <div class="footer-col-title">Trust &amp; Security</div>
+            <ul class="footer-list">
+              <li><a href="/compliance/">Security &amp; Trust Center</a></li>
+              <li><a href="/dpa/">Data Processing (DPA)</a></li>
+              <li><a href="/subprocessors/">Subprocessors</a></li>
+              <li><a href="/aup/">Acceptable Use (AUP)</a></li>
+              <li><a href="/contact/">14-Day VPC Pilot</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <div class="footer-col-title">Developers</div>
+            <ul class="footer-list">
+              <li><a href="/docs/">Documentation Hub</a></li>
+              <li><a href="/status/">System Status</a></li>
+              <li><a href="/changelog/">Release Changelog</a></li>
+              <li><a href="/eula/">Enterprise EULA</a></li>
+              <li><a href="/llms.txt">llms.txt</a></li>
+              <li><a href="/llms-full.txt">llms-full.txt</a></li>
+              <li><a href="/sitemap-index.xml">Sitemap</a></li>
+              <li><a href="/robots.txt">robots.txt</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <div class="footer-col-title">Legal &amp; Billing</div>
+            <ul class="footer-list">
+              <li><a href="/terms/">Terms of Service</a></li>
+              <li><a href="/privacy/">Privacy Policy</a></li>
+              <li><a href="/refund-policy/">Refund Policy</a></li>
+              <li><a href="/shipping-policy/">Digital Delivery</a></li>
+              <li><a href="/contact/">Support (&lt;24h SLA)</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span>&copy; 2026 ORBIT. Engineered for production safety.</span>
+          <span class="mono" style="display: inline-flex; align-items: center; gap: 0.5rem;">
+            <span class="ember-dot" aria-hidden="true"></span>
+            KERNEL V1.0.0 &middot; 5/5 LINUX CI
+          </span>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      const btn = document.getElementById("mobile-menu-toggle");
+      const drawer = document.getElementById("mobile-drawer");
+      function setOpen(open: boolean) {
+        if (!btn || !drawer) return;
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+        drawer.classList.toggle("is-open", open);
+        if (open) {
+          drawer.removeAttribute("hidden");
+        } else {
+          drawer.setAttribute("hidden", "");
+        }
+      }
+      btn?.addEventListener("click", () => {
+        const expanded = btn.getAttribute("aria-expanded") === "true";
+        setOpen(!expanded);
+      });
+      drawer?.querySelectorAll("a").forEach((link) => {
+        link.addEventListener("click", () => setOpen(false));
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && btn?.getAttribute("aria-expanded") === "true") {
+          setOpen(false);
+          btn.focus();
+        }
+      });
+
+      const apiBase = document.body.dataset.orbitApiBase?.trim() || "";
+      if (apiBase) {
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 3000);
+        fetch(`${apiBase}/api/public/site-config`, { signal: controller.signal })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((cfg) => {
+            if (!cfg || typeof cfg !== "object") return;
+            const banner = cfg.announcement_banner;
+            if (banner?.enabled && typeof banner.message === "string" && banner.message.trim()) {
+              const bar = document.getElementById("orbit-announcement-banner");
+              const textEl = document.getElementById("orbit-announcement-text");
+              const ctaEl = document.getElementById("orbit-announcement-cta") as HTMLAnchorElement | null;
+              if (bar && textEl) {
+                textEl.textContent = banner.message.trim();
+                if (banner.level === "warning") {
+                  bar.style.background = "#422006";
+                  bar.style.color = "#FEF3C7";
+                } else if (banner.level === "promo") {
+                  bar.style.background = "#064E3B";
+                  bar.style.color = "#ECFDF5";
+                } else {
+                  bar.style.background = "#141926";
+                  bar.style.color = "#F5F6F8";
+                }
+                if (
+                  ctaEl &&
+                  typeof banner.cta_label === "string" &&
+                  banner.cta_label.trim() &&
+                  typeof banner.cta_url === "string" &&
+                  (banner.cta_url.startsWith("/") || banner.cta_url.startsWith("https://"))
+                ) {
+                  ctaEl.textContent = banner.cta_label.trim();
+                  ctaEl.setAttribute("href", banner.cta_url);
+                  ctaEl.removeAttribute("hidden");
+                }
+                bar.removeAttribute("hidden");
+              }
+            }
+            if (cfg.signup_mode === "waitlist" || cfg.signup_mode === "invite_only") {
+              const label = cfg.signup_mode === "waitlist" ? "Join Waitlist" : "Request Invite";
+              document.querySelectorAll<HTMLAnchorElement>("[data-orbit-signup-cta]").forEach((el) => {
+                el.textContent = label;
+                el.setAttribute("href", "/contact/");
+              });
+            }
+          })
+          .catch(() => {})
+          .finally(() => window.clearTimeout(timer));
+      }
+    </script>
+  </body>
+</html>

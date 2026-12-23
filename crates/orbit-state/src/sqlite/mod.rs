@@ -53,7 +53,10 @@ use crate::store::{
 
 /// Minimum SQLite version pinned to fix BOTH the 3.51.3 WAL-reset bug and
 /// `RUSTSEC-2026-0459` (`CVE-2026-119375`).
+mod admin;
 mod auth_audit;
+mod billing;
+mod cloud;
 mod coord;
 mod planning;
 mod tasks;
@@ -2545,6 +2548,532 @@ impl StateStore for SqliteStore {
         license_id: &str,
     ) -> Result<OffsetDateTime, StateError> {
         self.advance_clock_watermark_impl(now, license_id).await
+    }
+
+    async fn upsert_tenant_provider_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        provider: &str,
+        key_hint: &str,
+        nonce_b64: &str,
+        ciphertext_b64: &str,
+        key_version: i32,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredProviderKeyMeta, StateError> {
+        self.upsert_tenant_provider_key_impl(
+            tenant_id,
+            provider,
+            key_hint,
+            nonce_b64,
+            ciphertext_b64,
+            key_version,
+            now,
+        )
+        .await
+    }
+
+    async fn list_tenant_provider_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredProviderKeyMeta>, StateError> {
+        self.list_tenant_provider_keys_impl(tenant_id).await
+    }
+
+    async fn get_tenant_provider_key_encrypted(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        provider: &str,
+    ) -> Result<Option<crate::store::StoredProviderKeyEncrypted>, StateError> {
+        self.get_tenant_provider_key_encrypted_impl(tenant_id, provider)
+            .await
+    }
+
+    async fn delete_tenant_provider_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        provider: &str,
+    ) -> Result<bool, StateError> {
+        self.delete_tenant_provider_key_impl(tenant_id, provider)
+            .await
+    }
+
+    async fn get_or_create_credit_account(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        default_enforced: bool,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::TenantCreditAccount, StateError> {
+        self.get_or_create_credit_account_impl(tenant_id, default_enforced, now)
+            .await
+    }
+
+    async fn credit_tenant_balance_idempotent(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        kind: orbit_core::CreditLedgerKind,
+        amount_nano_usd: i64,
+        external_ref: Option<&str>,
+        description: &str,
+        enforce_credits: Option<bool>,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::CreditTopupResult, StateError> {
+        self.credit_tenant_balance_idempotent_impl(
+            tenant_id,
+            kind,
+            amount_nano_usd,
+            external_ref,
+            description,
+            enforce_credits,
+            now,
+        )
+        .await
+    }
+
+    async fn debit_tenant_credits_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        amount_nano_usd: i64,
+        description: &str,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::CreditDebitResult, StateError> {
+        self.debit_tenant_credits_atomic_impl(tenant_id, amount_nano_usd, description, now)
+            .await
+    }
+
+    async fn debit_tenant_credits_idempotent(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        amount_nano_usd: i64,
+        external_ref: &str,
+        description: &str,
+        is_inflight: bool,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::CreditDebitIdempotentResult, StateError> {
+        self.debit_tenant_credits_idempotent_impl(
+            tenant_id,
+            amount_nano_usd,
+            external_ref,
+            description,
+            is_inflight,
+            now,
+        )
+        .await
+    }
+
+    async fn list_credit_ledger(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: usize,
+    ) -> Result<Vec<crate::store::CreditLedgerEntry>, StateError> {
+        self.list_credit_ledger_impl(tenant_id, limit).await
+    }
+
+    async fn upsert_tenant_guardrails(
+        &self,
+        policy: &orbit_core::TenantGuardrailPolicy,
+    ) -> Result<orbit_core::TenantGuardrailPolicy, StateError> {
+        self.upsert_tenant_guardrails_impl(policy).await
+    }
+
+    async fn get_tenant_guardrails(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Option<orbit_core::TenantGuardrailPolicy>, StateError> {
+        self.get_tenant_guardrails_impl(tenant_id).await
+    }
+
+    async fn get_tenant_profile(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Option<orbit_core::TenantProfile>, StateError> {
+        self.get_tenant_profile_impl(tenant_id).await
+    }
+
+    async fn upsert_tenant_profile(
+        &self,
+        profile: &orbit_core::TenantProfile,
+    ) -> Result<orbit_core::TenantProfile, StateError> {
+        self.upsert_tenant_profile_impl(profile).await
+    }
+
+    async fn create_checkout_order(
+        &self,
+        order: &orbit_core::CheckoutOrderRecord,
+    ) -> Result<orbit_core::CheckoutOrderRecord, StateError> {
+        self.create_checkout_order_impl(order).await
+    }
+
+    async fn get_checkout_order(
+        &self,
+        order_id: &str,
+    ) -> Result<Option<orbit_core::CheckoutOrderRecord>, StateError> {
+        self.get_checkout_order_impl(order_id).await
+    }
+
+    async fn update_checkout_order_status(
+        &self,
+        order_id: &str,
+        status: orbit_core::CheckoutOrderStatus,
+        external_payment_id: Option<&str>,
+        now: time::OffsetDateTime,
+    ) -> Result<orbit_core::CheckoutOrderRecord, StateError> {
+        self.update_checkout_order_status_impl(order_id, status, external_payment_id, now)
+            .await
+    }
+
+    async fn issue_or_get_billing_invoice(
+        &self,
+        params: crate::store::IssueInvoiceParams,
+    ) -> Result<(orbit_core::BillingInvoiceRecord, bool), StateError> {
+        self.issue_or_get_billing_invoice_impl(params).await
+    }
+
+    async fn list_tenant_billing_invoices(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: usize,
+    ) -> Result<Vec<orbit_core::BillingInvoiceRecord>, StateError> {
+        self.list_tenant_billing_invoices_impl(tenant_id, limit)
+            .await
+    }
+
+    async fn get_tenant_billing_invoice(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        invoice_id: &str,
+    ) -> Result<Option<orbit_core::BillingInvoiceRecord>, StateError> {
+        self.get_tenant_billing_invoice_impl(tenant_id, invoice_id)
+            .await
+    }
+
+    async fn list_admin_billing_invoices(
+        &self,
+        fy_code: Option<&str>,
+        tenant_id: Option<&orbit_core::TenantId>,
+        limit: usize,
+    ) -> Result<Vec<orbit_core::BillingInvoiceRecord>, StateError> {
+        self.list_admin_billing_invoices_impl(fy_code, tenant_id, limit)
+            .await
+    }
+
+    async fn delete_all_tenant_provider_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<u64, StateError> {
+        self.delete_all_tenant_provider_keys_impl(tenant_id).await
+    }
+
+    async fn revoke_all_api_keys_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        now: time::OffsetDateTime,
+    ) -> Result<u64, StateError> {
+        self.revoke_all_api_keys_for_tenant_impl(tenant_id, now)
+            .await
+    }
+
+    async fn reset_tenant_alert_watermarks_on_credit(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        new_balance_nano_usd: i64,
+        now: time::OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.reset_tenant_alert_watermarks_on_credit_impl(tenant_id, new_balance_nano_usd, now)
+            .await
+    }
+
+    async fn claim_due_low_balance_alerts(
+        &self,
+        threshold_nano_usd: i64,
+        limit: u32,
+        now: time::OffsetDateTime,
+    ) -> Result<Vec<crate::store::LowBalanceAlertCandidate>, StateError> {
+        self.claim_due_low_balance_alerts_impl(threshold_nano_usd, limit, now)
+            .await
+    }
+
+    async fn upsert_tenant_member(
+        &self,
+        member: &orbit_core::TenantMemberRecord,
+    ) -> Result<orbit_core::TenantMemberRecord, StateError> {
+        self.upsert_tenant_member_impl(member).await
+    }
+
+    async fn list_tenant_members(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::TenantMemberRecord>, StateError> {
+        self.list_tenant_members_impl(tenant_id).await
+    }
+
+    async fn remove_tenant_member(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        member_id: &str,
+    ) -> Result<bool, StateError> {
+        self.remove_tenant_member_impl(tenant_id, member_id).await
+    }
+
+    async fn list_memberships_for_email(
+        &self,
+        email: &str,
+    ) -> Result<Vec<orbit_core::TenantMemberRecord>, StateError> {
+        self.list_memberships_for_email_impl(email).await
+    }
+
+    async fn create_tenant_invite(
+        &self,
+        invite: &orbit_core::TenantInviteRecord,
+    ) -> Result<orbit_core::TenantInviteRecord, StateError> {
+        self.create_tenant_invite_impl(invite).await
+    }
+
+    async fn list_tenant_invites(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::TenantInviteRecord>, StateError> {
+        self.list_tenant_invites_impl(tenant_id).await
+    }
+
+    async fn revoke_tenant_invite(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        invite_id: &str,
+    ) -> Result<bool, StateError> {
+        self.revoke_tenant_invite_impl(tenant_id, invite_id).await
+    }
+
+    async fn accept_tenant_invite_by_token_hash(
+        &self,
+        token_sha256: &str,
+        accepting_email: &str,
+        now: time::OffsetDateTime,
+    ) -> Result<orbit_core::TenantMemberRecord, StateError> {
+        self.accept_tenant_invite_by_token_hash_impl(token_sha256, accepting_email, now)
+            .await
+    }
+
+    async fn get_tenant_activation_status(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<orbit_core::TenantActivationStatus, StateError> {
+        self.get_tenant_activation_status_impl(tenant_id).await
+    }
+
+    async fn append_admin_audit_entry(
+        &self,
+        params: crate::store::AppendAdminAuditParams,
+    ) -> Result<orbit_core::AdminAuditEntry, StateError> {
+        self.append_admin_audit_entry_impl(params).await
+    }
+
+    async fn list_admin_audit_entries(
+        &self,
+        filter: &crate::store::AdminAuditFilter,
+    ) -> Result<Vec<orbit_core::AdminAuditEntry>, StateError> {
+        self.list_admin_audit_entries_impl(filter).await
+    }
+
+    async fn verify_admin_audit_log(
+        &self,
+    ) -> Result<crate::store::AdminAuditVerifyReport, StateError> {
+        self.verify_admin_audit_log_impl().await
+    }
+
+    async fn get_platform_settings(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::PlatformSettings, StateError> {
+        self.get_platform_settings_impl(now).await
+    }
+
+    async fn upsert_platform_settings(
+        &self,
+        settings: &orbit_core::PlatformSettings,
+    ) -> Result<orbit_core::PlatformSettings, StateError> {
+        self.upsert_platform_settings_impl(settings).await
+    }
+
+    async fn get_admin_overview_stats(
+        &self,
+    ) -> Result<crate::store::AdminOverviewStats, StateError> {
+        self.get_admin_overview_stats_impl().await
+    }
+
+    async fn list_admin_tenant_summaries(
+        &self,
+        status_filter: Option<orbit_core::TenantStatus>,
+        search: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<crate::store::AdminTenantSummary>, StateError> {
+        self.list_admin_tenant_summaries_impl(status_filter, search, limit)
+            .await
+    }
+
+    async fn update_tenant_status_and_quotas(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        status: Option<orbit_core::TenantStatus>,
+        quota: Option<&orbit_core::TenantQuota>,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::TenantRecord, StateError> {
+        self.update_tenant_status_and_quotas_impl(tenant_id, status, quota, now)
+            .await
+    }
+
+    async fn list_api_keys_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
+        self.list_api_keys_for_tenant_impl(tenant_id).await
+    }
+
+    async fn get_platform_kill_switches(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::PlatformKillSwitches, StateError> {
+        self.get_platform_kill_switches_impl(now).await
+    }
+
+    async fn upsert_platform_kill_switches(
+        &self,
+        switches: &orbit_core::PlatformKillSwitches,
+    ) -> Result<orbit_core::PlatformKillSwitches, StateError> {
+        self.upsert_platform_kill_switches_impl(switches).await
+    }
+
+    async fn get_platform_rate_overrides(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::PlatformRateOverrides, StateError> {
+        self.get_platform_rate_overrides_impl(now).await
+    }
+
+    async fn upsert_platform_rate_overrides(
+        &self,
+        overrides: &orbit_core::PlatformRateOverrides,
+    ) -> Result<orbit_core::PlatformRateOverrides, StateError> {
+        self.upsert_platform_rate_overrides_impl(overrides).await
+    }
+
+    async fn list_admin_live_tasks(
+        &self,
+        filter: &crate::store::AdminLiveTasksFilter,
+    ) -> Result<Vec<crate::store::AdminLiveTaskSummary>, StateError> {
+        self.list_admin_live_tasks_impl(filter).await
+    }
+
+    async fn cancel_all_active_tasks_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::TenantKillAllResult, StateError> {
+        self.cancel_all_active_tasks_for_tenant_impl(tenant_id, reason, now)
+            .await
+    }
+
+    async fn list_admin_security_shield_events(
+        &self,
+        filter: &crate::store::AdminSecurityShieldFilter,
+    ) -> Result<crate::store::AdminSecurityShieldReport, StateError> {
+        self.list_admin_security_shield_events_impl(filter).await
+    }
+
+    async fn record_payment_webhook_delivery(
+        &self,
+        record: &orbit_core::PaymentWebhookDelivery,
+    ) -> Result<orbit_core::PaymentWebhookDelivery, StateError> {
+        self.record_payment_webhook_delivery_impl(record).await
+    }
+
+    async fn get_payment_webhook_delivery(
+        &self,
+        delivery_id: &str,
+    ) -> Result<Option<orbit_core::PaymentWebhookDelivery>, StateError> {
+        self.get_payment_webhook_delivery_impl(delivery_id).await
+    }
+
+    async fn list_payment_webhook_deliveries(
+        &self,
+        filter: &crate::store::AdminWebhookFilter,
+    ) -> Result<Vec<orbit_core::PaymentWebhookDelivery>, StateError> {
+        self.list_payment_webhook_deliveries_impl(filter).await
+    }
+
+    async fn update_payment_webhook_replay_result(
+        &self,
+        delivery_id: &str,
+        status: orbit_core::WebhookDeliveryStatus,
+        error_message: Option<&str>,
+        replayed_at: OffsetDateTime,
+    ) -> Result<orbit_core::PaymentWebhookDelivery, StateError> {
+        self.update_payment_webhook_replay_result_impl(
+            delivery_id,
+            status,
+            error_message,
+            replayed_at,
+        )
+        .await
+    }
+
+    async fn create_enterprise_lead(
+        &self,
+        lead: &orbit_core::EnterpriseLead,
+    ) -> Result<orbit_core::EnterpriseLead, StateError> {
+        self.create_enterprise_lead_impl(lead).await
+    }
+
+    async fn list_enterprise_leads(
+        &self,
+        filter: &crate::store::AdminLeadFilter,
+    ) -> Result<Vec<orbit_core::EnterpriseLead>, StateError> {
+        self.list_enterprise_leads_impl(filter).await
+    }
+
+    async fn get_enterprise_lead(
+        &self,
+        lead_id: &str,
+    ) -> Result<Option<orbit_core::EnterpriseLead>, StateError> {
+        self.get_enterprise_lead_impl(lead_id).await
+    }
+
+    async fn update_enterprise_lead(
+        &self,
+        lead_id: &str,
+        patch: &crate::store::UpdateEnterpriseLeadParams,
+    ) -> Result<orbit_core::EnterpriseLead, StateError> {
+        self.update_enterprise_lead_impl(lead_id, patch).await
+    }
+
+    async fn create_enterprise_license_record(
+        &self,
+        record: &orbit_core::EnterpriseLicenseRecord,
+    ) -> Result<orbit_core::EnterpriseLicenseRecord, StateError> {
+        self.create_enterprise_license_record_impl(record).await
+    }
+
+    async fn list_enterprise_license_records(
+        &self,
+        filter: &crate::store::AdminLicenseFilter,
+    ) -> Result<Vec<orbit_core::EnterpriseLicenseRecord>, StateError> {
+        self.list_enterprise_license_records_impl(filter).await
+    }
+
+    async fn get_enterprise_license_record(
+        &self,
+        registry_id: &str,
+    ) -> Result<Option<orbit_core::EnterpriseLicenseRecord>, StateError> {
+        self.get_enterprise_license_record_impl(registry_id).await
+    }
+
+    async fn update_enterprise_license_record(
+        &self,
+        registry_id: &str,
+        patch: &crate::store::UpdateEnterpriseLicenseParams,
+    ) -> Result<orbit_core::EnterpriseLicenseRecord, StateError> {
+        self.update_enterprise_license_record_impl(registry_id, patch)
+            .await
     }
 }
 

@@ -1,0 +1,78 @@
+---
+import LegalLayout from "../components/LegalLayout.astro";
+import { PRIVACY_EMAIL } from "../config/site";
+---
+
+<LegalLayout
+  title="Subprocessor Registry — Orbit"
+  description="Authorized subprocessors for ORBIT Cloud: Neon (Auth), Cloudflare (Edge/Access), Oracle Cloud Infrastructure, Razorpay (India), and Dodo Payments."
+  path="/subprocessors/"
+  eyebrow="VENDOR TRANSPARENCY"
+  heading="Subprocessor Registry"
+  summary="ORBIT uses five infrastructure and payment subprocessors. Customer-selected BYOK LLM providers (OpenAI, Anthropic, Gemini, NVIDIA, Groq) are NOT ORBIT subprocessors. We provide 30 days' advance notice before adding new subprocessors."
+  sections={[
+    { id: "registry", label: "Authorized Subprocessors" },
+    { id: "byok-note", label: "BYOK LLM Providers" },
+    { id: "updates", label: "Change Notification" },
+  ]}
+>
+  <h2 id="registry">1. Authorized Subprocessors</h2>
+  <div class="table-wrap">
+    <table class="table-swiss">
+      <thead>
+        <tr>
+          <th>Vendor</th>
+          <th>Purpose</th>
+          <th>Data Processed</th>
+          <th>Region</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Neon, Inc.</strong></td>
+          <td>Managed Better Auth identity &amp; session store (<code>neon_auth</code>)</td>
+          <td>Auth email, subject ID, session tokens</td>
+          <td>AWS <code>us-east-2</code> (USA)</td>
+        </tr>
+        <tr>
+          <td><strong>Cloudflare, Inc.</strong></td>
+          <td>Edge Workers, Static Assets CDN, DNS/WAF, Zero Trust Access</td>
+          <td>HTTP edge requests, routing headers, admin Access JWTs</td>
+          <td>Global Edge</td>
+        </tr>
+        <tr>
+          <td><strong>Oracle Cloud Infrastructure (OCI)</strong></td>
+          <td>Hosted <code>orbitd</code> execution kernel, PostgreSQL 17 (RLS) &amp; sandboxes</td>
+          <td>Encrypted BYOK vault, task state, credits ledger, audit logs</td>
+          <td>India / Configured Region</td>
+        </tr>
+        <tr>
+          <td><strong>Razorpay Software Pvt. Ltd.</strong></td>
+          <td>India domestic payment aggregation (UPI, cards, netbanking, INR)</td>
+          <td>Payment IDs, INR amounts, billing contact metadata</td>
+          <td>India</td>
+        </tr>
+        <tr>
+          <td><strong>Dodo Payments</strong></td>
+          <td>Global Merchant of Record (international cards, VAT/sales tax, invoicing)</td>
+          <td>Payment IDs, USD amounts, tax/invoicing metadata</td>
+          <td>Global</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="byok-note">2. Customer-Selected BYOK LLM Providers</h2>
+  <p>
+    Because ORBIT Cloud enforces mandatory Bring-Your-Own-Key (<code>ORBIT_REQUIRE_TENANT_BYOK=1</code>),
+    model providers such as OpenAI, Anthropic, Google Gemini, NVIDIA NIM, or Groq process prompts
+    directly under Customer&apos;s own credentials and agreements, and are not ORBIT subprocessors.
+  </p>
+
+  <h2 id="updates">3. 30-Day Advance Notification</h2>
+  <p>
+    ORBIT provides at least <strong>30 calendar days&apos;</strong> advance notice on this registry
+    before authorizing a new subprocessor for Customer execution data. Questions or objections may
+    be sent to <a href={`mailto:${PRIVACY_EMAIL}`}>{PRIVACY_EMAIL}</a>.
+  </p>
+</LegalLayout>

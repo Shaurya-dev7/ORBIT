@@ -563,6 +563,78 @@ export class OrbitClient {
     );
   }
 
+  async upsertProviderKey(
+    provider: string,
+    apiKey: string,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "PUT",
+      `/v1/tenant/provider-keys/${encodeURIComponent(provider)}`,
+      { api_key: apiKey },
+    );
+  }
+
+  async listProviderKeys(): Promise<{ keys: Array<Record<string, unknown>> }> {
+    return this.requestJson<{ keys: Array<Record<string, unknown>> }>(
+      "GET",
+      "/v1/tenant/provider-keys",
+    );
+  }
+
+  async deleteProviderKey(
+    provider: string,
+  ): Promise<{ provider: string; deleted: boolean }> {
+    return this.requestJson<{ provider: string; deleted: boolean }>(
+      "DELETE",
+      `/v1/tenant/provider-keys/${encodeURIComponent(provider)}`,
+    );
+  }
+
+  async getCredits(): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "GET",
+      "/v1/tenant/credits",
+    );
+  }
+
+  async topupTenantCredits(
+    tenantId: string,
+    req: {
+      amount_nano_usd: number;
+      external_ref?: string;
+      kind?: string;
+      description?: string;
+      enforce_credits?: boolean;
+    },
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "POST",
+      `/v1/tenants/${encodeURIComponent(tenantId)}/credits/topup`,
+      req,
+    );
+  }
+
+  async getGuardrails(): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "GET",
+      "/v1/tenant/guardrails",
+    );
+  }
+
+  async updateGuardrails(req: {
+    pii_mode?: string;
+    pii_preset?: string;
+    daily_spend_cap_nano_usd?: number;
+    enforce_loop_healing?: boolean;
+    enforce_disclosed_tool_surface?: boolean;
+  }): Promise<Record<string, unknown>> {
+    return this.requestJson<Record<string, unknown>>(
+      "PUT",
+      "/v1/tenant/guardrails",
+      req,
+    );
+  }
+
   async getMetrics(): Promise<MetricsSnapshotResponse> {
     return this.requestJson<MetricsSnapshotResponse>("GET", "/v1/metrics");
   }

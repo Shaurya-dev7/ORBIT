@@ -3,7 +3,7 @@
 //! Provider credentials live strictly inside `orbitd` memory, are injected only
 //! on outbound requests, and are scrubbed from responses and logs before workers see them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::RwLock;
 
@@ -13,6 +13,7 @@ use orbit_core::{builtin_provider_presets, ProviderAuthScheme, ProviderSpec};
 #[derive(Default)]
 pub struct SecretVault {
     secrets: RwLock<HashMap<String, String>>,
+    scrub_only: RwLock<HashSet<String>>,
 }
 
 impl fmt::Debug for SecretVault {
@@ -83,7 +84,23 @@ impl SecretVault {
                 vault.register("default", nv);
             }
         }
+        if let Ok(mk) = std::env::var("ORBIT_VAULT_MASTER_KEY") {
+            let trimmed = mk.trim();
+            if !trimmed.is_empty() {
+                vault.register_scrub_only(trimmed);
+            }
+        }
         vault
+    }
+
+    /// Registers a secret exclusively for output/log scrubbing (never returned by `get()`).
+    pub fn register_scrub_only(&self, secret: impl Into<String>) {
+        let s = secret.into();
+        if s.len() >= 4 {
+            if let Ok(mut guard) = self.scrub_only.write() {
+                guard.insert(s);
+            }
+        }
     }
 
     /// Registers or updates a provider secret.
@@ -156,6 +173,13 @@ impl SecretVault {
                 .map(String::as_str)
                 .filter(|s| s.len() >= 4)
                 .collect();
+            secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+            for secret in secrets {
+                out = out.replace(secret, "[REDACTED_SECRET]");
+            }
+        }
+        if let Ok(guard) = self.scrub_only.read() {
+            let mut secrets: Vec<&str> = guard.iter().map(String::as_str).collect();
             secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
             for secret in secrets {
                 out = out.replace(secret, "[REDACTED_SECRET]");

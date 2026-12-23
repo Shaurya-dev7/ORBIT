@@ -1961,3 +1961,1273 @@ pub struct DemoSimulationResponse {
     pub task_ids: Vec<String>,
     pub message: String,
 }
+
+/// `PUT /v1/tenant/provider-keys/{provider}` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertTenantProviderKeyRequest {
+    pub api_key: String,
+}
+
+/// Metadata-only view of a tenant's BYOK provider key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantProviderKeyMetaDto {
+    pub provider: String,
+    pub key_hint: String,
+    pub key_version: i32,
+    pub updated_at: String,
+}
+
+/// `GET /v1/tenant/provider-keys` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListTenantProviderKeysResponse {
+    pub keys: Vec<TenantProviderKeyMetaDto>,
+}
+
+/// `DELETE /v1/tenant/provider-keys/{provider}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteTenantProviderKeyResponse {
+    pub provider: String,
+    pub deleted: bool,
+}
+
+/// Prepaid credit ledger entry DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditLedgerEntryDto {
+    pub entry_id: String,
+    pub kind: String,
+    pub amount_nano_usd: i64,
+    pub balance_after_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_ref: Option<String>,
+    pub description: String,
+    pub created_at: String,
+}
+
+/// `GET /v1/tenant/credits` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantCreditsResponse {
+    pub tenant_id: String,
+    pub balance_nano_usd: i64,
+    pub lifetime_credited_nano_usd: i64,
+    pub lifetime_debited_nano_usd: i64,
+    pub in_grace_period: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_ends_at: Option<String>,
+    pub enforced: bool,
+    pub ledger: Vec<CreditLedgerEntryDto>,
+}
+
+/// `POST /v1/tenants/{tenant_id}/credits/topup` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopupTenantCreditsRequest {
+    pub amount_nano_usd: i64,
+    #[serde(default)]
+    pub external_ref: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub enforce_credits: Option<bool>,
+}
+
+/// `POST /v1/tenants/{tenant_id}/credits/topup` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopupTenantCreditsResponse {
+    pub tenant_id: String,
+    pub balance_nano_usd: i64,
+    pub idempotent_replay: bool,
+    pub entry: CreditLedgerEntryDto,
+}
+
+/// `POST /v1/tenants/{tenant_id}/credits/meter-storage` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeterStorageRequest {
+    pub milli_gb_days: u64,
+    pub external_ref: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// `POST /v1/tenants/{tenant_id}/credits/meter-storage` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeterStorageResponse {
+    pub tenant_id: String,
+    pub amount_nano_usd: i64,
+    pub balance_nano_usd: i64,
+    pub idempotent_replay: bool,
+}
+
+/// `PUT /v1/tenant/guardrails` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateTenantGuardrailsRequest {
+    #[serde(default)]
+    pub pii_mode: Option<String>,
+    #[serde(default)]
+    pub pii_preset: Option<String>,
+    #[serde(default)]
+    pub daily_spend_cap_nano_usd: Option<u64>,
+    #[serde(default)]
+    pub enforce_loop_healing: Option<bool>,
+    #[serde(default)]
+    pub enforce_disclosed_tool_surface: Option<bool>,
+}
+
+/// `GET` / `PUT /v1/tenant/guardrails` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantGuardrailsResponse {
+    pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii_preset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_spend_cap_nano_usd: Option<u64>,
+    pub enforce_loop_healing: bool,
+    pub enforce_disclosed_tool_surface: bool,
+    pub updated_at: String,
+}
+
+/// `GET /v1/admin/audit-log/verify` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAuditVerifyResponse {
+    pub verified: bool,
+    pub total_entries: u64,
+    pub latest_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_broken_seq_id: Option<i64>,
+}
+
+/// `GET /v1/admin/overview` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminOverviewResponse {
+    pub total_tenants: u64,
+    pub active_tenants: u64,
+    pub suspended_tenants: u64,
+    pub active_tasks: u64,
+    pub paused_tasks: u64,
+    pub failed_tasks: u64,
+    pub total_credit_float_nano_usd: i64,
+    pub total_lifetime_credited_nano_usd: i64,
+    pub total_lifetime_debited_nano_usd: i64,
+    pub total_active_api_keys: u64,
+    pub total_byok_keys: u64,
+    pub audit_chain: AdminAuditVerifyResponse,
+}
+
+/// Query parameters for `GET /v1/admin/tenants`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminTenantsQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Summary row for `GET /v1/admin/tenants`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminTenantSummaryDto {
+    pub tenant_id: String,
+    pub display_name: String,
+    pub status: String,
+    pub balance_nano_usd: i64,
+    pub enforced: bool,
+    pub active_tasks: u64,
+    pub active_api_keys: u64,
+    pub byok_provider_count: u64,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_code: Option<String>,
+    #[serde(default)]
+    pub has_gstin: bool,
+    #[serde(default)]
+    pub consent_withdrawn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_requested_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_purge_at: Option<String>,
+}
+
+/// `GET /v1/admin/tenants` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminTenantsResponse {
+    pub tenants: Vec<AdminTenantSummaryDto>,
+}
+
+/// Safe API key metadata (never contains key hash or plaintext).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminApiKeyMetaDto {
+    pub key_id: String,
+    pub name: String,
+    pub key_prefix: String,
+    pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<String>,
+    pub created_at: String,
+}
+
+/// `GET /v1/admin/tenants/{tenant_id}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminTenantDetailResponse {
+    pub tenant: TenantResponse,
+    pub credits: TenantCreditsResponse,
+    pub byok_keys: Vec<TenantProviderKeyMetaDto>,
+    pub guardrails: TenantGuardrailsResponse,
+    pub api_keys: Vec<AdminApiKeyMetaDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TenantProfileDto>,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/status` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdateTenantStatusRequest {
+    pub status: String,
+}
+
+/// `PUT /v1/admin/tenants/{tenant_id}/quotas` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdateTenantQuotasRequest {
+    #[serde(default)]
+    pub max_concurrent_tasks: Option<u32>,
+    #[serde(default)]
+    pub max_monthly_spend_nano_usd: Option<u64>,
+    #[serde(default)]
+    pub max_agents: Option<u32>,
+    #[serde(default)]
+    pub max_api_keys: Option<u32>,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRevokeApiKeyResponse {
+    pub tenant_id: String,
+    pub key_id: String,
+    pub revoked: bool,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/credits/adjust` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAdjustCreditsRequest {
+    pub amount_nano_usd: i64,
+    pub kind: String,
+    pub external_ref: String,
+    pub description: String,
+    #[serde(default)]
+    pub enforce_credits: Option<bool>,
+}
+
+/// Query parameters for `GET /v1/admin/audit-log`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminAuditLogQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+}
+
+/// Single entry in `GET /v1/admin/audit-log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAuditEntryDto {
+    pub seq_id: i64,
+    pub entry_id: String,
+    pub actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_ip: Option<String>,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_resource: Option<String>,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_json: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_json: Option<serde_json::Value>,
+    pub prev_hash: String,
+    pub entry_hash: String,
+    pub created_at: String,
+}
+
+/// `GET /v1/admin/audit-log` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAuditLogResponse {
+    pub entries: Vec<AdminAuditEntryDto>,
+}
+
+/// Site announcement banner DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteAnnouncementBannerDto {
+    pub enabled: bool,
+    pub message: String,
+    pub level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta_url: Option<String>,
+}
+
+/// Supplier CGST Rule 46 tax configuration DTO.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupplierTaxConfigDto {
+    pub legal_name: String,
+    pub address: String,
+    pub state_name: String,
+    pub state_code: String,
+    pub sac_code: String,
+    pub gst_registered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier_gstin: Option<String>,
+    pub gst_rate_bps: u32,
+    pub prices_gst_inclusive: bool,
+    pub invoice_prefix: String,
+}
+
+/// `GET` / `PUT /v1/admin/platform-settings` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformSettingsDto {
+    pub signup_mode: String,
+    pub starter_grant_nano_usd: i64,
+    pub inr_per_usd_rate_millis: i64,
+    pub min_topup_usd_cents: i64,
+    pub min_topup_inr_paise: i64,
+    pub razorpay_enabled: bool,
+    pub dodo_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement_banner: Option<SiteAnnouncementBannerDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplier_tax: Option<SupplierTaxConfigDto>,
+    pub updated_at: String,
+}
+
+/// `PUT /v1/admin/platform-settings` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePlatformSettingsRequest {
+    #[serde(default)]
+    pub signup_mode: Option<String>,
+    #[serde(default)]
+    pub starter_grant_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub inr_per_usd_rate_millis: Option<i64>,
+    #[serde(default)]
+    pub min_topup_usd_cents: Option<i64>,
+    #[serde(default)]
+    pub min_topup_inr_paise: Option<i64>,
+    #[serde(default)]
+    pub razorpay_enabled: Option<bool>,
+    #[serde(default)]
+    pub dodo_enabled: Option<bool>,
+    #[serde(default)]
+    pub announcement_banner: Option<SiteAnnouncementBannerDto>,
+    #[serde(default)]
+    pub clear_announcement_banner: Option<bool>,
+    #[serde(default)]
+    pub supplier_tax: Option<SupplierTaxConfigDto>,
+}
+
+/// `GET /v1/public/site-config` safe read-only response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicSiteConfigDto {
+    pub signup_mode: String,
+    pub razorpay_enabled: bool,
+    pub dodo_enabled: bool,
+    pub min_topup_usd_cents: i64,
+    pub min_topup_inr_paise: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement_banner: Option<SiteAnnouncementBannerDto>,
+}
+
+/// `GET` / `PUT /v1/admin/kill-switches` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformKillSwitchesDto {
+    pub global_drain_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drain_reason: Option<String>,
+    pub sandbox_execution_disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_disable_reason: Option<String>,
+    pub updated_at: String,
+}
+
+/// `PUT /v1/admin/kill-switches` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdatePlatformKillSwitchesRequest {
+    #[serde(default)]
+    pub global_drain_mode: Option<bool>,
+    #[serde(default)]
+    pub drain_reason: Option<String>,
+    #[serde(default)]
+    pub clear_drain_reason: Option<bool>,
+    #[serde(default)]
+    pub sandbox_execution_disabled: Option<bool>,
+    #[serde(default)]
+    pub sandbox_disable_reason: Option<String>,
+    #[serde(default)]
+    pub clear_sandbox_disable_reason: Option<bool>,
+}
+
+/// Query parameters for `GET /v1/admin/fleet/tasks`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminFleetTasksQuery {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Cross-tenant live task summary for `GET /v1/admin/fleet/tasks`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminLiveTaskDto {
+    pub task_id: String,
+    pub tenant_id: String,
+    pub workflow_id: String,
+    pub agent_id: String,
+    pub status: String,
+    pub attempt_epoch: u64,
+    pub priority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// `GET /v1/admin/fleet/tasks` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminFleetTasksResponse {
+    pub tasks: Vec<AdminLiveTaskDto>,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/kill-all` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminTenantKillAllRequest {
+    #[serde(default)]
+    pub suspend_tenant: Option<bool>,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/kill-all` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminTenantKillAllResponse {
+    pub tenant_id: String,
+    pub cancelled_tasks: u64,
+    pub released_leases: u64,
+    pub tenant_suspended: bool,
+}
+
+/// `POST /v1/admin/tasks/{task_id}/cancel` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCancelTaskResponse {
+    pub task_id: String,
+    pub tenant_id: String,
+    pub status: String,
+}
+
+/// Provider health & manual circuit override row for `GET /v1/admin/providers`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminProviderStatusDto {
+    pub provider_id: String,
+    pub display_name: String,
+    pub protocol: String,
+    pub enabled: bool,
+    pub builtin: bool,
+    pub circuit_state: String,
+    pub manual_override_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_override_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_override_expires_at: Option<String>,
+    pub ewma_latency_ms: f64,
+    pub error_rate: f64,
+    pub in_flight: u32,
+    pub cooldown_remaining_secs: u64,
+    pub total_requests: u64,
+    pub total_failures: u64,
+    pub total_rate_limits: u64,
+}
+
+/// `GET /v1/admin/providers` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminProvidersResponse {
+    pub providers: Vec<AdminProviderStatusDto>,
+}
+
+/// `PUT /v1/admin/providers/{provider_id}/circuit` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSetProviderCircuitRequest {
+    pub mode: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+}
+
+/// Metered credit pricing schedule in integer `NanoUsd`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditMeteringScheduleDto {
+    pub gateway_call_nano_usd: i64,
+    pub durable_step_nano_usd: i64,
+    pub security_check_nano_usd: i64,
+    pub sandbox_exec_nano_usd: i64,
+    pub sandbox_vcpu_sec_nano_usd: i64,
+    pub storage_gb_day_nano_usd: i64,
+}
+
+/// Per-model token pricing override DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPricingOverrideDto {
+    pub provider_id: String,
+    pub model_id: String,
+    pub input_nano_usd_per_token: i64,
+    pub output_nano_usd_per_token: i64,
+}
+
+/// `GET` / `PUT /v1/admin/pricing` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminPricingResponse {
+    pub credit_schedule: CreditMeteringScheduleDto,
+    pub model_pricing_overrides: Vec<ModelPricingOverrideDto>,
+    pub updated_at: String,
+}
+
+/// Partial credit schedule override for `PUT /v1/admin/pricing`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditMeteringScheduleOverrideDto {
+    #[serde(default)]
+    pub gateway_call_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub durable_step_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub security_check_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub sandbox_exec_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub sandbox_vcpu_sec_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub storage_gb_day_nano_usd: Option<i64>,
+}
+
+/// `PUT /v1/admin/pricing` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateAdminPricingRequest {
+    #[serde(default)]
+    pub credit_schedule: Option<CreditMeteringScheduleOverrideDto>,
+    #[serde(default)]
+    pub model_pricing_overrides: Option<Vec<ModelPricingOverrideDto>>,
+}
+
+/// Query parameters for `GET /v1/admin/security/shield`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminSecurityShieldQuery {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Security event item in `GET /v1/admin/security/shield`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSecurityShieldEventDto {
+    pub seq_id: i64,
+    pub tenant_id: String,
+    pub workflow_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    pub event_kind: String,
+    pub detail_json: String,
+    pub ts: String,
+}
+
+/// Aggregated event count in `GET /v1/admin/security/shield`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSecurityShieldKindCountDto {
+    pub event_kind: String,
+    pub count: u64,
+}
+
+/// `GET /v1/admin/security/shield` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminSecurityShieldResponse {
+    pub events: Vec<AdminSecurityShieldEventDto>,
+    pub totals_by_kind: Vec<AdminSecurityShieldKindCountDto>,
+}
+
+/// `GET /v1/admin/system/vitals` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminSystemVitalsResponse {
+    pub cpu_usage_pct: f32,
+    pub cpu_cores: usize,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub memory_usage_pct: f32,
+    pub disk_used_bytes: u64,
+    pub disk_total_bytes: u64,
+    pub disk_usage_pct: f32,
+    pub os_name: String,
+    pub arch: String,
+    pub process_uptime_secs: u64,
+    pub storage_backend: String,
+    pub active_workers: usize,
+    pub orbitd_version: String,
+    pub oracle_watchdog_status: String,
+}
+
+/// Public `POST /v1/public/enterprise-leads` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicEnterpriseLeadRequest {
+    pub company_name: String,
+    pub contact_name: String,
+    pub email: String,
+    pub deployment_model: String,
+    #[serde(default)]
+    pub estimated_agents: Option<u32>,
+    #[serde(default)]
+    pub compliance_needs: Vec<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
+}
+
+/// `POST /v1/public/enterprise-leads` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicEnterpriseLeadResponse {
+    pub accepted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_id: Option<String>,
+}
+
+/// `POST /v1/admin/webhooks/deliveries` request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordWebhookDeliveryRequest {
+    #[serde(default)]
+    pub delivery_id: Option<String>,
+    pub provider: String,
+    pub event_type: String,
+    pub external_payment_id: String,
+    pub external_ref: String,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    pub currency: String,
+    pub amount_minor_units: i64,
+    pub computed_nano_usd: i64,
+    pub signature_verified: bool,
+    pub status: String,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    #[serde(default)]
+    pub payload_sanitized_json: serde_json::Value,
+}
+
+/// Payment webhook delivery DTO.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaymentWebhookDeliveryDto {
+    pub delivery_id: String,
+    pub provider: String,
+    pub event_type: String,
+    pub external_payment_id: String,
+    pub external_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    pub currency: String,
+    pub amount_minor_units: i64,
+    pub computed_nano_usd: i64,
+    pub signature_verified: bool,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    pub payload_sanitized_json: serde_json::Value,
+    pub replay_count: u32,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_replayed_at: Option<String>,
+}
+
+/// `GET /v1/admin/webhooks/deliveries` query parameters.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AdminWebhookDeliveriesQuery {
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/admin/webhooks/deliveries` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminWebhookDeliveriesResponse {
+    pub deliveries: Vec<PaymentWebhookDeliveryDto>,
+}
+
+/// `POST /v1/admin/webhooks/deliveries/{delivery_id}/replay` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AdminWebhookReplayResponse {
+    pub delivery: PaymentWebhookDeliveryDto,
+    pub credited_now: bool,
+    pub new_balance_nano_usd: i64,
+}
+
+/// Enterprise CRM lead DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnterpriseLeadDto {
+    pub lead_id: String,
+    pub company_name: String,
+    pub contact_name: String,
+    pub email: String,
+    pub deployment_model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_agents: Option<u32>,
+    pub compliance_needs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assigned_tenant_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// `GET /v1/admin/enterprise/leads` query parameters.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AdminEnterpriseLeadsQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/admin/enterprise/leads` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminEnterpriseLeadsResponse {
+    pub leads: Vec<EnterpriseLeadDto>,
+}
+
+/// `PATCH /v1/admin/enterprise/leads/{lead_id}` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdateEnterpriseLeadRequest {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub assigned_tenant_id: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// Enterprise license registry record DTO (metadata only; never contains private seeds).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnterpriseLicenseRecordDto {
+    pub registry_id: String,
+    pub license_id: String,
+    pub kid: String,
+    pub subject: String,
+    pub tier: String,
+    pub status: String,
+    pub issued_at: String,
+    pub expires_at: String,
+    pub grace_hours: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tenants: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_tasks: Option<u32>,
+    pub features: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_orbit_version: Option<String>,
+    pub ghcr_pull_token_issued: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eula_accepted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Copy-pasteable offline `orbit-keygen` CLI commands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineKeygenCommandsDto {
+    pub powershell: String,
+    pub bash: String,
+}
+
+/// `GET /v1/admin/enterprise/licenses` query parameters.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AdminEnterpriseLicensesQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub expiring_within_days: Option<u32>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/admin/enterprise/licenses` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminEnterpriseLicensesResponse {
+    pub licenses: Vec<EnterpriseLicenseRecordDto>,
+}
+
+/// `POST /v1/admin/enterprise/licenses` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCreateEnterpriseLicenseRequest {
+    #[serde(default)]
+    pub license_id: Option<String>,
+    pub kid: String,
+    pub subject: String,
+    pub tier: String,
+    pub days: u32,
+    #[serde(default)]
+    pub grace_hours: u32,
+    #[serde(default)]
+    pub max_tenants: Option<u32>,
+    #[serde(default)]
+    pub max_concurrent_tasks: Option<u32>,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub deployment_binding: Option<String>,
+    #[serde(default)]
+    pub max_orbit_version: Option<String>,
+    #[serde(default)]
+    pub ghcr_pull_token_issued: bool,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// `POST /v1/admin/enterprise/licenses` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCreateEnterpriseLicenseResponse {
+    pub license: EnterpriseLicenseRecordDto,
+    pub commands: OfflineKeygenCommandsDto,
+}
+
+/// `PATCH /v1/admin/enterprise/licenses/{registry_id}` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdateEnterpriseLicenseRequest {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub ghcr_pull_token_issued: Option<bool>,
+    #[serde(default)]
+    pub eula_accepted: Option<bool>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+/// `POST /v1/admin/enterprise/licenses/command-preview` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminLicenseCommandPreviewRequest {
+    pub kid: String,
+    pub subject: String,
+    pub tier: String,
+    pub days: u32,
+    #[serde(default)]
+    pub grace_hours: u32,
+    #[serde(default)]
+    pub max_tenants: Option<u32>,
+    #[serde(default)]
+    pub max_concurrent_tasks: Option<u32>,
+    #[serde(default)]
+    pub features: Vec<String>,
+    #[serde(default)]
+    pub deployment_binding: Option<String>,
+    #[serde(default)]
+    pub max_orbit_version: Option<String>,
+}
+
+/// Versioned DPDP Rule 3 consent metadata DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DpdpConsentDto {
+    pub consent_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notice_purposes: Vec<String>,
+    pub consented_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn_at: Option<String>,
+}
+
+/// Tenant invoicing & GST billing profile DTO.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantBillingProfileDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legal_entity_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_address: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gstin: Option<String>,
+}
+
+/// Progressive onboarding & billing profile DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantProfileDto {
+    pub tenant_id: String,
+    pub account_type: String,
+    pub workspace_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compliance_preset: Option<String>,
+    pub onboarding_completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent: Option<DpdpConsentDto>,
+    pub billing: TenantBillingProfileDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_requested_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_purge_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// `GET /v1/tenant/profile` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantProfileResponse {
+    pub tenant_id: String,
+    pub onboarding_completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TenantProfileDto>,
+}
+
+/// `PUT /v1/tenant/profile` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertTenantProfileRequest {
+    #[serde(default)]
+    pub account_type: Option<String>,
+    #[serde(default)]
+    pub workspace_name: Option<String>,
+    #[serde(default)]
+    pub workspace_slug: Option<String>,
+    #[serde(default)]
+    pub organization_name: Option<String>,
+    #[serde(default)]
+    pub role_title: Option<String>,
+    #[serde(default)]
+    pub team_size: Option<String>,
+    #[serde(default)]
+    pub compliance_preset: Option<String>,
+    #[serde(default)]
+    pub onboarding_completed: Option<bool>,
+    #[serde(default)]
+    pub consent_accepted: Option<bool>,
+    #[serde(default)]
+    pub consent_version: Option<String>,
+    #[serde(default)]
+    pub notice_purposes: Option<Vec<String>>,
+    #[serde(default)]
+    pub actor_email: Option<String>,
+    #[serde(default)]
+    pub apply_compliance_preset: Option<bool>,
+    #[serde(default)]
+    pub billing: Option<TenantBillingProfileDto>,
+}
+
+/// Checkout order DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckoutOrderDto {
+    pub order_id: String,
+    pub tenant_id: String,
+    pub provider: String,
+    pub pack_id: String,
+    pub currency: String,
+    pub amount_minor_units: i64,
+    pub expected_nano_usd: i64,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_payment_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// `POST /v1/admin/billing/orders` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCheckoutOrderRequest {
+    pub order_id: String,
+    pub tenant_id: String,
+    pub provider: String,
+    pub pack_id: String,
+    pub currency: String,
+    pub amount_minor_units: i64,
+    pub expected_nano_usd: i64,
+}
+
+/// `PATCH /v1/admin/billing/orders/{order_id}` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckoutOrderRequest {
+    pub status: String,
+    #[serde(default)]
+    pub external_payment_id: Option<String>,
+}
+
+/// CGST Rule 46 sequential invoice DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingInvoiceDto {
+    pub invoice_id: String,
+    pub invoice_number: String,
+    pub fy_code: String,
+    pub sequence_no: u64,
+    pub tenant_id: String,
+    pub external_ref: String,
+    pub provider: String,
+    pub external_payment_id: String,
+    pub document_kind: String,
+    pub tax_mode: String,
+    pub currency: String,
+    pub taxable_minor_units: i64,
+    pub cgst_minor_units: i64,
+    pub sgst_minor_units: i64,
+    pub igst_minor_units: i64,
+    pub total_minor_units: i64,
+    pub credited_nano_usd: i64,
+    pub sac_code: String,
+    pub reverse_charge: bool,
+    pub place_of_supply: String,
+    pub supplier_snapshot_json: serde_json::Value,
+    pub buyer_snapshot_json: serde_json::Value,
+    pub line_description: String,
+    pub issued_at: String,
+}
+
+/// `GET /v1/tenant/invoices` and `GET /v1/admin/billing/invoices` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListBillingInvoicesResponse {
+    pub invoices: Vec<BillingInvoiceDto>,
+}
+
+/// `POST /v1/admin/billing/invoices/issue` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueBillingInvoiceRequest {
+    pub tenant_id: String,
+    pub external_ref: String,
+    pub provider: String,
+    pub external_payment_id: String,
+    pub currency: String,
+    pub amount_minor_units: i64,
+    pub credited_nano_usd: i64,
+    #[serde(default)]
+    pub line_description: Option<String>,
+}
+
+/// `POST /v1/admin/billing/invoices/issue` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueBillingInvoiceResponse {
+    pub created_now: bool,
+    pub invoice: BillingInvoiceDto,
+}
+
+/// `GET /v1/tenant/privacy/export` zero-secret DPDP JSON export response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantPrivacyExportResponse {
+    pub exported_at: String,
+    pub export_sha256: String,
+    pub tenant: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<TenantProfileDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guardrails: Option<TenantGuardrailsResponse>,
+    pub byok_provider_hints: Vec<TenantProviderKeyMetaDto>,
+    pub api_keys: Vec<AdminApiKeyMetaDto>,
+    pub credit_account: TenantCreditsResponse,
+    pub credit_ledger: Vec<CreditLedgerEntryDto>,
+    pub invoices: Vec<BillingInvoiceDto>,
+}
+
+/// `POST /v1/tenant/privacy/withdraw-consent` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithdrawConsentRequest {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /v1/tenant/privacy/withdraw-consent` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithdrawConsentResponse {
+    pub tenant_id: String,
+    pub withdrawn_at: String,
+    pub revoked_api_keys: u64,
+    pub tenant_status: String,
+}
+
+/// `POST /v1/tenant/privacy/delete-workspace` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceRequest {
+    pub confirmation: String,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+/// `POST /v1/tenant/privacy/delete-workspace` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteWorkspaceResponse {
+    pub tenant_id: String,
+    pub deletion_requested_at: String,
+    pub scheduled_purge_at: String,
+    pub cancelled_tasks: u64,
+    pub revoked_api_keys: u64,
+    pub deleted_byok_keys: u64,
+    pub retained_invoices_note: String,
+}
+
+/// `POST /v1/admin/alerts/low-balance/claim` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimLowBalanceAlertsRequest {
+    #[serde(default)]
+    pub threshold_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// Claimed low-balance alert candidate DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LowBalanceAlertCandidateDto {
+    pub tenant_id: String,
+    pub alert_kind: String,
+    pub balance_nano_usd: i64,
+    pub threshold_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_email: Option<String>,
+}
+
+/// `POST /v1/admin/alerts/low-balance/claim` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimLowBalanceAlertsResponse {
+    pub alerts: Vec<LowBalanceAlertCandidateDto>,
+}
+
+/// `GET /v1/tenant/activation` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantActivationStatusDto {
+    pub onboarding_completed: bool,
+    pub byok_configured: bool,
+    pub guardrails_configured: bool,
+    pub api_key_minted: bool,
+    pub first_governed_request_received: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_request_at: Option<String>,
+    pub completed_steps: u8,
+    pub total_steps: u8,
+}
+
+/// Organization workspace member DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantMemberDto {
+    pub member_id: String,
+    pub tenant_id: String,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invited_by_email: Option<String>,
+    pub joined_at: String,
+}
+
+/// Organization team invite DTO (never contains raw invite token).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantInviteDto {
+    pub invite_id: String,
+    pub tenant_id: String,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub invited_by_email: String,
+    pub expires_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<String>,
+    pub created_at: String,
+}
+
+/// `GET /v1/tenant/team` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListTenantTeamResponse {
+    pub members: Vec<TenantMemberDto>,
+    pub invites: Vec<TenantInviteDto>,
+}
+
+/// `POST /v1/tenant/team/invites` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTenantInviteRequest {
+    pub email: String,
+    pub role: String,
+    #[serde(default)]
+    pub invited_by_email: Option<String>,
+}
+
+/// `POST /v1/tenant/team/invites` response (one-time `invite_token`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateTenantInviteResponse {
+    pub invite: TenantInviteDto,
+    pub invite_token: String,
+}
+
+/// `POST /v1/admin/team/invites/accept` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptTenantInviteRequest {
+    pub invite_token: String,
+    pub accepting_email: String,
+}
+
+/// `POST /v1/admin/team/invites/accept` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptTenantInviteResponse {
+    pub tenant_id: String,
+    pub role: String,
+    pub member: TenantMemberDto,
+}
+
+/// `GET /v1/admin/team/memberships` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListUserMembershipsResponse {
+    pub memberships: Vec<TenantMemberDto>,
+}
+
+/// `GET /v1/public/status` sanitized public status response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicStatusResponse {
+    pub status: String,
+    pub drain_mode: bool,
+    pub storage_healthy: bool,
+    pub uptime_secs: u64,
+    pub version: String,
+    pub providers_healthy: u32,
+    pub providers_degraded: u32,
+    pub providers_total: u32,
+    pub checked_at: String,
+}
