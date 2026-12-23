@@ -11,7 +11,13 @@ export const GET: APIRoute = () => {
 
 ## Canonical Pages
 - [Home](${origin}/): Architecture overview, 6 kernel invariants (\`INV-01\`–\`INV-06\`), and quickstart SDKs.
-- [Developer Docs](${origin}/docs/): 5-minute Python/TypeScript/cURL quickstart, kernel primitives, and error codes.
+- [Developer Docs](${origin}/docs/): Overview & capability map across ORBIT v1.0.0.
+- [5-Min Quickstart & MCP](${origin}/docs/quickstart/): Cloud onboarding, unique orb_... key minting, and Streamable HTTP MCP setup.
+- [Architecture Reference](${origin}/docs/capabilities/): 24-provider gateway, crash recovery, hybrid memory, PII Shield, and sandboxes.
+- [Error Encyclopedia](${origin}/docs/errors/): Searchable 53-error troubleshooting catalog with AI Fix Prompts.
+- [Machine Error Index](${origin}/docs/errors.json): Structured JSON error catalog for coding assistants and MCP tools.
+- [Engineering Blog](${origin}/blog/): Deep dives on \`OUTCOME_UNKNOWN\` crash recovery and ORBIT's 39.18 MB Rust kernel.
+- [RSS 2.0 Feed](${origin}/rss.xml): Engineering Blog syndication feed.
 - [System Status](${origin}/status/): Live operational status for ORBIT Kernel, 24-Provider Gateway, Cloud Auth, and Billing.
 - [Changelog](${origin}/changelog/): Release timeline for v1.0.0, v1.1, and Cloud & Enterprise Platform milestones.
 - [Benchmarks](${origin}/benchmarks/): Reproducible \`pass^3\` Production Gauntlet results (\`6/6\` Orbit vs \`0/6\` unmanaged Python) and 5/5 Linux CI workflows.

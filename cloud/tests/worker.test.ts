@@ -731,6 +731,22 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
           { status: 200 },
         );
       }
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+      }
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        const b = JSON.parse(String(init.body)) as { name?: string };
+        if (b.name === "ci-key") {
+          return new Response(
+            JSON.stringify({
+              key: { key_id: "k_em_1", key_prefix: "orb_live_SUP", name: "ci-key" },
+              plaintext_key: "orb_live_SUPER_SECRET_RAW_TOKEN_DO_NOT_LEAK",
+            }),
+            { status: 201 },
+          );
+        }
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_email_internal" }), { status: 201 });
+      }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
 
@@ -894,5 +910,129 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       mockFetch,
     );
     expect(spoofRes.status).toBe(403);
+  });
+
+  it("enforces login + onboarding gate on POST /api/cloud/api-keys and proxies POST /api/mcp", async () => {
+    // 1. Unauthenticated POST /api/cloud/api-keys -> 401
+    const unauthRes = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "my-key" }),
+      }),
+      BASE_ENV,
+    );
+    expect(unauthRes.status).toBe(401);
+
+    // 2. Authenticated user with onboarding_completed: false -> 403 ONBOARDING_REQUIRED
+    const notOnboardedRes = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "new@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "my-key" }),
+      }),
+      BASE_ENV,
+      async (input, init) => {
+        const url = String(input);
+        if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+          return new Response(JSON.stringify({ plaintext_key: "orb_bff_new" }), { status: 201 });
+        }
+        if (url.endsWith("/v1/tenant/profile")) {
+          return new Response(JSON.stringify({ onboarding_completed: false }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    );
+    expect(notOnboardedRes.status).toBe(403);
+    expect(((await notOnboardedRes.json()) as { error: string }).error).toBe("ONBOARDING_REQUIRED");
+
+    // 3. Two distinct users resolve to distinct tenant_ids and cannot mint keys for each other
+    const mintedForTenants: string[] = [];
+    const multiUserFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+      }
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        const b = JSON.parse(String(init.body)) as { tenant_id: string; name: string };
+        if (b.name !== "orbit-cloud-portal-bff") {
+          mintedForTenants.push(b.tenant_id);
+        }
+        return new Response(
+          JSON.stringify({
+            key: { key_id: "k_1", key_prefix: "orb_1234", name: b.name },
+            plaintext_key: `orb_secret_${b.tenant_id}`,
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const resA = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "alice2@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "alice-key", tenant_id: "u_spoofed_victim" }),
+      }),
+      BASE_ENV,
+      multiUserFetch,
+    );
+    const resB = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "bob2@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "bob-key", tenant_id: "u_spoofed_victim" }),
+      }),
+      BASE_ENV,
+      multiUserFetch,
+    );
+    expect(resA.status).toBe(201);
+    expect(resB.status).toBe(201);
+    expect(mintedForTenants.length).toBe(2);
+    expect(mintedForTenants[0]).not.toBe(mintedForTenants[1]);
+    expect(mintedForTenants).not.toContain("u_spoofed_victim");
+
+    // 4. POST /api/mcp rejects missing/non-orb_ tokens and proxies valid Bearer orb_... calls
+    const mcpNoAuth = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/mcp", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      }),
+      BASE_ENV,
+    );
+    expect(mcpNoAuth.status).toBe(401);
+    expect(((await mcpNoAuth.json()) as { error: string }).error).toBe("ORBIT_API_KEY_REQUIRED");
+
+    const mcpBadTok = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer not_an_orbit_key", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      }),
+      BASE_ENV,
+    );
+    expect(mcpBadTok.status).toBe(401);
+
+    let seenMcpAuth = "";
+    const mcpOk = await handleCloudRequest(
+      new Request("https://cloud.orbit.dev/api/mcp", {
+        method: "POST",
+        headers: { authorization: "Bearer orb_valid_mcp_key", "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+      }),
+      BASE_ENV,
+      async (input, init) => {
+        expect(String(input)).toBe("http://orbitd.local:8080/v1/mcp");
+        seenMcpAuth = new Headers(init?.headers).get("authorization") ?? "";
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    );
+    expect(mcpOk.status).toBe(200);
+    expect(seenMcpAuth).toBe("Bearer orb_valid_mcp_key");
   });
 });

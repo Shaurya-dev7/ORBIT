@@ -1,5 +1,6 @@
 import type { APIRoute } from "astro";
 import { CLOUD_PORTAL_URL, CONTACT_EMAIL, LEGAL_ENTITY_NAME, LEGAL_JURISDICTION, SITE_URL } from "../config/site";
+import { ORBIT_ERRORS } from "../data/errors";
 
 export const prerender = true;
 
@@ -46,7 +47,15 @@ Legal Entity: ${LEGAL_ENTITY_NAME} (${LEGAL_JURISDICTION})
 - Refund Policy: 100% refund on unused packs within 7 calendar days; 2-day metering dispute window; 5-7 business day settlement.
 - Authorized Subprocessors (5): Cloudflare (edge), Oracle Cloud Infrastructure (compute/storage), Neon Auth (identity), Razorpay (INR), Dodo Payments (USD MoR).
 - Legal Directory: ${origin}/about/, ${origin}/terms/, ${origin}/privacy/, ${origin}/refund-policy/, ${origin}/shipping-policy/, ${origin}/aup/, ${origin}/dpa/, ${origin}/subprocessors/, ${origin}/eula/, ${origin}/.well-known/security.txt.
-- Developer Hub: ${origin}/docs/, ${origin}/status/, ${origin}/changelog/.
+- Developer Hub: ${origin}/docs/, ${origin}/docs/quickstart/, ${origin}/docs/capabilities/, ${origin}/docs/errors/, ${origin}/docs/errors.json, ${origin}/blog/, ${origin}/blog/outcome-unknown-crash-recovery/, ${origin}/blog/126-agents-in-39mb-rust-kernel/, ${origin}/rss.xml, ${origin}/status/, ${origin}/changelog/.
+
+## 6. Streamable HTTP MCP Server (POST /v1/mcp & /api/mcp)
+- Authentication: Authorization: Bearer orb_... (or X-Orbit-Api-Key).
+- 6 Tenant-Scoped Tools: orbit_workspace_status, orbit_list_tasks, orbit_get_task_trace, orbit_steer_task, orbit_search_memory, orbit_diagnose_error.
+- Resources: orbit://docs/quickstart, orbit://docs/errors.
+
+## 7. Complete Error Code Quick-Fix Table (${ORBIT_ERRORS.length} Errors)
+${ORBIT_ERRORS.map((err) => `- ${err.code} (HTTP ${err.httpStatus}): ${err.plainEnglish} Fix: ${err.humanFixSteps[0] ?? ""} [${origin}/docs/errors/#${err.id}]`).join("\n")}
 `;
 
   return new Response(body, {

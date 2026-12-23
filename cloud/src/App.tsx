@@ -9,6 +9,7 @@ import {
   Terminal,
   Trash2,
 } from "lucide-react";
+import { ConnectOrbitPanel } from "./components/ConnectOrbitPanel";
 
 type TabId = "onboarding" | "wallet" | "keys";
 type SdkTab = "python" | "typescript" | "curl";
@@ -203,6 +204,7 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [freshApiKey, setFreshApiKey] = useState<string | null>(null);
+  const [showConnectStudio, setShowConnectStudio] = useState<boolean>(false);
   const [selectedProvider, setSelectedProvider] = useState("openai");
   const [providerSecretInput, setProviderSecretInput] = useState("");
   const [dailyCapUsd, setDailyCapUsd] = useState("25");
@@ -435,14 +437,27 @@ export default function App() {
 
   const createApiKey = async () => {
     setBusy(true);
+    setErrorMsg(null);
     try {
       const res = await fetch("/api/cloud/api-keys", {
         method: "POST",
         headers: authHeaders(),
         body: JSON.stringify({ name: "cloud-sdk-key", roles: ["operator"] }),
       });
-      const data = (await res.json()) as { raw_key?: string };
-      if (data.raw_key) setFreshApiKey(data.raw_key);
+      const data = (await res.json().catch(() => ({}))) as {
+        plaintext_key?: string;
+        raw_key?: string;
+        message?: string;
+      };
+      if (!res.ok) {
+        setErrorMsg(data.message ?? `Failed to generate API key (${res.status})`);
+        return;
+      }
+      const key = data.plaintext_key ?? data.raw_key ?? null;
+      if (key) {
+        setFreshApiKey(key);
+        setShowConnectStudio(true);
+      }
       await loadPortal();
     } finally {
       setBusy(false);
@@ -1188,7 +1203,33 @@ export default function App() {
                   </div>
                 ))}
               </div>
+              {apiKeys.filter((k) => !k.revoked_at).length === 0 ? (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
+                  <button type="button" className="btn btn-primary" onClick={() => void createApiKey()} disabled={busy}>
+                    <KeyRound size={14} /> Generate My Unique ORBIT API Key
+                  </button>
+                  <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                    Mints your scoped <code>orb_...</code> key and opens the AI / MCP Setup Studio.
+                  </span>
+                </div>
+              ) : (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
+                  <button type="button" className="btn" onClick={() => setShowConnectStudio((v) => !v)}>
+                    <Terminal size={13} /> {showConnectStudio ? "Hide AI / MCP Setup Studio" : "Open AI / MCP Setup Studio"}
+                  </button>
+                </div>
+              )}
             </section>
+          ) : null}
+          {showConnectStudio ? (
+            <ConnectOrbitPanel
+              apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
+              portalOrigin={window.location.origin}
+              siteBaseUrl={SITE_BASE}
+              freshApiKey={freshApiKey}
+              onDismissKey={() => setFreshApiKey(null)}
+              onClose={() => setShowConnectStudio(false)}
+            />
           ) : null}
           <section className="card">
             <h2 style={{ margin: "0 0 8px", fontSize: 15 }}>1. Connect BYOK Provider Key (AES-256-GCM)</h2>
@@ -1693,12 +1734,29 @@ export default function App() {
 
       {tab === "keys" ? (
         <section className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
             <h2 style={{ margin: 0, fontSize: 15 }}>Tenant API Keys (`orb_...`)</h2>
-            <button className="btn btn-primary" onClick={createApiKey} disabled={busy}>
-              + Generate API Key
-            </button>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" className="btn" onClick={() => setShowConnectStudio((v) => !v)}>
+                <Terminal size={13} /> AI / MCP Setup Studio
+              </button>
+              <button className="btn btn-primary" onClick={createApiKey} disabled={busy}>
+                + Generate API Key
+              </button>
+            </div>
           </div>
+          {showConnectStudio ? (
+            <div style={{ marginBottom: 14 }}>
+              <ConnectOrbitPanel
+                apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
+                portalOrigin={window.location.origin}
+                siteBaseUrl={SITE_BASE}
+                freshApiKey={freshApiKey}
+                onDismissKey={() => setFreshApiKey(null)}
+                onClose={() => setShowConnectStudio(false)}
+              />
+            </div>
+          ) : null}
           {freshApiKey ? (
             <div className="mono" style={{ background: "#0f172a", border: "1px solid #38bdf8", borderRadius: 8, padding: 12, marginBottom: 12, fontSize: 12 }}>
               Copy now (shown once): {freshApiKey}

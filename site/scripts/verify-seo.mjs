@@ -8,6 +8,12 @@ const EXPECTED_ROUTES = [
   "/about/",
   "/benchmarks/",
   "/docs/",
+  "/docs/quickstart/",
+  "/docs/capabilities/",
+  "/docs/errors/",
+  "/blog/",
+  "/blog/outcome-unknown-crash-recovery/",
+  "/blog/126-agents-in-39mb-rust-kernel/",
   "/status/",
   "/changelog/",
   "/pricing/",
@@ -29,6 +35,8 @@ const REQUIRED_ASSETS = [
   "robots.txt",
   "llms.txt",
   "llms-full.txt",
+  "docs/errors.json",
+  "rss.xml",
   "sitemap-index.xml",
   "favicon.svg",
   "_headers",
@@ -57,6 +65,32 @@ for (const asset of REQUIRED_ASSETS) {
 const rootVercel = path.resolve(import.meta.dirname, "../vercel.json");
 if (!fs.existsSync(rootVercel)) {
   fail("Missing site/vercel.json");
+}
+
+// Validate rss.xml
+const rssPath = path.join(distDir, "rss.xml");
+if (fs.existsSync(rssPath)) {
+  const rss = fs.readFileSync(rssPath, "utf8");
+  const itemsCount = (rss.match(/<item>/g) || []).length;
+  if (!rss.includes("<rss ") || !rss.includes("<channel>") || itemsCount < 2) {
+    fail(`rss.xml invalid or has < 2 items (found ${itemsCount})`);
+  }
+  if (/https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(rss)) {
+    fail("rss.xml contains leaked localhost URL");
+  }
+}
+
+// Validate docs/errors.json
+const errorsJsonPath = path.join(distDir, "docs", "errors.json");
+if (fs.existsSync(errorsJsonPath)) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(errorsJsonPath, "utf8"));
+    if (typeof parsed.error_count !== "number" || parsed.error_count < 40) {
+      fail(`docs/errors.json error_count must be >= 40, got ${parsed.error_count}`);
+    }
+  } catch (err) {
+    fail(`docs/errors.json invalid JSON: ${err}`);
+  }
 }
 
 // 2. Validate og-image.png PNG signature and exact 1200x630 dimensions
@@ -185,7 +219,7 @@ for (const route of EXPECTED_ROUTES) {
   // Internal href check
   const hrefs = [...html.matchAll(/href="(\/[^"#?]*)"/gi)].map((m) => m[1]);
   for (const href of hrefs) {
-    if (href.startsWith("/_astro/") || href === "/favicon.svg" || href === "/og-image.png" || href === "/llms.txt" || href === "/llms-full.txt" || href === "/sitemap-index.xml" || href === "/robots.txt") {
+    if (href.startsWith("/_astro/") || href === "/favicon.svg" || href === "/og-image.png" || href === "/llms.txt" || href === "/llms-full.txt" || href === "/docs/errors.json" || href === "/rss.xml" || href === "/sitemap-index.xml" || href === "/robots.txt") {
       continue;
     }
     const target = routeToFile(href);

@@ -456,6 +456,88 @@ h4 {
   font-size: 0.9375rem;
 }
 
+/* Documentation Shell */
+.docs-ai-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1.75rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  background: var(--bg-trench);
+}
+
+.docs-shell {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: clamp(1.5rem, 3vw, 2.75rem);
+  align-items: start;
+}
+
+.docs-sidebar {
+  position: sticky;
+  top: 84px;
+  min-width: 0;
+}
+
+.docs-nav {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.docs-nav a {
+  display: block;
+  padding: 0.55rem 0.75rem;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  color: var(--ink-secondary);
+  border: 1px solid transparent;
+}
+
+.docs-nav a:hover {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+}
+
+.docs-nav a[aria-current="page"] {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  font-weight: 600;
+}
+
+.docs-content {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem;
+  overflow-wrap: anywhere;
+}
+
+.docs-content > * {
+  min-width: 0;
+}
+
+.docs-content pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+@media (max-width: 860px) {
+  .docs-shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .docs-sidebar {
+    position: static;
+  }
+  .docs-nav {
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  }
+}
+
 /* Swiss Precision Table */
 .table-swiss {
   width: 100%;

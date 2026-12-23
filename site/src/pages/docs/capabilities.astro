@@ -1,0 +1,100 @@
+---
+import DocsLayout from "../../components/DocsLayout.astro";
+import { SITE_URL } from "../../config/site";
+
+const extraGraphNodes = [
+  {
+    "@type": "TechArticle",
+    headline: "ORBIT Architecture & Capability Reference",
+    url: new URL("/docs/capabilities/", SITE_URL).toString(),
+  },
+];
+---
+
+<DocsLayout
+  title="Architecture & Capabilities — ORBIT"
+  description="Technical reference for ORBIT's 24-provider gateway, crash recovery, 4-tier self-healing, 1-RTT hybrid memory, PII Shield, Wasmtime/OCI sandboxes, and VPC."
+  path="/docs/capabilities/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Docs", path: "/docs/" },
+    { name: "Capabilities", path: "/docs/capabilities/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <div>
+    <div class="eyebrow">ARCHITECTURE // TECHNICAL REFERENCE</div>
+    <h1 style="margin: 0.5rem 0 0.75rem; font-size: clamp(1.9rem, 3.5vw, 2.75rem);">
+      Architecture &amp; Capability Reference
+    </h1>
+    <p class="lead" style="margin: 0;">
+      Rust owns all authoritative state (<span class="mono">orbitd</span>); planning LLMs are untrusted proposers validated against capability ceilings and atomic budgets.
+    </p>
+  </div>
+
+  <article class="panel-surface">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">1. 24-Provider Adaptive AI Gateway &amp; Streaming</h2>
+    <p style="margin: 0 0 0.75rem; color: var(--ink-secondary); font-size: 0.9375rem;">
+      Routes <span class="mono">/v1/chat/completions</span>, <span class="mono">/v1/responses</span>, and native Anthropic calls across 24 providers with Peak-EWMA latency/429 health scoring, sticky prefix affinity, and true SSE tee-to-checkpoint streaming.
+    </p>
+  </article>
+
+  <article class="panel-surface">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">2. Durable Execution, Fencing &amp; Side-Effect Safety</h2>
+    <p style="margin: 0 0 0.75rem; color: var(--ink-secondary); font-size: 0.9375rem;">
+      Every dispatch increments <span class="mono">attempt_epoch</span> (<span class="mono">INV-02</span>). External mutations wrapped in <span class="mono">ctx.effect</span> enter <span class="mono">OUTCOME_UNKNOWN</span> if a worker crashes mid-flight (<span class="mono">INV-05</span>), pausing for operator reconciliation (<span class="mono">orbit approve</span>) rather than blindly double-charging or double-sending.
+    </p>
+    <pre class="mono" style="margin: 0; padding: 0.85rem; border-radius: 6px; background: var(--bg-trench); border: 1px solid var(--border-hairline); font-size: 0.82rem;"><code># Deterministic $0 replay or fork from a specific step
+orbit replay &lt;TASK_ID&gt; --mode recorded
+orbit replay &lt;TASK_ID&gt; --mode hybrid_fork --from-step 3</code></pre>
+  </article>
+
+  <article class="panel-surface">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">3. 4-Tier Loop Self-Healing &amp; Live Steering</h2>
+    <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+      Detects semantic tool/argument loops, injects live <span class="mono">&lt;system-reminder&gt;</span> steering (<span class="mono">orbit steer</span> or MCP <span class="mono">orbit_steer_task</span>), escalates models on stall, or terminates cleanly within budget.
+    </p>
+  </article>
+
+  <article class="panel-surface">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">4. 1-RTT Hybrid Memory &amp; Reversible Compaction</h2>
+    <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+      <span class="mono">POST /v1/state/search</span> fuses SQLite FTS5 / PostgreSQL <span class="mono">tsvector</span> BM25 with vector Reciprocal Rank Fusion (<span class="mono">hydrate_top_k</span>) in 1 round-trip, while Stage 1/2 reversible compaction offloads bulky context to <span class="mono">orbit://artifact/&lt;sha256&gt;</span>.
+    </p>
+  </article>
+
+  <article class="panel-surface">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">5. Zero-Trust Security, PII Shield &amp; Sandboxes</h2>
+    <ul style="margin: 0; padding-left: 1.2rem; color: var(--ink-secondary); font-size: 0.9375rem; display: grid; gap: 0.4rem;">
+      <li><strong>PII Presets:</strong> Bidirectional SSE redaction (<span class="mono">DPDP</span>, <span class="mono">GDPR</span>, <span class="mono">HIPAA</span>, <span class="mono">CCPA</span>) emitting <span class="mono">[AADHAAR_REDACTED]</span>, <span class="mono">[PAN_REDACTED]</span>, <span class="mono">[CARD_REDACTED]</span>, <span class="mono">[EMAIL_REDACTED]</span>.</li>
+      <li><strong>CaMeL QuarantinedReader &amp; Bound Params:</strong> Extracts typed facts from untrusted inputs while cryptographically freezing sensitive tool arguments.</li>
+      <li><strong>MCP Rug-Pull Pinning:</strong> Rejects mutated external tool schemas with <span class="mono">409 TOOL_DEFINITION_DRIFT</span>.</li>
+      <li><strong>Tier-2 Sandboxes:</strong> Wasmtime/WASI fuel/memory limits and hardened OCI containers blocking IMDS <span class="mono">169.254.169.254</span>.</li>
+    </ul>
+  </article>
+
+  <div>
+    <h2 style="font-size: 1.35rem; margin-bottom: 1rem;">Honest Engineering Boundaries</h2>
+    <div class="table-wrap">
+      <table class="table-swiss">
+        <thead>
+          <tr><th>What ORBIT Guarantees</th><th>What ORBIT Intentionally Does NOT Claim</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Deterministic runtime FSM, epoch fencing, and recorded-input replay</td>
+            <td>Bit-identical fresh upstream LLM outputs when calling live external models</td>
+          </tr>
+          <tr>
+            <td>$0.00 NanoUsd budget overshoot &amp; OUTCOME_UNKNOWN pause on crash</td>
+            <td>Universal exactly-once external side effects across third-party APIs without idempotency</td>
+          </tr>
+          <tr>
+            <td>Offline Ed25519 VPC licensing (<code>orbitd --features commercial</code>)</td>
+            <td>Silent remote telemetry or locking customers out of exporting their own data</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</DocsLayout>

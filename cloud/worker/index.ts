@@ -244,6 +244,47 @@ export async function handleCloudRequest(
   if (path === "/api/cloud/webhooks/razorpay" && req.method === "POST") {
     return handleRazorpayWebhook(req, env, fetchFn);
   }
+  if (path === "/api/mcp" && req.method === "POST") {
+    const authHeader = req.headers.get("authorization") ?? "";
+    const bearer = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const apiKeyHeader = (req.headers.get("x-orbit-api-key") ?? req.headers.get("x-api-key") ?? "").trim();
+    const token = bearer || apiKeyHeader;
+    if (!token.startsWith("orb_")) {
+      return new Response(
+        JSON.stringify({
+          code: "ORBIT_API_KEY_REQUIRED",
+          error: "ORBIT_API_KEY_REQUIRED",
+          message: "Provide a valid Authorization: Bearer orb_... API key.",
+        }),
+        {
+          status: 401,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "www-authenticate": 'Bearer realm="ORBIT"',
+          },
+        },
+      );
+    }
+    const base = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
+    const body = await req.text();
+    const upstream = await fetchFn(`${base}/v1/mcp`, {
+      method: "POST",
+      headers: {
+        "content-type": req.headers.get("content-type") || "application/json",
+        authorization: `Bearer ${token}`,
+      },
+      body,
+    });
+    const respText = await upstream.text();
+    return new Response(respText, {
+      status: upstream.status,
+      headers: {
+        "content-type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
+      },
+    });
+  }
 
   const authResult = await authenticateRequest(req, env, fetchFn);
   if (authResult instanceof Response) {
@@ -639,6 +680,24 @@ export async function handleCloudRequest(
       return jsonResponse(await r.json().catch(() => ({})), r.status);
     }
     if (req.method === "POST") {
+      const profResp = await orbitTenantFetch(
+        env,
+        user,
+        "/v1/tenant/profile",
+        { method: "GET" },
+        fetchFn,
+      );
+      const profData = (await profResp.json().catch(() => ({}))) as {
+        onboarding_completed?: boolean;
+      };
+      if (!profResp.ok || !profData.onboarding_completed) {
+        return errorResponse(
+          "ONBOARDING_REQUIRED",
+          "Complete workspace onboarding before creating an API key.",
+          403,
+        );
+      }
+
       const parsed = (await req.json().catch(() => ({}))) as {
         name?: string;
         roles?: string[];

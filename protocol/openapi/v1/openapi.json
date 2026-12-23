@@ -4430,6 +4430,18 @@
         }
       }
     },
+    "/v1/mcp": {
+      "post": {
+        "tags": ["MCP"],
+        "summary": "Streamable HTTP MCP JSON-RPC 2.0 endpoint scoped to the authenticated tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": {
+          "200": { "description": "JSON-RPC 2.0 response" },
+          "202": { "description": "Accepted notification" },
+          "401": { "description": "Unauthorized" }
+        }
+      }
+    },
     "/v1/tenant/invoices": {
       "get": {
         "tags": ["Cloud Tenants"],

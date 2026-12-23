@@ -40,6 +40,7 @@ const siteId = new URL("/#website", SITE_URL).toString();
 
 const navItems = [
   { label: "Docs", href: "/docs/" },
+  { label: "Blog", href: "/blog/" },
   { label: "Benchmarks", href: "/benchmarks/" },
   { label: "Pricing", href: "/pricing/" },
   { label: "Status", href: "/status/" },
@@ -117,6 +118,7 @@ const jsonLd = JSON.stringify({
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="sitemap" href="/sitemap-index.xml" />
     <link rel="describedby" type="text/markdown" href="/llms.txt" />
+    <link rel="alternate" type="application/rss+xml" title="ORBIT Engineering Blog" href="/rss.xml" />
 
     {noindex && <meta name="robots" content="noindex, nofollow" />}
 
@@ -270,6 +272,8 @@ const jsonLd = JSON.stringify({
             <div class="footer-col-title">Developers</div>
             <ul class="footer-list">
               <li><a href="/docs/">Documentation Hub</a></li>
+              <li><a href="/blog/">Engineering Blog</a></li>
+              <li><a href="/rss.xml">RSS Feed</a></li>
               <li><a href="/status/">System Status</a></li>
               <li><a href="/changelog/">Release Changelog</a></li>
               <li><a href="/eula/">Enterprise EULA</a></li>

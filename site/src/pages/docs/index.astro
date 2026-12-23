@@ -1,19 +1,30 @@
 ---
-import BaseLayout from "../../layouts/BaseLayout.astro";
-import { API_BASE_URL, CLOUD_PORTAL_URL, SITE_URL } from "../../config/site";
+import DocsLayout from "../../components/DocsLayout.astro";
+import { SITE_URL } from "../../config/site";
 
 const extraGraphNodes = [
   {
     "@type": "TechArticle",
-    headline: "ORBIT Developer Documentation Hub",
+    headline: "ORBIT Documentation Overview & Capability Map",
     url: new URL("/docs/", SITE_URL).toString(),
   },
 ];
+
+const capabilities = [
+  ["6 Kernel Invariants", "INV-01–INV-06 durable FSM, epoch fencing, mandatory syscall boundary, atomic NanoUsd budgets, OUTCOME_UNKNOWN effect guard, and capability attenuation."],
+  ["24-Provider Adaptive Gateway", "OpenAI (/v1/chat/completions, /v1/responses), Anthropic, Gemini, NVIDIA NIM, Groq, OpenRouter, Ollama & vLLM with Peak-EWMA routing and prefix affinity."],
+  ["Crash Recovery & $0 Replay", "Step-level checkpoints, deterministic recorded-input replay, and hybrid_fork without paying upstream LLM providers twice."],
+  ["4-Tier Loop Self-Healing", "Semantic loop detection, live <system-reminder> steering (orbit steer), and automatic model escalation."],
+  ["1-RTT Hybrid Memory", "SQLite FTS5 / PostgreSQL tsvector BM25 + Vector RRF (hydrate_top_k) and reversible context compaction."],
+  ["Zero-Trust Security & PII Shield", "AES-256-GCM BYOK vault, bidirectional SSE PII redaction ([AADHAAR_REDACTED], [PAN_REDACTED], [CARD_REDACTED]), CaMeL QuarantinedReader, MCP schema pinning, and Wasmtime/OCI sandboxes."],
+  ["Streamable HTTP MCP Server", "POST /v1/mcp (and Cloud Portal /api/mcp) exposing 6 tenant-scoped tools for Claude Code, Cursor, Windsurf, and VS Code."],
+  ["Cloud BYOK vs Enterprise VPC", "Pay-as-you-go NanoUsd Cloud ($0 idle) or air-gapped Ed25519 commercial binary (orbitd --features commercial)."],
+];
 ---
 
-<BaseLayout
-  title="Developer Docs & Quickstart — ORBIT"
-  description="5-minute ORBIT SDK quickstart (Python, TypeScript, LangGraph, CrewAI, cURL), kernel primitives, error code reference, and self-hosted Enterprise setup."
+<DocsLayout
+  title="Developer Docs Overview — ORBIT"
+  description="Plain-English overview of ORBIT v1.0.0: 6 Kernel Invariants, 24-Provider Gateway, crash recovery, hybrid memory, PII Shield, and Streamable HTTP MCP."
   path="/docs/"
   breadcrumbs={[
     { name: "Home", path: "/" },
@@ -21,81 +32,55 @@ const extraGraphNodes = [
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <section class="section-band">
-    <div class="container">
-      <div class="eyebrow">Documentation // v1.0.0</div>
-      <h1 style="margin: 0.5rem 0 0.75rem;">ORBIT Developer Documentation</h1>
-      <p style="max-width: 68ch; color: var(--ink-secondary); margin: 0;">
-        Swap two lines in your existing OpenAI, Vercel AI SDK, LangGraph, or CrewAI client to route inference through ORBIT&rsquo;s deterministic Rust execution kernel.
-      </p>
-    </div>
-  </section>
+  <div>
+    <div class="eyebrow">DOCUMENTATION // V1.0.0</div>
+    <h1 style="margin: 0.5rem 0 0.75rem; font-size: clamp(1.9rem, 3.5vw, 2.75rem);">
+      ORBIT Developer Documentation
+    </h1>
+    <p class="lead" style="margin: 0;">
+      ORBIT is an out-of-process Rust execution kernel (<span class="mono">orbitd</span>) that gives your Python, TypeScript, LangGraph, CrewAI, or OpenAI agents deterministic crash safety, zero-overshoot budgets, streaming PII redaction, and native MCP observability.
+    </p>
+  </div>
 
-  <section class="section">
-    <div class="container" style="display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.5rem; max-width: 78ch;">
-      <article id="quickstart" style="min-width: 0;">
-        <h2>1. 5-Minute Quickstart</h2>
-        <p style="color: var(--ink-secondary);">
-          Point any OpenAI-compatible SDK at ORBIT&rsquo;s <code>/v1/chat/completions</code> or <code>/v1/responses</code> gateway with your scoped <code>orb_...</code> tenant API key.
-        </p>
-        <pre class="mono" style="background: var(--bg-trench); border: 1px solid var(--border-hairline); border-radius: 6px; padding: 1rem; overflow-x: auto; font-size: 0.84rem;"><code># Python (OpenAI SDK drop-in)
-from openai import OpenAI
-client = OpenAI(base_url="{API_BASE_URL}/v1", api_key="orb_live_...")
+  <div class="hairline-grid cols-2">
+    <a href="/docs/quickstart/" class="hairline-cell" style="text-decoration: none;">
+      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">START HERE</div>
+      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">5-Minute Quickstart &amp; MCP</h2>
+      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Sign in, save BYOK keys, mint your unique orb_... key, and connect Claude Code, Cursor, or Python/TS SDKs.</p>
+    </a>
+    <a href="/docs/capabilities/" class="hairline-cell" style="text-decoration: none;">
+      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">REFERENCE</div>
+      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">Architecture &amp; Capabilities</h2>
+      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Deep dive into 24-provider routing, OUTCOME_UNKNOWN, 1-RTT hybrid memory, sandboxes, and honest boundaries.</p>
+    </a>
+    <a href="/docs/errors/" class="hairline-cell" style="text-decoration: none;">
+      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">TROUBLESHOOTING</div>
+      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">Error Encyclopedia (53 Codes)</h2>
+      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Searchable fixes for every kernel, BYOK, billing, MCP, and proxy error—with 1-click AI Fix Prompts.</p>
+    </a>
+    <a href="/docs/errors.json" class="hairline-cell" style="text-decoration: none;">
+      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">MACHINE INDEX</div>
+      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">/docs/errors.json &amp; /llms-full.txt</h2>
+      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Structured JSON error catalog and full Markdown spec built for coding agents and MCP diagnosis.</p>
+    </a>
+  </div>
 
-# TypeScript (Vercel AI SDK / OpenAI)
-import OpenAI from "openai";
-const client = new OpenAI(&#123; baseURL: "{API_BASE_URL}/v1", apiKey: process.env.ORBIT_API_KEY &#125;);
+  <div class="panel-surface">
+    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">How Humans &amp; AI Assistants Use These Docs</h2>
+    <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
+      Humans can browse the quickstart and error cards directly. AI coding assistants (Claude Code, Cursor, Windsurf, ChatGPT) can read <a href="/llms-full.txt" style="text-decoration: underline;">/llms-full.txt</a> and <a href="/docs/errors.json" style="text-decoration: underline;">/docs/errors.json</a>, or call the live <span class="mono">orbit_diagnose_error</span> MCP tool over <span class="mono">POST /api/mcp</span>.
+    </p>
+  </div>
 
-# cURL
-curl -s {API_BASE_URL}/v1/chat/completions \
-  -H "X-API-Key: orb_live_..." -H "Content-Type: application/json" \
-  -d '&#123;"model":"gpt-4o-mini","messages":[&#123;"role":"user","content":"ping"&#125;]&#125;'</code></pre>
-      </article>
-
-      <article id="primitives">
-        <h2>2. Kernel Primitives</h2>
-        <ul>
-          <li><code>ctx.step(name, fn)</code>: Durable checkpointed step with monotonic <code>attempt_epoch</code> fencing (<code>INV-02</code>) and <code>$0</code> deterministic replay.</li>
-          <li><code>ctx.effect(idempotency_key, fn)</code>: Side-effect ledger guarding external mutations; mid-flight crashes transition to <code>OUTCOME_UNKNOWN</code> (<code>INV-05</code>) rather than blindly retrying.</li>
-          <li><code>ctx.state_search(query, hydrate_top_k)</code>: 1-RTT ACID hybrid memory retrieval fusing SQLite FTS5 / PostgreSQL <code>tsvector</code> BM25 with vector RRF.</li>
-          <li><code>ctx.quarantined_extract(untrusted_text, schema)</code>: CaMeL-style quarantined reader preventing untrusted prompt injection from tainting parameter-bound capabilities.</li>
-          <li><code>orbit steer</code> / <code>orbit replay</code>: Live mid-flight task steering and deterministic recorded-input replay.</li>
-        </ul>
-      </article>
-
-      <article id="errors" style="min-width: 0;">
-        <h2>3. HTTP Error Code Reference</h2>
-        <div class="table-wrap">
-        <table class="table-swiss">
-          <thead>
-            <tr>
-              <th>Status &amp; Code</th>
-              <th>Meaning &amp; Recovery</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr><td class="mono">401 AUTH_DENIED</td><td>Missing or invalid <code>orb_...</code> API key, JWT, or HMAC worker token.</td></tr>
-            <tr><td class="mono">402 TENANT_CREDITS_EXHAUSTED</td><td>Prepaid wallet reached <code>$0.00</code> hard stop. Top up in <a href={CLOUD_PORTAL_URL}>Cloud Portal</a>.</td></tr>
-            <tr><td class="mono">403 CAPABILITY_DENIED / TAINT_POLICY_BLOCKED</td><td>Task attempted a tool or parameter outside its capability ceiling or taint policy (<code>INV-06</code>).</td></tr>
-            <tr><td class="mono">409 STALE_EPOCH / TOOL_DEFINITION_DRIFT / BLIND_RETRY_FORBIDDEN</td><td>Fenced zombie write rejected (<code>INV-02</code>), MCP tool schema mutated, or <code>OUTCOME_UNKNOWN</code> requires human reconciliation.</td></tr>
-            <tr><td class="mono">429 BACKPRESSURE</td><td>Per-tenant or upstream RPM/TPM shaper limit reached; retry with exponential backoff.</td></tr>
-            <tr><td class="mono">503 PLATFORM_DRAIN_MODE / SANDBOX_KILL_SWITCH_ACTIVE</td><td>Scheduled maintenance drain or emergency sandbox kill switch active.</td></tr>
-          </tbody>
-        </table>
+  <div>
+    <h2 style="font-size: 1.35rem; margin-bottom: 1rem;">Complete ORBIT Capability Map</h2>
+    <div class="hairline-grid cols-2">
+      {capabilities.map(([title, desc]) => (
+        <div class="hairline-cell">
+          <h3 style="font-size: 1.05rem; margin-bottom: 0.4rem;">{title}</h3>
+          <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">{desc}</p>
         </div>
-      </article>
-
-      <article id="self-hosted" style="min-width: 0;">
-        <h2>4. Self-Hosted Enterprise VPC Quickstart</h2>
-        <p style="color: var(--ink-secondary);">
-          Commercial builds (<code>orbitd --features commercial</code>) verify offline Ed25519 licenses (<code>ORBIT_LICENSE_KEY=orb_lic_v1...</code>) with zero external phone-home calls and PostgreSQL 17 RLS isolation.
-        </p>
-        <pre class="mono" style="background: var(--bg-trench); border: 1px solid var(--border-hairline); border-radius: 6px; padding: 1rem; overflow-x: auto; font-size: 0.84rem;"><code>docker run -p 8080:8080 \
-  -e ORBIT_AUTH_MODE=api_key \
-  -e ORBIT_LICENSE_KEY="orb_lic_v1..." \
-  -e ORBIT_DATABASE_URL="postgres://..." \
-  ghcr.io/orbit-kernel/orbitd:1.0.0</code></pre>
-      </article>
+      ))}
     </div>
-  </section>
-</BaseLayout>
+  </div>
+</DocsLayout>

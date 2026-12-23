@@ -1,0 +1,200 @@
+---
+import DocsLayout from "../../components/DocsLayout.astro";
+import { SITE_URL } from "../../config/site";
+import { ERROR_CATEGORIES, ORBIT_ERRORS } from "../../data/errors";
+
+const extraGraphNodes = [
+  {
+    "@type": "TechArticle",
+    headline: "ORBIT Error Encyclopedia & AI Troubleshooting",
+    url: new URL("/docs/errors/", SITE_URL).toString(),
+  },
+];
+---
+
+<DocsLayout
+  title="Error Encyclopedia & AI Fixes — ORBIT"
+  description="Searchable catalog of 53 real ORBIT kernel, BYOK, billing, MCP, and proxy errors with plain-English explanations, human steps, and 1-click AI Fix Prompts."
+  path="/docs/errors/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Docs", path: "/docs/" },
+    { name: "Errors", path: "/docs/errors/" },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <div>
+    <div class="eyebrow">TROUBLESHOOTING // {ORBIT_ERRORS.length} DOCUMENTED ERRORS</div>
+    <h1 style="margin: 0.5rem 0 0.75rem; font-size: clamp(1.9rem, 3.5vw, 2.75rem);">
+      Error Encyclopedia &amp; AI Fixes
+    </h1>
+    <p class="lead" style="margin: 0;">
+      Search by error code, HTTP status, or symptom. Every entry includes human remediation steps and a 1-click <strong>Copy AI Fix Prompt</strong>.
+    </p>
+  </div>
+
+  <div class="panel-surface" style="display: grid; gap: 0.9rem;">
+    <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
+      <label for="error-search" class="sr-only">Search ORBIT errors</label>
+      <input
+        id="error-search"
+        class="field mono"
+        type="search"
+        placeholder="Search code, HTTP status, or symptom (e.g. OUTCOME_UNKNOWN, 402, MCP, GSTIN)..."
+        style="flex: 1; min-width: 220px;"
+      />
+      <button id="error-reset-btn" type="button" class="btn btn-secondary">Reset</button>
+    </div>
+
+    <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;" role="group" aria-label="Filter by category">
+      <button type="button" class="btn btn-sm btn-primary err-cat-btn" data-cat="all" aria-pressed="true">
+        All ({ORBIT_ERRORS.length})
+      </button>
+      {ERROR_CATEGORIES.map((c) => (
+        <button type="button" class="btn btn-sm btn-secondary err-cat-btn" data-cat={c.id} aria-pressed="false">
+          {c.label}
+        </button>
+      ))}
+    </div>
+
+    <div id="error-match-count" class="mono" style="font-size: 0.8rem; color: var(--ink-muted);" aria-live="polite">
+      Showing {ORBIT_ERRORS.length} of {ORBIT_ERRORS.length} errors
+    </div>
+  </div>
+
+  <div id="error-empty-state" class="panel-surface" hidden style="text-align: center;">
+    <p style="margin: 0 0 1rem; color: var(--ink-secondary);">
+      No matching error code found in the catalog.
+    </p>
+    <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
+      <button id="error-empty-reset" type="button" class="btn btn-primary">Reset Filter</button>
+      <a href="/contact/" class="btn btn-secondary">Contact Support</a>
+    </div>
+  </div>
+
+  <div id="error-list" style="display: grid; gap: 1.25rem;">
+    {ORBIT_ERRORS.map((err) => (
+      <article
+        id={err.id}
+        class="panel-surface error-card"
+        data-category={err.category}
+        data-search={`${err.code} ${err.httpStatus} ${err.category} ${err.plainEnglish} ${err.causes.join(" ")}`.toLowerCase()}
+        style="display: grid; gap: 0.75rem;"
+      >
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
+            <span class="mono" style="font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: var(--bg-trench); border: 1px solid var(--border-strong); color: var(--accent-amber);">
+              HTTP {err.httpStatus}
+            </span>
+            <h2 class="mono" style="font-size: 1.05rem; margin: 0;">{err.code}</h2>
+            <span class="mono" style="font-size: 0.72rem; color: var(--ink-muted); text-transform: uppercase;">
+              [{err.severity}]
+            </span>
+          </div>
+          <button
+            type="button"
+            class="btn btn-sm btn-secondary copy-ai-fix-btn"
+            data-ai-fix={err.aiFixPrompt}
+          >
+            Copy AI Fix Prompt
+          </button>
+        </div>
+
+        <p style="margin: 0; color: var(--ink-primary); font-size: 0.95rem;">{err.plainEnglish}</p>
+
+        <div class="split-2" style="gap: 1rem;">
+          <div>
+            <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.35rem;">LIKELY CAUSES</div>
+            <ul style="margin: 0; padding-left: 1.15rem; color: var(--ink-secondary); font-size: 0.875rem; display: grid; gap: 0.25rem;">
+              {err.causes.map((c) => <li>{c}</li>)}
+            </ul>
+          </div>
+          <div>
+            <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.35rem;">HOW TO FIX</div>
+            <ol style="margin: 0; padding-left: 1.15rem; color: var(--ink-secondary); font-size: 0.875rem; display: grid; gap: 0.25rem;">
+              {err.humanFixSteps.map((s) => <li>{s}</li>)}
+            </ol>
+          </div>
+        </div>
+
+        {err.codeExample ? (
+          <pre class="mono" style="margin: 0; padding: 0.75rem; border-radius: 6px; background: var(--bg-trench); border: 1px solid var(--border-hairline); font-size: 0.8rem; overflow-x: auto;"><code>{err.codeExample.snippet}</code></pre>
+        ) : null}
+      </article>
+    ))}
+  </div>
+
+  <script>
+    import { copyText } from "../../lib/ui-utils";
+
+    const searchInput = document.getElementById("error-search") as HTMLInputElement | null;
+    const resetBtn = document.getElementById("error-reset-btn");
+    const emptyResetBtn = document.getElementById("error-empty-reset");
+    const countEl = document.getElementById("error-match-count");
+    const emptyEl = document.getElementById("error-empty-state");
+    const catBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".err-cat-btn"));
+    const cards = Array.from(document.querySelectorAll<HTMLElement>(".error-card"));
+
+    let activeCategory = "all";
+
+    function applyFilter() {
+      const q = (searchInput?.value || "").trim().toLowerCase();
+      let visible = 0;
+      for (const card of cards) {
+        const catOk = activeCategory === "all" || card.dataset.category === activeCategory;
+        const textOk = !q || (card.dataset.search || "").includes(q);
+        const show = catOk && textOk;
+        if (show) {
+          card.removeAttribute("hidden");
+          visible++;
+        } else {
+          card.setAttribute("hidden", "");
+        }
+      }
+      if (countEl) {
+        countEl.textContent = `Showing ${visible} of ${cards.length} errors`;
+      }
+      if (emptyEl) {
+        if (visible === 0) emptyEl.removeAttribute("hidden");
+        else emptyEl.setAttribute("hidden", "");
+      }
+    }
+
+    function setCategory(cat: string) {
+      activeCategory = cat;
+      for (const btn of catBtns) {
+        const isSel = btn.dataset.cat === cat;
+        btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+        btn.classList.toggle("btn-primary", isSel);
+        btn.classList.toggle("btn-secondary", !isSel);
+      }
+      applyFilter();
+    }
+
+    function resetAll() {
+      if (searchInput) searchInput.value = "";
+      setCategory("all");
+    }
+
+    searchInput?.addEventListener("input", applyFilter);
+    searchInput?.addEventListener("change", applyFilter);
+    resetBtn?.addEventListener("click", resetAll);
+    emptyResetBtn?.addEventListener("click", resetAll);
+    for (const btn of catBtns) {
+      btn.addEventListener("click", () => setCategory(btn.dataset.cat || "all"));
+    }
+
+    document.querySelectorAll<HTMLButtonElement>(".copy-ai-fix-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const ok = await copyText(btn.dataset.aiFix || "");
+        if (ok) {
+          const prev = btn.textContent || "Copy AI Fix Prompt";
+          btn.textContent = "Copied!";
+          window.setTimeout(() => {
+            btn.textContent = prev;
+          }, 1600);
+        }
+      });
+    });
+  </script>
+</DocsLayout>

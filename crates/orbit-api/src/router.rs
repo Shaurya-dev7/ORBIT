@@ -156,6 +156,7 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("GET", "/v1/public/site-config"),
         ("GET", "/v1/public/status"),
         ("POST", "/v1/public/enterprise-leads"),
+        ("POST", "/v1/mcp"),
         ("GET", "/v1/admin/overview"),
         ("GET", "/v1/admin/tenants"),
         ("GET", "/v1/admin/tenants/{tenant_id}"),
@@ -467,6 +468,7 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/public/enterprise-leads",
             post(handlers::public_submit_enterprise_lead),
         )
+        .route("/v1/mcp", post(handlers::mcp_rpc))
         .route("/v1/admin/overview", get(handlers::admin_overview))
         .route("/v1/admin/tenants", get(handlers::admin_list_tenants))
         .route(
@@ -885,11 +887,18 @@ async fn auth_and_trace_middleware(
                 {
                     tracing::warn!(error = %e, "failed to record AuthDenied audit event");
                 }
-                return (
+                let mut resp = (
                     status,
                     Json(ApiErrorResponse::from_core(&core_err, Some(request_id))),
                 )
                     .into_response();
+                if status == StatusCode::UNAUTHORIZED {
+                    resp.headers_mut().insert(
+                        header::WWW_AUTHENTICATE,
+                        HeaderValue::from_static("Bearer realm=\"ORBIT\""),
+                    );
+                }
+                return resp;
             }
         }
     } else {

@@ -1,0 +1,89 @@
+---
+import BaseLayout, { type BreadcrumbItem } from "../layouts/BaseLayout.astro";
+import { SITE_URL } from "../config/site";
+
+interface Props {
+  title: string;
+  description: string;
+  path: string;
+  breadcrumbs?: BreadcrumbItem[];
+  extraGraphNodes?: Record<string, unknown>[];
+}
+
+const { title, description, path, breadcrumbs, extraGraphNodes = [] } = Astro.props;
+
+const navLinks = [
+  { label: "Overview & Capabilities", href: "/docs/" },
+  { label: "5-Min Quickstart & MCP", href: "/docs/quickstart/" },
+  { label: "Architecture Reference", href: "/docs/capabilities/" },
+  { label: "Error Encyclopedia", href: "/docs/errors/" },
+];
+
+const aiPrompt = `Read ORBIT's complete technical docs (${new URL("/llms-full.txt", SITE_URL).toString()}) and machine-readable error index (${new URL("/docs/errors.json", SITE_URL).toString()}). Use ORBIT's OpenAI-compatible gateway (/v1/chat/completions, /v1/responses), Streamable HTTP MCP (/api/mcp), and call orbit_diagnose_error whenever an ORBIT error occurs.`;
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  path={path}
+  breadcrumbs={breadcrumbs}
+  extraGraphNodes={extraGraphNodes}
+>
+  <section class="section-band" style="padding-block: clamp(2.25rem, 4vw, 3.5rem);">
+    <div class="container">
+      <div class="docs-ai-bar">
+        <div class="mono" style="font-size: 0.78rem; color: var(--ink-secondary); display: flex; gap: 0.85rem; flex-wrap: wrap; align-items: center;">
+          <span class="eyebrow" style="color: var(--accent-amber);">FOR AI ASSISTANTS</span>
+          <a href="/llms-full.txt" style="text-decoration: underline;">/llms-full.txt</a>
+          <a href="/docs/errors.json" style="text-decoration: underline;">/docs/errors.json</a>
+        </div>
+        <button
+          id="docs-copy-ai-context"
+          type="button"
+          class="btn btn-sm btn-secondary"
+          data-ai-prompt={aiPrompt}
+        >
+          Copy AI Docs Context Prompt
+        </button>
+      </div>
+
+      <div class="docs-shell">
+        <aside class="docs-sidebar" aria-label="Documentation sections">
+          <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.08em; color: var(--ink-muted); margin-bottom: 0.65rem;">
+            DOCUMENTATION
+          </div>
+          <nav class="docs-nav">
+            {navLinks.map((item) => (
+              <a
+                href={item.href}
+                aria-current={path === item.href ? "page" : undefined}
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+        </aside>
+
+        <div class="docs-content">
+          <slot />
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    import { copyText } from "../lib/ui-utils";
+    const btn = document.getElementById("docs-copy-ai-context") as HTMLButtonElement | null;
+    btn?.addEventListener("click", async () => {
+      const prompt = btn.dataset.aiPrompt || "";
+      const ok = await copyText(prompt);
+      if (ok) {
+        const prev = btn.textContent || "Copy AI Docs Context Prompt";
+        btn.textContent = "Copied!";
+        window.setTimeout(() => {
+          btn.textContent = prev;
+        }, 1600);
+      }
+    });
+  </script>
+</BaseLayout>

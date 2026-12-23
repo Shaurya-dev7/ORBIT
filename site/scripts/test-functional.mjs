@@ -81,6 +81,7 @@ function runStaticAudit() {
       if (
         targetRoute.endsWith(".xml") ||
         targetRoute.endsWith(".txt") ||
+        targetRoute.endsWith(".json") ||
         targetRoute.endsWith(".svg") ||
         targetRoute.endsWith(".png")
       ) {
@@ -432,6 +433,71 @@ async function runBrowserAudit(routes) {
     assert.ok(contactRes.mailtoHref.includes("hybrid"));
     assert.equal(contactRes.copyLabel, "Copied");
     assert.ok(contactRes.submitStatus.length > 0);
+
+    // 6. Test /docs/quickstart/ scoped tabs and Copy
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/docs/quickstart/`, 1440, 900);
+    const qsRes = await evalJs(
+      cdp,
+      sessionId,
+      `(async () => {
+        const claudeTab = document.getElementById('qs-tab-claude');
+        claudeTab.click();
+        const claudeSelected = claudeTab.getAttribute('aria-selected') === 'true';
+        const claudeVisible = !document.getElementById('qs-panel-claude').hasAttribute('hidden');
+        const copyBtn = document.getElementById('qs-copy-btn');
+        copyBtn.click();
+        await new Promise(r => setTimeout(r, 80));
+        return { claudeSelected, claudeVisible, copyLabel: copyBtn.textContent };
+      })()`,
+    );
+    assert.equal(qsRes.claudeSelected, true);
+    assert.equal(qsRes.claudeVisible, true);
+    assert.equal(qsRes.copyLabel, "Copied");
+
+    // 7. Test /docs/errors/ live search, category pills, AI Fix Prompt copy, and reset
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/docs/errors/`, 1440, 900);
+    const errRes = await evalJs(
+      cdp,
+      sessionId,
+      `(async () => {
+        const input = document.getElementById('error-search');
+        input.value = 'OUTCOME_UNKNOWN';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        const filteredText = document.getElementById('error-match-count').textContent;
+
+        const copyAiBtn = document.querySelector('#outcome-unknown .copy-ai-fix-btn');
+        copyAiBtn.click();
+        await new Promise(r => setTimeout(r, 80));
+        const aiCopyLabel = copyAiBtn.textContent;
+
+        const mcpCat = document.querySelector('.err-cat-btn[data-cat="mcp"]');
+        mcpCat.click();
+        const mcpPressed = mcpCat.getAttribute('aria-pressed');
+
+        document.getElementById('error-reset-btn').click();
+        const resetText = document.getElementById('error-match-count').textContent;
+        return { filteredText, aiCopyLabel, mcpPressed, resetText };
+      })()`,
+    );
+    assert.match(errRes.filteredText, /Showing \d+ of \d+ errors/);
+    assert.ok(!errRes.filteredText.startsWith("Showing 0 "));
+    assert.equal(errRes.aiCopyLabel, "Copied!");
+    assert.equal(errRes.mcpPressed, "true");
+    assert.match(errRes.resetText, /Showing 53 of 53 errors/);
+
+    // 8. Test /blog/ post code Copy button
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/blog/outcome-unknown-crash-recovery/`, 1440, 900);
+    const blogRes = await evalJs(
+      cdp,
+      sessionId,
+      `(async () => {
+        const btn = document.querySelector('.blog-copy-btn');
+        btn.click();
+        await new Promise(r => setTimeout(r, 80));
+        return btn.textContent;
+      })()`,
+    );
+    assert.equal(blogRes, "Copied");
 
     console.log(`Live headless browser audit passed across ${routes.length} routes (Desktop 1440x900 + Mobile 390x844).`);
   } finally {

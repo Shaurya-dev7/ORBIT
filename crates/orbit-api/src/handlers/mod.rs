@@ -64,6 +64,7 @@ mod admin;
 mod cloud;
 mod coord;
 mod gateway;
+mod mcp;
 mod ops;
 mod tasks;
 
@@ -71,6 +72,7 @@ pub use admin::*;
 pub use cloud::*;
 pub use coord::*;
 pub use gateway::*;
+pub use mcp::*;
 pub use ops::*;
 pub use tasks::*;
 

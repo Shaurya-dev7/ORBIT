@@ -1,6 +1,6 @@
 # ORBIT on Oracle Cloud Always Free ARM64 (Ubuntu 24.04)
 
-Production single-node deployment kit for **ORBIT `v1.0.0`** on an Oracle Cloud Infrastructure (OCI) Ampere A1 ARM64 VM (up to 4 OCPUs / 24 GB RAM Always Free), backed by PostgreSQL 17, Caddy automatic TLS, and Docker OCI sandboxing.
+Production single-node deployment kit for **ORBIT `v1.0.0`** on an Oracle Cloud Infrastructure (OCI) Ampere A1 ARM64 VM (e.g., `2 OCPUs / 12 GB RAM` within Always Free `4 OCPUs / 24 GB RAM / 200 GB` limits), backed by PostgreSQL 17, Caddy automatic TLS, and Docker OCI sandboxing.
 
 ---
 

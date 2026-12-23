@@ -68,7 +68,7 @@ neon neon-auth domain add https://admin.<yourdomain> --branch <branch-id>
 
 ---
 
-## 5. Cron Trigger Check (`cloud/` Low-Balance Alerts)
+## 5. Cron Trigger & `/api/mcp` Streamable HTTP Proxy Check
 `cloud/wrangler.jsonc` declares `"crons": ["*/10 * * * *"]`. After `npx wrangler deploy`:
-1. Open **Workers & Pages -> `orbit-cloud-portal` -> Settings -> Triggers -> Cron Triggers**.
-2. Confirm `*/10 * * * *` is active so low-balance threshold alerts (`< $2.00`) dispatch automatically via Resend.
+1. Open **Workers & Pages -> `orbit-cloud-portal` -> Settings -> Triggers -> Cron Triggers** and confirm `*/10 * * * *` is active so low-balance threshold alerts (`< $2.00`) dispatch automatically via Resend.
+2. Verify `POST https://app.<yourdomain>/api/mcp` routes through `cloud/worker/index.ts` -> `${ORBIT_API_BASE_URL}/v1/mcp` cleanly (unauthenticated returns `401 ORBIT_API_KEY_REQUIRED` + `WWW-Authenticate: Bearer realm="ORBIT"`, valid `Bearer orb_...` returns JSON-RPC `initialize`).

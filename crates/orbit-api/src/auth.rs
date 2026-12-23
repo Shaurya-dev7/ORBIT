@@ -142,7 +142,11 @@ pub(crate) fn extract_token(headers: &HeaderMap) -> Option<&str> {
             }
         }
     }
-    if let Some(api_key) = headers.get("x-api-key").and_then(|v| v.to_str().ok()) {
+    if let Some(api_key) = headers
+        .get("x-api-key")
+        .or_else(|| headers.get("x-orbit-api-key"))
+        .and_then(|v| v.to_str().ok())
+    {
         let trimmed = api_key.trim();
         if !trimmed.is_empty() {
             return Some(trimmed);
