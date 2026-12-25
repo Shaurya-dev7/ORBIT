@@ -79,6 +79,12 @@ jobs:
         run: npm test --prefix sdk/typescript
 
       - name: Validate Docker Compose configs
+        env:
+          POSTGRES_PASSWORD: ci_placeholder_pg_password
+          S3_ACCESS_KEY: ci_placeholder_s3_access
+          S3_SECRET_KEY: ci_placeholder_s3_secret
+          ORBIT_BOOTSTRAP_ADMIN_KEY: orb_ci_placeholder_admin_key
+          ORBIT_WORKER_AUTH_TOKEN: ci_placeholder_worker_token
         run: |
           docker compose -f deploy/docker-compose.prod.yml config --quiet
           docker compose -f docker-compose.s3.yml config --quiet

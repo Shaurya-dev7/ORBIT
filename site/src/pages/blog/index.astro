@@ -1,6 +1,7 @@
 ---
 import { getCollection } from "astro:content";
 import BaseLayout from "../../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../../components/AlpinePageHeader.astro";
 import { SITE_URL } from "../../config/site";
 
 const posts = (await getCollection("blog")).sort((a, b) =>
@@ -20,26 +21,26 @@ const extraGraphNodes = [
   title="Engineering Blog — ORBIT"
   description="Systems-engineering deep dives on ORBIT's Rust execution kernel, OUTCOME_UNKNOWN crash recovery, 39 MB multi-agent scheduling, and zero-trust sandboxes."
   path="/blog/"
+  hasAlpineHeader={true}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Blog", path: "/blog/" },
   ]}
   extraGraphNodes={extraGraphNodes}
 >
+  <AlpinePageHeader
+    plate="services"
+    title="ENGINEERING BLOG"
+    subtitle="Notes on deterministic Rust agent kernels, crash recovery, and zero-trust AI infrastructure."
+  />
   <section class="section-band">
     <div class="container">
-      <div style="display: flex; justify-content: space-between; align-items: end; gap: 1rem; flex-wrap: wrap; margin-bottom: 2.25rem;">
-        <div>
-          <div class="eyebrow" style="margin-bottom: 0.75rem;">
-            <span class="ember-dot" aria-hidden="true"></span>
-            <span>SYSTEMS ENGINEERING LOG</span>
-          </div>
-          <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.5rem;">ORBIT Engineering Blog</h1>
-          <p class="lead" style="margin: 0;">
-            Notes on deterministic Rust agent kernels, crash recovery, and zero-trust AI infrastructure.
-          </p>
+      <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.75rem;">
+        <div class="eyebrow" style="margin: 0;">PUBLISHED DEEP DIVES ({posts.length})</div>
+        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+          <a href="/blogs/" class="btn btn-primary btn-sm">Open Editorial Blogs Hub &rarr;</a>
+          <a href="/rss.xml" class="btn btn-secondary btn-sm mono">RSS 2.0 Feed</a>
         </div>
-        <a href="/rss.xml" class="btn btn-secondary btn-sm mono">RSS 2.0 Feed</a>
       </div>
 
       <div style="display: grid; gap: 1.5rem;">

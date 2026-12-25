@@ -193,10 +193,11 @@ const orbit = new OpenAI({
         className="mono"
         style={{
           margin: 0,
-          padding: 12,
+          padding: 14,
           borderRadius: 6,
-          background: "#020617",
-          border: "1px solid var(--border-hairline)",
+          background: "var(--bg-alpine-night)",
+          color: "var(--ink-ivory)",
+          border: "1px solid #1E2430",
           fontSize: 12,
           overflowX: "auto",
           whiteSpace: "pre-wrap",

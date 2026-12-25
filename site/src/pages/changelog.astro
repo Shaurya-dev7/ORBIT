@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../components/AlpinePageHeader.astro";
 import { SITE_URL } from "../config/site";
 
 const extraGraphNodes = [
@@ -15,21 +16,18 @@ const extraGraphNodes = [
   title="Release Changelog — ORBIT"
   description="Release timeline for ORBIT v1.0.0 Core Kernel, v1.1 Adaptive 24-Provider Gateway, and Cloud & Enterprise Platform milestones."
   path="/changelog/"
+  hasAlpineHeader={true}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Changelog", path: "/changelog/" },
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <section class="section-band">
-    <div class="container">
-      <div class="eyebrow">Releases // Changelog</div>
-      <h1 style="margin: 0.5rem 0 0.75rem;">ORBIT Changelog</h1>
-      <p style="max-width: 68ch; color: var(--ink-secondary); margin: 0;">
-        Verified engineering milestones across the ORBIT Rust execution kernel, adaptive AI gateway, and multi-tenant Cloud control plane.
-      </p>
-    </div>
-  </section>
+  <AlpinePageHeader
+    plate="chaos"
+    title="CHANGELOG"
+    subtitle="Verified engineering milestones across the ORBIT Rust execution kernel, adaptive AI gateway, and multi-tenant Cloud control plane."
+  />
 
   <section class="section">
     <div class="container" style="display: grid; gap: 2rem; max-width: 74ch;">

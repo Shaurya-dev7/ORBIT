@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { handleCloudRequest, handleCloudScheduled } from "../worker/index";
+import { clearRateLimitForTest } from "../worker/security";
 import { clearPlatformSettingsCacheForTest } from "../worker/settings";
 import type { CloudEnv } from "../worker/types";
 
@@ -30,10 +31,11 @@ const BASE_ENV: CloudEnv = {
 describe("ORBIT Cloud Worker BFF & Webhooks", () => {
   beforeEach(() => {
     clearPlatformSettingsCacheForTest();
+    clearRateLimitForTest();
   });
 
   it("rejects unauthenticated /api/cloud/* requests with 401", async () => {
-    const req = new Request("https://cloud.orbit.dev/api/cloud/credits", {
+    const req = new Request("http://127.0.0.1/api/cloud/credits", {
       method: "GET",
     });
     const res = await handleCloudRequest(req, BASE_ENV);
@@ -71,14 +73,14 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const r1 = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/provider-keys", {
+      new Request("http://127.0.0.1/api/cloud/provider-keys", {
         headers: { "x-orbit-dev-user": "alice@startup.io" },
       }),
       BASE_ENV,
       mockFetch,
     );
     const r2 = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/provider-keys", {
+      new Request("http://127.0.0.1/api/cloud/provider-keys", {
         headers: { "x-orbit-dev-user": "bob@other.io" },
       }),
       BASE_ENV,
@@ -98,7 +100,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
   it("validates Dodo webhook HMAC, enforces $25 minimum, and forwards exact NanoUsd + external_ref", async () => {
     const noopFetch: typeof fetch = async () => new Response("{}", { status: 404 });
-    const badReq = new Request("https://cloud.orbit.dev/api/cloud/webhooks/dodo", {
+    const badReq = new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
       method: "POST",
       headers: { "webhook-signature": "deadbeef" },
       body: JSON.stringify({ payment_id: "p1", amount_cents: 2500, metadata: { tenant_id: "u_1234" } }),
@@ -112,7 +114,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       metadata: { tenant_id: "u_1234" },
     });
     const smallSig = await signHmacHex(BASE_ENV.DODO_WEBHOOK_SECRET!, smallBody);
-    const smallReq = new Request("https://cloud.orbit.dev/api/cloud/webhooks/dodo", {
+    const smallReq = new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
       method: "POST",
       headers: { "webhook-signature": `v1=${smallSig}` },
       body: smallBody,
@@ -127,7 +129,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       metadata: { tenant_id: "u_1234567890ab" },
     });
     const okSig = await signHmacHex(BASE_ENV.DODO_WEBHOOK_SECRET!, okBody);
-    const okReq = new Request("https://cloud.orbit.dev/api/cloud/webhooks/dodo", {
+    const okReq = new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
       method: "POST",
       headers: { "webhook-signature": okSig },
       body: okBody,
@@ -149,7 +151,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
   it("validates Razorpay webhook HMAC, enforces ₹2,000 minimum, and converts paise to integer NanoUsd", async () => {
     const noopFetch: typeof fetch = async () => new Response("{}", { status: 404 });
-    const badReq = new Request("https://cloud.orbit.dev/api/cloud/webhooks/razorpay", {
+    const badReq = new Request("http://127.0.0.1/api/cloud/webhooks/razorpay", {
       method: "POST",
       headers: { "x-razorpay-signature": "bad" },
       body: JSON.stringify({}),
@@ -161,7 +163,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       payload: { payment: { entity: { id: "pay_low", amount: 50_000, notes: { tenant_id: "u_abcd" } } } },
     });
     const smallSig = await signHmacHex(BASE_ENV.RAZORPAY_WEBHOOK_SECRET!, smallBody);
-    const smallReq = new Request("https://cloud.orbit.dev/api/cloud/webhooks/razorpay", {
+    const smallReq = new Request("http://127.0.0.1/api/cloud/webhooks/razorpay", {
       method: "POST",
       headers: { "x-razorpay-signature": smallSig },
       body: smallBody,
@@ -174,7 +176,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       payload: { payment: { entity: { id: "pay_2k", amount: 200_000, notes: { tenant_id: "u_abcd" } } } },
     });
     const okSig = await signHmacHex(BASE_ENV.RAZORPAY_WEBHOOK_SECRET!, okBody);
-    const okReq = new Request("https://cloud.orbit.dev/api/cloud/webhooks/razorpay", {
+    const okReq = new Request("http://127.0.0.1/api/cloud/webhooks/razorpay", {
       method: "POST",
       headers: { "x-razorpay-signature": okSig },
       body: okBody,
@@ -225,7 +227,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const blockedRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/bootstrap", {
+      new Request("http://127.0.0.1/api/cloud/bootstrap", {
         method: "POST",
         headers: { "x-orbit-dev-user": "newuser@startup.io" },
       }),
@@ -238,7 +240,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
     // Existing tenant check via explicit sub override
     const existingRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/bootstrap", {
+      new Request("http://127.0.0.1/api/cloud/bootstrap", {
         method: "POST",
         headers: { "x-orbit-dev-user": "existing@startup.io" },
       }),
@@ -275,7 +277,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       payload: { payment: { entity: { id: "pay_live_9283", amount: 200_000, notes: { tenant_id: "u_fx1" } } } },
     });
     const okSig = await signHmacHex(BASE_ENV.RAZORPAY_WEBHOOK_SECRET!, okBody);
-    const req = new Request("https://cloud.orbit.dev/api/cloud/webhooks/razorpay", {
+    const req = new Request("http://127.0.0.1/api/cloud/webhooks/razorpay", {
       method: "POST",
       headers: { "x-razorpay-signature": okSig },
       body: okBody,
@@ -363,7 +365,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
     // Authenticated /api/cloud/* MUST NOT return permissive Access-Control-Allow-Origin: *
     const bootRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/bootstrap", {
+      new Request("http://127.0.0.1/api/cloud/bootstrap", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@startup.io" },
       }),
@@ -410,7 +412,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const boot = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/bootstrap", {
+      new Request("http://127.0.0.1/api/cloud/bootstrap", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@acme.io" },
       }),
@@ -423,7 +425,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(bootJson.profile).toBeNull();
 
     const put = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/profile", {
+      new Request("http://127.0.0.1/api/cloud/profile", {
         method: "PUT",
         headers: {
           "x-orbit-dev-user": "alice@acme.io",
@@ -452,7 +454,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const badPack = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/checkout/razorpay/order", {
+      new Request("http://127.0.0.1/api/cloud/checkout/razorpay/order", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ pack_id: "hacked_1_paise" }),
@@ -498,7 +500,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const orderResp = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/checkout/razorpay/order", {
+      new Request("http://127.0.0.1/api/cloud/checkout/razorpay/order", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ pack_id: "starter_2k" }),
@@ -510,7 +512,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(persistedAmount).toBe(200_000);
 
     const forged = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/checkout/razorpay/verify", {
+      new Request("http://127.0.0.1/api/cloud/checkout/razorpay/verify", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@acme.io", "content-type": "application/json" },
         body: JSON.stringify({
@@ -525,7 +527,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(forged.status).toBe(401);
 
     const crossTenant = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/checkout/razorpay/verify", {
+      new Request("http://127.0.0.1/api/cloud/checkout/razorpay/verify", {
         method: "POST",
         headers: { "x-orbit-dev-user": "bob@other.io", "content-type": "application/json" },
         body: JSON.stringify({
@@ -541,7 +543,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
     const validSig = await signHmacHex("rzp_secret_789", "order_rzp_001|pay_123");
     const verified = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/checkout/razorpay/verify", {
+      new Request("http://127.0.0.1/api/cloud/checkout/razorpay/verify", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@acme.io", "content-type": "application/json" },
         body: JSON.stringify({
@@ -600,7 +602,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const sessResp = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/checkout/dodo/session", {
+      new Request("http://127.0.0.1/api/cloud/checkout/dodo/session", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ pack_id: "starter_25" }),
@@ -625,7 +627,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     });
     const sig = await signHmacHex("rzp_sec_456", webhookBody);
     const whResp = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/webhooks/razorpay", {
+      new Request("http://127.0.0.1/api/cloud/webhooks/razorpay", {
         method: "POST",
         headers: { "x-razorpay-signature": sig },
         body: webhookBody,
@@ -756,7 +758,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     });
     const sig = await signHmacHex("rzp_sec_456", whBody);
     await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/webhooks/razorpay", {
+      new Request("http://127.0.0.1/api/cloud/webhooks/razorpay", {
         method: "POST",
         headers: { "x-razorpay-signature": sig },
         body: whBody,
@@ -768,7 +770,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
     // (b) Security alert email on API key creation (raw_key NEVER in email)
     await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "sec@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ name: "ci-key" }),
@@ -801,7 +803,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
     // (d) Privacy withdrawal & deletion proxy + emails
     const wdRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/privacy/withdraw-consent", {
+      new Request("http://127.0.0.1/api/cloud/privacy/withdraw-consent", {
         method: "POST",
         headers: { "x-orbit-dev-user": "dpdp@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ reason: "User request" }),
@@ -812,7 +814,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(wdRes.status).toBe(200);
 
     const delRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/privacy/delete-workspace", {
+      new Request("http://127.0.0.1/api/cloud/privacy/delete-workspace", {
         method: "POST",
         headers: { "x-orbit-dev-user": "dpdp@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ confirmation: "u_dpdp" }),
@@ -874,7 +876,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(stRes.headers.get("access-control-allow-origin")).toBe("*");
 
     const invRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/team/invites", {
+      new Request("http://127.0.0.1/api/cloud/team/invites", {
         method: "POST",
         headers: { "x-orbit-dev-user": "founder@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ email: "teammate@acme.io", role: "developer" }),
@@ -887,7 +889,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(invJson.invite_url).toContain("?invite=orb_inv_test123");
 
     const accRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/team/invites/accept", {
+      new Request("http://127.0.0.1/api/cloud/team/invites/accept", {
         method: "POST",
         headers: { "x-orbit-dev-user": "teammate@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ invite_token: "orb_inv_test123", accepting_email: "spoofed@evil.io" }),
@@ -899,7 +901,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(acceptedEmail).toBe("teammate@acme.io");
 
     const spoofRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/activation", {
+      new Request("http://127.0.0.1/api/cloud/activation", {
         method: "GET",
         headers: {
           "x-orbit-dev-user": "attacker@evil.io",
@@ -915,7 +917,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
   it("enforces login + onboarding gate on POST /api/cloud/api-keys and proxies POST /api/mcp", async () => {
     // 1. Unauthenticated POST /api/cloud/api-keys -> 401
     const unauthRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: "my-key" }),
@@ -926,7 +928,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
 
     // 2. Authenticated user with onboarding_completed: false -> 403 ONBOARDING_REQUIRED
     const notOnboardedRes = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "new@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ name: "my-key" }),
@@ -970,7 +972,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     };
 
     const resA = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice2@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ name: "alice-key", tenant_id: "u_spoofed_victim" }),
@@ -979,7 +981,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       multiUserFetch,
     );
     const resB = await handleCloudRequest(
-      new Request("https://cloud.orbit.dev/api/cloud/api-keys", {
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "bob2@acme.io", "content-type": "application/json" },
         body: JSON.stringify({ name: "bob-key", tenant_id: "u_spoofed_victim" }),
@@ -1034,5 +1036,88 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     );
     expect(mcpOk.status).toBe(200);
     expect(seenMcpAuth).toBe("Bearer orb_valid_mcp_key");
+  });
+
+  it("blocks CLOUD_DEV_AUTH_BYPASS on non-loopback hosts, enforces rate limits (excluding webhooks), payload limits, and security headers", async () => {
+    // 1. Non-loopback host MUST reject x-orbit-dev-user even if CLOUD_DEV_AUTH_BYPASS=1
+    const nonLoopback = await handleCloudRequest(
+      new Request("https://app.orbitkernel.dev/api/cloud/bootstrap", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "victim@acme.io" },
+      }),
+      BASE_ENV,
+    );
+    expect(nonLoopback.status).toBe(401);
+    expect(nonLoopback.headers.get("cache-control")).toBe("private, no-store");
+    expect(nonLoopback.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(nonLoopback.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(nonLoopback.headers.get("x-frame-options")).toBe("DENY");
+
+    // 2. Oversized payload on /api/public/enterprise-leads returns 413
+    const hugeBody = JSON.stringify({ company_name: "A".repeat(70_000) });
+    const tooLarge = await handleCloudRequest(
+      new Request("https://app.orbitkernel.dev/api/public/enterprise-leads", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.9" },
+        body: hugeBody,
+      }),
+      BASE_ENV,
+    );
+    expect(tooLarge.status).toBe(413);
+
+    // 3. Rate limit on /api/public/enterprise-leads returns 429 + Retry-After after 10 requests
+    for (let i = 0; i < 10; i++) {
+      const ok = await handleCloudRequest(
+        new Request("https://app.orbitkernel.dev/api/public/enterprise-leads", {
+          method: "POST",
+          headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.42" },
+          body: JSON.stringify({ company_name: "Acme", email: "cto@acme.io" }),
+        }),
+        BASE_ENV,
+        async () => new Response(JSON.stringify({ accepted: true, lead_id: `l_${i}` }), { status: 201 }),
+      );
+      expect(ok.status).toBe(201);
+    }
+    const throttled = await handleCloudRequest(
+      new Request("https://app.orbitkernel.dev/api/public/enterprise-leads", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "198.51.100.42" },
+        body: JSON.stringify({ company_name: "Acme", email: "cto@acme.io" }),
+      }),
+      BASE_ENV,
+    );
+    expect(throttled.status).toBe(429);
+    expect(Number(throttled.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+
+    // 4. Verified payment webhooks from the same IP are NOT blocked by user rate limits
+    const rzpBody = JSON.stringify({
+      event: "payment.captured",
+      payload: {
+        payment: {
+          entity: {
+            id: "pay_burst_1",
+            order_id: "order_burst_1",
+            amount: 200000,
+            currency: "INR",
+            notes: { tenant_id: "u_burst" },
+          },
+        },
+      },
+    });
+    const sig = await signHmacHex("rzp_sec_456", rzpBody);
+    const webhookRes = await handleCloudRequest(
+      new Request("https://app.orbitkernel.dev/api/cloud/webhooks/razorpay", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "cf-connecting-ip": "198.51.100.42",
+          "x-razorpay-signature": sig,
+        },
+        body: rzpBody,
+      }),
+      BASE_ENV,
+      async () => new Response(JSON.stringify({ credited: true, invoice_number: "ORB/26-27/0099" }), { status: 200 }),
+    );
+    expect(webhookRes.status).toBe(200);
   });
 });

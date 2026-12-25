@@ -53,6 +53,10 @@ export function initTabGroups(root: ParentNode = document): void {
       for (const t of tabs) {
         const isSel = t.dataset.tab === key;
         t.classList.toggle("is-active", isSel);
+        if (t.classList.contains("btn")) {
+          t.classList.toggle("btn-primary", isSel);
+          t.classList.toggle("btn-secondary", !isSel);
+        }
         t.setAttribute("aria-selected", isSel ? "true" : "false");
         t.setAttribute("tabindex", isSel ? "0" : "-1");
         if (isSel && focusTab) t.focus();

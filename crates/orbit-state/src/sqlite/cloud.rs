@@ -253,6 +253,15 @@ impl SqliteStore {
             .fetch_one(&mut *tx)
             .await?;
         let current = row_to_credit_account(&acc_row)?;
+        if amount_nano_usd < 0 && current.balance_nano_usd.saturating_add(amount_nano_usd) < 0 {
+            return Err(StateError::Core(CoreError::InvalidInput {
+                reason: format!(
+                    "INSUFFICIENT_BALANCE_FOR_DEDUCTION: cannot deduct {} NanoUsd from current balance {} NanoUsd",
+                    amount_nano_usd.saturating_abs(),
+                    current.balance_nano_usd
+                ),
+            }));
+        }
         let new_balance = current.balance_nano_usd.saturating_add(amount_nano_usd);
         let new_credited = current
             .lifetime_credited_nano_usd

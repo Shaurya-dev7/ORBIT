@@ -1,6 +1,7 @@
 ---
 import { getCollection, render } from "astro:content";
 import BaseLayout from "../../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../../components/AlpinePageHeader.astro";
 import { LEGAL_ENTITY_NAME, SITE_URL } from "../../config/site";
 
 export async function getStaticPaths() {
@@ -31,6 +32,7 @@ const extraGraphNodes = [
   title={post.data.seoTitle ?? `${post.data.title} — ORBIT`}
   description={post.data.description}
   path={path}
+  hasAlpineHeader={true}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Blog", path: "/blog/" },
@@ -38,21 +40,20 @@ const extraGraphNodes = [
   ]}
   extraGraphNodes={extraGraphNodes}
 >
+  <AlpinePageHeader
+    plate="services"
+    eyebrow={`${post.data.pubDate} · ${post.data.readingTime}`}
+    title={post.data.title}
+    subtitle={post.data.summary}
+  />
   <section class="section-band">
     <div class="container">
       <article class="prose-narrow blog-article" style="max-width: 74ch;">
-        <div class="mono" style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.75rem; display: flex; gap: 0.75rem; flex-wrap: wrap;">
+        <div class="mono" style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 1.5rem; display: flex; gap: 0.75rem; flex-wrap: wrap;">
           <a href="/blog/" style="text-decoration: underline;">&larr; All Posts</a>
           <span>&middot;</span>
-          <span>{post.data.pubDate}</span>
-          <span>&middot;</span>
-          <span>{post.data.readingTime}</span>
+          <span>{post.data.tags.join(" · ")}</span>
         </div>
-
-        <h1 style="font-size: clamp(1.85rem, 3.6vw, 2.65rem); margin-bottom: 0.75rem;">
-          {post.data.title}
-        </h1>
-        <p class="lead" style="margin: 0 0 1.75rem;">{post.data.summary}</p>
 
         <div class="blog-body">
           <Content />
@@ -109,8 +110,9 @@ const extraGraphNodes = [
   }
 
   .blog-body :global(pre) {
-    background: var(--bg-trench);
-    border: 1px solid var(--border-hairline);
+    background: var(--bg-alpine-night);
+    color: var(--ink-ivory);
+    border: 1px solid #1e2430;
     border-radius: 6px;
     padding: 1rem;
     overflow-x: auto;

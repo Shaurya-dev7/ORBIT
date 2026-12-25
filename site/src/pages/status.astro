@@ -1,5 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../components/AlpinePageHeader.astro";
 import { SITE_URL } from "../config/site";
 
 const extraGraphNodes = [
@@ -15,51 +16,51 @@ const extraGraphNodes = [
   title="System Status — ORBIT"
   description="Live operational status for the ORBIT Execution Kernel, 24-Provider AI Gateway, Cloud Portal & Auth, and CGST Rule 46 Billing & Invoicing."
   path="/status/"
+  hasAlpineHeader={true}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Status", path: "/status/" },
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <section class="section-band">
-    <div class="container">
-      <div class="eyebrow">Telemetry // System Status</div>
-      <h1 style="margin: 0.5rem 0 0.75rem;">ORBIT System Status</h1>
-      <p id="status-summary" style="color: var(--ink-secondary); margin: 0;">
-        All core subsystems are nominal. Live telemetry refreshes automatically when connected to a public status endpoint.
-      </p>
-    </div>
-  </section>
+  <AlpinePageHeader
+    plate="chaos"
+    title="SYSTEM STATUS"
+    subtitle="All core subsystems are nominal. Live telemetry refreshes automatically when connected to a public status endpoint."
+  />
 
   <section class="section">
     <div class="container">
+      <p id="status-summary" class="mono" style="color: var(--ink-muted); margin: 0 0 1.25rem; font-size: 0.875rem;">
+        Operational baseline verified — polling public health telemetry when configured.
+      </p>
       <div class="hairline-grid cols-2">
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">KERNEL</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">ORBIT Execution Kernel</h2>
-            <p id="status-kernel" class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+            <p id="status-kernel" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
           </div>
         </div>
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">GATEWAY</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">24-Provider AI Gateway</h2>
-            <p id="status-providers" class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+            <p id="status-providers" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
           </div>
         </div>
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">CONTROL PLANE</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">Cloud Portal &amp; Auth</h2>
-            <p class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+            <p class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
           </div>
         </div>
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">TREASURY</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">Billing &amp; Rule 46 Invoicing</h2>
-            <p class="mono" style="margin: 0; font-size: 0.875rem; color: #34d399;">Operational</p>
+            <p class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
           </div>
         </div>
       </div>

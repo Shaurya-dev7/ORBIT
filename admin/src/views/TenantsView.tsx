@@ -43,6 +43,7 @@ export const TenantsView: React.FC<Props> = ({
   const [piiPreset, setPiiPreset] = useState("global_standard");
   const [dailyCapUsd, setDailyCapUsd] = useState("25");
   const [loopHealing, setLoopHealing] = useState(true);
+  const [creditOp, setCreditOp] = useState<"add" | "deduct">("add");
   const [creditKind, setCreditKind] = useState("adjustment");
   const [creditUsd, setCreditUsd] = useState("10");
   const [creditRef, setCreditRef] = useState("");
@@ -504,16 +505,76 @@ export const TenantsView: React.FC<Props> = ({
                 </button>
               </div>
 
-              <div className="card" style={{ background: "#0d1018", display: "grid", gap: 8 }}>
-                <strong style={{ fontSize: 12 }}>Manual Credit Adjust / Grant</strong>
+              <div
+                className="card"
+                style={{
+                  background: creditOp === "deduct" ? "rgba(239, 68, 68, 0.06)" : "#0d1018",
+                  borderColor: creditOp === "deduct" ? "rgba(239, 68, 68, 0.45)" : undefined,
+                  display: "grid",
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <strong style={{ fontSize: 12 }}>Manual Credit Adjust / Grant</strong>
+                  {creditOp === "deduct" ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ fontSize: 11, padding: "2px 8px", borderColor: "rgba(239, 68, 68, 0.5)", color: "#fca5a5" }}
+                      onClick={() => {
+                        const balUsd = Math.max(0, detail.credits.balance_nano_usd) / 1_000_000_000;
+                        setCreditUsd(balUsd === 0 ? "0" : balUsd.toFixed(6).replace(/\.?0+$/, ""));
+                        setCreditDesc("Zero out balance");
+                      }}
+                    >
+                      Zero Out Balance
+                    </button>
+                  ) : null}
+                </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-                  <select className="select" value={creditKind} onChange={(e) => setCreditKind(e.target.value)}>
+                  <button
+                    type="button"
+                    className={`btn ${creditOp === "add" ? "btn-primary" : ""}`}
+                    style={{ fontSize: 12 }}
+                    onClick={() => setCreditOp("add")}
+                  >
+                    + Add Credits
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{
+                      fontSize: 12,
+                      background: creditOp === "deduct" ? "#b91c1c" : undefined,
+                      borderColor: creditOp === "deduct" ? "#ef4444" : undefined,
+                      color: creditOp === "deduct" ? "#ffffff" : "#fca5a5",
+                    }}
+                    onClick={() => {
+                      setCreditOp("deduct");
+                      setCreditKind("adjustment");
+                    }}
+                  >
+                    - Deduct / Remove Credits
+                  </button>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+                  <select
+                    className="select"
+                    value={creditOp === "deduct" ? "adjustment" : creditKind}
+                    disabled={creditOp === "deduct"}
+                    onChange={(e) => setCreditKind(e.target.value)}
+                  >
                     <option value="starter_grant">starter_grant</option>
                     <option value="top_up">top_up</option>
                     <option value="refund">refund</option>
                     <option value="adjustment">adjustment</option>
                   </select>
-                  <input className="input mono" value={creditUsd} onChange={(e) => setCreditUsd(e.target.value)} placeholder="USD (e.g. 10)" />
+                  <input
+                    className="input mono"
+                    value={creditUsd}
+                    onChange={(e) => setCreditUsd(e.target.value)}
+                    placeholder={creditOp === "deduct" ? "Deduct USD (e.g. 6)" : "Add USD (e.g. 10)"}
+                  />
                 </div>
                 <input
                   className="input mono"
@@ -529,18 +590,27 @@ export const TenantsView: React.FC<Props> = ({
                 />
                 <button
                   className="btn btn-primary"
+                  style={
+                    creditOp === "deduct"
+                      ? { background: "#dc2626", borderColor: "#ef4444", color: "#ffffff" }
+                      : undefined
+                  }
+                  disabled={!Number.isFinite(Number(creditUsd)) || Number(creditUsd) <= 0}
                   onClick={() => {
                     const tid = detail.tenant.tenant.tenant_id;
-                    const nano = Math.round(Number(creditUsd) * 1_000_000_000);
+                    const absNano = Math.round(Math.abs(Number(creditUsd)) * 1_000_000_000);
+                    const signedNano = creditOp === "deduct" ? -absNano : absNano;
+                    const effectiveKind = creditOp === "deduct" ? "adjustment" : creditKind;
+                    const verb = creditOp === "deduct" ? "Deduct" : "Credit";
                     onConfirm({
-                      title: `Adjust Credits for ${tid}`,
-                      description: `Credits ${creditUsd} USD (${nano} NanoUsd) as ${creditKind}.`,
+                      title: `${verb} Credits for ${tid}`,
+                      description: `${verb} ${creditUsd} USD (${signedNano} NanoUsd) as ${effectiveKind}.`,
                       onConfirm: async (reason) => {
                         await api.post(
                           `/api/admin/tenants/${encodeURIComponent(tid)}/credits/adjust`,
                           {
-                            amount_nano_usd: nano,
-                            kind: creditKind,
+                            amount_nano_usd: signedNano,
+                            kind: effectiveKind,
                             external_ref: creditRef.trim() || `admin_${Date.now()}`,
                             description: creditDesc,
                             enforce_credits: true,
@@ -552,7 +622,7 @@ export const TenantsView: React.FC<Props> = ({
                     });
                   }}
                 >
-                  Apply Credit Adjustment
+                  {creditOp === "deduct" ? "Deduct Credits" : "Apply Credit Adjustment"}
                 </button>
               </div>
             </div>

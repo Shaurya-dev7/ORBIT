@@ -10,6 +10,15 @@ import {
   Trash2,
 } from "lucide-react";
 import { ConnectOrbitPanel } from "./components/ConnectOrbitPanel";
+import { OrbitAuthPage } from "./components/OrbitAuthPage";
+import { OrbitCloudDocs } from "./components/OrbitCloudDocs";
+import { OrbitCloudLanding } from "./components/OrbitCloudLanding";
+import { restoreNeonSessionJwt, signOutNeon } from "./lib/neonAuth";
+import {
+  captureHandoffFromWindow,
+  clearStoredHandoff,
+  type CloudHandoffState,
+} from "./lib/handoff";
 
 type TabId = "onboarding" | "wallet" | "keys";
 type SdkTab = "python" | "typescript" | "curl";
@@ -197,7 +206,6 @@ export default function App() {
   const [jwtToken, setJwtToken] = useState<string>(
     () => localStorage.getItem("orbit_cloud_jwt") ?? "",
   );
-  const [loginEmailInput, setLoginEmailInput] = useState("");
   const [tab, setTab] = useState<TabId>("onboarding");
   const [sdkTab, setSdkTab] = useState<SdkTab>("python");
 
@@ -214,8 +222,21 @@ export default function App() {
   const [busy, setBusy] = useState(false);
 
   // Stage 1-3 Progressive Onboarding & Billing Profile
+  const [handoff] = useState<CloudHandoffState | null>(() => captureHandoffFromWindow());
+  const [showAuth, setShowAuth] = useState<boolean>(() => {
+    const p = new URLSearchParams(window.location.search).get("intent");
+    return p === "login" || p === "signup" || p === "credits";
+  });
+  const [showDocs, setShowDocs] = useState<boolean>(() => {
+    return (
+      window.location.pathname.startsWith("/docs") ||
+      new URLSearchParams(window.location.search).get("view") === "docs"
+    );
+  });
   const [signupConsent, setSignupConsent] = useState(false);
-  const [onboardAccountType, setOnboardAccountType] = useState<"individual" | "organization">("individual");
+  const [onboardAccountType, setOnboardAccountType] = useState<"individual" | "organization">(
+    () => (handoff?.workspace === "organization" ? "organization" : "individual"),
+  );
   const [onboardWorkspaceName, setOnboardWorkspaceName] = useState("");
   const [onboardOrgName, setOnboardOrgName] = useState("");
   const [onboardSlug, setOnboardSlug] = useState("");
@@ -234,7 +255,9 @@ export default function App() {
   const [billAddress, setBillAddress] = useState("");
   const [billPhone, setBillPhone] = useState("");
   const [billSavedMsg, setBillSavedMsg] = useState<string | null>(null);
-  const [checkoutTab, setCheckoutTab] = useState<"inr" | "usd">("inr");
+  const [checkoutTab, setCheckoutTab] = useState<"inr" | "usd">(
+    () => (handoff?.currency === "USD" ? "usd" : "inr"),
+  );
   const [checkoutMsg, setCheckoutMsg] = useState<string | null>(null);
   const [invoices, setInvoices] = useState<BillingInvoiceDto[]>([]);
   const [selectedInvoice, setSelectedInvoice] = useState<BillingInvoiceDto | null>(null);
@@ -278,6 +301,17 @@ export default function App() {
       }
       const data = (await res.json()) as BootstrapPayload;
       setBootstrap(data);
+      if (data.onboarding_completed && handoff) {
+        if (handoff.intent === "credits") {
+          setTab("wallet");
+          if (handoff.currency === "USD") setCheckoutTab("usd");
+          else if (handoff.currency === "INR") setCheckoutTab("inr");
+        } else if (handoff.intent === "mcp") {
+          setTab("onboarding");
+          setShowConnectStudio(true);
+        }
+        clearStoredHandoff();
+      }
       if (data.guardrails?.daily_spend_cap_nano_usd) {
         setDailyCapUsd(String(data.guardrails.daily_spend_cap_nano_usd / 1_000_000_000));
       }
@@ -355,15 +389,35 @@ export default function App() {
     void loadPortal();
   }, [loadPortal]);
 
-  const handleDevSignIn = (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleaned = loginEmailInput.trim();
+  useEffect(() => {
+    if (jwtToken || devEmail || !neonAuthUrl) return;
+    let cancelled = false;
+    void restoreNeonSessionJwt(neonAuthUrl).then((res) => {
+      if (cancelled || !res?.token) return;
+      localStorage.setItem("orbit_cloud_jwt", res.token);
+      setJwtToken(res.token);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [jwtToken, devEmail, neonAuthUrl]);
+
+  const handleNeonAuthenticated = (token: string) => {
+    localStorage.setItem("orbit_cloud_jwt", token);
+    setJwtToken(token);
+  };
+
+  const handleDevSignIn = (email: string) => {
+    const cleaned = email.trim();
     if (!cleaned) return;
     localStorage.setItem("orbit_cloud_dev_email", cleaned);
     setDevEmail(cleaned);
   };
 
   const handleSignOut = () => {
+    if (neonAuthUrl) {
+      void signOutNeon(neonAuthUrl);
+    }
     localStorage.removeItem("orbit_cloud_dev_email");
     localStorage.removeItem("orbit_cloud_jwt");
     setDevEmail("");
@@ -846,97 +900,37 @@ export default function App() {
   };
 
   if (!jwtToken && !devEmail) {
-    return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div className="card" style={{ width: "100%", maxWidth: 460 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-            <Lock size={18} strokeWidth={1.5} color="#6366f1" />
-            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>ORBIT Cloud Portal</h1>
-          </div>
-          <p style={{ color: "var(--text-secondary)", fontSize: 13, marginTop: 0 }}>
-            BYOK Multi-Provider Execution Kernel, Dynamic PII Shield &amp; Prepaid Governance.
-          </p>
-          <label
-            style={{
-              display: "flex",
-              alignItems: "flex-start",
-              gap: 8,
-              fontSize: 12,
-              color: "var(--text-secondary)",
-              marginBottom: 14,
-              cursor: "pointer",
+    if (!showAuth) {
+      if (showDocs) {
+        return (
+          <OrbitCloudDocs
+            siteBaseUrl={SITE_BASE}
+            onBackHome={() => setShowDocs(false)}
+            onOpenAuth={() => {
+              setShowDocs(false);
+              setShowAuth(true);
             }}
-          >
-            <input
-              type="checkbox"
-              checked={signupConsent}
-              onChange={(e) => setSignupConsent(e.target.checked)}
-            />
-            <span>
-              <strong>DPDP Notice (v2026-12-v1):</strong> Data collected: name, email, workspace
-              profile &amp; execution telemetry. Purposes: authentication, governed agent execution,
-              billing &amp; 1-year security audit. I agree to ORBIT&apos;s{" "}
-              <a
-                href={`${SITE_BASE}/terms/`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: "var(--accent-primary)", textDecoration: "underline" }}
-              >
-                Terms of Service
-              </a>{" "}
-              and{" "}
-              <a
-                href={`${SITE_BASE}/privacy/`}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ color: "var(--accent-primary)", textDecoration: "underline" }}
-              >
-                Privacy Policy
-              </a>
-              .
-            </span>
-          </label>
-          {neonAuthUrl ? (
-            <a
-              href={signupConsent ? neonAuthUrl : "#"}
-              onClick={(e) => {
-                if (!signupConsent) e.preventDefault();
-              }}
-              className="btn btn-primary"
-              style={{
-                width: "100%",
-                justifyContent: "center",
-                textDecoration: "none",
-                marginBottom: 16,
-                opacity: signupConsent ? 1 : 0.45,
-                pointerEvents: signupConsent ? "auto" : "none",
-              }}
-            >
-              Continue with Neon Managed Auth (Google / GitHub / Email)
-            </a>
-          ) : null}
-          <form onSubmit={handleDevSignIn} style={{ display: "grid", gap: 10 }}>
-            <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              Local Dev Sign-In (requires CLOUD_DEV_AUTH_BYPASS=1 on Worker)
-            </label>
-            <input
-              className="input"
-              type="email"
-              placeholder="founder@startup.dev"
-              value={loginEmailInput}
-              onChange={(e) => setLoginEmailInput(e.target.value)}
-            />
-            <button
-              className="btn btn-primary"
-              type="submit"
-              disabled={!signupConsent}
-              style={{ justifyContent: "center" }}
-            >
-              Enter Cloud Portal
-            </button>
-          </form>
-        </div>
-      </div>
+          />
+        );
+      }
+      return (
+        <OrbitCloudLanding
+          siteBaseUrl={SITE_BASE}
+          onOpenAuth={() => setShowAuth(true)}
+          onOpenDocs={() => setShowDocs(true)}
+        />
+      );
+    }
+    return (
+      <OrbitAuthPage
+        neonAuthUrl={neonAuthUrl}
+        siteBaseUrl={SITE_BASE}
+        signupConsent={signupConsent}
+        onConsentChange={setSignupConsent}
+        onAuthenticated={handleNeonAuthenticated}
+        onDevSignIn={handleDevSignIn}
+        onBack={() => setShowAuth(false)}
+      />
     );
   }
 
@@ -944,20 +938,30 @@ export default function App() {
     const emailDomain = (bootstrap.email.split("@")[1] ?? "").toLowerCase();
     const isPersonalEmail = PERSONAL_EMAIL_DOMAINS.includes(emailDomain);
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
-        <div className="card" style={{ width: "100%", maxWidth: 560 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <h1 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>15-Second Workspace Setup</h1>
-            <button className="btn" onClick={handleSignOut}>Sign out</button>
+      <div style={{ minHeight: "100svh", background: "var(--bg-paper)" }}>
+        <div className="alpine-login-mobile-strip" style={{ display: "flex", height: 76 }}>
+          <img src="/assets/alpine-login.jpg" alt="" />
+          <span>ORBIT CLOUD // STAGE 2 WORKSPACE ONBOARDING</span>
+        </div>
+        <div style={{ maxWidth: 620, margin: "0 auto", padding: "32px 20px" }}>
+          <div className="onboarding-stepper" aria-label="Onboarding progress">
+            <div className="onboarding-step is-done">01 Auth &#10003;</div>
+            <div className="onboarding-step is-active">02 Workspace</div>
+            <div className="onboarding-step">03 API Key</div>
           </div>
-          <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--text-secondary)" }}>
-            Choose how you&apos;re using ORBIT. You can upgrade Individual → Organization anytime without changing your tenant ID, keys, or credits.
-          </p>
-          {errorMsg ? (
-            <div className="card" style={{ borderColor: "#f43f5e", color: "#fda4af", marginBottom: 12 }}>
-              {errorMsg}
+          <div className="card">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
+              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>15-Second Workspace Setup</h1>
+              <button className="btn btn-sm" onClick={handleSignOut}>Sign out</button>
             </div>
-          ) : null}
+            <p style={{ margin: "0 0 14px", fontSize: 13.5, color: "var(--text-secondary)" }}>
+              Choose how you&apos;re using ORBIT. You can upgrade Individual → Organization anytime without changing your tenant ID, keys, or credits.
+            </p>
+            {errorMsg ? (
+              <div className="card-white" style={{ borderColor: "var(--danger)", background: "#FEF2F2", color: "#991B1B", marginBottom: 12, fontSize: 13 }}>
+                {errorMsg}
+              </div>
+            ) : null}
           <form onSubmit={completeOnboarding} style={{ display: "grid", gap: 12 }}>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
               <button
@@ -1037,7 +1041,7 @@ export default function App() {
                   </select>
                 </div>
                 {isPersonalEmail ? (
-                  <div style={{ fontSize: 12, color: "#fcd34d" }}>
+                  <div style={{ fontSize: 12, color: "#92400E", background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 6, padding: "6px 10px" }}>
                     You can add a company billing email later for GST invoices.
                   </div>
                 ) : null}
@@ -1091,6 +1095,7 @@ export default function App() {
               {busy ? "Saving..." : "Complete Setup & Enter Portal"}
             </button>
           </form>
+          </div>
         </div>
       </div>
     );
@@ -1107,27 +1112,24 @@ export default function App() {
         : `curl ${apiUrl}/chat/completions \\\n  -H "Authorization: Bearer ${sampleKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`;
 
   return (
-    <div style={{ maxWidth: 1120, margin: "0 auto", padding: "24px 20px" }}>
-      <header
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 12,
-          paddingBottom: 16,
-          borderBottom: "1px solid var(--border-hairline)",
-          marginBottom: 20,
-        }}
-      >
+    <div className="cloud-portal-shell">
+      <aside className="cloud-sidebar" aria-label="Workspace navigation">
         <div>
-          <div style={{ fontSize: 16, fontWeight: 600 }}>ORBIT Cloud</div>
-          <div className="mono" style={{ fontSize: 12, color: "var(--text-secondary)", display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <span>tenant: {bootstrap?.tenant_id ?? "..."} · {bootstrap?.email ?? devEmail}</span>
+          <div className="cloud-sidebar-brand">
+            <div className="mono" style={{ fontSize: 10, letterSpacing: "0.14em", color: "var(--ink-muted)" }}>
+              ORBIT CLOUD // V1.0.0
+            </div>
+            <div style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>Control Plane</div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 4, overflowWrap: "anywhere" }}>
+              {bootstrap?.tenant_id ?? "..."}
+            </div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
+              {bootstrap?.email ?? devEmail}
+            </div>
             {workspaces.length > 1 ? (
               <select
                 className="input mono"
-                style={{ padding: "2px 6px", fontSize: 11, width: "auto" }}
+                style={{ padding: "4px 8px", fontSize: 11, marginTop: 8, minHeight: 36 }}
                 value={activeWorkspace || bootstrap?.tenant_id || ""}
                 onChange={(e) => setActiveWorkspace(e.target.value)}
               >
@@ -1139,26 +1141,60 @@ export default function App() {
               </select>
             ) : null}
           </div>
-        </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <button className={`btn ${tab === "onboarding" ? "btn-primary" : ""}`} onClick={() => setTab("onboarding")}>
-            <Terminal size={14} strokeWidth={1.5} /> 60s Setup
-          </button>
-          <button className={`btn ${tab === "wallet" ? "btn-primary" : ""}`} onClick={() => setTab("wallet")}>
-            <CreditCard size={14} strokeWidth={1.5} /> Credits ({formatUsd(bootstrap?.credits?.balance_nano_usd)})
-          </button>
-          <button className={`btn ${tab === "keys" ? "btn-primary" : ""}`} onClick={() => setTab("keys")}>
-            <KeyRound size={14} strokeWidth={1.5} /> API Keys
-          </button>
-          <button className="btn" onClick={handleSignOut}>Sign out</button>
-        </div>
-      </header>
 
-      {errorMsg ? (
-        <div className="card" style={{ borderColor: "#f43f5e", color: "#fda4af", marginBottom: 16 }}>
-          {errorMsg}
+          <nav className="cloud-sidebar-nav" aria-label="Primary portal sections">
+            <button type="button" className={`cloud-nav-btn ${tab === "onboarding" ? "is-active" : ""}`} onClick={() => setTab("onboarding")}>
+              <Terminal size={15} strokeWidth={1.5} /> 60s Setup &amp; MCP
+            </button>
+            <button type="button" className={`cloud-nav-btn ${tab === "wallet" ? "is-active" : ""}`} onClick={() => setTab("wallet")}>
+              <CreditCard size={15} strokeWidth={1.5} /> Credits ({formatUsd(bootstrap?.credits?.balance_nano_usd)})
+            </button>
+            <button type="button" className={`cloud-nav-btn ${tab === "keys" ? "is-active" : ""}`} onClick={() => setTab("keys")}>
+              <KeyRound size={15} strokeWidth={1.5} /> API Keys &amp; Privacy
+            </button>
+          </nav>
         </div>
-      ) : null}
+
+        <div style={{ display: "grid", gap: 6 }}>
+          <a href={`${SITE_BASE}/docs/`} target="_blank" rel="noopener noreferrer" className="btn btn-sm" style={{ justifyContent: "flex-start" }}>
+            Docs &amp; Quickstart
+          </a>
+          <a href={`${SITE_BASE}/docs/errors/`} target="_blank" rel="noopener noreferrer" className="btn btn-sm" style={{ justifyContent: "flex-start" }}>
+            Error Guide
+          </a>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", padding: "4px 6px", fontSize: 11, color: "var(--ink-muted)" }}>
+            <a href={`${SITE_BASE}/pricing/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Pricing</a>
+            <a href={`${SITE_BASE}/status/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Status</a>
+            <a href={`${SITE_BASE}/terms/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Terms</a>
+            <a href={`${SITE_BASE}/privacy/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Privacy</a>
+            <a href={`${SITE_BASE}/refund-policy/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Refunds</a>
+          </div>
+          <button type="button" className="btn btn-sm" style={{ justifyContent: "flex-start" }} onClick={handleSignOut}>
+            Sign out
+          </button>
+        </div>
+      </aside>
+
+      <div style={{ minWidth: 0 }}>
+        <header className="cloud-mobile-topbar">
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 15, fontWeight: 700 }}>ORBIT Cloud</div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {bootstrap?.tenant_id ?? "..."}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <span className="badge">{formatUsd(bootstrap?.credits?.balance_nano_usd)}</span>
+            <button type="button" className="btn btn-sm" onClick={handleSignOut}>Sign out</button>
+          </div>
+        </header>
+
+        <main className="cloud-main-content">
+          {errorMsg ? (
+            <div className="card-white" style={{ borderColor: "var(--danger)", background: "#FEF2F2", color: "#991B1B", marginBottom: 16, fontSize: 13 }}>
+              {errorMsg}
+            </div>
+          ) : null}
 
       {tab === "onboarding" ? (
         <div style={{ display: "grid", gap: 16 }}>
@@ -1170,7 +1206,7 @@ export default function App() {
                 </div>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
                   {activation.first_governed_request_received ? (
-                    <span className="mono" style={{ fontSize: 11, color: "#10b981" }}>
+                    <span className="mono" style={{ fontSize: 11, color: "var(--status-ok)", fontWeight: 600 }}>
                       First governed request verified
                     </span>
                   ) : (
@@ -1193,9 +1229,9 @@ export default function App() {
                     style={{
                       padding: "8px 10px",
                       borderRadius: 6,
-                      border: `1px solid ${step.ok ? "#065f46" : "var(--border-hairline)"}`,
-                      background: step.ok ? "#022c22" : "var(--bg-canvas)",
-                      color: step.ok ? "#6ee7b7" : "var(--text-secondary)",
+                      border: `1px solid ${step.ok ? "#A7F3D0" : "var(--border-hairline)"}`,
+                      background: step.ok ? "#ECFDF5" : "var(--bg-paper)",
+                      color: step.ok ? "var(--status-ok)" : "var(--text-secondary)",
                     }}
                   >
                     {step.ok ? "✓ " : "○ "}
@@ -1277,7 +1313,7 @@ export default function App() {
                     <span>{k.provider}: {k.key_hint}</span>
                     <button
                       onClick={() => deleteProviderKey(k.provider)}
-                      style={{ background: "none", border: "none", color: "#9ca3af", cursor: "pointer", padding: 0 }}
+                      style={{ background: "none", border: "none", color: "var(--ink-muted)", cursor: "pointer", padding: 0 }}
                       aria-label={`Delete ${k.provider}`}
                     >
                       <Trash2 size={12} />
@@ -1342,10 +1378,11 @@ export default function App() {
             <pre
               className="mono"
               style={{
-                background: "var(--bg-canvas)",
-                border: "1px solid var(--border-hairline)",
+                background: "var(--bg-alpine-night)",
+                color: "var(--ink-ivory)",
+                border: "1px solid #1E2430",
                 borderRadius: 8,
-                padding: 12,
+                padding: 14,
                 fontSize: 12,
                 overflowX: "auto",
               }}
@@ -1357,7 +1394,7 @@ export default function App() {
                 <Play size={14} /> Run Governed Test Call
               </button>
               {testResult ? (
-                <span className="mono" style={{ color: "var(--accent-emerald)", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <span className="mono" style={{ color: "var(--status-ok)", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
                   <CheckCircle2 size={14} /> {testResult}
                 </span>
               ) : null}
@@ -1398,7 +1435,7 @@ export default function App() {
             </div>
 
             {checkoutMsg ? (
-              <div style={{ padding: 10, borderRadius: 8, background: "#064e3b", color: "#a7f3d0", fontSize: 12 }}>
+              <div style={{ padding: 10, borderRadius: 8, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "var(--status-ok)", fontSize: 12.5 }}>
                 {checkoutMsg}
               </div>
             ) : null}
@@ -1508,7 +1545,7 @@ export default function App() {
             </div>
           </section>
 
-          <section className="card" style={{ borderColor: "#312e81" }}>
+          <section className="card" style={{ borderColor: "var(--border-strong)" }}>
             <div style={{ fontSize: 14, fontWeight: 600 }}>Need Air-Gapped Self-Hosted VPC?</div>
             <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 4 }}>
               Run ORBIT inside your own AWS/GCP/on-prem VPC with offline Ed25519 commercial licensing (`orbitd --features commercial`).
@@ -1518,7 +1555,7 @@ export default function App() {
           <section className="card">
             <h3 style={{ margin: "0 0 8px", fontSize: 14 }}>Billing &amp; GST Profile</h3>
             {billAccountType === "individual" ? (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, padding: 10, borderRadius: 8, background: "var(--bg-canvas)", border: "1px solid var(--border-hairline)", fontSize: 12 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, padding: 10, borderRadius: 8, background: "var(--bg-paper)", border: "1px solid var(--border-hairline)", fontSize: 12, gap: 8, flexWrap: "wrap" }}>
                 <span>Individual workspace — upgrade to Organization anytime; tenant ID, BYOK keys, API keys &amp; credits stay untouched.</span>
                 <button
                   type="button"
@@ -1572,7 +1609,7 @@ export default function App() {
               </div>
               <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
                 <button className="btn btn-primary" type="submit" disabled={busy}>Save Billing &amp; GST Profile</button>
-                {billSavedMsg ? <span style={{ fontSize: 12, color: "#10b981" }}>{billSavedMsg}</span> : null}
+                {billSavedMsg ? <span style={{ fontSize: 12, color: "var(--status-ok)", fontWeight: 600 }}>{billSavedMsg}</span> : null}
               </div>
             </form>
           </section>
@@ -1580,7 +1617,7 @@ export default function App() {
           <section className="card" style={{ display: "grid", gap: 12 }}>
             <h3 style={{ margin: 0, fontSize: 14 }}>Team &amp; Organization RBAC Invites</h3>
             {teamMsg ? (
-              <div style={{ padding: 8, borderRadius: 6, background: "#064e3b", color: "#a7f3d0", fontSize: 12 }}>
+              <div style={{ padding: 8, borderRadius: 6, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "var(--status-ok)", fontSize: 12.5 }}>
                 {teamMsg}
               </div>
             ) : null}
@@ -1612,7 +1649,7 @@ export default function App() {
                   <button className="btn btn-primary" type="submit" disabled={busy}>Send Invite</button>
                 </form>
                 {latestInviteUrl ? (
-                  <div className="mono" style={{ padding: 8, borderRadius: 6, background: "#0f172a", border: "1px solid #38bdf8", fontSize: 11, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <div className="mono" style={{ padding: 10, borderRadius: 6, background: "var(--bg-alpine-night)", color: "var(--ink-ivory)", border: "1px solid #1E2430", fontSize: 11.5, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span style={{ overflowWrap: "anywhere" }}>One-time invite link: {latestInviteUrl}</span>
                     <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(latestInviteUrl)}>
                       Copy
@@ -1654,7 +1691,7 @@ export default function App() {
           <section className="card" style={{ display: "grid", gap: 12 }}>
             <h3 style={{ margin: 0, fontSize: 14 }}>Privacy &amp; Data Rights (DPDP Act / GDPR)</h3>
             {privacyMsg ? (
-              <div style={{ padding: 10, borderRadius: 8, background: "#064e3b", color: "#a7f3d0", fontSize: 12 }}>
+              <div style={{ padding: 10, borderRadius: 8, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "var(--status-ok)", fontSize: 12.5 }}>
                 {privacyMsg}
               </div>
             ) : null}
@@ -1669,13 +1706,13 @@ export default function App() {
             <form
               onSubmit={handleDeleteWorkspace}
               style={{
-                borderTop: "1px solid #7f1d1d",
+                borderTop: "1px solid #FECACA",
                 paddingTop: 12,
                 display: "grid",
                 gap: 8,
               }}
             >
-              <div style={{ fontSize: 12, color: "#fca5a5", fontWeight: 600 }}>
+              <div style={{ fontSize: 12, color: "#991B1B", fontWeight: 600 }}>
                 Danger Zone — Delete Workspace (Immediate BYOK Shredding + 30-Day Purge)
               </div>
               <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
@@ -1692,8 +1729,7 @@ export default function App() {
                 />
                 <button
                   type="submit"
-                  className="btn"
-                  style={{ background: "#991b1b", borderColor: "#ef4444", color: "#ffffff" }}
+                  className="btn btn-danger"
                   disabled={busy || !deleteConfirmInput.trim()}
                 >
                   Delete Workspace
@@ -1704,30 +1740,32 @@ export default function App() {
 
           <section className="card">
             <h3 style={{ margin: "0 0 10px", fontSize: 14 }}>Immutable Credit Ledger</h3>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-              <thead>
-                <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
-                  <th style={{ padding: "8px 4px" }}>Kind</th>
-                  <th style={{ padding: "8px 4px" }}>Amount</th>
-                  <th style={{ padding: "8px 4px" }}>Balance After</th>
-                  <th style={{ padding: "8px 4px" }}>Description</th>
-                  <th style={{ padding: "8px 4px" }}>Created</th>
-                </tr>
-              </thead>
-              <tbody className="mono">
-                {(bootstrap?.credits?.ledger ?? []).map((row) => (
-                  <tr key={row.entry_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-                    <td style={{ padding: "8px 4px" }}>{row.kind}</td>
-                    <td style={{ padding: "8px 4px", color: row.amount_nano_usd >= 0 ? "#10b981" : "#f59e0b" }}>
-                      {formatUsd(row.amount_nano_usd)}
-                    </td>
-                    <td style={{ padding: "8px 4px" }}>{formatUsd(row.balance_after_nano_usd)}</td>
-                    <td style={{ padding: "8px 4px", fontFamily: "Inter, sans-serif" }}>{row.description}</td>
-                    <td style={{ padding: "8px 4px", color: "var(--text-secondary)" }}>{row.created_at}</td>
+            <div className="table-wrap">
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
+                    <th style={{ padding: "8px 4px" }}>Kind</th>
+                    <th style={{ padding: "8px 4px" }}>Amount</th>
+                    <th style={{ padding: "8px 4px" }}>Balance After</th>
+                    <th style={{ padding: "8px 4px" }}>Description</th>
+                    <th style={{ padding: "8px 4px" }}>Created</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="mono">
+                  {(bootstrap?.credits?.ledger ?? []).map((row) => (
+                    <tr key={row.entry_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
+                      <td style={{ padding: "8px 4px" }}>{row.kind}</td>
+                      <td style={{ padding: "8px 4px", color: row.amount_nano_usd >= 0 ? "var(--status-ok)" : "var(--accent-sunrise)", fontWeight: 600 }}>
+                        {formatUsd(row.amount_nano_usd)}
+                      </td>
+                      <td style={{ padding: "8px 4px" }}>{formatUsd(row.balance_after_nano_usd)}</td>
+                      <td style={{ padding: "8px 4px", fontFamily: "var(--font-sans)" }}>{row.description}</td>
+                      <td style={{ padding: "8px 4px", color: "var(--text-secondary)" }}>{row.created_at}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </section>
         </div>
       ) : null}
@@ -1758,38 +1796,61 @@ export default function App() {
             </div>
           ) : null}
           {freshApiKey ? (
-            <div className="mono" style={{ background: "#0f172a", border: "1px solid #38bdf8", borderRadius: 8, padding: 12, marginBottom: 12, fontSize: 12 }}>
+            <div className="mono" style={{ background: "var(--bg-alpine-night)", color: "var(--ink-ivory)", border: "1px solid #1E2430", borderRadius: 8, padding: 12, marginBottom: 12, fontSize: 12, overflowWrap: "anywhere" }}>
               Copy now (shown once): {freshApiKey}
             </div>
           ) : null}
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-            <thead>
-              <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
-                <th style={{ padding: "8px 4px" }}>Name</th>
-                <th style={{ padding: "8px 4px" }}>Prefix</th>
-                <th style={{ padding: "8px 4px" }}>Roles</th>
-                <th style={{ padding: "8px 4px" }}>Status</th>
-                <th style={{ padding: "8px 4px" }}>Action</th>
-              </tr>
-            </thead>
-            <tbody className="mono">
-              {apiKeys.map((k) => (
-                <tr key={k.key_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-                  <td style={{ padding: "8px 4px" }}>{k.name}</td>
-                  <td style={{ padding: "8px 4px" }}>{k.key_prefix}...</td>
-                  <td style={{ padding: "8px 4px" }}>{k.roles.join(", ")}</td>
-                  <td style={{ padding: "8px 4px" }}>{k.revoked_at ? "revoked" : "active"}</td>
-                  <td style={{ padding: "8px 4px" }}>
-                    {!k.revoked_at ? (
-                      <button className="btn" onClick={() => revokeApiKey(k.key_id)} disabled={busy}>Revoke</button>
-                    ) : null}
-                  </td>
+          <div className="table-wrap">
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+              <thead>
+                <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
+                  <th style={{ padding: "8px 4px" }}>Name</th>
+                  <th style={{ padding: "8px 4px" }}>Prefix</th>
+                  <th style={{ padding: "8px 4px" }}>Roles</th>
+                  <th style={{ padding: "8px 4px" }}>Status</th>
+                  <th style={{ padding: "8px 4px" }}>Action</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="mono">
+                {apiKeys.map((k) => (
+                  <tr key={k.key_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
+                    <td style={{ padding: "8px 4px" }}>{k.name}</td>
+                    <td style={{ padding: "8px 4px" }}>{k.key_prefix}...</td>
+                    <td style={{ padding: "8px 4px" }}>{k.roles.join(", ")}</td>
+                    <td style={{ padding: "8px 4px" }}>{k.revoked_at ? "revoked" : "active"}</td>
+                    <td style={{ padding: "8px 4px" }}>
+                      {!k.revoked_at ? (
+                        <button className="btn btn-sm" onClick={() => revokeApiKey(k.key_id)} disabled={busy}>Revoke</button>
+                      ) : null}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
+        </main>
+
+        <nav className="cloud-mobile-bottom-nav" aria-label="Mobile portal navigation">
+          <button type="button" className={`cloud-mobile-nav-item ${tab === "onboarding" ? "is-active" : ""}`} onClick={() => setTab("onboarding")}>
+            <Terminal size={16} strokeWidth={1.5} />
+            <span>Setup</span>
+          </button>
+          <button type="button" className={`cloud-mobile-nav-item ${tab === "wallet" ? "is-active" : ""}`} onClick={() => setTab("wallet")}>
+            <CreditCard size={16} strokeWidth={1.5} />
+            <span>Credits</span>
+          </button>
+          <button type="button" className={`cloud-mobile-nav-item ${tab === "keys" ? "is-active" : ""}`} onClick={() => setTab("keys")}>
+            <KeyRound size={16} strokeWidth={1.5} />
+            <span>Keys</span>
+          </button>
+          <button type="button" className="cloud-mobile-nav-item" onClick={handleSignOut}>
+            <Lock size={16} strokeWidth={1.5} />
+            <span>Sign out</span>
+          </button>
+        </nav>
+      </div>
 
       {selectedInvoice ? (
         <div

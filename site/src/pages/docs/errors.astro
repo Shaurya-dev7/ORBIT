@@ -10,12 +10,23 @@ const extraGraphNodes = [
     url: new URL("/docs/errors/", SITE_URL).toString(),
   },
 ];
+
+const tocItems = [
+  { id: "error-search-panel", label: "Filter & Search" },
+  { id: "outcome-unknown", label: "OUTCOME_UNKNOWN" },
+  { id: "stale-epoch", label: "STALE_EPOCH" },
+  { id: "tenant-credits-exhausted", label: "TENANT_CREDITS_EXHAUSTED" },
+  { id: "onboarding-required", label: "ONBOARDING_REQUIRED" },
+  { id: "mcp-auth-missing", label: "MCP_AUTH_MISSING" },
+];
 ---
 
 <DocsLayout
   title="Error Encyclopedia & AI Fixes — ORBIT"
   description="Searchable catalog of 53 real ORBIT kernel, BYOK, billing, MCP, and proxy errors with plain-English explanations, human steps, and 1-click AI Fix Prompts."
   path="/docs/errors/"
+  breadcrumbCurrent="Errors (53 Codes)"
+  tocItems={tocItems}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Docs", path: "/docs/" },
@@ -23,17 +34,18 @@ const extraGraphNodes = [
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <div>
-    <div class="eyebrow">TROUBLESHOOTING // {ORBIT_ERRORS.length} DOCUMENTED ERRORS</div>
-    <h1 style="margin: 0.5rem 0 0.75rem; font-size: clamp(1.9rem, 3.5vw, 2.75rem);">
-      Error Encyclopedia &amp; AI Fixes
-    </h1>
-    <p class="lead" style="margin: 0;">
-      Search by error code, HTTP status, or symptom. Every entry includes human remediation steps and a 1-click <strong>Copy AI Fix Prompt</strong>.
-    </p>
+  <div class="docs-hero-header">
+    <div>
+      <h1 class="docs-page-h1">Error Encyclopedia</h1>
+    </div>
+    <span class="docs-version-pill">{ORBIT_ERRORS.length} REAL CODES // AI FIX PROMPTS</span>
   </div>
 
-  <div class="panel-surface" style="display: grid; gap: 0.9rem;">
+  <p class="docs-prose-lead">
+    Search by error code, HTTP status, or symptom. Every entry includes human remediation steps and a 1-click <strong>Copy AI Fix Prompt</strong>.
+  </p>
+
+  <div id="error-search-panel" class="panel-surface" style="display: grid; gap: 0.9rem;">
     <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
       <label for="error-search" class="sr-only">Search ORBIT errors</label>
       <input
@@ -57,13 +69,13 @@ const extraGraphNodes = [
       ))}
     </div>
 
-    <div id="error-match-count" class="mono" style="font-size: 0.8rem; color: var(--ink-muted);" aria-live="polite">
+    <div id="error-match-count" class="mono" style="font-size: 0.8rem; color: var(--docs-muted);" aria-live="polite">
       Showing {ORBIT_ERRORS.length} of {ORBIT_ERRORS.length} errors
     </div>
   </div>
 
   <div id="error-empty-state" class="panel-surface" hidden style="text-align: center;">
-    <p style="margin: 0 0 1rem; color: var(--ink-secondary);">
+    <p style="margin: 0 0 1rem; color: var(--docs-prose);">
       No matching error code found in the catalog.
     </p>
     <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
@@ -83,11 +95,11 @@ const extraGraphNodes = [
       >
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
           <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
-            <span class="mono" style="font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: var(--bg-trench); border: 1px solid var(--border-strong); color: var(--accent-amber);">
+            <span class="mono" style="font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: var(--bg-trench); border: 1px solid var(--border-strong); color: var(--docs-accent);">
               HTTP {err.httpStatus}
             </span>
             <h2 class="mono" style="font-size: 1.05rem; margin: 0;">{err.code}</h2>
-            <span class="mono" style="font-size: 0.72rem; color: var(--ink-muted); text-transform: uppercase;">
+            <span class="mono" style="font-size: 0.72rem; color: var(--docs-muted); text-transform: uppercase;">
               [{err.severity}]
             </span>
           </div>
@@ -100,26 +112,33 @@ const extraGraphNodes = [
           </button>
         </div>
 
-        <p style="margin: 0; color: var(--ink-primary); font-size: 0.95rem;">{err.plainEnglish}</p>
+        <p style="margin: 0; color: var(--docs-ink); font-size: 0.95rem;">{err.plainEnglish}</p>
 
         <div class="split-2" style="gap: 1rem;">
           <div>
-            <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.35rem;">LIKELY CAUSES</div>
-            <ul style="margin: 0; padding-left: 1.15rem; color: var(--ink-secondary); font-size: 0.875rem; display: grid; gap: 0.25rem;">
+            <div class="mono" style="font-size: 0.72rem; color: var(--docs-muted); margin-bottom: 0.35rem;">LIKELY CAUSES</div>
+            <ul style="margin: 0; padding-left: 1.15rem; color: var(--docs-prose); font-size: 0.875rem; display: grid; gap: 0.25rem;">
               {err.causes.map((c) => <li>{c}</li>)}
             </ul>
           </div>
           <div>
-            <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.35rem;">HOW TO FIX</div>
-            <ol style="margin: 0; padding-left: 1.15rem; color: var(--ink-secondary); font-size: 0.875rem; display: grid; gap: 0.25rem;">
+            <div class="mono" style="font-size: 0.72rem; color: var(--docs-muted); margin-bottom: 0.35rem;">HOW TO FIX</div>
+            <ol style="margin: 0; padding-left: 1.15rem; color: var(--docs-prose); font-size: 0.875rem; display: grid; gap: 0.25rem;">
               {err.humanFixSteps.map((s) => <li>{s}</li>)}
             </ol>
           </div>
         </div>
 
         {err.codeExample ? (
-          <pre class="mono" style="margin: 0; padding: 0.75rem; border-radius: 6px; background: var(--bg-trench); border: 1px solid var(--border-hairline); font-size: 0.8rem; overflow-x: auto;"><code>{err.codeExample.snippet}</code></pre>
+          <pre class="mono" style="margin: 0; padding: 0.85rem 1rem; font-size: 0.8rem;"><code>{err.codeExample.snippet}</code></pre>
         ) : null}
+
+        <details class="faq-details error-ai-details" style="margin-top: 0.25rem;">
+          <summary style="padding: 0.55rem 0.9rem; font-size: 0.8rem;">AI Agent Resolution Prompt &amp; MCP Tool Hint</summary>
+          <div style="padding: 0 0.9rem 0.75rem; font-size: 0.82rem; color: var(--docs-prose);">
+            <p style="margin: 0;">Use <strong>Copy AI Fix Prompt</strong> above or call <code>orbit_diagnose_error</code> via Streamable HTTP MCP (<code>POST /v1/mcp</code>) with <code>{err.code}</code>.</p>
+          </div>
+        </details>
       </article>
     ))}
   </div>
@@ -174,6 +193,12 @@ const extraGraphNodes = [
     function resetAll() {
       if (searchInput) searchInput.value = "";
       setCategory("all");
+    }
+
+    // Apply ?cat= query param deep links automatically (e.g. /docs/errors/?cat=byok)
+    const initialCat = (new URLSearchParams(window.location.search).get("cat") || "").trim().toLowerCase();
+    if (initialCat && catBtns.some((b) => b.dataset.cat === initialCat)) {
+      setCategory(initialCat);
     }
 
     searchInput?.addEventListener("input", applyFilter);

@@ -23,7 +23,8 @@ export function adminJsonResponse(data: unknown, status = 200): Response {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
+      "cache-control": "private, no-store",
+      "x-robots-tag": "noindex, nofollow",
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
       "referrer-policy": "no-referrer",

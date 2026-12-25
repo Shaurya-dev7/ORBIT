@@ -1,6 +1,32 @@
 import { authenticateAdminRequest } from "./auth";
 import { AdminEnv, adminErrorResponse, adminJsonResponse } from "./types";
 
+const adminRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function clearAdminRateLimitForTest(): void {
+  adminRateBuckets.clear();
+}
+
+function checkAdminRateLimit(actorKey: string): { allowed: boolean; retryAfterSecs: number } {
+  const now = Date.now();
+  const windowMs = 60_000;
+  const limit = 60;
+  const existing = adminRateBuckets.get(actorKey);
+  if (!existing || now >= existing.resetAt) {
+    if (!existing && adminRateBuckets.size >= 500) {
+      const oldest = adminRateBuckets.keys().next().value;
+      if (oldest) adminRateBuckets.delete(oldest);
+    }
+    adminRateBuckets.set(actorKey, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSecs: 0 };
+  }
+  if (existing.count >= limit) {
+    return { allowed: false, retryAfterSecs: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)) };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSecs: 0 };
+}
+
 interface RouteRule {
   method: string;
   pattern: RegExp;
@@ -96,6 +122,26 @@ export async function handleAdminRequest(
     return principalOrResp;
   }
   const principal = principalOrResp;
+  const rate = checkAdminRateLimit(principal.email);
+  if (!rate.allowed) {
+    return new Response(
+      JSON.stringify({
+        code: "RATE_LIMITED",
+        error: "RATE_LIMITED",
+        message: `Admin rate limit exceeded. Retry after ${rate.retryAfterSecs}s.`,
+      }),
+      {
+        status: 429,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "retry-after": String(rate.retryAfterSecs),
+          "cache-control": "private, no-store",
+          "x-robots-tag": "noindex, nofollow",
+          "x-content-type-options": "nosniff",
+        },
+      },
+    );
+  }
 
   if (path === "/api/admin/session" && req.method === "GET") {
     return adminJsonResponse({
@@ -147,8 +193,15 @@ export async function handleAdminRequest(
   const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
   let body: string | undefined;
   if (hasBody) {
+    const contentLength = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > 262_144) {
+      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    }
     headers.set("content-type", "application/json");
     body = await req.text();
+    if (new TextEncoder().encode(body).byteLength > 262_144) {
+      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    }
   }
 
   const upstream = await fetchFn(`${base}${targetPath}${url.search}`, {

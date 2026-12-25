@@ -1,0 +1,160 @@
+---
+import { CLOUD_PORTAL_URL } from "../config/site";
+
+const mcpEndpoint = `${CLOUD_PORTAL_URL.replace(/\/+$/, "")}/api/mcp`;
+const mcpCommand = `claude mcp add --transport http orbit ${mcpEndpoint} --header "Authorization: Bearer $ORBIT_API_KEY"`;
+
+const quickAnswers = [
+  {
+    id: "two-lines",
+    question: "How do I connect in 2 lines?",
+    answer:
+      "Point your OpenAI, Anthropic, or Vercel AI SDK base_url to ORBIT /v1 and pass Authorization: Bearer $ORBIT_API_KEY. ORBIT automatically applies Peak-EWMA routing across 24 providers, atomic NanoUsd budgets, and streaming PII redaction without changing your agent code.",
+    href: "/docs/quickstart/#gateway-swap",
+    linkLabel: "Open 2-Line Gateway Swap ->",
+  },
+  {
+    id: "outcome-unknown",
+    question: "How does OUTCOME_UNKNOWN prevent double charges?",
+    answer:
+      "ORBIT records every external mutation as IN_FLIGHT before execution (INV-01). If a worker crashes mid-call, the effect moves to OUTCOME_UNKNOWN and pauses for human inspection via `orbit approve` rather than blindly retrying (INV-05), yielding 0 duplicate receipts across 18/18 Gauntlet trials.",
+    href: "/docs/capabilities/#effects",
+    linkLabel: "Read Side-Effect Safety ->",
+  },
+  {
+    id: "credits-onboarding",
+    question: "Why am I getting 402 or ONBOARDING_REQUIRED?",
+    answer:
+      "403 ONBOARDING_REQUIRED means you signed into ORBIT Cloud but have not finished Stage 2 workspace onboarding (DPDP Rule 3 consent + workspace name) before minting an orb_... key. 402 TENANT_CREDITS_EXHAUSTED means your prepaid wallet reached the $0.00 hard stop—add a $25 USD or ₹2,000 INR pack to resume.",
+    href: "/docs/errors/#onboarding-required",
+    linkLabel: "See Error Resolution ->",
+  },
+  {
+    id: "local-vs-cloud",
+    question: "Local vs. Cloud BYOK vs. VPC?",
+    answer:
+      "ORBIT Local runs as a single <50 MB Rust binary (`orbitd`) with SQLite WAL. ORBIT Cloud provides managed multi-tenant BYOK (AES-256-GCM vaults) and prepaid NanoUsd metering with $0 idle cost. Enterprise VPC runs air-gapped inside your AWS/GCP/on-prem Kubernetes cluster using PostgreSQL 17 RLS and offline Ed25519 licenses.",
+    href: "/docs/capabilities/#enterprise",
+    linkLabel: "Compare Deployment Models ->",
+  },
+];
+---
+
+<!-- Ctrl+K / Cmd+K Docs Search Modal -->
+<div id="docs-search-modal" class="docs-backdrop" role="dialog" aria-modal="true" aria-labelledby="docs-search-heading" hidden>
+  <div class="docs-search-dialog">
+    <div class="docs-search-head">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+        <circle cx="11" cy="11" r="7" />
+        <path d="m20 20-3.5-3.5" />
+      </svg>
+      <label id="docs-search-heading" for="docs-search-input" class="sr-only">Search ORBIT documentation, MCP tools, CLI commands, and error codes</label>
+      <input
+        id="docs-search-input"
+        class="docs-search-input"
+        type="search"
+        placeholder="Search guides, SDKs, MCP tools, CLI commands, or errors (e.g. OUTCOME_UNKNOWN)..."
+        autocomplete="off"
+      />
+      <button id="docs-search-close" type="button" class="docs-icon-btn" style="min-height: 32px; padding: 0 0.55rem; width: auto; font-size: 0.72rem;" aria-label="Close search modal">
+        Esc
+      </button>
+    </div>
+
+    <div id="docs-search-results" class="docs-search-results" role="listbox" aria-label="Documentation search results"></div>
+
+    <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.55rem 0.9rem; border-top: 1px solid var(--docs-border); background: var(--docs-rail); font-size: 0.74rem; color: var(--docs-muted);">
+      <span class="mono">Up / Down to select &middot; Enter to open &middot; Esc to close</span>
+      <a href="/docs/errors/" class="mono" style="color: var(--docs-accent); text-decoration: underline;">All 53 Errors</a>
+    </div>
+  </div>
+</div>
+
+<!-- Right-Side Slide-Over Ask AI & MCP Drawer -->
+<div id="docs-ask-ai-drawer" class="docs-drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="docs-ask-ai-title" hidden>
+  <aside class="docs-ask-ai-panel">
+    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-bottom: 0.85rem; border-bottom: 1px solid var(--docs-border);">
+      <div style="display: flex; align-items: center; gap: 0.5rem;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--docs-accent)" stroke-width="1.6" aria-hidden="true">
+          <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
+        </svg>
+        <h2 id="docs-ask-ai-title" style="margin: 0; font-size: 1rem;">Ask AI &amp; Connect via MCP</h2>
+      </div>
+      <button id="docs-ask-ai-close" type="button" class="docs-icon-btn" style="min-height: 36px; width: auto; padding: 0 0.65rem; font-size: 0.75rem;" aria-label="Close Ask AI drawer">
+        Close
+      </button>
+    </div>
+
+    <!-- Option 1: Copy Page Context -->
+    <div style="padding: 0.9rem; border-radius: 4px; border: 1px solid var(--docs-border); background: var(--docs-rail); display: grid; gap: 0.6rem;">
+      <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.08em; color: var(--docs-accent); font-weight: 600;">
+        OPTION 1 // PASTE INTO CLAUDE, CHATGPT, OR CURSOR
+      </div>
+      <p style="margin: 0; font-size: 0.84rem; color: var(--docs-prose);">
+        Copy this page&apos;s exact URL, architecture summary, and pointers to <span class="mono">/llms-full.txt</span> and <span class="mono">/docs/errors.json</span>.
+      </p>
+      <button id="docs-ai-copy-context" type="button" class="docs-cta-primary" style="width: 100%; justify-content: center;">
+        Copy Page Context for Your AI
+      </button>
+    </div>
+
+    <!-- Option 2: Connect Live ORBIT MCP Server -->
+    <div style="padding: 0.9rem; border-radius: 4px; border: 1px solid var(--docs-border); background: var(--docs-rail); display: grid; gap: 0.6rem;">
+      <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.08em; color: var(--docs-accent); font-weight: 600;">
+        OPTION 2 // LIVE STREAMABLE HTTP MCP SERVER
+      </div>
+      <p style="margin: 0; font-size: 0.84rem; color: var(--docs-prose);">
+        Query live tenant traces and <span class="mono">orbit_diagnose_error</span> directly inside your IDE.
+      </p>
+      <pre class="mono" style="margin: 0; padding: 0.7rem; font-size: 0.75rem; white-space: pre-wrap; word-break: break-word;"><code>{mcpCommand}</code></pre>
+      <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <button id="docs-ai-copy-mcp" type="button" class="docs-cta-secondary" data-mcp-cmd={mcpCommand} style="flex: 1; justify-content: center;">
+          Copy MCP Command
+        </button>
+        <a href="/docs/quickstart/#mcp-setup" class="docs-cta-secondary" style="justify-content: center;">
+          MCP Guide
+        </a>
+      </div>
+    </div>
+
+    <!-- Option 3: Instant Verified Built-In Answers -->
+    <div style="display: grid; gap: 0.55rem;">
+      <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.08em; color: var(--docs-muted); font-weight: 600;">
+        OPTION 3 // INSTANT VERIFIED ANSWERS
+      </div>
+      <div style="display: grid; gap: 0.45rem;">
+        {quickAnswers.map((qa) => (
+          <button
+            id={`ask-ai-chip-${qa.id}`}
+            type="button"
+            class="docs-cta-secondary"
+            style="width: 100%; justify-content: flex-start; text-align: left; padding: 0.55rem 0.75rem; font-size: 0.82rem;"
+            data-ai-chip={qa.id}
+            data-ai-answer={qa.answer}
+            data-ai-href={qa.href}
+            data-ai-link-label={qa.linkLabel}
+            aria-pressed="false"
+          >
+            {qa.question}
+          </button>
+        ))}
+      </div>
+
+      <div id="docs-ai-chip-answer" hidden style="margin-top: 0.25rem; padding: 0.9rem; border-radius: 4px; border: 1px solid var(--docs-accent); background: var(--docs-rail); display: grid; gap: 0.5rem;">
+        <div id="docs-ai-chip-title" style="font-weight: 600; font-size: 0.88rem; color: var(--docs-ink);"></div>
+        <p id="docs-ai-chip-body" style="margin: 0; font-size: 0.84rem; line-height: 1.55; color: var(--docs-prose);"></p>
+        <a id="docs-ai-chip-link" href="/docs/" class="mono" style="font-size: 0.78rem; color: var(--docs-accent); text-decoration: underline;">
+          Open guide -&gt;
+        </a>
+      </div>
+    </div>
+
+    <!-- Machine-Readable Indexes -->
+    <div style="margin-top: auto; padding-top: 0.85rem; border-top: 1px solid var(--docs-border); display: flex; gap: 0.85rem; flex-wrap: wrap; font-size: 0.78rem;" class="mono">
+      <a href="/llms.txt" style="text-decoration: underline;">/llms.txt</a>
+      <a href="/llms-full.txt" style="text-decoration: underline;">/llms-full.txt</a>
+      <a href="/docs/errors.json" style="text-decoration: underline;">/docs/errors.json</a>
+      <a href="/docs/search-index.json" style="text-decoration: underline;">/docs/search-index.json</a>
+    </div>
+  </aside>
+</div>

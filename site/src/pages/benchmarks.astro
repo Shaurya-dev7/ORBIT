@@ -1,5 +1,7 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../components/AlpinePageHeader.astro";
+import ReactBitsCountUp from "../components/ReactBitsCountUp";
 import { LEGAL_ENTITY_NAME, SITE_URL } from "../config/site";
 
 const extraGraphNodes = [
@@ -27,21 +29,70 @@ const scenarios = [
   title="Benchmarks — Orbit v1.0.0 pass^3 Production Gauntlet"
   description="Out-of-band verified pass^3 Production Gauntlet results: 6/6 scenarios passed vs 0/6 unmanaged, 0 duplicate receipts, and $0.00 budget overshoot."
   path="/benchmarks/"
+  hasAlpineHeader={true}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Benchmarks", path: "/benchmarks/" },
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <section class="section-band">
+  <AlpinePageHeader
+    plate="gauntlet"
+    title="BENCHMARKS"
+    subtitle="Out-of-band verified pass³ Production Gauntlet results: 6/6 scenarios passed vs 0/6 unmanaged, 0 duplicate receipts, and $0.00 budget overshoot."
+  />
+
+  <section class="section-band" style="padding-bottom: 1.5rem;">
     <div class="container">
-      <div class="eyebrow" style="margin-bottom: 0.9rem;">
-        <span class="ember-dot" aria-hidden="true"></span>
-        <span>OUT-OF-BAND VERIFIED METRICS</span>
+      <div class="hairline-grid cols-4" style="margin-bottom: 2rem;">
+        <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
+          <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Gauntlet Pass Rate</div>
+          <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--status-ok); font-variant-numeric: tabular-nums;">
+            <ReactBitsCountUp client:visible to={6} suffix="/6 pass³" />
+          </div>
+          <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">vs 0/6 unmanaged control</div>
+        </div>
+        <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
+          <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Budget Overshoot</div>
+          <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums;">
+            <ReactBitsCountUp client:visible to={0} decimals={2} prefix="$" />
+          </div>
+          <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">vs $0.0150 unmanaged</div>
+        </div>
+        <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
+          <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Duplicate Receipts</div>
+          <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums;">
+            <ReactBitsCountUp client:visible to={0} />
+          </div>
+          <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">OUTCOME_UNKNOWN pause</div>
+        </div>
+        <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
+          <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Swarm Concurrency</div>
+          <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums;">
+            <ReactBitsCountUp client:visible to={126} suffix=" tasks" />
+          </div>
+          <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">39.18 MB total RSS</div>
+        </div>
       </div>
-      <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem;">
+
+      <div class="docs-mobile-switcher" style="display: flex; border: 0; padding: 0; margin: 0 0 0.5rem;" role="tablist" aria-label="Benchmark telemetry suites">
+        <button type="button" class="btn btn-primary bench-tab-btn" data-bench-tab="gauntlet" aria-selected="true" role="tab">Production Gauntlet G1&ndash;G6</button>
+        <button type="button" class="btn btn-secondary bench-tab-btn" data-bench-tab="swarm" aria-selected="false" role="tab">Swarm-100 Fleet</button>
+        <button type="button" class="btn btn-secondary bench-tab-btn" data-bench-tab="chaos" aria-selected="false" role="tab">Chaos-Kill Recovery</button>
+        <button type="button" class="btn btn-secondary bench-tab-btn" data-bench-tab="invariants" aria-selected="false" role="tab">Invariants INV-01&ndash;06</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-band bench-panel-wrap" data-bench-panel="gauntlet" style="padding-top: 0;">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.75rem;">
+        <span class="ember-dot" aria-hidden="true"></span>
+        <span>PRODUCTION GAUNTLET // 18/18 TOTAL TRIALS</span>
+      </div>
+      <h2 style="font-size: clamp(1.5rem, 3vw, 2.25rem); margin-bottom: 0.75rem;">
         Production Gauntlet Benchmarks (pass&sup3;)
-      </h1>
+      </h2>
       <p style="color: var(--ink-secondary); max-width: 66ch; margin: 0 0 2.5rem; font-size: 1.0625rem;">
         Every metric is graded out-of-band across 3 consecutive trials (<span class="mono">pass^3</span>)
         against immutable external receipts and SQLite audit rows.
@@ -92,4 +143,98 @@ const scenarios = [
       </div>
     </div>
   </section>
+  <section class="section-band bench-panel-wrap" data-bench-panel="swarm" style="padding-top: 0;">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.75rem;">SWARM-100 TELEMETRY // 25-NODE DAG</div>
+      <h2 style="font-size: clamp(1.5rem, 3vw, 2.25rem); margin-bottom: 0.75rem;">Swarm-100 Concurrent Fleet Proof</h2>
+      <p style="color: var(--ink-secondary); max-width: 65ch; margin: 0 0 1.5rem;">
+        Bounded concurrency across 126 simultaneous subagents inside 39.18 MB RSS with zero 429 retry storms and atomic NanoUsd pre-reservation across Fleet, Workflow, and Task tiers.
+      </p>
+      <div class="bench-thumbs-row" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 1rem; margin-bottom: 1.5rem;">
+        <div class="dark-terminal" style="padding: 0.85rem;">
+          <img src="/assets/orbit-cinematic/thumb-swarm-dag.webp" alt="Swarm DAG topology visualization" width="400" height="300" style="width: 100%; height: auto; border-radius: 4px; display: block; margin-bottom: 0.65rem;" loading="eager" />
+          <div class="mono" style="font-size: 0.8125rem; font-weight: 700;">126 CONCURRENT TASKS</div>
+          <div style="font-size: 0.75rem; color: #b8c2d1;">25-node DAG // DRR fair-share queue</div>
+        </div>
+        <div class="dark-terminal" style="padding: 0.85rem;">
+          <img src="/assets/orbit-cinematic/thumb-budget-meter.webp" alt="Atomic NanoUsd budget ceiling curve" width="400" height="300" style="width: 100%; height: auto; border-radius: 4px; display: block; margin-bottom: 0.65rem;" loading="eager" />
+          <div class="mono" style="font-size: 0.8125rem; font-weight: 700;">$0.00 OVERSHOOT</div>
+          <div style="font-size: 0.75rem; color: #b8c2d1;">0 x 429 storms // Peak-EWMA pacing</div>
+        </div>
+        <div class="dark-terminal" style="padding: 0.85rem;">
+          <img src="/assets/orbit-cinematic/thumb-trace-waterfall.webp" alt="OpenTelemetry GenAI trace waterfall" width="400" height="300" style="width: 100%; height: auto; border-radius: 4px; display: block; margin-bottom: 0.65rem;" loading="eager" />
+          <div class="mono" style="font-size: 0.8125rem; font-weight: 700;">39.18 MB TOTAL RSS</div>
+          <div style="font-size: 0.75rem; color: #b8c2d1;">0 duplicate receipts on SIGKILL</div>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="table-swiss">
+          <thead><tr><th>Telemetry Axis</th><th>ORBIT v1.0.0</th><th>Typical Python Supervisor</th></tr></thead>
+          <tbody>
+            <tr><td>Concurrent DAG fan-out</td><td class="mono">126 tasks / 25-node DAG</td><td class="mono">Thread/asyncio pool contention</td></tr>
+            <tr><td>Daemon resident memory</td><td class="mono">39.18 MB RSS</td><td class="mono">420+ MB per worker tier</td></tr>
+            <tr><td>Rate-limit storms (429)</td><td class="mono">0 x 429 storms (Peak-EWMA)</td><td class="mono">Exponential blind backoff</td></tr>
+            <tr><td>Budget concurrency check</td><td class="mono">$0.00 NanoUsd overshoot</td><td class="mono">$0.0150 race overshoot</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-band bench-panel-wrap" data-bench-panel="chaos" style="padding-top: 0;">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.75rem;">CHAOS-KILL // DETERMINISTIC RECOVERY</div>
+      <h2 style="font-size: clamp(1.5rem, 3vw, 2.25rem); margin-bottom: 0.75rem;">Crash-Kill &amp; Idempotent Replay</h2>
+      <div class="table-wrap">
+        <table class="table-swiss">
+          <thead><tr><th>Failure Mode</th><th>Kernel Mechanism</th><th>Verified Outcome</th></tr></thead>
+          <tbody>
+            <tr><td>SIGKILL mid-external API write</td><td class="mono">IN_FLIGHT -&gt; OUTCOME_UNKNOWN (INV-05)</td><td class="mono">0 duplicate receipts; pauses cleanly for reconciliation</td></tr>
+            <tr><td>Zombie worker retry after lease expiry</td><td class="mono">attempt_epoch fencing (INV-02)</td><td class="mono">409 STALE_EPOCH rejected atomically</td></tr>
+            <tr><td>Uncached crash-recovery LLM step</td><td class="mono">Synthetic SSE tee checkpoint replay</td><td class="mono">$0 re-inference cost on completed steps</td></tr>
+            <tr><td>Prompt injection / exfiltration vector</td><td class="mono">4-layer PII Shield + QuarantinedReader</td><td class="mono">4/4 security checks green; taint isolated</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="section-band bench-panel-wrap" data-bench-panel="invariants" style="padding-top: 0;">
+    <div class="container">
+      <div class="eyebrow" style="margin-bottom: 0.75rem;">RUST KERNEL GUARANTEES</div>
+      <h2 style="font-size: clamp(1.5rem, 3vw, 2.25rem); margin-bottom: 0.75rem;">6 Kernel Invariants (INV-01&ndash;INV-06)</h2>
+      <div class="table-wrap">
+        <table class="table-swiss">
+          <thead><tr><th>Invariant</th><th>Enforcement Rule</th></tr></thead>
+          <tbody>
+            <tr><td class="mono" style="font-weight: 700;">INV-01 Durable-First</td><td>Every FSM transition, checkpoint, and IN_FLIGHT effect persists before acknowledgment.</td></tr>
+            <tr><td class="mono" style="font-weight: 700;">INV-02 Epoch Fencing</td><td>Every state write carries (task_id, attempt_epoch); stale workers fail with 409 STALE_EPOCH.</td></tr>
+            <tr><td class="mono" style="font-weight: 700;">INV-03 Mandatory Syscall Boundary</td><td>All inference/tools flow out-of-band; raw API keys never enter worker prompts or env vars.</td></tr>
+            <tr><td class="mono" style="font-weight: 700;">INV-04 Atomic Zero-Overshoot</td><td>Fleet -&gt; Workflow -&gt; Task NanoUsd reservations settle to $0.00 overshoot under races.</td></tr>
+            <tr><td class="mono" style="font-weight: 700;">INV-05 No Blind Side-Effect Retry</td><td>Crash mid-effect marks OUTCOME_UNKNOWN and pauses for human approval.</td></tr>
+            <tr><td class="mono" style="font-weight: 700;">INV-06 Capability Attenuation</td><td>Default-deny grants enforce child_caps &sube; parent_caps on every delegation.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const tabBtns = Array.from(document.querySelectorAll<HTMLButtonElement>(".bench-tab-btn"));
+    const panels = Array.from(document.querySelectorAll<HTMLElement>(".bench-panel-wrap"));
+    function selectBenchTab(target: string) {
+      for (const btn of tabBtns) {
+        const active = btn.dataset.benchTab === target;
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+        btn.classList.toggle("btn-primary", active);
+        btn.classList.toggle("btn-secondary", !active);
+      }
+      for (const p of panels) {
+        const match = p.dataset.benchPanel === target;
+        p.toggleAttribute("hidden", !match);
+      }
+    }
+    tabBtns.forEach((b) => b.addEventListener("click", () => selectBenchTab(b.dataset.benchTab || "gauntlet")));
+    selectBenchTab("gauntlet");
+  </script>
 </BaseLayout>

@@ -1,0 +1,47 @@
+---
+export type AlpinePlate = "services" | "gauntlet" | "flare" | "chaos" | "sky";
+
+interface Props {
+  plate: AlpinePlate;
+  eyebrow?: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+}
+
+const { plate, eyebrow, title, subtitle, badge } = Astro.props;
+
+const PLATE_MAP: Record<AlpinePlate, string> = {
+  services: "/assets/orbit-cinematic/services-ridge-flythrough.webp",
+  gauntlet: "/assets/orbit-cinematic/benchmark-gauntlet.webp",
+  flare: "/assets/orbit-cinematic/cloud-golden-flare.webp",
+  chaos: "/assets/orbit-cinematic/benchmark-chaos-kill.webp",
+  sky: "/assets/orbit-cinematic/sky-horizon-bg.webp",
+};
+
+const plateSrc = PLATE_MAP[plate];
+---
+
+<section class="alpine-page-header" aria-labelledby="alpine-page-title">
+  <img
+    class="alpine-header-img"
+    src={plateSrc}
+    alt=""
+    width="1920"
+    height="1080"
+    decoding="async"
+  />
+  <div class="alpine-header-scrim" aria-hidden="true"></div>
+  <div class="alpine-header-fade" aria-hidden="true"></div>
+
+  <div class="container alpine-header-content">
+    {(eyebrow || badge) ? (
+      <div class="alpine-header-meta">
+        {eyebrow ? <span class="alpine-header-eyebrow">{eyebrow}</span> : null}
+        {badge ? <span class="alpine-header-badge">{badge}</span> : null}
+      </div>
+    ) : null}
+    <h1 id="alpine-page-title" class="alpine-header-h1">{title}</h1>
+    {subtitle ? <p class="alpine-header-sub">{subtitle}</p> : null}
+  </div>
+</section>

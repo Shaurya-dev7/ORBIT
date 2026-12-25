@@ -1,28 +1,25 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../components/AlpinePageHeader.astro";
 ---
 
 <BaseLayout
   title="Security & Compliance Architecture — Orbit"
   description="Per-tenant AES-256-GCM BYOK encryption, DPDP/GDPR/HIPAA/CCPA PII Shield, PostgreSQL Row-Level Security, and air-gapped Ed25519 licensing."
   path="/compliance/"
+  hasAlpineHeader={true}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Security & Compliance", path: "/compliance/" },
   ]}
 >
+  <AlpinePageHeader
+    plate="chaos"
+    title="COMPLIANCE & ISOLATION"
+    subtitle="Engineered for regulated teams deploying AI agents under India DPDP, EU GDPR, US HIPAA, and CCPA with per-tenant AES-256-GCM BYOK encryption."
+  />
   <section id="security" class="section-band">
     <div class="container">
-      <div class="eyebrow" style="margin-bottom: 0.9rem;">
-        <span class="ember-dot" aria-hidden="true"></span>
-        <span>ZERO-TRUST SECURITY ARCHITECTURE</span>
-      </div>
-      <h1 style="font-size: clamp(2rem, 4vw, 3rem); margin-bottom: 0.75rem;">
-        Compliance &amp; Zero-Trust Isolation
-      </h1>
-      <p style="color: var(--ink-secondary); max-width: 64ch; margin: 0 0 2.5rem; font-size: 1.0625rem;">
-        Engineered for regulated teams deploying AI agents under India DPDP, EU GDPR, US HIPAA, and CCPA.
-      </p>
 
       <div class="hairline-grid-2x2">
         <div class="hairline-cell">

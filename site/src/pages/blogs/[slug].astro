@@ -1,0 +1,386 @@
+---
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../../components/AlpinePageHeader.astro";
+import { BLOG_POSTS, type BlogPost } from "../../data/blogs";
+import { buildCloudUrl, LEGAL_ENTITY_NAME, SITE_URL } from "../../config/site";
+
+export function getStaticPaths() {
+  return BLOG_POSTS.map((post, idx) => ({
+    params: { slug: post.slug },
+    props: {
+      post,
+      prevPost: idx > 0 ? BLOG_POSTS[idx - 1] : null,
+      nextPost: idx < BLOG_POSTS.length - 1 ? BLOG_POSTS[idx + 1] : null,
+    },
+  }));
+}
+
+interface Props {
+  post: BlogPost;
+  prevPost: BlogPost | null;
+  nextPost: BlogPost | null;
+}
+
+const { post, prevPost, nextPost } = Astro.props;
+const path = `/blogs/${post.slug}/`;
+const cloudArticleUrl = buildCloudUrl("/", { intent: "signup", from: "blog-article" });
+
+const extraGraphNodes = [
+  {
+    "@type": "Article",
+    headline: post.title,
+    description: post.description,
+    datePublished: post.pubDate,
+    author: { "@type": "Organization", name: LEGAL_ENTITY_NAME },
+    publisher: { "@type": "Organization", name: LEGAL_ENTITY_NAME },
+    mainEntityOfPage: new URL(path, SITE_URL).toString(),
+  },
+];
+---
+
+<BaseLayout
+  title={post.seoTitle}
+  description={post.description}
+  path={path}
+  hasAlpineHeader={true}
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Blogs", path: "/blogs/" },
+    { name: post.title, path },
+  ]}
+  extraGraphNodes={extraGraphNodes}
+>
+  <AlpinePageHeader
+    plate="services"
+    eyebrow={`${post.category.toUpperCase()} · ${post.pubDate} · ${post.readingTime}`}
+    title={post.title}
+    subtitle={post.summary}
+  />
+
+  <section class="section-band">
+    <div class="container">
+      <div class="article-layout">
+        <!-- Sticky Desktop TOC / Collapsible Mobile TOC -->
+        <aside class="article-toc-col" aria-label="On this page">
+          <details class="article-toc-mobile">
+            <summary class="mono">On This Page ({post.sections.length})</summary>
+            <nav aria-label="Article sections mobile">
+              {post.sections.map((sec) => (
+                <a href={`#${sec.id}`}>{sec.heading}</a>
+              ))}
+            </nav>
+          </details>
+
+          <div class="article-toc-desktop">
+            <div class="eyebrow" style="margin-bottom: 0.75rem;">ON THIS PAGE</div>
+            <nav class="article-toc-links" aria-label="Article sections">
+              {post.sections.map((sec) => (
+                <a href={`#${sec.id}`}>{sec.heading}</a>
+              ))}
+            </nav>
+            <hr style="border: none; border-top: 1px solid var(--border-hairline); margin: 1.25rem 0;" />
+            <a href="/blogs/" class="mono" style="font-size: 0.8rem; color: var(--ink-slate); text-decoration: underline;">
+              &larr; All Blogs
+            </a>
+          </div>
+        </aside>
+
+        <!-- Main Article Prose (max-width: 72ch) -->
+        <article class="prose-narrow article-body">
+          <div class="article-inv-bar mono">
+            {post.invariants.map((inv) => (
+              <span class="article-inv-tag">{inv}</span>
+            ))}
+          </div>
+
+          {post.sections.map((sec) => (
+            <section id={sec.id} class="article-section">
+              <h2 class="article-h2">{sec.heading}</h2>
+              {sec.paragraphs.map((p) => (
+                <p class="article-p">{p}</p>
+              ))}
+
+              {sec.code && (
+                <div class="article-code-box">
+                  <div class="article-code-bar">
+                    <span class="mono">{sec.codeTitle ?? "CODE"}</span>
+                    <button type="button" class="article-copy-btn mono" data-copy-code>
+                      Copy
+                    </button>
+                  </div>
+                  <pre class="article-pre"><code>{sec.code}</code></pre>
+                </div>
+              )}
+
+              {sec.table && (
+                <div class="panel-surface" style="padding: 0; overflow-x: auto; margin-top: 1rem;">
+                  <table class="table-swiss">
+                    <thead>
+                      <tr>
+                        {sec.table.headers.map((h) => (
+                          <th>{h}</th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody class="mono">
+                      {sec.table.rows.map((row) => (
+                        <tr>
+                          {row.map((cell) => (
+                            <td>{cell}</td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          ))}
+
+          <!-- Prev / Next Article Links -->
+          <nav class="article-pager" aria-label="Adjacent blog articles">
+            <div>
+              {prevPost && (
+                <a href={`/blogs/${prevPost.slug}/`} class="article-pager-link">
+                  <span class="mono article-pager-dir">&larr; Previous</span>
+                  <strong>{prevPost.title}</strong>
+                </a>
+              )}
+            </div>
+            <div>
+              {nextPost && (
+                <a href={`/blogs/${nextPost.slug}/`} class="article-pager-link article-pager-link--right">
+                  <span class="mono article-pager-dir">Next &rarr;</span>
+                  <strong>{nextPost.title}</strong>
+                </a>
+              )}
+            </div>
+          </nav>
+
+          <!-- Closing Run on ORBIT Cloud Banner -->
+          <div class="article-cloud-banner">
+            <div>
+              <h2 style="font-size: 1.35rem; margin: 0;">Run this on ORBIT Cloud</h2>
+              <p style="margin: 0.35rem 0 0; color: var(--ink-slate); font-size: 0.92rem;">
+                Enforce durable checkpoints, atomic NanoUsd budgets, and zero-trust boundaries with 2 lines of config.
+              </p>
+            </div>
+            <a href={cloudArticleUrl} class="btn btn-primary">Run on ORBIT Cloud &#8594;</a>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    import { copyText } from "../../lib/ui-utils";
+
+    document.querySelectorAll<HTMLButtonElement>("[data-copy-code]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pre = btn.closest(".article-code-box")?.querySelector("pre");
+        const txt = pre?.textContent?.trim() ?? "";
+        if (!txt) return;
+        await copyText(txt);
+        const prev = btn.textContent ?? "Copy";
+        btn.textContent = "Copied";
+        window.setTimeout(() => {
+          btn.textContent = prev;
+        }, 1400);
+      });
+    });
+  </script>
+
+  <style>
+    .article-layout {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr);
+      gap: 3rem;
+      align-items: start;
+    }
+
+    .article-toc-desktop {
+      position: sticky;
+      top: 6rem;
+      padding: 1.15rem;
+      border: 1px solid var(--border-hairline);
+      border-radius: 8px;
+      background: var(--bg-alabaster);
+    }
+
+    .article-toc-links {
+      display: grid;
+      gap: 0.55rem;
+    }
+
+    .article-toc-links a,
+    .article-toc-mobile a {
+      font-size: 0.85rem;
+      line-height: 1.4;
+      color: var(--ink-slate);
+    }
+
+    .article-toc-links a:hover {
+      color: var(--ink-charcoal);
+      text-decoration: underline;
+    }
+
+    .article-toc-mobile {
+      display: none;
+      border: 1px solid var(--border-hairline);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      background: var(--bg-alabaster);
+      margin-bottom: 1.25rem;
+    }
+
+    .article-toc-mobile summary {
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .article-toc-mobile nav {
+      display: grid;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }
+
+    .article-body {
+      max-width: 72ch;
+    }
+
+    .article-inv-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      margin-bottom: 2rem;
+    }
+
+    .article-inv-tag {
+      font-size: 0.74rem;
+      padding: 0.3rem 0.6rem;
+      border-radius: 4px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-alabaster);
+      color: var(--ink-charcoal);
+    }
+
+    .article-section {
+      margin-bottom: 2.5rem;
+      scroll-margin-top: 6rem;
+    }
+
+    .article-h2 {
+      font-size: 1.45rem;
+      margin: 0 0 0.85rem;
+    }
+
+    .article-p {
+      margin: 0 0 1rem;
+      font-size: 1.02rem;
+      line-height: 1.7;
+      color: var(--ink-slate);
+    }
+
+    .article-code-box {
+      margin-top: 1rem;
+      border-radius: 8px;
+      background: #0a0d13;
+      color: #f4ead5;
+      border: 1px solid rgba(244, 234, 213, 0.14);
+      overflow: hidden;
+    }
+
+    .article-code-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.55rem 0.9rem;
+      border-bottom: 1px solid rgba(244, 234, 213, 0.12);
+      font-size: 0.74rem;
+      color: #b2bccb;
+    }
+
+    .article-copy-btn {
+      background: transparent;
+      border: 1px solid rgba(244, 234, 213, 0.25);
+      color: #f4ead5;
+      border-radius: 4px;
+      padding: 0.25rem 0.6rem;
+      font-size: 0.72rem;
+      cursor: pointer;
+    }
+
+    .article-copy-btn:hover {
+      border-color: #e5a95c;
+    }
+
+    .article-pre {
+      margin: 0;
+      padding: 1rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.6;
+      overflow-x: auto;
+    }
+
+    .article-pager {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--border-hairline);
+      margin-bottom: 2rem;
+    }
+
+    .article-pager-link {
+      display: grid;
+      gap: 0.25rem;
+      padding: 0.85rem 1rem;
+      border: 1px solid var(--border-hairline);
+      border-radius: 8px;
+      background: var(--bg-paper);
+      font-size: 0.9rem;
+    }
+
+    .article-pager-link--right {
+      text-align: right;
+    }
+
+    .article-pager-dir {
+      font-size: 0.74rem;
+      color: var(--accent-sunrise);
+    }
+
+    .article-cloud-banner {
+      padding: 1.5rem;
+      border: 1px solid var(--border-hairline);
+      border-radius: 10px;
+      background: var(--bg-alabaster);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+
+    @media (max-width: 900px) {
+      .article-layout {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 1.5rem;
+      }
+
+      .article-toc-desktop {
+        display: none;
+      }
+
+      .article-toc-mobile {
+        display: block;
+      }
+
+      .article-pager {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+  </style>
+</BaseLayout>

@@ -12,6 +12,7 @@ const extraGraphNodes = [
 
 const mcpEndpoint = `${CLOUD_PORTAL_URL.replace(/\/+$/, "")}/api/mcp`;
 const apiV1 = `${API_BASE_URL.replace(/\/+$/, "")}/v1`;
+
 const mcpTools = [
   ["orbit_workspace_status", "Viewer+", "Credit balance (USD), guardrails, masked BYOK provider hints, and kernel health."],
   ["orbit_list_tasks", "Viewer+", "List recent tasks scoped strictly to your authenticated tenant."],
@@ -20,12 +21,24 @@ const mcpTools = [
   ["orbit_search_memory", "Viewer+", "Run 1-RTT hybrid memory search (BM25 + Vector RRF) in your tenant."],
   ["orbit_diagnose_error", "Viewer+", "Diagnose any ORBIT error code with root cause, human/AI fixes, and docs anchor."],
 ];
+
+const tocItems = [
+  { id: "gateway-swap", label: "2-Line Gateway Swap" },
+  { id: "cloud-setup", label: "ORBIT Cloud (BYOK)" },
+  { id: "local-setup", label: "Local Rust Daemon" },
+  { id: "sdk-tabs", label: "SDK & IDE Snippets" },
+  { id: "mcp-setup", label: "Streamable HTTP MCP" },
+  { id: "mcp-tools", label: "6 Live MCP Tools" },
+  { id: "verify-run", label: "Verify First Run" },
+];
 ---
 
 <DocsLayout
   title="5-Minute Quickstart & MCP Setup — ORBIT"
   description="Step-by-step ORBIT Cloud onboarding, BYOK vault, unique orb_... key minting, and Streamable HTTP MCP setup for Claude Code, Cursor, Windsurf, and SDKs."
   path="/docs/quickstart/"
+  breadcrumbCurrent="Quickstart"
+  tocItems={tocItems}
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Docs", path: "/docs/" },
@@ -33,37 +46,65 @@ const mcpTools = [
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <div>
-    <div class="eyebrow">QUICKSTART // LOGIN TO LIVE IN 5 MINUTES</div>
-    <h1 style="margin: 0.5rem 0 0.75rem; font-size: clamp(1.9rem, 3.5vw, 2.75rem);">
-      5-Minute Quickstart &amp; MCP Setup
-    </h1>
-    <p class="lead" style="margin: 0;">
-      Complete workspace onboarding in ORBIT Cloud, save your BYOK key, mint your unique <span class="mono">orb_...</span> key, and connect your AI assistant or SDK.
+  <div class="docs-hero-header">
+    <div>
+      <h1 class="docs-page-h1">5-Minute Quickstart</h1>
+    </div>
+    <span class="docs-version-pill">2-LINE SWAP // STREAMABLE MCP</span>
+  </div>
+
+  <p class="docs-prose-lead">
+    Connect any Python, TypeScript, OpenAI, Anthropic, or Rust agent workflow to ORBIT in under 5 minutes without rewriting business logic.
+  </p>
+
+  <section id="gateway-swap" class="panel-surface">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">1. 2-Line Gateway Swap (Existing SDKs)</h2>
+    <p style="margin: 0 0 0.85rem; color: var(--docs-prose); font-size: 0.9375rem;">
+      Keep your existing OpenAI, Anthropic, or Vercel AI SDK code. Simply swap <code>base_url</code> to ORBIT <code>{apiV1}</code> and pass your scoped <code>ORBIT_API_KEY</code>.
     </p>
-  </div>
+    <pre class="mono" style="margin: 0; padding: 0.9rem 1rem; font-size: 0.82rem;"><code># Keep your existing SDK calls — gain PII shielding, $0.00 hard budgets, and failover
+OPENAI_BASE_URL={apiV1}
+OPENAI_API_KEY=$ORBIT_API_KEY</code></pre>
+  </section>
 
-  <div class="panel-surface">
-    <h2 style="font-size: 1.2rem; margin-bottom: 0.75rem;">Cloud Workflow (4 Steps)</h2>
-    <ol style="margin: 0; padding-left: 1.25rem; color: var(--ink-secondary); display: grid; gap: 0.5rem; font-size: 0.9375rem;">
-      <li><strong>Sign Up &amp; Complete Onboarding:</strong> Log in to <a href={CLOUD_PORTAL_URL} style="text-decoration: underline;">ORBIT Cloud Portal</a>, choose Individual or Organization, and accept DPDP Rule 3 consent.</li>
-      <li><strong>Save Your BYOK Provider Key:</strong> Add your OpenAI, Anthropic, NVIDIA NIM, Gemini, or Groq key (encrypted with AES-256-GCM per-tenant AAD).</li>
-      <li><strong>Top Up Prepaid Credits:</strong> Add a pack ($25+ USD via Dodo or ₹2,000+ INR via Razorpay). Idle agents cost $0.00.</li>
-      <li><strong>Mint Your Unique <code>orb_...</code> Key:</strong> Click <em>Generate My Unique ORBIT API Key</em> (requires completed onboarding; plaintext shown once in memory).</li>
+  <section id="cloud-setup" class="panel-surface">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.75rem;">2. ORBIT Cloud Setup (AES-256-GCM BYOK)</h2>
+    <ol style="margin: 0; padding-left: 1.25rem; color: var(--docs-prose); display: grid; gap: 0.5rem; font-size: 0.9375rem;">
+      <li><strong>Sign Up &amp; Complete Onboarding:</strong> Sign into <a href={CLOUD_PORTAL_URL} style="text-decoration: underline;">ORBIT Cloud Portal</a>, select Individual or Organization, and accept DPDP Rule 3 consent.</li>
+      <li><strong>Save Your BYOK Provider Key:</strong> Add OpenAI, Anthropic, NVIDIA NIM, Gemini, or Groq keys (encrypted with AES-256-GCM per-tenant AAD; raw keys never leave kernel memory).</li>
+      <li><strong>Top Up Prepaid Credits:</strong> Add a pack ($25+ USD via Dodo or &#8377;2,000+ INR via Razorpay). Idle agents cost $0.00.</li>
+      <li><strong>Mint Your Unique <code>orb_...</code> Key:</strong> Click <em>Generate My Unique ORBIT API Key</em> (plaintext shown once in memory).</li>
     </ol>
-  </div>
+  </section>
 
-  <div class="panel-surface" data-tab-group="docs-quickstart" style="padding: 0; overflow: hidden;">
-    <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; padding: 0.75rem 1rem; border-bottom: 1px solid var(--border-hairline); background: var(--bg-trench);">
-      <div role="tablist" aria-label="Setup method" style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
-        <button id="qs-tab-prompt" type="button" class="btn btn-sm btn-primary" role="tab" aria-selected="true" aria-controls="qs-panel-prompt" tabindex="0" data-tab="prompt">AI Setup Prompt</button>
-        <button id="qs-tab-claude" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-claude" tabindex="-1" data-tab="claude">Claude Code MCP</button>
-        <button id="qs-tab-ide" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-ide" tabindex="-1" data-tab="ide">Cursor / Windsurf / VS Code</button>
-        <button id="qs-tab-py" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-py" tabindex="-1" data-tab="py">Python</button>
-        <button id="qs-tab-ts" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-ts" tabindex="-1" data-tab="ts">TypeScript</button>
-        <button id="qs-tab-curl" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-curl" tabindex="-1" data-tab="curl">cURL &amp; Verify</button>
+  <section id="local-setup" class="panel-surface">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">3. Local Rust Daemon (<code>orbitd</code>)</h2>
+    <p style="margin: 0 0 0.75rem; color: var(--docs-prose); font-size: 0.9375rem;">
+      Prefer local/offline development? Boot the single &lt;50 MB Rust kernel backed by SQLite WAL on port <code>8080</code>:
+    </p>
+    <pre class="mono" style="margin: 0; padding: 0.9rem 1rem; font-size: 0.82rem;"><code># Install thin CLI/SDK &amp; start local orbitd kernel
+pip install orbit-sdk
+orbitd --auth-mode api_key --bind 127.0.0.1:8080</code></pre>
+  </section>
+
+  <section id="sdk-tabs" class="panel-surface" data-tab-group="docs-quickstart" style="padding: 0; overflow: hidden;">
+    <div style="padding: 0.9rem 1rem 0.65rem; border-bottom: 1px solid var(--docs-border); background: var(--docs-rail);">
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.65rem;">
+        <h2 style="font-size: 1.05rem; margin: 0;">4. Copy SDK, LLM Swap &amp; MCP Configs</h2>
+        <button id="qs-copy-btn" type="button" class="btn btn-sm btn-secondary" data-copy-btn>Copy</button>
       </div>
-      <button id="qs-copy-btn" type="button" class="btn btn-sm btn-secondary" data-copy-btn>Copy</button>
+      <div role="tablist" aria-label="SDK and integration method" style="display: flex; gap: 0.35rem; flex-wrap: wrap;">
+        <button id="qs-tab-prompt" type="button" class="btn btn-sm btn-primary" role="tab" aria-selected="true" aria-controls="qs-panel-prompt" tabindex="0" data-tab="prompt">AI Setup Prompt</button>
+        <button id="qs-tab-python" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-python" tabindex="-1" data-tab="python">Python</button>
+        <button id="qs-tab-typescript" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-typescript" tabindex="-1" data-tab="typescript">TypeScript</button>
+        <button id="qs-tab-rust" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-rust" tabindex="-1" data-tab="rust">Rust</button>
+        <button id="qs-tab-claude" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-claude" tabindex="-1" data-tab="claude">Claude Code</button>
+        <button id="qs-tab-mcp" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-mcp" tabindex="-1" data-tab="mcp">IDE MCP (JSON)</button>
+        <button id="qs-tab-openai" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-openai" tabindex="-1" data-tab="openai">OpenAI Swap</button>
+        <button id="qs-tab-anthropic" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-anthropic" tabindex="-1" data-tab="anthropic">Anthropic</button>
+        <button id="qs-tab-langgraph" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-langgraph" tabindex="-1" data-tab="langgraph">LangGraph</button>
+        <button id="qs-tab-curl" type="button" class="btn btn-sm btn-secondary" role="tab" aria-selected="false" aria-controls="qs-panel-curl" tabindex="-1" data-tab="curl">cURL</button>
+      </div>
     </div>
 
     <div style="padding: 1rem;">
@@ -73,14 +114,31 @@ const mcpTools = [
 3. Connect Streamable HTTP MCP: claude mcp add --transport http orbit {mcpEndpoint} --header "Authorization: Bearer $ORBIT_API_KEY".
 4. On any error, call `orbit_diagnose_error` via MCP or consult {SITE_URL}/docs/errors.json.</code></pre>
 
-      <pre id="qs-panel-claude" class="mono" role="tabpanel" aria-labelledby="qs-tab-claude" data-panel="claude" hidden style="margin: 0; font-size: 0.84rem;"><code># Register ORBIT Streamable HTTP MCP server
+      <pre id="qs-panel-python" class="mono" role="tabpanel" aria-labelledby="qs-tab-python" data-panel="python" hidden style="margin: 0; font-size: 0.84rem;"><code>import os
+from openai import OpenAI
+from orbit_sdk import OrbitClient
+
+llm = OpenAI(base_url="{apiV1}", api_key=os.environ["ORBIT_API_KEY"])
+orbit = OrbitClient(base_url="{API_BASE_URL}", api_key=os.environ["ORBIT_API_KEY"])</code></pre>
+
+      <pre id="qs-panel-typescript" class="mono" role="tabpanel" aria-labelledby="qs-tab-typescript" data-panel="typescript" hidden style="margin: 0; font-size: 0.84rem;"><code>import OpenAI from "openai";
+import &#123; OrbitClient &#125; from "@orbit-ai/sdk";
+
+const llm = new OpenAI(&#123; baseURL: "{apiV1}", apiKey: process.env.ORBIT_API_KEY &#125;);
+const orbit = new OrbitClient(&#123; baseUrl: "{API_BASE_URL}", apiKey: process.env.ORBIT_API_KEY &#125;);</code></pre>
+
+      <pre id="qs-panel-rust" class="mono" role="tabpanel" aria-labelledby="qs-tab-rust" data-panel="rust" hidden style="margin: 0; font-size: 0.84rem;"><code>// Pure zero-I/O kernel domain primitives (orbit-core) &amp; wire DTOs (orbit-protocol)
+// Or run the compiled daemon with PostgreSQL RLS / SQLite WAL:
+cargo run -p orbitd --release -- --auth-mode api_key --bind 127.0.0.1:8080</code></pre>
+
+      <pre id="qs-panel-claude" class="mono" role="tabpanel" aria-labelledby="qs-tab-claude" data-panel="claude" hidden style="margin: 0; font-size: 0.84rem;"><code># Register ORBIT Streamable HTTP MCP server in Claude Code
 claude mcp add --transport http orbit {mcpEndpoint} \
   --header "Authorization: Bearer $ORBIT_API_KEY"
 
-# Verify tools loaded cleanly
+# Confirm tools loaded cleanly
 claude mcp list</code></pre>
 
-      <pre id="qs-panel-ide" class="mono" role="tabpanel" aria-labelledby="qs-tab-ide" data-panel="ide" hidden style="margin: 0; font-size: 0.84rem;"><code>// Cursor: .cursor/mcp.json | Windsurf: ~/.codeium/windsurf/mcp_config.json | VS Code: .vscode/mcp.json
+      <pre id="qs-panel-mcp" class="mono" role="tabpanel" aria-labelledby="qs-tab-mcp" data-panel="mcp" hidden style="margin: 0; font-size: 0.84rem;"><code>// Cursor: .cursor/mcp.json | Windsurf: ~/.codeium/windsurf/mcp_config.json | VS Code: .vscode/mcp.json
 &#123;
   "mcpServers": &#123;
     "orbit": &#123;
@@ -92,18 +150,22 @@ claude mcp list</code></pre>
   &#125;
 &#125;</code></pre>
 
-      <pre id="qs-panel-py" class="mono" role="tabpanel" aria-labelledby="qs-tab-py" data-panel="py" hidden style="margin: 0; font-size: 0.84rem;"><code>import os
-from openai import OpenAI
-from orbit_sdk import OrbitClient
+      <pre id="qs-panel-openai" class="mono" role="tabpanel" aria-labelledby="qs-tab-openai" data-panel="openai" hidden style="margin: 0; font-size: 0.84rem;"><code>from openai import OpenAI
 
-llm = OpenAI(base_url="{apiV1}", api_key=os.environ["ORBIT_API_KEY"])
-orbit = OrbitClient(base_url="{API_BASE_URL}", api_key=os.environ["ORBIT_API_KEY"])</code></pre>
+client = OpenAI(base_url="{apiV1}", api_key=os.environ["ORBIT_API_KEY"])
+resp = client.responses.create(model="nvidia/llama-3.3-70b-instruct", input="Summarize Q4 ledger.")</code></pre>
 
-      <pre id="qs-panel-ts" class="mono" role="tabpanel" aria-labelledby="qs-tab-ts" data-panel="ts" hidden style="margin: 0; font-size: 0.84rem;"><code>import OpenAI from "openai";
-import &#123; OrbitClient &#125; from "@orbit/sdk";
+      <pre id="qs-panel-anthropic" class="mono" role="tabpanel" aria-labelledby="qs-tab-anthropic" data-panel="anthropic" hidden style="margin: 0; font-size: 0.84rem;"><code>import Anthropic from "@anthropic-ai/sdk";
 
-const llm = new OpenAI(&#123; baseURL: "{apiV1}", apiKey: process.env.ORBIT_API_KEY &#125;);
-const orbit = new OrbitClient(&#123; baseUrl: "{API_BASE_URL}", apiKey: process.env.ORBIT_API_KEY &#125;);</code></pre>
+const anthropic = new Anthropic(&#123;
+  baseURL: "{API_BASE_URL}",
+  apiKey: process.env.ORBIT_API_KEY,
+&#125;);</code></pre>
+
+      <pre id="qs-panel-langgraph" class="mono" role="tabpanel" aria-labelledby="qs-tab-langgraph" data-panel="langgraph" hidden style="margin: 0; font-size: 0.84rem;"><code>from langchain_openai import ChatOpenAI
+
+# ORBIT tracks tool batches, loops, and NanoUsd caps out-of-band per task thread
+llm = ChatOpenAI(base_url="{apiV1}", api_key=os.environ["ORBIT_API_KEY"], model="gpt-4o-mini")</code></pre>
 
       <pre id="qs-panel-curl" class="mono" role="tabpanel" aria-labelledby="qs-tab-curl" data-panel="curl" hidden style="margin: 0; font-size: 0.84rem;"><code># 1. Verify kernel health
 curl -s {API_BASE_URL}/v1/health
@@ -113,15 +175,23 @@ curl -s -X POST {mcpEndpoint} \
   -H "Authorization: Bearer $ORBIT_API_KEY" \
   -H "Content-Type: application/json" \
   -d '&#123;"jsonrpc":"2.0","id":1,"method":"tools/call","params":&#123;"name":"orbit_workspace_status","arguments":&#123;&#125;&#125;&#125;'</code></pre>
-      <span id="qs-copy-status" class="mono" data-copy-status aria-live="polite" style="display: block; margin-top: 0.5rem; font-size: 0.75rem; color: var(--accent-amber);"></span>
-    </div>
-  </div>
 
-  <div>
-    <h2 style="font-size: 1.35rem; margin-bottom: 1rem;">6 Live ORBIT MCP Tools &amp; Resources</h2>
-    <p style="color: var(--ink-secondary); margin: 0 0 1rem; font-size: 0.9375rem;">
-      Authenticated via <span class="mono">Authorization: Bearer orb_...</span>. Also exposes MCP resources <span class="mono">orbit://docs/quickstart</span> and <span class="mono">orbit://docs/errors</span>.
+      <span id="qs-copy-status" class="mono" data-copy-status aria-live="polite" style="display: block; margin-top: 0.55rem; font-size: 0.75rem; color: var(--docs-accent);"></span>
+    </div>
+  </section>
+
+  <section id="mcp-setup" class="panel-surface">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">5. Streamable HTTP MCP Setup</h2>
+    <p style="margin: 0 0 0.75rem; color: var(--docs-prose); font-size: 0.9375rem;">
+      ORBIT Cloud exposes an authenticated Streamable HTTP MCP endpoint at <span class="mono">{mcpEndpoint}</span> (or <span class="mono">/v1/mcp</span> directly on <code>orbitd</code>) using <code>Authorization: Bearer orb_...</code>.
     </p>
+    <p style="margin: 0; color: var(--docs-prose); font-size: 0.9rem;">
+      Exposes MCP resources <code>orbit://docs/quickstart</code> and <code>orbit://docs/errors</code> alongside the 6 live tools below.
+    </p>
+  </section>
+
+  <section id="mcp-tools">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.85rem;">6. 6 Live ORBIT MCP Tools Reference</h2>
     <div class="table-wrap">
       <table class="table-swiss">
         <thead>
@@ -130,7 +200,7 @@ curl -s -X POST {mcpEndpoint} \
         <tbody>
           {mcpTools.map(([name, role, desc]) => (
             <tr>
-              <td class="mono" style="color: var(--accent-amber); font-weight: 600;">{name}</td>
+              <td class="mono" style="color: var(--docs-accent); font-weight: 600;">{name}</td>
               <td class="mono">{role}</td>
               <td>{desc}</td>
             </tr>
@@ -138,10 +208,49 @@ curl -s -X POST {mcpEndpoint} \
         </tbody>
       </table>
     </div>
-  </div>
+  </section>
+
+  <section id="verify-run" class="panel-surface">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">7. Verify Your First Run</h2>
+    <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
+      Click <strong>Run Governed Test Call</strong> in <a href={CLOUD_PORTAL_URL} style="text-decoration: underline;">ORBIT Cloud Portal</a> or call <code>orbit_workspace_status</code> from Claude/Cursor to verify BYOK key health, active PII guardrails, and exact NanoUsd balance deduction.
+    </p>
+  </section>
 
   <script>
     import { initTabGroups } from "../../lib/ui-utils";
-    initTabGroups();
+
+    function bootQuickstartTabs() {
+      initTabGroups();
+
+      // Activate matching tab automatically from ?sdk=<id> deep links (e.g. /docs/quickstart/?sdk=python#sdk-tabs)
+      const params = new URLSearchParams(window.location.search);
+      const rawSdk = (params.get("sdk") || "").trim().toLowerCase();
+      const aliasMap: Record<string, string> = {
+        py: "python",
+        ts: "typescript",
+        claude: "claude",
+        mcp: "mcp",
+        python: "python",
+        typescript: "typescript",
+        rust: "rust",
+        openai: "openai",
+        anthropic: "anthropic",
+        langgraph: "langgraph",
+        curl: "curl",
+        prompt: "prompt",
+      };
+      const resolved = aliasMap[rawSdk];
+      if (resolved) {
+        const targetTab = document.querySelector<HTMLButtonElement>(`[data-tab-group="docs-quickstart"] [data-tab="${resolved}"]`);
+        targetTab?.click();
+      }
+    }
+
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", bootQuickstartTabs, { once: true });
+    } else {
+      bootQuickstartTabs();
+    }
   </script>
 </DocsLayout>

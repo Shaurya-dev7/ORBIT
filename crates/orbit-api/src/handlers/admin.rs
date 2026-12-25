@@ -677,6 +677,26 @@ pub async fn admin_adjust_tenant_credits(
         }
     };
 
+    if req.amount_nano_usd == 0 {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: "amount_nano_usd must be non-zero".to_string(),
+            }),
+            rid,
+        ));
+    }
+    if req.amount_nano_usd < 0 && kind != CreditLedgerKind::Adjustment {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: format!(
+                    "negative amount_nano_usd is only allowed for kind 'adjustment', got '{}'",
+                    kind.as_str()
+                ),
+            }),
+            rid,
+        ));
+    }
+
     let now = state.ops.clock.now();
     let res = state
         .store
@@ -692,6 +712,14 @@ pub async fn admin_adjust_tenant_credits(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
+    let before_balance = if res.idempotent_replay {
+        res.account.balance_nano_usd
+    } else {
+        res.account
+            .balance_nano_usd
+            .saturating_sub(res.entry.amount_nano_usd)
+    };
+
     state
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
@@ -702,7 +730,9 @@ pub async fn admin_adjust_tenant_credits(
             target_tenant_id: Some(tenant_id.to_string()),
             target_resource: Some(format!("credits:{}", req.external_ref)),
             reason,
-            before_json: None,
+            before_json: Some(serde_json::json!({
+                "balance_nano_usd": before_balance,
+            })),
             after_json: Some(serde_json::json!({
                 "kind": kind.as_str(),
                 "amount_nano_usd": req.amount_nano_usd,

@@ -1,5 +1,6 @@
 ---
 import BaseLayout, { type BreadcrumbItem } from "../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../components/AlpinePageHeader.astro";
 import { LEGAL_EFFECTIVE_DATE, LEGAL_ENTITY_NAME, LEGAL_VERSION } from "../config/site";
 
 export interface LegalSection {
@@ -11,7 +12,7 @@ interface Props {
   title: string;
   description: string;
   path: string;
-  eyebrow: string;
+  eyebrow?: string;
   heading: string;
   summary: string;
   sections: LegalSection[];
@@ -53,74 +54,64 @@ const legalDirectory = [
   title={title}
   description={description}
   path={path}
+  hasAlpineHeader={true}
   breadcrumbs={breadcrumbs}
   extraGraphNodes={extraGraphNodes}
 >
-  <section class="section-band">
+  <AlpinePageHeader
+    plate="sky"
+    eyebrow={eyebrow}
+    title={heading}
+    subtitle={`Version ${LEGAL_VERSION} · Effective ${LEGAL_EFFECTIVE_DATE}`}
+    badge={LEGAL_ENTITY_NAME}
+  />
+
+  <section class="section-band" style="padding-top: clamp(1.75rem, 3vw, 2.5rem);">
     <div class="container">
-      <div style="max-width: 74ch;">
-        <nav aria-label="Breadcrumb" class="mono" style="font-size: 0.75rem; color: var(--ink-muted); margin-bottom: 1rem;">
-          <a href="/" style="color: var(--ink-secondary); text-decoration: none;">Home</a>
+      <div style="max-width: 72ch;">
+        <nav aria-label="Breadcrumb" class="mono" style="font-size: 0.75rem; color: var(--ink-muted); margin-bottom: 1.25rem;">
+          <a href="/" style="color: var(--ink-slate);">Home</a>
           <span aria-hidden="true"> / </span>
-          <a href="/compliance/" style="color: var(--ink-secondary); text-decoration: none;">Legal &amp; Trust</a>
+          <a href="/compliance/" style="color: var(--ink-slate);">Legal &amp; Trust</a>
           <span aria-hidden="true"> / </span>
-          <span style="color: var(--ink-primary);">{heading}</span>
+          <span style="color: var(--ink-charcoal); font-weight: 500;">{heading}</span>
         </nav>
-
-        <div style="display: flex; flex-wrap: wrap; gap: 0.65rem; align-items: center; margin-bottom: 1rem;">
-          <span class="eyebrow">
-            <span class="ember-dot" aria-hidden="true"></span>
-            <span>{eyebrow}</span>
-          </span>
-          <span
-            class="mono"
-            style="font-size: 0.72rem; color: var(--ink-secondary); border: 1px solid var(--border-hairline); background: var(--bg-surface); padding: 0.25rem 0.6rem; border-radius: 999px;"
-          >
-            VERSION {LEGAL_VERSION} · EFFECTIVE {LEGAL_EFFECTIVE_DATE.toUpperCase()}
-          </span>
-        </div>
-
-        <h1 style="font-size: clamp(2rem, 4vw, 2.85rem); margin: 0 0 0.75rem;">
-          {heading}
-        </h1>
-        <p class="mono" style="font-size: 0.8125rem; color: var(--ink-muted); margin: 0 0 1.5rem;">
-          Entity: {LEGAL_ENTITY_NAME}
-        </p>
 
         <div
           class="panel-surface"
-          style="border-left: 3px solid var(--accent-amber, #FBBF24); margin-bottom: 1.75rem;"
+          style="background: var(--bg-alabaster); border-left: 3px solid var(--accent-sunrise); margin-bottom: 1.5rem;"
         >
-          <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.06em; color: #FBBF24; margin-bottom: 0.45rem;">
-            PLAIN-ENGLISH SUMMARY — NOT A SUBSTITUTE FOR FULL TERMS
+          <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.08em; color: var(--accent-sunrise); font-weight: 600; margin-bottom: 0.45rem;">
+            PLAIN-ENGLISH SUMMARY &mdash; NOT A SUBSTITUTE FOR FULL TERMS
           </div>
-          <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem; line-height: 1.6;">
+          <p style="margin: 0; color: var(--ink-slate); font-size: 0.9375rem; line-height: 1.6;">
             {summary}
           </p>
         </div>
 
         {sections.length > 0 && (
-          <nav
-            aria-label="Document sections"
-            class="panel-surface"
-            style="background: var(--bg-trench); margin-bottom: 2rem; padding: 1rem 1.25rem;"
+          <details
+            id="legal-toc-details"
+            class="panel-surface legal-toc-details"
+            style="background: var(--bg-alabaster); margin-bottom: 1.75rem; padding: 0.75rem 1.15rem;"
           >
-            <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.6rem;">
-              ON THIS PAGE
-            </div>
-            <ol style="margin: 0; padding-left: 1.25rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.35rem 1rem; font-size: 0.875rem;">
-              {sections.map((s) => (
-                <li>
-                  <a href={`#${s.id}`} style="color: var(--ink-secondary); text-decoration: none;">
-                    {s.label}
-                  </a>
-                </li>
-              ))}
-            </ol>
-          </nav>
+            <summary>
+              <span>Jump to section ({sections.length})</span>
+              <span class="mono" style="color: var(--accent-sunrise); font-size: 0.75rem;">Toggle +</span>
+            </summary>
+            <nav aria-label="Document sections" style="margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--border-hairline);">
+              <ol style="margin: 0; padding-left: 1.25rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.4rem 1rem; font-size: 0.875rem;">
+                {sections.map((s) => (
+                  <li>
+                    <a href={`#${s.id}`} style="color: var(--ink-slate);">{s.label}</a>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          </details>
         )}
 
-        <div class="prose-narrow legal-prose" style="max-width: 74ch;">
+        <div class="prose-narrow legal-prose" style="max-width: 72ch;">
           <slot />
         </div>
 
@@ -130,7 +121,7 @@ const legalDirectory = [
           <div class="mono" style="font-size: 0.72rem; color: var(--ink-muted); margin-bottom: 0.75rem;">
             LEGAL &amp; TRUST DIRECTORY
           </div>
-          <div style="display: flex; flex-wrap: wrap; gap: 0.5rem;">
+          <div style="display: flex; flex-wrap: wrap; gap: 0.45rem;">
             {legalDirectory.map((item) => {
               const active = item.href === path;
               return (
@@ -138,7 +129,7 @@ const legalDirectory = [
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   class="mono"
-                  style={`font-size: 0.75rem; padding: 0.38rem 0.7rem; border-radius: 6px; border: 1px solid ${active ? "#F5F6F8" : "var(--border-hairline)"}; color: ${active ? "#F5F6F8" : "var(--ink-secondary)"}; background: ${active ? "var(--bg-elevated)" : "var(--bg-surface)"}; text-decoration: none;`}
+                  style={`font-size: 0.75rem; padding: 0.42rem 0.75rem; border-radius: 4px; border: 1px solid ${active ? "var(--ink-charcoal)" : "var(--border-hairline)"}; color: ${active ? "#ffffff" : "var(--ink-slate)"}; background: ${active ? "var(--ink-charcoal)" : "var(--bg-alabaster)"};`}
                 >
                   {item.label}
                 </a>
@@ -149,25 +140,32 @@ const legalDirectory = [
       </div>
     </div>
   </section>
+
+  <script>
+    const toc = document.getElementById("legal-toc-details") as HTMLDetailsElement | null;
+    if (toc && window.innerWidth >= 900) {
+      toc.open = true;
+    }
+  </script>
 </BaseLayout>
 
 <style>
   .legal-prose :global(h2) {
     font-size: 1.25rem;
-    color: var(--ink-primary);
-    margin: 2.25rem 0 0.7rem;
-    padding-top: 0.5rem;
+    color: var(--ink-charcoal);
+    margin: 2.15rem 0 0.7rem;
+    padding-top: 0.65rem;
     border-top: 1px solid var(--border-hairline);
   }
   .legal-prose :global(h3) {
     font-size: 1.02rem;
-    color: var(--ink-primary);
+    color: var(--ink-charcoal);
     margin: 1.35rem 0 0.5rem;
   }
   .legal-prose :global(p),
   .legal-prose :global(li) {
-    color: var(--ink-secondary);
-    line-height: 1.68;
+    color: var(--ink-slate);
+    line-height: 1.66;
     font-size: 0.95rem;
   }
   .legal-prose :global(ul),
@@ -178,13 +176,13 @@ const legalDirectory = [
     gap: 0.45rem;
   }
   .legal-prose :global(strong) {
-    color: var(--ink-primary);
+    color: var(--ink-charcoal);
   }
   .legal-prose :global(.table-wrap) {
     overflow-x: auto;
     border: 1px solid var(--border-hairline);
-    border-radius: 8px;
-    background: var(--bg-surface);
+    border-radius: 4px;
+    background: var(--bg-paper);
     margin: 1rem 0 1.5rem;
   }
 </style>

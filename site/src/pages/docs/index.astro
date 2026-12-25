@@ -1,24 +1,14 @@
 ---
 import DocsLayout from "../../components/DocsLayout.astro";
-import { SITE_URL } from "../../config/site";
+import { CLOUD_PORTAL_URL, SITE_URL } from "../../config/site";
+import { DOCS_SDK_TILES } from "../../data/docs-nav";
 
 const extraGraphNodes = [
   {
     "@type": "TechArticle",
-    headline: "ORBIT Documentation Overview & Capability Map",
+    headline: "ORBIT Documentation Overview & SDK Quickstart Hub",
     url: new URL("/docs/", SITE_URL).toString(),
   },
-];
-
-const capabilities = [
-  ["6 Kernel Invariants", "INV-01–INV-06 durable FSM, epoch fencing, mandatory syscall boundary, atomic NanoUsd budgets, OUTCOME_UNKNOWN effect guard, and capability attenuation."],
-  ["24-Provider Adaptive Gateway", "OpenAI (/v1/chat/completions, /v1/responses), Anthropic, Gemini, NVIDIA NIM, Groq, OpenRouter, Ollama & vLLM with Peak-EWMA routing and prefix affinity."],
-  ["Crash Recovery & $0 Replay", "Step-level checkpoints, deterministic recorded-input replay, and hybrid_fork without paying upstream LLM providers twice."],
-  ["4-Tier Loop Self-Healing", "Semantic loop detection, live <system-reminder> steering (orbit steer), and automatic model escalation."],
-  ["1-RTT Hybrid Memory", "SQLite FTS5 / PostgreSQL tsvector BM25 + Vector RRF (hydrate_top_k) and reversible context compaction."],
-  ["Zero-Trust Security & PII Shield", "AES-256-GCM BYOK vault, bidirectional SSE PII redaction ([AADHAAR_REDACTED], [PAN_REDACTED], [CARD_REDACTED]), CaMeL QuarantinedReader, MCP schema pinning, and Wasmtime/OCI sandboxes."],
-  ["Streamable HTTP MCP Server", "POST /v1/mcp (and Cloud Portal /api/mcp) exposing 6 tenant-scoped tools for Claude Code, Cursor, Windsurf, and VS Code."],
-  ["Cloud BYOK vs Enterprise VPC", "Pay-as-you-go NanoUsd Cloud ($0 idle) or air-gapped Ed25519 commercial binary (orbitd --features commercial)."],
 ];
 ---
 
@@ -26,61 +16,163 @@ const capabilities = [
   title="Developer Docs Overview — ORBIT"
   description="Plain-English overview of ORBIT v1.0.0: 6 Kernel Invariants, 24-Provider Gateway, crash recovery, hybrid memory, PII Shield, and Streamable HTTP MCP."
   path="/docs/"
+  breadcrumbCurrent="Home"
   breadcrumbs={[
     { name: "Home", path: "/" },
     { name: "Docs", path: "/docs/" },
   ]}
   extraGraphNodes={extraGraphNodes}
 >
-  <div>
-    <div class="eyebrow">DOCUMENTATION // V1.0.0</div>
-    <h1 style="margin: 0.5rem 0 0.75rem; font-size: clamp(1.9rem, 3.5vw, 2.75rem);">
-      ORBIT Developer Documentation
-    </h1>
-    <p class="lead" style="margin: 0;">
-      ORBIT is an out-of-process Rust execution kernel (<span class="mono">orbitd</span>) that gives your Python, TypeScript, LangGraph, CrewAI, or OpenAI agents deterministic crash safety, zero-overshoot budgets, streaming PII redaction, and native MCP observability.
-    </p>
+  <div class="docs-hero-header">
+    <div>
+      <h1 class="docs-page-h1">ORBIT Docs</h1>
+    </div>
+    <span class="docs-version-pill">KERNEL V1.0.0 // INV-01–INV-06</span>
   </div>
 
-  <div class="hairline-grid cols-2">
-    <a href="/docs/quickstart/" class="hairline-cell" style="text-decoration: none;">
-      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">START HERE</div>
-      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">5-Minute Quickstart &amp; MCP</h2>
-      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Sign in, save BYOK keys, mint your unique orb_... key, and connect Claude Code, Cursor, or Python/TS SDKs.</p>
-    </a>
-    <a href="/docs/capabilities/" class="hairline-cell" style="text-decoration: none;">
-      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">REFERENCE</div>
-      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">Architecture &amp; Capabilities</h2>
-      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Deep dive into 24-provider routing, OUTCOME_UNKNOWN, 1-RTT hybrid memory, sandboxes, and honest boundaries.</p>
-    </a>
-    <a href="/docs/errors/" class="hairline-cell" style="text-decoration: none;">
-      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">TROUBLESHOOTING</div>
-      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">Error Encyclopedia (53 Codes)</h2>
-      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Searchable fixes for every kernel, BYOK, billing, MCP, and proxy error—with 1-click AI Fix Prompts.</p>
-    </a>
-    <a href="/docs/errors.json" class="hairline-cell" style="text-decoration: none;">
-      <div class="mono" style="font-size: 0.72rem; color: var(--accent-amber); margin-bottom: 0.35rem;">MACHINE INDEX</div>
-      <h2 style="font-size: 1.15rem; margin-bottom: 0.35rem;">/docs/errors.json &amp; /llms-full.txt</h2>
-      <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">Structured JSON error catalog and full Markdown spec built for coding agents and MCP diagnosis.</p>
-    </a>
-  </div>
-
-  <div class="panel-surface">
-    <h2 style="font-size: 1.2rem; margin-bottom: 0.5rem;">How Humans &amp; AI Assistants Use These Docs</h2>
-    <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9375rem;">
-      Humans can browse the quickstart and error cards directly. AI coding assistants (Claude Code, Cursor, Windsurf, ChatGPT) can read <a href="/llms-full.txt" style="text-decoration: underline;">/llms-full.txt</a> and <a href="/docs/errors.json" style="text-decoration: underline;">/docs/errors.json</a>, or call the live <span class="mono">orbit_diagnose_error</span> MCP tool over <span class="mono">POST /api/mcp</span>.
-    </p>
-  </div>
-
-  <div>
-    <h2 style="font-size: 1.35rem; margin-bottom: 1rem;">Complete ORBIT Capability Map</h2>
-    <div class="hairline-grid cols-2">
-      {capabilities.map(([title, desc]) => (
-        <div class="hairline-cell">
-          <h3 style="font-size: 1.05rem; margin-bottom: 0.4rem;">{title}</h3>
-          <p style="margin: 0; color: var(--ink-secondary); font-size: 0.9rem;">{desc}</p>
-        </div>
+  <!-- 8 Instant-Clickable SDK & Integration Tiles -->
+  <section aria-label="SDKs and integrations">
+    <div class="docs-sdk-grid">
+      {DOCS_SDK_TILES.map((tile) => (
+        <a
+          id={`sdk-tile-${tile.id}`}
+          href={tile.href}
+          class="docs-sdk-tile"
+          title={`${tile.label}: ${tile.desc}`}
+          data-astro-prefetch
+        >
+          <span class="docs-sdk-badge" aria-hidden="true">{tile.short}</span>
+          <span class="docs-sdk-label">{tile.label}</span>
+        </a>
       ))}
     </div>
-  </div>
+  </section>
+
+  <!-- Asymmetric 2-Column Main Grid -->
+  <section class="docs-home-grid" aria-label="Introduction and quick actions">
+    <div>
+      <h2 style="margin: 0 0 0.85rem; font-size: clamp(1.45rem, 2.5vw, 1.9rem); letter-spacing: -0.02em;">
+        Run autonomous agents that never break.
+      </h2>
+      <p class="docs-prose-lead">
+        ORBIT is a zero-trust, language-independent userspace Rust execution kernel (<code>orbitd</code>) built to run autonomous AI agents crash-safely, deterministically, and within hard budgets. Every LLM call, MCP tool invocation, and external side effect passes through one enforceable boundary&mdash;so agents resume cleanly after crashes with zero silent duplicate charges and $0 re-spent on completed steps.
+      </p>
+      <p class="docs-prose-lead">
+        Keep writing agents in Python, TypeScript, LangGraph, or raw OpenAI/Anthropic SDKs. Point your <code>base_url</code> at ORBIT in two lines to unlock atomic <code>NanoUsd</code> budget caps, 24-provider adaptive routing, bidirectional streaming PII redaction, and 1-RTT hybrid memory.
+      </p>
+
+      <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center; margin-top: 1.35rem;">
+        <a id="docs-home-quickstart-cta" href="/docs/quickstart/" class="docs-cta-primary" data-astro-prefetch>
+          <span>Quickstart</span>
+          <span class="docs-arrow" aria-hidden="true">&rarr;</span>
+        </a>
+        <a id="docs-home-errors-cta" href="/docs/errors/" class="docs-cta-secondary" data-astro-prefetch>
+          Browse 53 Error Fixes
+        </a>
+      </div>
+    </div>
+
+    <div class="docs-action-stack" aria-label="Core documentation paths">
+      <a href="/docs/quickstart/" class="docs-action-card" data-astro-prefetch>
+        <span class="docs-action-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M13 2L3 14h8l-1 8 10-12h-8l1-8z" />
+          </svg>
+        </span>
+        <div class="docs-action-body">
+          <h3 class="docs-action-title">Quickstart</h3>
+          <p class="docs-action-desc">
+            Point your agent at ORBIT in 2 lines or boot <code>orbitd</code> locally and run your first crash-safe task.
+          </p>
+        </div>
+        <span class="docs-action-chevron" aria-hidden="true">&rarr;</span>
+      </a>
+
+      <a href="/docs/capabilities/" class="docs-action-card" data-astro-prefetch>
+        <span class="docs-action-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="m8 6-6 6 6 6M16 6l6 6-6 6M13.5 4l-3 16" />
+          </svg>
+        </span>
+        <div class="docs-action-body">
+          <h3 class="docs-action-title">Capabilities &amp; Kernel Guide</h3>
+          <p class="docs-action-desc">
+            Deep dive into <code>ctx.step</code>, <code>OUTCOME_UNKNOWN</code> side effects, 24-provider routing, and hybrid memory.
+          </p>
+        </div>
+        <span class="docs-action-chevron" aria-hidden="true">&rarr;</span>
+      </a>
+
+      <a href="/docs/capabilities/#enterprise" class="docs-action-card" data-astro-prefetch>
+        <span class="docs-action-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <rect x="3" y="4" width="18" height="7" rx="1.5" />
+            <rect x="3" y="13" width="18" height="7" rx="1.5" />
+            <path d="M7 7.5h.01M7 16.5h.01" />
+          </svg>
+        </span>
+        <div class="docs-action-body">
+          <h3 class="docs-action-title">Deploy to Production</h3>
+          <p class="docs-action-desc">
+            Run ORBIT Local as one &lt;50 MB Rust binary, deploy air-gapped in your Enterprise VPC, or use ORBIT Cloud.
+          </p>
+        </div>
+        <span class="docs-action-chevron" aria-hidden="true">&rarr;</span>
+      </a>
+
+      <div class="docs-action-card" style="flex-direction: column; gap: 0.65rem;">
+        <div style="display: flex; align-items: flex-start; gap: 0.85rem; width: 100%;">
+          <span class="docs-action-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+              <path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 6.7 8.4 4 4 0 0 0 6.5 19z" />
+            </svg>
+          </span>
+          <div class="docs-action-body">
+            <h3 class="docs-action-title">Start on ORBIT Cloud (BYOK)</h3>
+            <p class="docs-action-desc">
+              Pay only for execution with $0 idle agent overhead, prepaid credits, and AES-256-GCM BYOK vaults.
+            </p>
+          </div>
+        </div>
+        <div style="display: flex; gap: 0.55rem; flex-wrap: wrap; padding-left: 2.9rem;">
+          <a href={CLOUD_PORTAL_URL} class="docs-cta-secondary" style="min-height: 36px; font-size: 0.8rem;">
+            Launch Portal &rarr;
+          </a>
+          <a href="/pricing/" class="docs-cta-secondary" style="min-height: 36px; font-size: 0.8rem;">
+            View Prepaid Pricing
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Below-the-Fold Verified Kernel Invariants & Popular Recipes Strip -->
+  <section style="padding-top: 0.5rem;" aria-label="Verified kernel invariants and recipes">
+    <h2 style="font-size: 1.15rem; margin: 0 0 0.9rem;">Verified Kernel Invariants &amp; Popular Recipes</h2>
+    <div class="hairline-grid cols-3">
+      <a href="/benchmarks/" class="hairline-cell" style="text-decoration: none;" data-astro-prefetch>
+        <div class="mono" style="font-size: 0.72rem; color: var(--docs-accent); margin-bottom: 0.3rem;">GAUNTLET PROOF</div>
+        <h3 style="font-size: 1.05rem; margin: 0 0 0.35rem;">6/6 pass&sup3; Gauntlet Benchmarks</h3>
+        <p style="margin: 0; font-size: 0.875rem; color: var(--docs-prose);">
+          Compare ORBIT v1.0.0 against unmanaged runners across crash receipts, $0.00 overshoot races, and chaos kills.
+        </p>
+      </a>
+
+      <a href="/docs/quickstart/#mcp-setup" class="hairline-cell" style="text-decoration: none;" data-astro-prefetch>
+        <div class="mono" style="font-size: 0.72rem; color: var(--docs-accent); margin-bottom: 0.3rem;">IDE INTEGRATION</div>
+        <h3 style="font-size: 1.05rem; margin: 0 0 0.35rem;">Connect Claude Code &amp; Cursor via MCP</h3>
+        <p style="margin: 0; font-size: 0.875rem; color: var(--docs-prose);">
+          Attach 6 tenant-scoped Streamable HTTP MCP tools directly in your editor for live trace &amp; error diagnosis.
+        </p>
+      </a>
+
+      <a href="/docs/errors/" class="hairline-cell" style="text-decoration: none;" data-astro-prefetch>
+        <div class="mono" style="font-size: 0.72rem; color: var(--docs-accent); margin-bottom: 0.3rem;">TROUBLESHOOTING</div>
+        <h3 style="font-size: 1.05rem; margin: 0 0 0.35rem;">Diagnose 53 Real Errors</h3>
+        <p style="margin: 0; font-size: 0.875rem; color: var(--docs-prose);">
+          Instant filtering across Auth, BYOK, Prepaid Credits, Crash Fencing, Security, and MCP with 1-click AI fix prompts.
+        </p>
+      </a>
+    </div>
+  </section>
 </DocsLayout>

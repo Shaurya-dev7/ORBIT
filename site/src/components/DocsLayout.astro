@@ -1,89 +1,319 @@
 ---
+import "../styles/docs.css";
 import BaseLayout, { type BreadcrumbItem } from "../layouts/BaseLayout.astro";
-import { SITE_URL } from "../config/site";
+import DocsAskAiDrawer from "../components/DocsAskAiDrawer.astro";
+import { CLOUD_PORTAL_URL } from "../config/site";
+import {
+  DOCS_FOOTER_LINKS,
+  DOCS_PRIMARY_LINKS,
+  DOCS_TOP_LINKS,
+  DOCS_TREE_GROUPS,
+} from "../data/docs-nav";
+
+export interface TocItem {
+  id: string;
+  label: string;
+}
 
 interface Props {
   title: string;
   description: string;
   path: string;
+  breadcrumbCurrent: string;
+  tocItems?: TocItem[];
   breadcrumbs?: BreadcrumbItem[];
   extraGraphNodes?: Record<string, unknown>[];
 }
 
-const { title, description, path, breadcrumbs, extraGraphNodes = [] } = Astro.props;
+const {
+  title,
+  description,
+  path,
+  breadcrumbCurrent,
+  tocItems = [],
+  breadcrumbs,
+  extraGraphNodes = [],
+} = Astro.props;
 
-const navLinks = [
-  { label: "Overview & Capabilities", href: "/docs/" },
-  { label: "5-Min Quickstart & MCP", href: "/docs/quickstart/" },
-  { label: "Architecture Reference", href: "/docs/capabilities/" },
-  { label: "Error Encyclopedia", href: "/docs/errors/" },
-];
-
-const aiPrompt = `Read ORBIT's complete technical docs (${new URL("/llms-full.txt", SITE_URL).toString()}) and machine-readable error index (${new URL("/docs/errors.json", SITE_URL).toString()}). Use ORBIT's OpenAI-compatible gateway (/v1/chat/completions, /v1/responses), Streamable HTTP MCP (/api/mcp), and call orbit_diagnose_error whenever an ORBIT error occurs.`;
+const showToc = tocItems.length > 0;
 ---
 
 <BaseLayout
   title={title}
   description={description}
   path={path}
+  hideSiteHeader={true}
   breadcrumbs={breadcrumbs}
   extraGraphNodes={extraGraphNodes}
 >
-  <section class="section-band" style="padding-block: clamp(2.25rem, 4vw, 3.5rem);">
-    <div class="container">
-      <div class="docs-ai-bar">
-        <div class="mono" style="font-size: 0.78rem; color: var(--ink-secondary); display: flex; gap: 0.85rem; flex-wrap: wrap; align-items: center;">
-          <span class="eyebrow" style="color: var(--accent-amber);">FOR AI ASSISTANTS</span>
-          <a href="/llms-full.txt" style="text-decoration: underline;">/llms-full.txt</a>
-          <a href="/docs/errors.json" style="text-decoration: underline;">/docs/errors.json</a>
+  <div id="docs-portal-shell" class="docs-portal-shell" data-docs-theme="paper">
+    <!-- Sticky 56px Top Docs Bar -->
+    <header class="docs-topbar" aria-label="Documentation header">
+      <div class="docs-topbar-inner">
+        <div class="docs-brand-cluster">
+          <a href="/" class="docs-brand-home" aria-label="ORBIT Homepage">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <ellipse cx="12" cy="12" rx="9" ry="3.8" transform="rotate(-24 12 12)" />
+              <circle cx="12" cy="12" r="1.8" fill="currentColor" stroke="none" />
+            </svg>
+            <span>ORBIT</span>
+          </a>
+          <span class="docs-brand-slash" aria-hidden="true">/</span>
+          <a href="/docs/" class="docs-brand-badge">Docs</a>
         </div>
-        <button
-          id="docs-copy-ai-context"
-          type="button"
-          class="btn btn-sm btn-secondary"
-          data-ai-prompt={aiPrompt}
-        >
-          Copy AI Docs Context Prompt
-        </button>
-      </div>
 
-      <div class="docs-shell">
-        <aside class="docs-sidebar" aria-label="Documentation sections">
-          <div class="mono" style="font-size: 0.72rem; letter-spacing: 0.08em; color: var(--ink-muted); margin-bottom: 0.65rem;">
-            DOCUMENTATION
-          </div>
-          <nav class="docs-nav">
-            {navLinks.map((item) => (
+        <nav class="docs-top-links" aria-label="Documentation sections">
+          {DOCS_TOP_LINKS.map((item) => {
+            const active =
+              item.href === path ||
+              (item.href === "/docs/" && path === "/docs/");
+            return (
               <a
                 href={item.href}
-                aria-current={path === item.href ? "page" : undefined}
+                aria-current={active ? "page" : undefined}
               >
+                {item.label}
+              </a>
+            );
+          })}
+          <a href={CLOUD_PORTAL_URL}>ORBIT Cloud</a>
+        </nav>
+
+        <div class="docs-utility-cluster">
+          <button
+            id="docs-search-open"
+            type="button"
+            class="docs-search-trigger"
+            aria-label="Search documentation (Ctrl+K)"
+          >
+            <span style="display: inline-flex; align-items: center; gap: 0.45rem;">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <span class="docs-search-label">Search docs...</span>
+            </span>
+            <kbd id="docs-search-kbd" class="docs-kbd">Ctrl K</kbd>
+          </button>
+
+          <button
+            id="docs-theme-toggle"
+            type="button"
+            class="docs-icon-btn"
+            aria-label="Toggle light or dark docs theme"
+            aria-pressed="false"
+            title="Toggle Paper / Alpine Night theme"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+            </svg>
+          </button>
+
+          <button
+            id="docs-ask-ai-open"
+            type="button"
+            class="docs-ask-ai-btn"
+            aria-haspopup="dialog"
+            aria-controls="docs-ask-ai-drawer"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3z" />
+            </svg>
+            <span>Ask AI</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Mobile Sticky 48px Sub-bar (< 960px) -->
+    <div class="docs-mobile-subbar" aria-label="Mobile documentation controls">
+      <button
+        id="docs-mobile-tree-open"
+        type="button"
+        class="docs-mobile-subbar-btn"
+        aria-expanded="false"
+        aria-controls="docs-mobile-drawer"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+          <path d="M4 6h16M4 12h16M4 18h10" />
+        </svg>
+        <span>Docs Menu</span>
+      </button>
+
+      <div style="display: flex; gap: 0.45rem; align-items: center;">
+        <button id="docs-mobile-search-open" type="button" class="docs-mobile-subbar-btn" aria-label="Search docs">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" />
+            <path d="m20 20-3.5-3.5" />
+          </svg>
+          <span>Search</span>
+        </button>
+        <button id="docs-mobile-ask-ai-open" type="button" class="docs-mobile-subbar-btn" style="background: var(--docs-cta-bg); color: var(--docs-cta-ink); border-color: var(--docs-cta-bg);">
+          <span>Ask AI</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Three-Zone Documentation Workspace -->
+    <div class={`docs-workspace ${showToc ? "has-toc" : ""}`}>
+      <!-- Fixed Collapsible Left Sidebar Tree (Desktop) -->
+      <aside class="docs-sidebar-rail" aria-label="Documentation tree navigation">
+        <div class="docs-tree-primary">
+          {DOCS_PRIMARY_LINKS.map((item) => (
+            <a
+              class="docs-tree-link"
+              href={item.href}
+              aria-current={path === item.href ? "page" : undefined}
+            >
+              {item.label}
+            </a>
+          ))}
+        </div>
+
+        {DOCS_TREE_GROUPS.map((group) => (
+          <div class="docs-tree-group">
+            <button
+              type="button"
+              class="docs-tree-toggle"
+              data-tree-toggle={group.id}
+              aria-expanded={group.defaultOpen ? "true" : "false"}
+              aria-controls={`tree-panel-${group.id}`}
+            >
+              <span>{group.label}</span>
+              <svg class="docs-tree-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </button>
+            <div
+              id={`tree-panel-${group.id}`}
+              class="docs-tree-list"
+              data-tree-panel={group.id}
+              hidden={!group.defaultOpen ? true : undefined}
+            >
+              {group.items.map((link) => (
+                <a
+                  class="docs-tree-link"
+                  href={link.href}
+                  aria-current={path === link.href ? "page" : undefined}
+                >
+                  {link.label}
+                </a>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        <div class="docs-tree-group" style="margin-top: auto;">
+          {DOCS_FOOTER_LINKS.map((link) => (
+            <a class="docs-tree-link" href={link.href}>
+              {link.label}
+            </a>
+          ))}
+        </div>
+      </aside>
+
+      <!-- Main Documentation Content -->
+      <div class="docs-main-column">
+        <nav class="docs-breadcrumb" aria-label="Breadcrumb">
+          <a href="/" aria-label="Home" style="display: inline-flex; align-items: center;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+              <path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z" />
+            </svg>
+          </a>
+          <span aria-hidden="true">&gt;</span>
+          <a href="/docs/">Docs</a>
+          <span aria-hidden="true">&gt;</span>
+          <span style="color: var(--docs-ink); font-weight: 600;">{breadcrumbCurrent}</span>
+        </nav>
+
+        <div class="docs-article-stack">
+          <slot />
+        </div>
+      </div>
+
+      <!-- Optional Right-Side "On This Page" Mini TOC (Long Technical Pages on >= 1280px) -->
+      {showToc ? (
+        <aside class="docs-toc-rail" aria-label="On this page">
+          <div class="docs-toc-title">On This Page</div>
+          <nav class="docs-toc-list" aria-label="Page sections">
+            {tocItems.map((item, idx) => (
+              <a class={`docs-toc-link ${idx === 0 ? "is-active" : ""}`} href={`#${item.id}`}>
                 {item.label}
               </a>
             ))}
           </nav>
         </aside>
+      ) : null}
+    </div>
 
-        <div class="docs-content">
-          <slot />
+    <!-- Mobile Slide-Over Docs Tree Drawer -->
+    <div id="docs-mobile-drawer" class="docs-mobile-drawer-backdrop" role="dialog" aria-modal="true" aria-label="Documentation navigation" hidden>
+      <div class="docs-mobile-tree-panel">
+        <div style="display: flex; align-items: center; justify-content: space-between; padding-bottom: 0.65rem; border-bottom: 1px solid var(--docs-border); margin-bottom: 0.35rem;">
+          <span class="mono" style="font-size: 0.78rem; font-weight: 700;">ORBIT DOCS</span>
+          <button id="docs-mobile-tree-close" type="button" class="docs-icon-btn" style="min-height: 36px; width: auto; padding: 0 0.65rem; font-size: 0.74rem;" aria-label="Close docs menu">
+            Close
+          </button>
+        </div>
+
+        <div class="docs-tree-primary">
+          {DOCS_PRIMARY_LINKS.map((item) => (
+            <a class="docs-tree-link" href={item.href} aria-current={path === item.href ? "page" : undefined}>
+              {item.label}
+            </a>
+          ))}
+        </div>
+
+        {DOCS_TREE_GROUPS.map((group) => (
+          <div class="docs-tree-group">
+            <button
+              type="button"
+              class="docs-tree-toggle"
+              data-tree-toggle={group.id}
+              aria-expanded={group.defaultOpen ? "true" : "false"}
+              aria-controls={`mobile-tree-${group.id}`}
+            >
+              <span>{group.label}</span>
+              <svg class="docs-tree-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </button>
+            <div
+              id={`mobile-tree-${group.id}`}
+              class="docs-tree-list"
+              data-tree-panel={group.id}
+              hidden={!group.defaultOpen ? true : undefined}
+            >
+              {group.items.map((link) => (
+                <a class="docs-tree-link" href={link.href} aria-current={path === link.href ? "page" : undefined}>
+                  {link.label}
+                </a>
+              ))}
+            </div>
+          </div>
+        ))}
+
+        <div class="docs-tree-group">
+          {DOCS_FOOTER_LINKS.map((link) => (
+            <a class="docs-tree-link" href={link.href}>
+              {link.label}
+            </a>
+          ))}
         </div>
       </div>
     </div>
-  </section>
+
+    <DocsAskAiDrawer />
+  </div>
 
   <script>
-    import { copyText } from "../lib/ui-utils";
-    const btn = document.getElementById("docs-copy-ai-context") as HTMLButtonElement | null;
-    btn?.addEventListener("click", async () => {
-      const prompt = btn.dataset.aiPrompt || "";
-      const ok = await copyText(prompt);
-      if (ok) {
-        const prev = btn.textContent || "Copy AI Docs Context Prompt";
-        btn.textContent = "Copied!";
-        window.setTimeout(() => {
-          btn.textContent = prev;
-        }, 1600);
-      }
-    });
+    import { initDocsPortal } from "../lib/docs-portal";
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initDocsPortal, { once: true });
+    } else {
+      initDocsPortal();
+    }
   </script>
 </BaseLayout>

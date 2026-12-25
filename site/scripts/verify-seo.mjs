@@ -14,6 +14,11 @@ const EXPECTED_ROUTES = [
   "/blog/",
   "/blog/outcome-unknown-crash-recovery/",
   "/blog/126-agents-in-39mb-rust-kernel/",
+  "/blogs/",
+  "/blogs/crash-safe-agents-outcome-unknown/",
+  "/blogs/four-tier-self-healing-agent-loops/",
+  "/blogs/zero-overshoot-nanousd-budgets-24-provider-gateway/",
+  "/blogs/zero-trust-agent-security-taint-mcp-pinning/",
   "/status/",
   "/changelog/",
   "/pricing/",
@@ -36,6 +41,7 @@ const REQUIRED_ASSETS = [
   "llms.txt",
   "llms-full.txt",
   "docs/errors.json",
+  "docs/search-index.json",
   "rss.xml",
   "sitemap-index.xml",
   "favicon.svg",
@@ -90,6 +96,26 @@ if (fs.existsSync(errorsJsonPath)) {
     }
   } catch (err) {
     fail(`docs/errors.json invalid JSON: ${err}`);
+  }
+}
+
+// Validate docs/search-index.json
+const searchIndexPath = path.join(distDir, "docs", "search-index.json");
+let searchItems = [];
+if (fs.existsSync(searchIndexPath)) {
+  const rawSearch = fs.readFileSync(searchIndexPath, "utf8");
+  if (/https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(rawSearch)) {
+    fail("docs/search-index.json contains leaked localhost URL");
+  }
+  try {
+    const parsed = JSON.parse(rawSearch);
+    if (!Array.isArray(parsed.items) || parsed.items.length < 60) {
+      fail(`docs/search-index.json items must have >= 60 entries, got ${parsed.items?.length}`);
+    } else {
+      searchItems = parsed.items;
+    }
+  } catch (err) {
+    fail(`docs/search-index.json invalid JSON: ${err}`);
   }
 }
 
@@ -211,21 +237,56 @@ for (const route of EXPECTED_ROUTES) {
   if (/https?:\/\/(?:localhost|127\.0\.0\.1)/i.test(html)) {
     fail(`${route}: leaked localhost/127.0.0.1 URL in production HTML`);
   }
+  // Two-website boundary firewall: site/ must NEVER bundle auth SDKs, Razorpay checkout JS, or login/password forms
+  if (/@neon\/auth|NEON_AUTH_BASE_URL|NEON_AUTH_JWKS_URL|checkout\.razorpay\.com\/v1\/checkout\.js/i.test(html)) {
+    fail(`${route}: forbidden cloud auth/checkout SDK leaked into static B2B site`);
+  }
+  if (/<input[^>]+type=["']password["']/i.test(html)) {
+    fail(`${route}: forbidden password/login input inside static B2B site`);
+  }
   const visibleText = html.replace(/<[^>]+>/g, " ");
   if (/\b[2-9]\d{3}[\s-]\d{4}[\s-]\d{4}\b/.test(visibleText) || /\b[A-Z]{5}\d{4}[A-Z]\b/.test(visibleText)) {
     fail(`${route}: forbidden realistic Aadhaar/PAN-like sample digits in visible HTML`);
   }
 
-  // Internal href check
-  const hrefs = [...html.matchAll(/href="(\/[^"#?]*)"/gi)].map((m) => m[1]);
-  for (const href of hrefs) {
-    if (href.startsWith("/_astro/") || href === "/favicon.svg" || href === "/og-image.png" || href === "/llms.txt" || href === "/llms-full.txt" || href === "/docs/errors.json" || href === "/rss.xml" || href === "/sitemap-index.xml" || href === "/robots.txt") {
+  // Strict 5-item visitor flow check on homepage & /blogs/ top pill navbar
+  if (route === "/" || route === "/blogs/") {
+    const navLabels = ["Home", "Blogs", "Pricing", "Contact", "Cloud"];
+    for (const lbl of navLabels) {
+      if (!html.includes(lbl)) {
+        fail(`${route}: missing required 5-item navbar label "${lbl}"`);
+      }
+    }
+  }
+
+  // Article JSON-LD check on /blogs/[slug]/
+  if (route.startsWith("/blogs/") && route !== "/blogs/") {
+    if (!html.includes('"@type":"Article"')) {
+      fail(`${route}: missing Article JSON-LD schema`);
+    }
+  }
+
+  // Internal href check (strips optional ?query and #fragment cleanly)
+  const hrefs = [...html.matchAll(/href="(\/[^"]*)"/gi)].map((m) => m[1]);
+  for (const rawHref of hrefs) {
+    const href = rawHref.split("#")[0].split("?")[0] || "/";
+    if (href.startsWith("/_astro/") || href.startsWith("/assets/") || href === "/favicon.svg" || href === "/og-image.png" || href === "/llms.txt" || href === "/llms-full.txt" || href === "/docs/errors.json" || href === "/docs/search-index.json" || href === "/rss.xml" || href === "/sitemap-index.xml" || href === "/robots.txt") {
       continue;
     }
     const target = routeToFile(href);
     if (!fs.existsSync(target)) {
-      fail(`${route}: broken internal link "${href}"`);
+      fail(`${route}: broken internal link "${rawHref}"`);
     }
+  }
+}
+
+// Validate every search-index.json target resolves cleanly
+for (const item of searchItems) {
+  const rawUrl = String(item?.url || "");
+  const cleanPath = rawUrl.split("#")[0].split("?")[0];
+  const target = routeToFile(cleanPath);
+  if (!fs.existsSync(target)) {
+    fail(`docs/search-index.json: broken target "${rawUrl}"`);
   }
 }
 

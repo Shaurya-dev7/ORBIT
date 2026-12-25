@@ -1,23 +1,26 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
+import AlpinePageHeader from "../components/AlpinePageHeader.astro";
 ---
 
 <BaseLayout
   title="404 Not Found — Orbit"
   description="The requested page could not be found on this Orbit deployment. Return to the Orbit homepage, benchmarks, pricing, or compliance documentation."
   path="/404/"
+  hasAlpineHeader={true}
   noindex={true}
 >
+  <AlpinePageHeader
+    plate="sky"
+    title="TRAIL NOT FOUND"
+    subtitle="The page you requested does not exist on this Orbit deployment."
+  />
   <section class="section-band surface-band">
     <div class="container prose-narrow" style="text-align: center; padding-block: 48px;">
-      <div class="eyebrow mono">404</div>
-      <h1 class="h1" style="margin-top: 12px;">Page not found</h1>
-      <p class="lead" style="margin: 14px auto 28px;">
-        The page you requested does not exist on this Orbit deployment.
-      </p>
       <div style="display: flex; justify-content: center; gap: 12px; flex-wrap: wrap;">
-        <a class="btn-primary" href="/">Return Home</a>
-        <a class="btn-secondary" href="/benchmarks/">View Benchmarks</a>
+        <a class="btn btn-primary" href="/">Return Home</a>
+        <a class="btn btn-secondary" href="/benchmarks/">View Benchmarks</a>
+        <a class="btn btn-secondary" href="/docs/">Developer Docs</a>
       </div>
     </div>
   </section>

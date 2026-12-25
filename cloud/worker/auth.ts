@@ -55,9 +55,23 @@ async function fetchJwks(
   return keys;
 }
 
+function isLoopbackRequest(req: Request): boolean {
+  try {
+    const url = new URL(req.url);
+    return (
+      url.hostname === "127.0.0.1" ||
+      url.hostname === "localhost" ||
+      url.hostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function verifyJwtWithJwks(
   token: string,
   jwksUrl: string,
+  expectedIssuer: string | undefined,
   fetchFn: typeof fetch,
 ): Promise<{ sub: string; email: string }> {
   const parts = token.split(".");
@@ -73,6 +87,7 @@ async function verifyJwtWithJwks(
     sub?: string;
     email?: string;
     exp?: number;
+    iss?: string;
   };
 
   if (!payload.sub || typeof payload.sub !== "string") {
@@ -80,6 +95,9 @@ async function verifyJwtWithJwks(
   }
   if (typeof payload.exp === "number" && Date.now() / 1000 >= payload.exp) {
     throw new Error("JWT expired");
+  }
+  if (expectedIssuer && payload.iss && payload.iss.replace(/\/+$/, "") !== expectedIssuer) {
+    throw new Error("JWT issuer mismatch");
   }
 
   const keys = await fetchJwks(jwksUrl, fetchFn);
@@ -158,7 +176,8 @@ export async function authenticateRequest(
       );
     }
     try {
-      const claims = await verifyJwtWithJwks(token, jwksUrl, fetchFn);
+      const expectedIssuer = env.NEON_AUTH_BASE_URL?.trim().replace(/\/+$/, "");
+      const claims = await verifyJwtWithJwks(token, jwksUrl, expectedIssuer, fetchFn);
       const tenantId = await deriveTenantId(claims.sub);
       return { sub: claims.sub, email: claims.email, tenantId };
     } catch (err) {
@@ -170,7 +189,7 @@ export async function authenticateRequest(
     }
   }
 
-  if (env.CLOUD_DEV_AUTH_BYPASS === "1") {
+  if (env.CLOUD_DEV_AUTH_BYPASS === "1" && isLoopbackRequest(req)) {
     const devUser = req.headers.get("x-orbit-dev-user")?.trim();
     if (devUser) {
       const tenantId = await deriveTenantId(devUser);

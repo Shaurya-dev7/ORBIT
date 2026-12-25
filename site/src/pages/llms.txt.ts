@@ -16,7 +16,11 @@ export const GET: APIRoute = () => {
 - [Architecture Reference](${origin}/docs/capabilities/): 24-provider gateway, crash recovery, hybrid memory, PII Shield, and sandboxes.
 - [Error Encyclopedia](${origin}/docs/errors/): Searchable 53-error troubleshooting catalog with AI Fix Prompts.
 - [Machine Error Index](${origin}/docs/errors.json): Structured JSON error catalog for coding assistants and MCP tools.
-- [Engineering Blog](${origin}/blog/): Deep dives on \`OUTCOME_UNKNOWN\` crash recovery and ORBIT's 39.18 MB Rust kernel.
+- [Engineering Blogs](${origin}/blogs/): 4 technical deep dives on \`OUTCOME_UNKNOWN\` crash safety, 4-tier semantic loop healing, \`NanoUsd\` budgets, and zero-trust security.
+- [Crash-Safe Agents & OUTCOME_UNKNOWN](${origin}/blogs/crash-safe-agents-outcome-unknown/): \`INV-01\`, \`INV-02\` epoch fencing, \`INV-05\` side-effect reconciliation, and 120-scenario SIGKILL recovery.
+- [4-Tier Self-Healing Agent Loops](${origin}/blogs/four-tier-self-healing-agent-loops/): SimHash fuzzy loop radar, 4-tier escalation, and live \`orbit steer\`.
+- [Zero-Overshoot NanoUsd Budgets & 24-Provider Gateway](${origin}/blogs/zero-overshoot-nanousd-budgets-24-provider-gateway/): \`INV-04\` atomic pre-reservation, RPM/TPM shaping, and TTFT/TPOT sticky routing.
+- [Zero-Trust Agent Security](${origin}/blogs/zero-trust-agent-security-taint-mcp-pinning/): \`SecretVault\`, dynamic taint lattice, MCP SHA-256 pinning, and Wasm/OCI sandboxes.
 - [RSS 2.0 Feed](${origin}/rss.xml): Engineering Blog syndication feed.
 - [System Status](${origin}/status/): Live operational status for ORBIT Kernel, 24-Provider Gateway, Cloud Auth, and Billing.
 - [Changelog](${origin}/changelog/): Release timeline for v1.0.0, v1.1, and Cloud & Enterprise Platform milestones.

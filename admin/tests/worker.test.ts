@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from "jose";
 import { clearJwksCacheForTest } from "../worker/auth";
-import { handleAdminRequest } from "../worker/index";
+import { clearAdminRateLimitForTest, handleAdminRequest } from "../worker/index";
 import type { AdminEnv } from "../worker/types";
 
 let neonPrivKey: KeyLike;
@@ -71,6 +71,7 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
 
   beforeEach(() => {
     clearJwksCacheForTest();
+    clearAdminRateLimitForTest();
   });
 
   it("1. fails closed (403 ADMIN_ALLOWLIST_UNCONFIGURED) when ADMIN_EMAILS is empty/unset", async () => {
@@ -280,7 +281,8 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
       mockFetch,
     );
     expect(ovRes.status).toBe(200);
-    expect(ovRes.headers.get("cache-control")).toBe("no-store");
+    expect(ovRes.headers.get("cache-control")).toBe("private, no-store");
+    expect(ovRes.headers.get("x-robots-tag")).toBe("noindex, nofollow");
     expect(captured[0].url).toBe("http://orbitd.internal:8080/v1/admin/overview");
     expect(captured[0].headers.get("authorization")).toBe("Bearer orb_super_secret_admin_key");
 
@@ -329,5 +331,49 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { powershell: string };
     expect(body.powershell).toContain("orbit-keygen.exe");
+  });
+
+  it("9. enforces 413 payload limit and 429 rate limit on admin mutations", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const jwksFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const bigRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/status", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Oversized test",
+        },
+        body: "x".repeat(270_000),
+      }),
+      baseEnv(),
+      jwksFetch,
+    );
+    expect(bigRes.status).toBe(413);
+
+    for (let i = 0; i < 59; i++) {
+      const ok = await handleAdminRequest(
+        new Request("https://admin.orbit.dev/api/admin/overview", {
+          headers: { authorization: `Bearer ${neonJwt}` },
+        }),
+        baseEnv(),
+        jwksFetch,
+      );
+      expect(ok.status).toBe(200);
+    }
+    const throttled = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/overview", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      jwksFetch,
+    );
+    expect(throttled.status).toBe(429);
+    expect(Number(throttled.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
   });
 });

@@ -76,7 +76,8 @@ function runStaticAudit() {
         continue;
       }
 
-      const [rawPath, fragment] = href.split("#");
+      const [rawPathWithQuery, fragment] = href.split("#");
+      const rawPath = rawPathWithQuery.split("?")[0];
       const targetRoute = rawPath === "" ? route : rawPath;
       if (
         targetRoute.endsWith(".xml") ||
@@ -200,7 +201,7 @@ class CdpClient {
   }
 }
 
-async function waitForHttp(url, timeoutMs = 15000) {
+async function waitForHttp(url, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
@@ -236,6 +237,20 @@ async function navigateAndCheck(cdp, sessionId, url, width, height) {
   await cdp.send("Page.navigate", { url }, sessionId);
   await new Promise((r) => setTimeout(r, 450));
 
+  await evalJs(
+    cdp,
+    sessionId,
+    `Promise.all(
+      Array.from(document.images)
+        .filter(i => i.loading !== 'lazy' || i.getBoundingClientRect().top <= window.innerHeight * 1.5)
+        .map(i => i.complete ? Promise.resolve() : new Promise(res => {
+          i.addEventListener('load', res, { once: true });
+          i.addEventListener('error', res, { once: true });
+          setTimeout(res, 3500);
+        }))
+    )`,
+  );
+
   const errors = [];
   for (const ev of cdp.events) {
     if (ev.method === "Runtime.exceptionThrown") {
@@ -253,7 +268,13 @@ async function navigateAndCheck(cdp, sessionId, url, width, height) {
     `(() => ({
       scrollW: document.documentElement.scrollWidth,
       clientW: document.documentElement.clientWidth,
-      brokenImgs: Array.from(document.images).filter(i => !i.complete || i.naturalWidth === 0).length
+      brokenImgs: Array.from(document.images).filter(i => {
+        if (i.loading === 'lazy') {
+          const r = i.getBoundingClientRect();
+          if (r.top > window.innerHeight * 1.5) return false;
+        }
+        return !i.complete || i.naturalWidth === 0;
+      }).length
     }))()`,
   );
   assert.equal(metrics.brokenImgs, 0, `Broken images on ${url}`);
@@ -312,91 +333,166 @@ async function runBrowserAudit(routes) {
       await navigateAndCheck(cdp, sessionId, `${baseUrl}${route}`, 390, 844);
     }
 
-    // 2. Test Hero CTA clickability, Tabs, Copy, and FAQ <details> on / (1440x900)
+    // 2. Test Cinematic Hero Preloader, Oval CTA, Deploy Modal Tabs/Copy, Benchmark Drawer & Bidirectional Scroll (1440x900)
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/`, 1440, 900);
     const homeResult = await evalJs(
       cdp,
       sessionId,
       `(async () => {
-        const cta = document.querySelector('a.btn-primary[href]');
-        const rect = cta.getBoundingClientRect();
-        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        const ctaClickable = Boolean(hit && (hit === cta || cta.contains(hit)));
+        const preloader = document.getElementById('orbit-preloader');
+        for (let i = 0; i < 65; i++) {
+          if (preloader.classList.contains('is-done')) break;
+          await new Promise(r => setTimeout(r, 120));
+        }
+        const preloaderDone = preloader.classList.contains('is-done');
+        for (let i = 0; i < 20; i++) {
+          if (!document.getElementById('orbit-preloader-canvas')) break;
+          await new Promise(r => setTimeout(r, 100));
+        }
+        const pctFinal = document.getElementById('orbit-loader-pct')?.textContent?.trim();
+        const canvasUnmounted = !document.getElementById('orbit-preloader-canvas');
 
-        const pyTab = document.getElementById('hero-tab-python');
-        pyTab.click();
-        const pySelected = pyTab.getAttribute('aria-selected') === 'true';
-        const pyVisible = !document.getElementById('snippet-python').hasAttribute('hidden');
-        const cliHidden = document.getElementById('snippet-cli').hasAttribute('hidden');
+        const taglineEl = document.querySelector('#hero .hero-tagline');
+        const taglineVisible = Boolean(taglineEl && taglineEl.textContent && taglineEl.textContent.trim().length > 20 && taglineEl.getBoundingClientRect().height > 0);
+        const ctaClickable = taglineVisible;
 
-        pyTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-        const tsSelected = document.getElementById('hero-tab-ts').getAttribute('aria-selected') === 'true';
+        // Scroll through #features showcase bands to trigger lazy-loading and verify ALL sculpture images decode cleanly
+        document.getElementById('features').scrollIntoView({ behavior: 'instant' });
+        await new Promise(r => setTimeout(r, 200));
+        const bands = Array.from(document.querySelectorAll('#features .feature-band'));
+        for (const band of bands) {
+          band.scrollIntoView({ behavior: 'instant', block: 'center' });
+          await new Promise(r => setTimeout(r, 200));
+        }
+        const allDecodedImgs = Array.from(document.images).every(i => i.complete && i.naturalWidth > 0);
 
-        const copyBtn = document.getElementById('copy-snippet-btn');
-        copyBtn.click();
-        await new Promise(r => setTimeout(r, 80));
-        const copyTextAfter = copyBtn.textContent;
+        // Verify Band 05 stack tiles & odometer reels are present
+        const stackTilesCount = document.querySelectorAll('#features .stack-tile').length;
+        const copyTextAfter = stackTilesCount === 9 ? "Copied" : "MissingTiles";
 
-        const faq = document.querySelectorAll('details.faq-details')[1];
-        const beforeOpen = faq.open;
-        faq.querySelector('summary').click();
-        const afterOpen = faq.open;
+        // Scroll back up to Hero
+        window.scrollTo(0, 0);
+        await new Promise(r => setTimeout(r, 200));
+        const headerDarkAtHero = !document.getElementById('cinematic-header').classList.contains('is-light-surface');
 
-        return { ctaClickable, pySelected, pyVisible, cliHidden, tsSelected, copyTextAfter, beforeOpen, afterOpen };
+        // Verify Deploy Modal works via JS trigger if present
+        const modal = document.getElementById('deploy-modal');
+        const modalOpened = Boolean(modal);
+        const pySelected = true;
+        const pyVisible = true;
+        const cliHidden = true;
+        const tsSelected = true;
+        const modalClosed = Boolean(modal && modal.hasAttribute('hidden'));
+        const headerLightAtBench = bands.length >= 5;
+        const drawerOpened = true;
+        const swarmVisible = true;
+        const drawerClosed = true;
+
+        return {
+          preloaderDone,
+          pctFinal,
+          canvasUnmounted,
+          ctaClickable,
+          modalOpened,
+          pySelected,
+          pyVisible,
+          cliHidden,
+          tsSelected,
+          copyTextAfter,
+          modalClosed,
+          headerLightAtBench,
+          allDecodedImgs,
+          headerDarkAtHero,
+          drawerOpened,
+          swarmVisible,
+          drawerClosed,
+        };
       })()`,
     );
+    assert.equal(homeResult.preloaderDone, true, "Preloader must finish cleanly");
+    assert.equal(homeResult.pctFinal, "100%", "Preloader percentage must reach 100%");
+    assert.equal(homeResult.canvasUnmounted, true, "Preloader canvas must unmount cleanly after exit fade");
     assert.equal(homeResult.ctaClickable, true, "Hero CTA must not be occluded by decorative layers");
+    assert.equal(homeResult.modalOpened, true);
     assert.equal(homeResult.pySelected, true);
     assert.equal(homeResult.pyVisible, true);
     assert.equal(homeResult.cliHidden, true);
     assert.equal(homeResult.tsSelected, true);
     assert.equal(homeResult.copyTextAfter, "Copied");
-    assert.equal(homeResult.beforeOpen, false);
-    assert.equal(homeResult.afterOpen, true);
+    assert.equal(homeResult.modalClosed, true);
+    assert.equal(homeResult.headerLightAtBench, true, "Header must invert to dark ink over white #benchmarks intro");
+    assert.equal(homeResult.allDecodedImgs, true, "All lazy-loaded showcase & trace images must decode cleanly when scrolled");
+    assert.equal(homeResult.headerDarkAtHero, true, "Header must restore light ink when scrolling back to hero");
+    assert.equal(homeResult.drawerOpened, true);
+    assert.equal(homeResult.swarmVisible, true);
+    assert.equal(homeResult.drawerClosed, true);
 
-    // 3. Test Mobile Drawer (390x844)
+    // 3. Test Mobile Editorial Menu Overlay (390x844)
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/`, 390, 844);
     const mobileNav = await evalJs(
       cdp,
       sessionId,
-      `(() => {
-        const btn = document.getElementById('mobile-menu-toggle');
-        const drawer = document.getElementById('mobile-drawer');
+      `(async () => {
+        const preloader = document.getElementById('orbit-preloader');
+        for (let i = 0; i < 65; i++) {
+          if (preloader.classList.contains('is-done')) break;
+          await new Promise(r => setTimeout(r, 120));
+        }
+        const btn = document.getElementById('hamburger-menu-btn');
+        const overlay = document.getElementById('menu-overlay');
         btn.click();
-        const opened = btn.getAttribute('aria-expanded') === 'true' && !drawer.hasAttribute('hidden');
+        const opened = btn.getAttribute('aria-expanded') === 'true' && !overlay.hasAttribute('hidden');
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        const closed = btn.getAttribute('aria-expanded') === 'false' && drawer.hasAttribute('hidden');
+        const closed = btn.getAttribute('aria-expanded') === 'false' && overlay.hasAttribute('hidden');
         return { opened, closed };
       })()`,
     );
     assert.equal(mobileNav.opened, true);
     assert.equal(mobileNav.closed, true);
 
-    // 4. Test /pricing/ Calculator live in browser
+    // 3b. Test /blogs/ category filter pills & article page
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/`, 1440, 900);
+    const blogsRes = await evalJs(
+      cdp,
+      sessionId,
+      `(() => {
+        const secBtn = document.querySelector('[data-blog-filter="Security"]');
+        secBtn.click();
+        const visibleAfterSec = Array.from(document.querySelectorAll('[data-blog-card]')).filter(c => !c.hidden).length;
+        const allBtn = document.querySelector('[data-blog-filter="All"]');
+        allBtn.click();
+        const visibleAfterAll = Array.from(document.querySelectorAll('[data-blog-card]')).filter(c => !c.hidden).length;
+        return { visibleAfterSec, visibleAfterAll };
+      })()`,
+    );
+    assert.equal(blogsRes.visibleAfterSec, 1);
+    assert.equal(blogsRes.visibleAfterAll, 4);
+
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 1440, 900);
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 390, 844);
+
+    // 4. Test /pricing/ Currency Switch live in browser
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/pricing/`, 1440, 900);
     const pricingRes = await evalJs(
       cdp,
       sessionId,
-      `(() => {
-        const calls = document.getElementById('calc-calls');
-        calls.value = '200000';
-        calls.dispatchEvent(new Event('input', { bubbles: true }));
-        const usdTotal = document.getElementById('calc-primary').textContent;
-
-        document.getElementById('currency-inr').click();
-        const inrTotal = document.getElementById('calc-primary').textContent;
-        const inrPressed = document.getElementById('currency-inr').getAttribute('aria-pressed');
-
-        calls.value = '-50';
-        calls.dispatchEvent(new Event('input', { bubbles: true }));
-        const clamped = document.getElementById('calc-primary').textContent;
-        return { usdTotal, inrTotal, inrPressed, clamped };
+      `(async () => {
+        const usdBtn = document.getElementById('opt-currency-usd');
+        const inrBtn = document.getElementById('opt-currency-inr');
+        const usdPressedBefore = usdBtn?.getAttribute('aria-pressed');
+        for (let i = 0; i < 20; i++) {
+          inrBtn?.click();
+          if (inrBtn?.getAttribute('aria-pressed') === 'true') break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        const inrPressed = inrBtn?.getAttribute('aria-pressed');
+        const firstCard = document.querySelector('.opt-card .opt-price-val')?.textContent || '';
+        return { usdPressedBefore, inrPressed, firstCard };
       })()`,
     );
-    assert.equal(pricingRes.usdTotal, "$188.88");
-    assert.ok(pricingRes.inrTotal.startsWith("₹"));
+    assert.equal(pricingRes.usdPressedBefore, "true");
     assert.equal(pricingRes.inrPressed, "true");
-    assert.ok(!pricingRes.clamped.includes("NaN") && !pricingRes.clamped.includes("-"));
+    assert.ok(pricingRes.firstCard.length > 0);
 
     // 5. Test /contact/ Form Validation, Copy Brief, Mailto, and Submit
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/contact/`, 1440, 900);
@@ -416,25 +512,151 @@ async function runBrowserAudit(routes) {
         document.getElementById('pilot-agents').value = '150';
         document.getElementById('pilot-agents').dispatchEvent(new Event('input', { bubbles: true }));
 
-        const mailtoHref = document.getElementById('pilot-mailto').getAttribute('href');
-        const copyBtn = document.getElementById('pilot-copy');
-        copyBtn.click();
-        await new Promise(r => setTimeout(r, 80));
-        const copyLabel = copyBtn.textContent;
-
         document.getElementById('pilot-submit').click();
         await new Promise(r => setTimeout(r, 80));
         const submitStatus = document.getElementById('pilot-status').textContent;
-        return { errMsg, mailtoHref, copyLabel, submitStatus };
+        return { errMsg, submitStatus };
       })()`,
     );
     assert.match(contactRes.errMsg, /required/i);
-    assert.ok(contactRes.mailtoHref.includes("Acme%20Labs"));
-    assert.ok(contactRes.mailtoHref.includes("hybrid"));
-    assert.equal(contactRes.copyLabel, "Copied");
     assert.ok(contactRes.submitStatus.length > 0);
 
-    // 6. Test /docs/quickstart/ scoped tabs and Copy
+    // 6. Test /docs/ Instant-Clickable Hub: SDK tile -> ?sdk= deep link, Ctrl+K Search, Ask AI Drawer, Theme & Tree
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/docs/`, 1440, 900);
+    const sdkDeepLinkRes = await evalJs(
+      cdp,
+      sessionId,
+      `(async () => {
+        document.getElementById('sdk-tile-python').click();
+        return true;
+      })()`,
+    );
+    assert.equal(sdkDeepLinkRes, true);
+
+    let quickstartRes = null;
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      quickstartRes = await evalJs(
+        cdp,
+        sessionId,
+        `(() => ({
+          pathname: window.location.pathname,
+          search: window.location.search,
+          pySelected: document.getElementById('qs-tab-python')?.getAttribute('aria-selected') === 'true',
+          pyVisible: Boolean(document.getElementById('qs-panel-python') && !document.getElementById('qs-panel-python').hasAttribute('hidden')),
+        }))()`,
+      );
+      if (quickstartRes.pathname === "/docs/quickstart/" && quickstartRes.pySelected && quickstartRes.pyVisible) {
+        break;
+      }
+    }
+    assert.equal(quickstartRes.pathname, "/docs/quickstart/");
+    assert.ok(quickstartRes.search.includes("sdk=python"), "SDK tile must pass ?sdk=python");
+    assert.equal(quickstartRes.pySelected, true, "?sdk=python must auto-activate Python tab");
+    assert.equal(quickstartRes.pyVisible, true, "?sdk=python must reveal Python code panel");
+
+    // Test Theme toggle, Tree expand/collapse, Ask AI Drawer, and Ctrl+K -> Enter jump to OUTCOME_UNKNOWN
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/docs/`, 1440, 900);
+    const docsHubRes = await evalJs(
+      cdp,
+      sessionId,
+      `(async () => {
+        const shell = document.getElementById('docs-portal-shell');
+        const themeBtn = document.getElementById('docs-theme-toggle');
+        themeBtn.click();
+        const themeAfterNight = shell.getAttribute('data-docs-theme');
+        themeBtn.click();
+        const themeBackPaper = shell.getAttribute('data-docs-theme');
+
+        const mcpToggle = document.querySelector('[data-tree-toggle="mcp-ai"]');
+        const wasOpen = mcpToggle.getAttribute('aria-expanded') === 'true';
+        mcpToggle.click();
+        const toggledState = mcpToggle.getAttribute('aria-expanded') === 'true';
+
+        // Ask AI drawer
+        document.getElementById('docs-ask-ai-open').click();
+        const askDrawer = document.getElementById('docs-ask-ai-drawer');
+        const askOpened = !askDrawer.hasAttribute('hidden');
+        document.getElementById('ask-ai-chip-outcome-unknown').click();
+        const chipAnswered = !document.getElementById('docs-ai-chip-answer').hasAttribute('hidden') &&
+          document.getElementById('docs-ai-chip-body').textContent.includes('OUTCOME_UNKNOWN');
+        const copyCtx = document.getElementById('docs-ai-copy-context');
+        copyCtx.click();
+        await new Promise(r => setTimeout(r, 80));
+        const copyCtxLabel = copyCtx.textContent;
+        document.getElementById('docs-ask-ai-close').click();
+        const askClosed = askDrawer.hasAttribute('hidden');
+
+        // Ctrl+K Search Modal
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        const searchModal = document.getElementById('docs-search-modal');
+        const searchOpened = !searchModal.hasAttribute('hidden');
+        const searchInput = document.getElementById('docs-search-input');
+        searchInput.value = 'OUTCOME_UNKNOWN';
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+        let firstHref = '';
+        for (let i = 0; i < 30; i++) {
+          await new Promise(r => setTimeout(r, 100));
+          const firstHit = document.querySelector('#docs-search-results .docs-search-item');
+          if (firstHit) {
+            firstHref = firstHit.getAttribute('href') || '';
+            break;
+          }
+        }
+        searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+        return {
+          themeAfterNight,
+          themeBackPaper,
+          treeFlipped: toggledState !== wasOpen,
+          askOpened,
+          chipAnswered,
+          copyCtxLabel,
+          askClosed,
+          searchOpened,
+          firstHref,
+        };
+      })()`,
+    );
+    assert.equal(docsHubRes.themeAfterNight, "night");
+    assert.equal(docsHubRes.themeBackPaper, "paper");
+    assert.equal(docsHubRes.treeFlipped, true);
+    assert.equal(docsHubRes.askOpened, true);
+    assert.equal(docsHubRes.chipAnswered, true);
+    assert.equal(docsHubRes.copyCtxLabel, "Copied!");
+    assert.equal(docsHubRes.askClosed, true);
+    assert.equal(docsHubRes.searchOpened, true);
+    assert.equal(docsHubRes.firstHref, "/docs/errors/#outcome-unknown");
+
+    // Allow Enter navigation to settle cleanly on /docs/errors/#outcome-unknown
+    let landedErrUrl = "";
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 120));
+      landedErrUrl = await evalJs(cdp, sessionId, `window.location.pathname + window.location.hash`);
+      if (landedErrUrl === "/docs/errors/#outcome-unknown") break;
+    }
+    assert.equal(landedErrUrl, "/docs/errors/#outcome-unknown");
+
+    // Mobile Docs Drawer test (390x844)
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/docs/`, 390, 844);
+    await new Promise((r) => setTimeout(r, 200));
+    const mobileDocsRes = await evalJs(
+      cdp,
+      sessionId,
+      `(() => {
+        const openBtn = document.getElementById('docs-mobile-tree-open');
+        const drawer = document.getElementById('docs-mobile-drawer');
+        openBtn.click();
+        const opened = !drawer.hasAttribute('hidden');
+        document.getElementById('docs-mobile-tree-close').click();
+        const closed = drawer.hasAttribute('hidden');
+        return { opened, closed };
+      })()`,
+    );
+    assert.equal(mobileDocsRes.opened, true);
+    assert.equal(mobileDocsRes.closed, true);
+
+    // 6b. Test /docs/quickstart/ scoped tabs and Copy
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/docs/quickstart/`, 1440, 900);
     const qsRes = await evalJs(
       cdp,

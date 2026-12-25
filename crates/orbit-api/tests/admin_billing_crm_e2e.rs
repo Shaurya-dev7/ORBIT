@@ -452,3 +452,155 @@ async fn phase_a3_webhook_replay_leads_and_license_registry_e2e() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(verify["verified"].as_bool(), Some(true));
 }
+
+#[tokio::test]
+async fn two_way_admin_credit_adjustment_and_zero_out_402_e2e() {
+    let h = setup().await;
+
+    // 1. Admin adds $10.00 (10_000_000_000 NanoUsd) with enforce_credits=true
+    let (st, add_res) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/credits/adjust", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Grant $10 pilot credit"),
+        Some(json!({
+            "amount_nano_usd": 10_000_000_000i64,
+            "kind": "adjustment",
+            "external_ref": "adj_add_10",
+            "description": "Pilot $10 credit",
+            "enforce_credits": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{add_res}");
+    assert_eq!(
+        add_res["balance_nano_usd"].as_i64(),
+        Some(10_000_000_000i64)
+    );
+
+    // 2. Reject 0, negative non-adjustment, and over-deduction
+    let (st, _) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/credits/adjust", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Zero amount invalid"),
+        Some(json!({
+            "amount_nano_usd": 0,
+            "kind": "adjustment",
+            "external_ref": "adj_zero",
+            "description": "Zero",
+            "enforce_credits": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, _) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/credits/adjust", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Negative top_up invalid"),
+        Some(json!({
+            "amount_nano_usd": -1_000_000_000i64,
+            "kind": "top_up",
+            "external_ref": "adj_bad_kind",
+            "description": "Bad kind",
+            "enforce_credits": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    let (st, over_res) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/credits/adjust", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Attempt over-deduction"),
+        Some(json!({
+            "amount_nano_usd": -11_000_000_000i64,
+            "kind": "adjustment",
+            "external_ref": "adj_over_deduct",
+            "description": "Over deduct",
+            "enforce_credits": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{over_res}");
+    assert!(
+        over_res["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("INSUFFICIENT_BALANCE_FOR_DEDUCTION"),
+        "{over_res}"
+    );
+
+    // 3. Admin deducts -$6.00 -> balance $4.00
+    let (st, ded6_res) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/credits/adjust", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Clawback $6 unused promo"),
+        Some(json!({
+            "amount_nano_usd": -6_000_000_000i64,
+            "kind": "adjustment",
+            "external_ref": "adj_deduct_6",
+            "description": "Clawback $6",
+            "enforce_credits": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ded6_res}");
+    assert_eq!(
+        ded6_res["balance_nano_usd"].as_i64(),
+        Some(4_000_000_000i64)
+    );
+    assert_eq!(
+        ded6_res["entry"]["amount_nano_usd"].as_i64(),
+        Some(-6_000_000_000i64)
+    );
+
+    // 4. Admin deducts -$4.00 -> balance $0.00
+    let (st, ded4_res) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/credits/adjust", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Zero out remaining $4 balance"),
+        Some(json!({
+            "amount_nano_usd": -4_000_000_000i64,
+            "kind": "adjustment",
+            "external_ref": "adj_deduct_4",
+            "description": "Zero out",
+            "enforce_credits": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ded4_res}");
+    assert_eq!(ded4_res["balance_nano_usd"].as_i64(), Some(0));
+
+    // 5. Tenant's next governed call returns 402 TENANT_CREDITS_EXHAUSTED
+    let (st, gate_res) = send_json(
+        Method::POST,
+        &format!("{}/v1/chat/completions", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "messages": [{ "role": "user", "content": "hello" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::PAYMENT_REQUIRED, "{gate_res}");
+    assert_eq!(gate_res["code"].as_str(), Some("TENANT_CREDITS_EXHAUSTED"));
+
+    // 6. Audit chain remains valid
+    let (st, verify) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/audit-log/verify", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(verify["verified"].as_bool(), Some(true));
+}

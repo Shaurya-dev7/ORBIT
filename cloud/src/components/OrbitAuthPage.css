@@ -1,0 +1,321 @@
+.oap-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  background: #ffffff;
+  color: #0b192c;
+}
+
+/* 50% Navy Left Panel */
+.oap-left {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: clamp(2rem, 4vw, 3.25rem);
+  background: radial-gradient(120% 90% at 20% 10%, #122847 0%, #0b192c 60%, #07111f 100%);
+  color: #ffffff;
+}
+
+.oap-left-aurora {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.oap-left-aurora::before {
+  content: "";
+  position: absolute;
+  top: -15%;
+  left: -15%;
+  width: 75%;
+  height: 55%;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(217, 93, 36, 0.24) 0%, transparent 70%);
+  filter: blur(80px);
+}
+
+.oap-left-aurora::after {
+  content: "";
+  position: absolute;
+  bottom: 10%;
+  right: -10%;
+  width: 65%;
+  height: 45%;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 0%, transparent 72%);
+  filter: blur(80px);
+}
+
+.oap-wave-svg {
+  position: absolute;
+  inset: 18% -10% 14% -10%;
+  width: 120%;
+  height: 68%;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.55;
+}
+
+.oap-brand {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.oap-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(217, 93, 36, 0.6);
+  background: rgba(217, 93, 36, 0.2);
+  display: grid;
+  place-items: center;
+  color: #ff9c6e;
+}
+
+.oap-quote-wrap {
+  position: relative;
+  z-index: 2;
+  max-width: 44ch;
+}
+
+.oap-quote {
+  margin: 0 0 0.75rem;
+  font-size: clamp(1rem, 1.45vw, 1.2rem);
+  line-height: 1.55;
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.oap-quote-author {
+  font-size: 0.82rem;
+  color: #ff9c6e;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 30% White Right Auth Form Panel */
+.oap-right {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(1.5rem, 3.5vw, 2.75rem);
+  background: #ffffff;
+  color: #0b192c;
+}
+
+.oap-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5rem;
+}
+
+.oap-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #0b192c;
+  text-decoration: none;
+  min-height: 36px;
+}
+
+.oap-back-link:hover {
+  color: #d95d24;
+}
+
+.oap-center {
+  flex: 1;
+  display: grid;
+  place-items: center;
+}
+
+.oap-box {
+  width: 100%;
+  max-width: 390px;
+  display: grid;
+  gap: 0.9rem;
+}
+
+.oap-title {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  color: #0b192c;
+}
+
+.oap-sub {
+  margin: -0.35rem 0 0.35rem;
+  font-size: 0.9rem;
+  color: #475569;
+}
+
+.oap-oauth-btn {
+  width: 100%;
+  min-height: 46px;
+  border-radius: 10px;
+  border: 1.5px solid #0b192c;
+  background: #0b192c;
+  color: #ffffff;
+  font-size: 0.92rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  cursor: pointer;
+  transition: background-color 150ms ease, transform 150ms ease, border-color 150ms ease;
+}
+
+.oap-oauth-btn:hover:not(:disabled) {
+  background: #142b4b;
+  border-color: #d95d24;
+  transform: translateY(-1px);
+}
+
+.oap-oauth-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.oap-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.25rem 0;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: #526075;
+}
+
+.oap-divider::before,
+.oap-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(11, 25, 44, 0.16);
+}
+
+.oap-field-label {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #0b192c;
+  margin-bottom: 0.4rem;
+}
+
+.oap-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.oap-input-icon {
+  position: absolute;
+  left: 0.85rem;
+  color: #526075;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+}
+
+.oap-input {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 0.9rem 0 2.45rem;
+  border-radius: 10px;
+  border: 1.5px solid rgba(11, 25, 44, 0.22);
+  background: #f8fafc;
+  color: #0b192c;
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.oap-input--plain {
+  padding-left: 0.9rem;
+}
+
+.oap-input:focus {
+  border-color: #d95d24;
+  box-shadow: 0 0 0 3px rgba(217, 93, 36, 0.2);
+}
+
+.oap-mode-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.82rem;
+  color: #475569;
+}
+
+.oap-text-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #d95d24;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.oap-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: #475569;
+  cursor: pointer;
+}
+
+.oap-consent input {
+  margin-top: 3px;
+  accent-color: #d95d24;
+}
+
+.oap-consent a {
+  color: #0b192c;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.oap-error {
+  padding: 0.65rem 0.85rem;
+  border-radius: 8px;
+  background: #fff5f2;
+  border: 1px solid #d95d24;
+  color: #9f2d08;
+  font-size: 0.82rem;
+}
+
+.oap-dev-toggle {
+  margin-top: 0.5rem;
+  text-align: center;
+  font-size: 0.76rem;
+}
+
+@media (max-width: 900px) {
+  .oap-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .oap-left {
+    display: none;
+  }
+}

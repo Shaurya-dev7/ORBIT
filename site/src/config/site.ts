@@ -4,6 +4,23 @@ export const SITE_URL =
 export const CLOUD_PORTAL_URL =
   import.meta.env.PUBLIC_CLOUD_PORTAL_URL || "https://cloud.orbit-os.example.com";
 
+export function buildCloudUrl(
+  path = "/",
+  params?: Record<string, string | number | undefined>,
+): string {
+  const base = CLOUD_PORTAL_URL.replace(/\/+$/, "");
+  const cleanPath = path.startsWith("/") ? path : `/${path}`;
+  const url = new URL(`${base}${cleanPath}`);
+  if (params) {
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== "") {
+        url.searchParams.set(k, String(v));
+      }
+    }
+  }
+  return url.toString();
+}
+
 export const PUBLIC_SITE_CONFIG_URL =
   import.meta.env.PUBLIC_SITE_CONFIG_URL || "";
 

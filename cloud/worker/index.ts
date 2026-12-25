@@ -12,6 +12,12 @@ import {
   sendTeamInviteEmail,
   sendWelcomeEmail,
 } from "./email";
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitedResponse,
+  readBodyWithLimit,
+} from "./security";
 import { getPlatformSettings } from "./settings";
 import { AuthenticatedUser, CloudEnv, errorResponse, jsonResponse } from "./types";
 import { handleDodoWebhook, handleRazorpayWebhook } from "./webhooks";
@@ -85,6 +91,10 @@ async function ensureTenantAndBffKey(
     const data = (await keyResp.json()) as { plaintext_key?: string; raw_key?: string };
     const tenantKey = data.plaintext_key ?? data.raw_key;
     if (tenantKey) {
+      if (tenantBffKeyCache.size >= 500) {
+        const oldest = tenantBffKeyCache.keys().next().value;
+        if (oldest) tenantBffKeyCache.delete(oldest);
+      }
       tenantBffKeyCache.set(user.tenantId, tenantKey);
       return tenantKey;
     }
@@ -199,7 +209,13 @@ export async function handleCloudRequest(
     });
   }
   if (path === "/api/public/enterprise-leads" && req.method === "POST") {
-    const body = await req.text();
+    const leadLimit = checkRateLimit(`public-lead:${getClientIp(req)}`, 10, 60_000);
+    if (!leadLimit.allowed) {
+      return rateLimitedResponse(leadLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 65_536);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const body = bodyOrErr;
     const r = await orbitAdminFetch(
       env,
       "/v1/public/enterprise-leads",
@@ -239,9 +255,18 @@ export async function handleCloudRequest(
     });
   }
   if (path === "/api/cloud/webhooks/dodo" && req.method === "POST") {
+    // Verified webhooks are excluded from IP user throttles; enforce bounded payload size only.
+    const lengthCheck = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(lengthCheck) && lengthCheck > 524_288) {
+      return errorResponse("PAYLOAD_TOO_LARGE", "Webhook payload exceeds 512 KiB limit", 413);
+    }
     return handleDodoWebhook(req, env, fetchFn);
   }
   if (path === "/api/cloud/webhooks/razorpay" && req.method === "POST") {
+    const lengthCheck = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(lengthCheck) && lengthCheck > 524_288) {
+      return errorResponse("PAYLOAD_TOO_LARGE", "Webhook payload exceeds 512 KiB limit", 413);
+    }
     return handleRazorpayWebhook(req, env, fetchFn);
   }
   if (path === "/api/mcp" && req.method === "POST") {
@@ -263,12 +288,20 @@ export async function handleCloudRequest(
           headers: {
             "content-type": "application/json; charset=utf-8",
             "www-authenticate": 'Bearer realm="ORBIT"',
+            "cache-control": "private, no-store",
+            "x-robots-tag": "noindex, nofollow",
           },
         },
       );
     }
+    const mcpLimit = checkRateLimit(`mcp:${token.slice(0, 16)}`, 120, 60_000);
+    if (!mcpLimit.allowed) {
+      return rateLimitedResponse(mcpLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 262_144);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
     const base = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
-    const body = await req.text();
+    const body = bodyOrErr;
     const upstream = await fetchFn(`${base}/v1/mcp`, {
       method: "POST",
       headers: {
@@ -291,6 +324,18 @@ export async function handleCloudRequest(
     return authResult;
   }
   let user = authResult;
+  const isStrictCloudRoute =
+    path.startsWith("/api/cloud/checkout/") ||
+    path === "/api/cloud/api-keys" ||
+    path === "/api/cloud/bootstrap";
+  const cloudRate = checkRateLimit(
+    `cloud:${isStrictCloudRoute ? "strict" : "std"}:${user.tenantId}`,
+    isStrictCloudRoute ? 30 : 120,
+    60_000,
+  );
+  if (!cloudRate.allowed) {
+    return rateLimitedResponse(cloudRate.retryAfterSecs);
+  }
   const requestedWorkspace = req.headers.get("x-orbit-workspace-tenant")?.trim();
   if (requestedWorkspace && requestedWorkspace !== user.tenantId) {
     const mResp = await orbitAdminFetch(
