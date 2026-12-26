@@ -146,6 +146,12 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
     }
 
     #[must_use]
+    pub fn with_shared_budget(mut self, budget: Arc<Mutex<BudgetCoordinator>>) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    #[must_use]
     pub fn with_watchdog(mut self, watchdog: Arc<VelocityWatchdog>) -> Self {
         self.watchdog = watchdog;
         self

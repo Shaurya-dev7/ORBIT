@@ -71,6 +71,314 @@ pub struct LlmProxyRequest {
     pub body: serde_json::Value,
 }
 
+/// Optional per-project dispatch context passed from the HTTP control plane.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectDispatchContext {
+    pub project_id: Option<String>,
+    pub pinned_provider_key_ids: Option<Vec<String>>,
+}
+
+/// RAII guard that releases an active `NanoUsd` reservation if a gateway call
+/// returns early via `?`, panics, or is dropped before settling/releasing.
+struct BudgetReservationGuard {
+    budget: Arc<tokio::sync::Mutex<crate::BudgetCoordinator>>,
+    res_id: ReservationId,
+    armed: bool,
+}
+
+impl BudgetReservationGuard {
+    fn new(
+        budget: Arc<tokio::sync::Mutex<crate::BudgetCoordinator>>,
+        res_id: ReservationId,
+    ) -> Self {
+        Self {
+            budget,
+            res_id,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for BudgetReservationGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut b) = self.budget.try_lock() {
+            let _ = b.release(self.res_id);
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let budget = Arc::clone(&self.budget);
+            let res_id = self.res_id;
+            handle.spawn(async move {
+                let mut b = budget.lock().await;
+                let _ = b.release(res_id);
+            });
+        }
+    }
+}
+
+/// Shared helper to register an internal kernel agent if missing, submit an internal
+/// LLM task, and transition it through `Admitted` -> `Dispatched` (`planner` / `verifier`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn submit_internal_kernel_task<S: StateStore + ?Sized>(
+    store: &S,
+    agent_id: orbit_core::AgentId,
+    agent_name: &str,
+    agent_entrypoint: &str,
+    workflow_id: WorkflowId,
+    task_id: TaskId,
+    idempotency_prefix: &str,
+    request_digest: ContentDigest,
+    input_json: serde_json::Value,
+    caps: &orbit_core::CapabilitySet,
+    budget_limits: BudgetLimits,
+    now: OffsetDateTime,
+) -> Result<(), GatewayError> {
+    if store.get_agent(agent_id, "1.0.0").await?.is_none() {
+        let mut ceiling = orbit_core::CapabilitySet::new();
+        let _ = ceiling.insert(orbit_core::CapabilityGrant {
+            id: orbit_core::GrantId::from_uuid(Uuid::new_v4()),
+            capability: orbit_core::Capability::Llm {
+                model: "*".to_string(),
+            },
+            expires_at: now + time::Duration::days(3650),
+            revoked: false,
+            bound_params: Default::default(),
+        });
+        let spec = orbit_core::AgentSpec {
+            agent_id,
+            version: "1.0.0".to_string(),
+            name: agent_name.to_string(),
+            runtime: "kernel".to_string(),
+            entrypoint: agent_entrypoint.to_string(),
+            capability_ceiling: ceiling,
+            default_budget: BudgetLimits::default(),
+            checkpoint_schema_version: 1,
+            status: orbit_core::AgentStatus::Active,
+            created_at: now,
+        };
+        store.register_agent(&spec).await?;
+    }
+
+    let mut attempt_caps = orbit_core::CapabilitySet::new();
+    for g in caps.grants() {
+        let _ = attempt_caps.insert(orbit_core::CapabilityGrant {
+            id: orbit_core::GrantId::from_uuid(Uuid::new_v4()),
+            capability: g.capability.clone(),
+            expires_at: g.expires_at,
+            revoked: g.revoked,
+            bound_params: g.bound_params.clone(),
+        });
+    }
+
+    store
+        .submit_task(orbit_state::SubmitTaskParams {
+            task_id,
+            workflow_id,
+            agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "high".to_string(),
+            idempotency_key: orbit_core::IdempotencyKey::new(format!(
+                "{idempotency_prefix}-{task_id}"
+            ))?,
+            request_digest,
+            input_json,
+            requested_caps: attempt_caps,
+            budget_limits,
+            deadline_at: None,
+            required_tags: Vec::new(),
+            now,
+        })
+        .await?;
+    store
+        .transition_task(task_id, TaskTransitionTrigger::Admitted, None, now)
+        .await?;
+    store
+        .transition_task(task_id, TaskTransitionTrigger::Dispatched, None, now)
+        .await?;
+    Ok(())
+}
+
+/// Fetches OpenRouter key remaining credit limit (`GET /api/v1/key`) in `NanoUsd` with a 5s timeout.
+pub async fn fetch_openrouter_remaining_nano_usd(api_key: &str) -> Option<i64> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let resp = client
+        .get("https://openrouter.ai/api/v1/key")
+        .bearer_auth(api_key.trim())
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().await.ok()?;
+    let rem = v
+        .pointer("/data/limit_remaining")
+        .and_then(|x| x.as_f64())
+        .filter(|x| x.is_finite() && *x >= 0.0)?;
+    Some((rem * 1_000_000_000.0).round() as i64)
+}
+
+/// Result of a live, zero-token upstream BYOK key probe.
+#[derive(Debug, Clone)]
+pub struct LiveKeyProbeResult {
+    pub ok: bool,
+    pub status: String,
+    pub http_status: Option<u16>,
+    pub latency_ms: u64,
+    pub message: String,
+}
+
+/// Probes an encrypted BYOK credential against its upstream provider's zero-token
+/// metadata endpoint (`/models`, `/api/tags`) with a 6s timeout and no redirects.
+pub async fn probe_provider_key_live(
+    spec: Option<&ProviderSpec>,
+    provider: &str,
+    api_key: &str,
+) -> LiveKeyProbeResult {
+    let trimmed_key = api_key.trim();
+    let p_norm = provider.trim().to_ascii_lowercase();
+    let base_url = spec
+        .map(|s| s.base_url.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+
+    let client = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(6))
+        .timeout(Duration::from_secs(6))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => {
+            return LiveKeyProbeResult {
+                ok: false,
+                status: "unreachable".to_string(),
+                http_status: None,
+                latency_ms: 0,
+                message: "Provider not responding (HTTP client init failed)".to_string(),
+            };
+        }
+    };
+
+    let (probe_url, req_builder) = match p_norm.as_str() {
+        "anthropic" => (
+            format!("{base_url}/models"),
+            client
+                .get(format!("{base_url}/models"))
+                .header("x-api-key", trimmed_key)
+                .header("anthropic-version", "2023-06-01"),
+        ),
+        "gemini" => {
+            let root = base_url.strip_suffix("/openai").unwrap_or(&base_url);
+            let url = format!("{root}/models");
+            (
+                url.clone(),
+                client.get(url).header("x-goog-api-key", trimmed_key),
+            )
+        }
+        "ollama" => {
+            let root = base_url.strip_suffix("/v1").unwrap_or(&base_url);
+            let url = format!("{root}/api/tags");
+            (url.clone(), client.get(url))
+        }
+        _ => {
+            let url = format!("{base_url}/models");
+            let mut rb = client.get(&url);
+            match spec.map(|s| &s.auth_scheme) {
+                Some(ProviderAuthScheme::ApiKeyHeader { header_name }) => {
+                    rb = rb.header(header_name.as_str(), trimmed_key);
+                }
+                Some(ProviderAuthScheme::None) => {}
+                _ => {
+                    rb = rb.bearer_auth(trimmed_key);
+                }
+            }
+            (url, rb)
+        }
+    };
+
+    let started = std::time::Instant::now();
+    let resp = match req_builder.send().await {
+        Ok(r) => r,
+        Err(_) => {
+            return LiveKeyProbeResult {
+                ok: false,
+                status: "unreachable".to_string(),
+                http_status: None,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "Provider not responding (timeout or network error)".to_string(),
+            };
+        }
+    };
+
+    // Fallback for local Ollama servers that expose OpenAI `/v1/models` without `/api/tags`.
+    let resp = if p_norm == "ollama"
+        && resp.status() == reqwest::StatusCode::NOT_FOUND
+        && probe_url.ends_with("/api/tags")
+    {
+        match client.get(format!("{base_url}/models")).send().await {
+            Ok(r2) => r2,
+            Err(_) => {
+                return LiveKeyProbeResult {
+                    ok: false,
+                    status: "unreachable".to_string(),
+                    http_status: None,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    message: "Provider not responding (timeout or network error)".to_string(),
+                };
+            }
+        }
+    } else {
+        resp
+    };
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let code = resp.status().as_u16();
+    let (ok, status, message) = match code {
+        200..=299 => (true, "live".to_string(), "Live and responding".to_string()),
+        401 | 403 => (
+            false,
+            "invalid_key".to_string(),
+            format!("Invalid or unauthorized key (HTTP {code})"),
+        ),
+        402 => (
+            false,
+            "out_of_credits".to_string(),
+            "Key rejected: provider account out of credits (HTTP 402)".to_string(),
+        ),
+        429 => (
+            true,
+            "rate_limited".to_string(),
+            "Key is live but currently rate-limited (HTTP 429)".to_string(),
+        ),
+        500..=599 => (
+            false,
+            "provider_error".to_string(),
+            format!("Provider returned server error (HTTP {code})"),
+        ),
+        _ => (
+            false,
+            "provider_error".to_string(),
+            format!("Provider rejected verification probe (HTTP {code})"),
+        ),
+    };
+
+    LiveKeyProbeResult {
+        ok,
+        status,
+        http_status: Some(code),
+        latency_ms,
+        message,
+    }
+}
+
 /// Response returned by [`LlmGateway::chat_completions`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LlmProxyResponse {
@@ -95,6 +403,22 @@ pub struct LlmProxyResponse {
     pub sticky_provider_used: bool,
     #[serde(default)]
     pub pii_redacted_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_used: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_name_used: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_id_used: Option<String>,
+    #[serde(default)]
+    pub failover_attempts: usize,
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
+    #[serde(default)]
+    pub tokens_exact: bool,
+    #[serde(default)]
+    pub latency_ms: u64,
 }
 
 /// Streaming SSE response returned by [`LlmGateway::chat_completions_stream`].
@@ -171,6 +495,10 @@ impl BudgetCoordinator {
         })
     }
 
+    pub fn active_reservations_count(&self) -> usize {
+        self.active.len()
+    }
+
     pub fn reserve(
         &mut self,
         res_id: ReservationId,
@@ -180,6 +508,9 @@ impl BudgetCoordinator {
         task_limits: BudgetLimits,
         estimated: BudgetDelta,
     ) -> Result<(), CoreError> {
+        if self.tasks.len() > 4096 || self.workflows.len() > 4096 {
+            self.prune_inactive();
+        }
         if !self.workflows.contains_key(&workflow_id) {
             self.workflows.insert(
                 workflow_id,
@@ -325,6 +656,16 @@ impl BudgetCoordinator {
         Ok(res.estimated)
     }
 
+    /// Prunes cached task/workflow budget tiers that have no active in-flight reservations.
+    pub fn prune_inactive(&mut self) {
+        let active_tasks: std::collections::HashSet<TaskId> =
+            self.active.values().map(|r| r.task_id).collect();
+        let active_wfs: std::collections::HashSet<WorkflowId> =
+            self.active.values().map(|r| r.workflow_id).collect();
+        self.tasks.retain(|id, _| active_tasks.contains(id));
+        self.workflows.retain(|id, _| active_wfs.contains(id));
+    }
+
     /// Returns total committed/spent `NanoUsd` for a workflow (used in tests/metrics).
     #[must_use]
     pub fn workflow_spent_nano_usd(&self, workflow_id: WorkflowId) -> u64 {
@@ -397,7 +738,7 @@ pub struct LlmGateway<S: StateStore + ?Sized> {
     artifacts: Option<Arc<dyn orbit_state::ArtifactStore>>,
     compaction_config: orbit_core::CompactionConfig,
     pricing: Arc<std::sync::RwLock<PricingTable>>,
-    budget: Mutex<BudgetCoordinator>,
+    budget: Arc<Mutex<BudgetCoordinator>>,
     http: reqwest::Client,
     task_cache_stats: Arc<std::sync::Mutex<HashMap<TaskId, (u64, f64)>>>,
     prefix_affinity: Arc<std::sync::Mutex<HashMap<String, String>>>,
@@ -448,7 +789,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             artifacts: None,
             compaction_config: orbit_core::CompactionConfig::default(),
             pricing: Arc::new(std::sync::RwLock::new(pricing)),
-            budget: Mutex::new(budget),
+            budget: Arc::new(Mutex::new(budget)),
             http,
             task_cache_stats: Arc::new(std::sync::Mutex::new(HashMap::new())),
             prefix_affinity: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -508,46 +849,70 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .unwrap_or_else(orbit_core::TenantId::default_tenant)
     }
 
+    async fn decrypt_named_provider_key(
+        &self,
+        enc: &orbit_state::StoredProviderKeyEncrypted,
+    ) -> Result<zeroize::Zeroizing<String>, GatewayError> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+
+        let master_key =
+            self.vault_master_key
+                .read()
+                .ok()
+                .and_then(|g| *g)
+                .ok_or(GatewayError::Core(
+                    orbit_core::CoreError::VaultMasterKeyMissing,
+                ))?;
+        let nonce_bytes = URL_SAFE_NO_PAD.decode(&enc.nonce_b64).map_err(|e| {
+            GatewayError::Core(orbit_core::CoreError::InvalidInput {
+                reason: format!("invalid BYOK nonce base64: {e}"),
+            })
+        })?;
+        let nonce: [u8; 12] = nonce_bytes.try_into().map_err(|_| {
+            GatewayError::Core(orbit_core::CoreError::InvalidInput {
+                reason: "invalid BYOK nonce length".to_string(),
+            })
+        })?;
+        let ct = URL_SAFE_NO_PAD.decode(&enc.ciphertext_b64).map_err(|e| {
+            GatewayError::Core(orbit_core::CoreError::InvalidInput {
+                reason: format!("invalid BYOK ciphertext base64: {e}"),
+            })
+        })?;
+        let plaintext = if enc.key_version >= 2 {
+            orbit_core::decrypt_tenant_secret_v2(
+                &master_key,
+                &nonce,
+                &enc.tenant_id,
+                &enc.key_id,
+                &enc.provider,
+                &ct,
+            )?
+        } else {
+            orbit_core::decrypt_tenant_secret(
+                &master_key,
+                &nonce,
+                &enc.tenant_id,
+                &enc.provider,
+                &ct,
+            )?
+        };
+        self.vault.register_scrub_only(&plaintext);
+        Ok(zeroize::Zeroizing::new(plaintext))
+    }
+
     async fn resolve_provider_secret_for_tenant(
         &self,
         tenant_id: &orbit_core::TenantId,
         provider: &str,
     ) -> Result<Option<zeroize::Zeroizing<String>>, GatewayError> {
-        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        use base64::Engine as _;
-
         if let Some(enc) = self
             .store
             .get_tenant_provider_key_encrypted(tenant_id, provider)
             .await?
         {
-            let master_key =
-                self.vault_master_key
-                    .read()
-                    .ok()
-                    .and_then(|g| *g)
-                    .ok_or(GatewayError::Core(
-                        orbit_core::CoreError::VaultMasterKeyMissing,
-                    ))?;
-            let nonce_bytes = URL_SAFE_NO_PAD.decode(&enc.nonce_b64).map_err(|e| {
-                GatewayError::Core(orbit_core::CoreError::InvalidInput {
-                    reason: format!("invalid BYOK nonce base64: {e}"),
-                })
-            })?;
-            let nonce: [u8; 12] = nonce_bytes.try_into().map_err(|_| {
-                GatewayError::Core(orbit_core::CoreError::InvalidInput {
-                    reason: "invalid BYOK nonce length".to_string(),
-                })
-            })?;
-            let ct = URL_SAFE_NO_PAD.decode(&enc.ciphertext_b64).map_err(|e| {
-                GatewayError::Core(orbit_core::CoreError::InvalidInput {
-                    reason: format!("invalid BYOK ciphertext base64: {e}"),
-                })
-            })?;
-            let plaintext =
-                orbit_core::decrypt_tenant_secret(&master_key, &nonce, tenant_id, provider, &ct)?;
-            self.vault.register_scrub_only(&plaintext);
-            return Ok(Some(zeroize::Zeroizing::new(plaintext)));
+            let plaintext = self.decrypt_named_provider_key(&enc).await?;
+            return Ok(Some(plaintext));
         }
 
         if self
@@ -668,6 +1033,16 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
     }
 
     #[must_use]
+    pub fn shared_budget(&self) -> Arc<Mutex<BudgetCoordinator>> {
+        Arc::clone(&self.budget)
+    }
+
+    #[must_use]
+    pub fn with_shared_budget(mut self, budget: Arc<Mutex<BudgetCoordinator>>) -> Self {
+        self.budget = budget;
+        self
+    }
+
     pub fn with_artifacts(mut self, artifacts: Arc<dyn orbit_state::ArtifactStore>) -> Self {
         self.artifacts = Some(artifacts);
         self
@@ -836,13 +1211,47 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             "orbit.replayed" = tracing::field::Empty,
             "orbit.kernel_overhead_us" = tracing::field::Empty,
         );
+        self.chat_completions_inner(req, None)
+            .instrument(span)
+            .await
+    }
 
-        self.chat_completions_inner(req).instrument(span).await
+    pub async fn chat_completions_with_project(
+        &self,
+        req: LlmProxyRequest,
+        project_ctx: Option<ProjectDispatchContext>,
+    ) -> Result<LlmProxyResponse, GatewayError> {
+        let model_hint = req
+            .body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("gpt-4o-mini")
+            .to_string();
+        let span = tracing::info_span!(
+            "orbit.llm.chat",
+            "gen_ai.operation.name" = "chat",
+            "gen_ai.provider.name" = %self.config.provider_name,
+            "gen_ai.request.model" = %model_hint,
+            "gen_ai.response.model" = tracing::field::Empty,
+            "gen_ai.usage.input_tokens" = tracing::field::Empty,
+            "gen_ai.usage.output_tokens" = tracing::field::Empty,
+            "orbit.task_id" = %req.task_id,
+            "orbit.workflow_id" = tracing::field::Empty,
+            "orbit.attempt_epoch" = req.attempt_epoch.as_u64(),
+            "orbit.usage_source" = tracing::field::Empty,
+            "orbit.replayed" = tracing::field::Empty,
+            "orbit.kernel_overhead_us" = tracing::field::Empty,
+        );
+
+        self.chat_completions_inner(req, project_ctx)
+            .instrument(span)
+            .await
     }
 
     async fn chat_completions_inner(
         &self,
         req: LlmProxyRequest,
+        project_ctx: Option<ProjectDispatchContext>,
     ) -> Result<LlmProxyResponse, GatewayError> {
         let req_start = Instant::now();
         let now = OffsetDateTime::now_utc();
@@ -1141,6 +1550,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         cached_prompt_tokens: 0,
                         sticky_provider_used: false,
                         pii_redacted_count: 0,
+                        provider_used: None,
+                        key_name_used: None,
+                        key_id_used: None,
+                        failover_attempts: 0,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tokens_exact: false,
+                        latency_ms: 0,
                     });
                 }
                 return Err(CoreError::ReplayRecordingMissing {
@@ -1177,6 +1594,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cached_prompt_tokens: 0,
                                 sticky_provider_used: false,
                                 pii_redacted_count: 0,
+                                provider_used: None,
+                                key_name_used: None,
+                                key_id_used: None,
+                                failover_attempts: 0,
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                tokens_exact: false,
+                                latency_ms: 0,
                             });
                         }
                     }
@@ -1238,6 +1663,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                             cached_prompt_tokens: 0,
                                             sticky_provider_used: false,
                                             pii_redacted_count: 0,
+                                            provider_used: None,
+                                            key_name_used: None,
+                                            key_id_used: None,
+                                            failover_attempts: 0,
+                                            input_tokens: 0,
+                                            output_tokens: 0,
+                                            tokens_exact: false,
+                                            latency_ms: 0,
                                         });
                                     }
                                 }
@@ -1301,6 +1734,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cached_prompt_tokens: 0,
                                 sticky_provider_used: false,
                                 pii_redacted_count: 0,
+                                provider_used: None,
+                                key_name_used: None,
+                                key_id_used: None,
+                                failover_attempts: 0,
+                                input_tokens: 0,
+                                output_tokens: 0,
+                                tokens_exact: false,
+                                latency_ms: 0,
                             });
                         }
                     }
@@ -1399,6 +1840,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     cached_prompt_tokens: 0,
                     sticky_provider_used: false,
                     pii_redacted_count: 0,
+                    provider_used: None,
+                    key_name_used: None,
+                    key_id_used: None,
+                    failover_attempts: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    tokens_exact: false,
+                    latency_ms: 0,
                 });
             }
         }
@@ -1605,6 +2054,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 return Err(err.into());
             }
         }
+        let mut res_guard = BudgetReservationGuard::new(Arc::clone(&self.budget), res_id);
         let mut pre_events = vec![
             cap_auth_event,
             RecordEventParams {
@@ -1788,6 +2238,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
         if ordered_indices.is_empty() {
             let retry_after_secs = min_retry_after_secs.unwrap_or(5);
+            res_guard.disarm();
+            res_guard.disarm();
             self.release_and_audit(
                 res_id,
                 wf_id,
@@ -1890,6 +2342,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         }
                     }
                     Err(e) => {
+                        res_guard.disarm();
+                        res_guard.disarm();
                         self.release_and_audit(
                             res_id,
                             wf_id,
@@ -1923,111 +2377,156 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             bool,
         );
         let mut winning_dispatch: Option<WinningDispatch> = None;
+        let mut selected_provider_used: Option<String> = None;
+        let mut selected_key_name: Option<String> = None;
+        let mut selected_key_id: Option<String> = None;
+        let mut failover_attempts: usize = 0;
 
-        for (idx, candidate_model) in candidate_chain.iter().enumerate() {
-            active_model = candidate_model.clone();
-            let reg_model = catalog_models
-                .iter()
-                .find(|m| m.model_id == *candidate_model);
-            let (cand_provider, cand_upstream_model) =
-                resolve_provider_and_model(candidate_model, reg_model, &providers);
-            active_provider = cand_provider.clone();
+        let all_named_keys = self
+            .store
+            .list_tenant_provider_keys_encrypted(&tenant_id)
+            .await?;
 
-            let cand_spec = providers.iter().find(|p| p.provider_id == cand_provider);
-            let (cand_base_url, cand_protocol, cand_auth, cand_headers, cand_quirks) =
-                if let Some(p) = cand_spec {
-                    (
-                        p.base_url.clone(),
-                        p.protocol,
-                        p.auth_scheme.clone(),
-                        p.default_headers.clone(),
-                        p.quirks.clone(),
-                    )
+        if !all_named_keys.is_empty() {
+            let pinned_ids = project_ctx
+                .as_ref()
+                .and_then(|c| c.pinned_provider_key_ids.as_ref())
+                .filter(|v| !v.is_empty());
+
+            let enabled_keys: Vec<_> = all_named_keys
+                .into_iter()
+                .filter(|k| {
+                    k.enabled
+                        && pinned_ids
+                            .map(|ids| ids.iter().any(|id| id == &k.key_id))
+                            .unwrap_or(true)
+                })
+                .collect();
+
+            if enabled_keys.is_empty() {
+                res_guard.disarm();
+                let reason_code = if pinned_ids.is_some() {
+                    "PROJECT_NO_ELIGIBLE_PROVIDER_KEY"
                 } else {
-                    (
-                        self.config.upstream_url.clone(),
-                        ProviderProtocol::OpenAiCompatible,
-                        ProviderAuthScheme::Bearer,
-                        std::collections::BTreeMap::new(),
-                        ProviderQuirks::default(),
-                    )
+                    "byok_key_required"
                 };
-
-            // Acquire independent per-provider RPM/TPM permit for this candidate
-            self.shaper
-                .acquire(
-                    &cand_provider,
-                    &cand_upstream_model,
-                    req.priority,
-                    est_total_tokens,
+                res_guard.disarm();
+                self.release_and_audit(
+                    res_id,
+                    wf_id,
+                    req.task_id,
+                    req.attempt_epoch,
+                    exec_mode,
+                    reason_code,
                 )
                 .await;
-
-            let (target_url, outbound_body) = match cand_protocol {
-                ProviderProtocol::AnthropicMessages => {
-                    let anthropic_ver = cand_headers
-                        .get("anthropic-version")
-                        .map(String::as_str)
-                        .unwrap_or("2023-06-01");
-                    let translated = crate::anthropic::openai_to_anthropic_request(
-                        &upstream_body,
-                        &cand_upstream_model,
-                        anthropic_ver,
-                        cand_quirks.strip_sampling_params,
-                    );
-                    (
-                        format!("{}/messages", cand_base_url.trim_end_matches('/')),
-                        translated,
+                let action = if pinned_ids.is_some() {
+                    format!(
+                        "PROJECT_NO_ELIGIBLE_PROVIDER_KEY: tenant '{tenant_id}' has no enabled pinned BYOK provider keys for this project"
                     )
-                }
-                ProviderProtocol::OpenAiCompatible => {
-                    let mut b = upstream_body.clone();
-                    if let Some(obj) = b.as_object_mut() {
-                        obj.insert(
-                            "model".to_string(),
-                            serde_json::Value::String(cand_upstream_model.clone()),
-                        );
-                    }
-                    sanitize_upstream_body(
-                        &mut b,
-                        &cand_base_url,
-                        clamp_zero_temp || cand_quirks.clamp_zero_temp_to.is_some(),
-                    );
-                    apply_json_thinking_quirk(
-                        &mut b,
-                        cand_quirks.disable_thinking_on_json
-                            || should_disable_thinking_for_url(&cand_base_url),
-                    );
-                    (
-                        format!("{}/chat/completions", cand_base_url.trim_end_matches('/')),
-                        b,
+                } else {
+                    format!(
+                        "byok_key_required: tenant '{tenant_id}' has no enabled BYOK provider keys"
                     )
+                };
+                return Err(GatewayError::Core(CoreError::PermissionDenied { action }));
+            }
+
+            let primary_model = candidate_chain
+                .first()
+                .cloned()
+                .unwrap_or_else(|| active_model.clone());
+            let reg_model = catalog_models.iter().find(|m| m.model_id == primary_model);
+            let (primary_provider, primary_upstream_model) =
+                resolve_provider_and_model(&primary_model, reg_model, &providers);
+
+            // Order: keys for the primary provider first (priority_rank ASC), then cross-provider fallback keys
+            let mut ordered_keys: Vec<_> = enabled_keys
+                .iter()
+                .filter(|k| k.provider == primary_provider)
+                .cloned()
+                .collect();
+            for k in &enabled_keys {
+                if k.provider != primary_provider {
+                    ordered_keys.push(k.clone());
                 }
-            };
+            }
 
-            let has_more_fallbacks = idx + 1 < candidate_chain.len();
-            let max_attempts = if has_more_fallbacks { 1 } else { 3 };
+            let mut named_last_err: Option<(u16, String)> = None;
+            for (k_idx, named_key) in ordered_keys.iter().enumerate() {
+                let decrypted_secret = self.decrypt_named_provider_key(named_key).await?;
+                let cand_spec = providers
+                    .iter()
+                    .find(|p| p.provider_id == named_key.provider);
+                let (cand_base_url, cand_protocol, cand_auth, cand_headers, cand_quirks) =
+                    if let Some(p) = cand_spec {
+                        (
+                            p.base_url.clone(),
+                            p.protocol,
+                            p.auth_scheme.clone(),
+                            p.default_headers.clone(),
+                            p.quirks.clone(),
+                        )
+                    } else {
+                        (
+                            self.config.upstream_url.clone(),
+                            ProviderProtocol::OpenAiCompatible,
+                            ProviderAuthScheme::Bearer,
+                            std::collections::BTreeMap::new(),
+                            ProviderQuirks::default(),
+                        )
+                    };
 
-            for attempt in 0..max_attempts {
-                let dispatch_guard = match self
-                    .health_registry
-                    .try_acquire(&cand_provider, OffsetDateTime::now_utc())
-                {
-                    Ok(g) => {
-                        attempted_any_provider = true;
-                        g
-                    }
-                    Err(orbit_core::DispatchPermit::BlockedCooldown { retry_after_secs }) => {
-                        min_blocked_retry = Some(
-                            min_blocked_retry.map_or(retry_after_secs, |m| m.min(retry_after_secs)),
+                let cand_upstream_model = if named_key.provider == primary_provider {
+                    primary_upstream_model.clone()
+                } else {
+                    catalog_models
+                        .iter()
+                        .find(|m| m.provider == named_key.provider)
+                        .map(|m| m.model_id.clone())
+                        .unwrap_or_else(|| primary_upstream_model.clone())
+                };
+
+                let (target_url, outbound_body) = match cand_protocol {
+                    ProviderProtocol::AnthropicMessages => {
+                        let anthropic_ver = cand_headers
+                            .get("anthropic-version")
+                            .map(String::as_str)
+                            .unwrap_or("2023-06-01");
+                        let translated = crate::anthropic::openai_to_anthropic_request(
+                            &upstream_body,
+                            &cand_upstream_model,
+                            anthropic_ver,
+                            cand_quirks.strip_sampling_params,
                         );
-                        break;
+                        (
+                            format!("{}/messages", cand_base_url.trim_end_matches('/')),
+                            translated,
+                        )
                     }
-                    Err(orbit_core::DispatchPermit::BlockedProbeInFlight) => {
-                        min_blocked_retry = Some(min_blocked_retry.map_or(1, |m| m.min(1)));
-                        break;
+                    ProviderProtocol::OpenAiCompatible => {
+                        let mut b = upstream_body.clone();
+                        if let Some(obj) = b.as_object_mut() {
+                            obj.insert(
+                                "model".to_string(),
+                                serde_json::Value::String(cand_upstream_model.clone()),
+                            );
+                        }
+                        sanitize_upstream_body(
+                            &mut b,
+                            &cand_base_url,
+                            clamp_zero_temp || cand_quirks.clamp_zero_temp_to.is_some(),
+                        );
+                        apply_json_thinking_quirk(
+                            &mut b,
+                            cand_quirks.disable_thinking_on_json
+                                || should_disable_thinking_for_url(&cand_base_url),
+                        );
+                        (
+                            format!("{}/chat/completions", cand_base_url.trim_end_matches('/')),
+                            b,
+                        )
                     }
-                    Err(_) => break,
                 };
 
                 let start = Instant::now();
@@ -2035,101 +2534,251 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 for (hk, hv) in &cand_headers {
                     http_req = http_req.header(hk.as_str(), hv.as_str());
                 }
-                http_req = self
-                    .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
-                    .await?;
+                match &cand_auth {
+                    ProviderAuthScheme::None => {}
+                    ProviderAuthScheme::Bearer => {
+                        http_req = http_req.bearer_auth(&*decrypted_secret);
+                    }
+                    ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                        http_req = http_req.header(header_name.as_str(), &*decrypted_secret);
+                    }
+                }
+
                 let resp_res = http_req.send().await;
                 latency_ms = start.elapsed().as_millis() as u64;
+                attempted_any_provider = true;
 
                 match resp_res {
-                    Ok(r) if r.status().is_success() => {
-                        let hdr_vec: Vec<(String, String)> = r
-                            .headers()
-                            .iter()
-                            .filter_map(|(k, v)| {
-                                v.to_str()
-                                    .ok()
-                                    .map(|vs| (k.as_str().to_string(), vs.to_string()))
-                            })
-                            .collect();
-                        let event_now = OffsetDateTime::now_utc();
-                        let parsed_hdrs = orbit_core::parse_rate_limit_headers(&hdr_vec, event_now);
-                        match r.text().await {
-                            Ok(t) => {
-                                if let Some(tr) = dispatch_guard.finish_success(
-                                    latency_ms as f64,
-                                    &parsed_hdrs,
-                                    event_now,
-                                ) {
-                                    let _ = self
-                                        .store
-                                        .record_event(RecordEventParams {
-                                            ts: event_now,
-                                            workflow_id: wf_id,
-                                            task_id: Some(req.task_id),
-                                            attempt_epoch: Some(req.attempt_epoch),
-                                            execution_mode: exec_mode,
-                                            kind: EventKind::ProviderHealthChanged,
-                                            detail: serde_json::to_value(&tr)
-                                                .unwrap_or(serde_json::Value::Null),
-                                        })
-                                        .await;
-                                }
-                                let normalized_text = match cand_protocol {
-                                    ProviderProtocol::AnthropicMessages => {
-                                        match serde_json::from_str::<serde_json::Value>(&t) {
-                                            Ok(anth_val) => {
-                                                let oai =
-                                                    crate::anthropic::anthropic_to_openai_response(
-                                                        &anth_val,
-                                                        &cand_upstream_model,
-                                                    );
-                                                serde_json::to_string(&oai).unwrap_or(t)
-                                            }
-                                            Err(_) => t,
+                    Ok(r) if r.status().is_success() => match r.text().await {
+                        Ok(t) => {
+                            let normalized_text = match cand_protocol {
+                                ProviderProtocol::AnthropicMessages => {
+                                    match serde_json::from_str::<serde_json::Value>(&t) {
+                                        Ok(anth_val) => {
+                                            let oai =
+                                                crate::anthropic::anthropic_to_openai_response(
+                                                    &anth_val,
+                                                    &cand_upstream_model,
+                                                );
+                                            serde_json::to_string(&oai).unwrap_or(t)
                                         }
+                                        Err(_) => t,
                                     }
-                                    ProviderProtocol::OpenAiCompatible => t,
-                                };
-                                if idx > 0 {
-                                    decision_fallback_used = true;
-                                    let _ = self
-                                        .store
-                                        .record_event(RecordEventParams {
-                                            ts: OffsetDateTime::now_utc(),
-                                            workflow_id: wf_id,
-                                            task_id: Some(req.task_id),
-                                            attempt_epoch: Some(req.attempt_epoch),
-                                            execution_mode: exec_mode,
-                                            kind: EventKind::ModelFallbackTriggered,
-                                            detail: serde_json::json!({
-                                                "failed_primary": candidate_chain[0],
-                                                "fallback_model": active_model,
-                                                "fallback_provider": active_provider,
-                                            }),
-                                        })
-                                        .await;
                                 }
-                                raw_text_opt = Some(normalized_text);
-                                winning_dispatch = Some((
-                                    target_url.clone(),
-                                    cand_protocol,
-                                    cand_auth.clone(),
-                                    cand_headers
-                                        .iter()
-                                        .map(|(k, v)| (k.clone(), v.clone()))
-                                        .collect(),
-                                    cand_provider.clone(),
-                                    cand_upstream_model.clone(),
-                                    cand_quirks.disable_thinking_on_json
-                                        || should_disable_thinking_for_url(&cand_base_url),
-                                ));
-                                break;
+                                ProviderProtocol::OpenAiCompatible => t,
+                            };
+                            if k_idx > 0 {
+                                decision_fallback_used = true;
                             }
-                            Err(e) => {
-                                if attempt + 1 == max_attempts {
-                                    if let Some(tr) = dispatch_guard.finish_failure(
-                                        orbit_core::UpstreamErrorKind::ServerTransient,
+                            active_provider = named_key.provider.clone();
+                            active_model = primary_model.clone();
+                            selected_provider_used = Some(named_key.provider.clone());
+                            selected_key_name = Some(named_key.name.clone());
+                            selected_key_id = Some(named_key.key_id.clone());
+                            raw_text_opt = Some(normalized_text);
+                            winning_dispatch = Some((
+                                target_url,
+                                cand_protocol,
+                                cand_auth,
+                                cand_headers
+                                    .iter()
+                                    .map(|(k, v)| (k.clone(), v.clone()))
+                                    .collect(),
+                                named_key.provider.clone(),
+                                cand_upstream_model,
+                                cand_quirks.disable_thinking_on_json
+                                    || should_disable_thinking_for_url(&cand_base_url),
+                            ));
+                            break;
+                        }
+                        Err(e) => {
+                            failover_attempts = failover_attempts.saturating_add(1);
+                            named_last_err = Some((502, self.vault.redact(&e.to_string())));
+                        }
+                    },
+                    Ok(r) => {
+                        let status = r.status().as_u16();
+                        let body_txt = r.text().await.unwrap_or_default();
+                        let redacted_msg = self.vault.redact(&body_txt);
+                        let summary = format!(
+                            "upstream HTTP {status}: {}",
+                            truncate_str(&redacted_msg, 512)
+                        );
+                        named_last_err = Some((status, summary.clone()));
+                        let can_failover_status =
+                            matches!(status, 401 | 402 | 408 | 429 | 500 | 502 | 503 | 504 | 529);
+                        if !can_failover_status {
+                            last_err = Some((status, summary, false));
+                            caller_fault_abort = true;
+                            break;
+                        }
+                        failover_attempts = failover_attempts.saturating_add(1);
+                    }
+                    Err(e) => {
+                        failover_attempts = failover_attempts.saturating_add(1);
+                        let redacted = self.vault.redact(&e.to_string());
+                        named_last_err = Some((502, truncate_str(&redacted, 512)));
+                    }
+                }
+            }
+
+            if raw_text_opt.is_none() && !caller_fault_abort {
+                res_guard.disarm();
+                res_guard.disarm();
+                self.release_and_audit(
+                    res_id,
+                    wf_id,
+                    req.task_id,
+                    req.attempt_epoch,
+                    exec_mode,
+                    "all_providers_exhausted",
+                )
+                .await;
+                let reason = named_last_err
+                    .map(|(_, msg)| msg)
+                    .unwrap_or_else(|| "all enabled provider keys failed".to_string());
+                return Err(GatewayError::Core(CoreError::AllProvidersExhausted {
+                    attempts: ordered_keys.len(),
+                    reason,
+                }));
+            }
+        } else {
+            for (idx, candidate_model) in candidate_chain.iter().enumerate() {
+                active_model = candidate_model.clone();
+                let reg_model = catalog_models
+                    .iter()
+                    .find(|m| m.model_id == *candidate_model);
+                let (cand_provider, cand_upstream_model) =
+                    resolve_provider_and_model(candidate_model, reg_model, &providers);
+                active_provider = cand_provider.clone();
+
+                let cand_spec = providers.iter().find(|p| p.provider_id == cand_provider);
+                let (cand_base_url, cand_protocol, cand_auth, cand_headers, cand_quirks) =
+                    if let Some(p) = cand_spec {
+                        (
+                            p.base_url.clone(),
+                            p.protocol,
+                            p.auth_scheme.clone(),
+                            p.default_headers.clone(),
+                            p.quirks.clone(),
+                        )
+                    } else {
+                        (
+                            self.config.upstream_url.clone(),
+                            ProviderProtocol::OpenAiCompatible,
+                            ProviderAuthScheme::Bearer,
+                            std::collections::BTreeMap::new(),
+                            ProviderQuirks::default(),
+                        )
+                    };
+
+                // Acquire independent per-provider RPM/TPM permit for this candidate
+                self.shaper
+                    .acquire(
+                        &cand_provider,
+                        &cand_upstream_model,
+                        req.priority,
+                        est_total_tokens,
+                    )
+                    .await;
+
+                let (target_url, outbound_body) = match cand_protocol {
+                    ProviderProtocol::AnthropicMessages => {
+                        let anthropic_ver = cand_headers
+                            .get("anthropic-version")
+                            .map(String::as_str)
+                            .unwrap_or("2023-06-01");
+                        let translated = crate::anthropic::openai_to_anthropic_request(
+                            &upstream_body,
+                            &cand_upstream_model,
+                            anthropic_ver,
+                            cand_quirks.strip_sampling_params,
+                        );
+                        (
+                            format!("{}/messages", cand_base_url.trim_end_matches('/')),
+                            translated,
+                        )
+                    }
+                    ProviderProtocol::OpenAiCompatible => {
+                        let mut b = upstream_body.clone();
+                        if let Some(obj) = b.as_object_mut() {
+                            obj.insert(
+                                "model".to_string(),
+                                serde_json::Value::String(cand_upstream_model.clone()),
+                            );
+                        }
+                        sanitize_upstream_body(
+                            &mut b,
+                            &cand_base_url,
+                            clamp_zero_temp || cand_quirks.clamp_zero_temp_to.is_some(),
+                        );
+                        apply_json_thinking_quirk(
+                            &mut b,
+                            cand_quirks.disable_thinking_on_json
+                                || should_disable_thinking_for_url(&cand_base_url),
+                        );
+                        (
+                            format!("{}/chat/completions", cand_base_url.trim_end_matches('/')),
+                            b,
+                        )
+                    }
+                };
+
+                let has_more_fallbacks = idx + 1 < candidate_chain.len();
+                let max_attempts = if has_more_fallbacks { 1 } else { 3 };
+
+                for attempt in 0..max_attempts {
+                    let dispatch_guard = match self
+                        .health_registry
+                        .try_acquire(&cand_provider, OffsetDateTime::now_utc())
+                    {
+                        Ok(g) => {
+                            attempted_any_provider = true;
+                            g
+                        }
+                        Err(orbit_core::DispatchPermit::BlockedCooldown { retry_after_secs }) => {
+                            min_blocked_retry = Some(
+                                min_blocked_retry
+                                    .map_or(retry_after_secs, |m| m.min(retry_after_secs)),
+                            );
+                            break;
+                        }
+                        Err(orbit_core::DispatchPermit::BlockedProbeInFlight) => {
+                            min_blocked_retry = Some(min_blocked_retry.map_or(1, |m| m.min(1)));
+                            break;
+                        }
+                        Err(_) => break,
+                    };
+
+                    let start = Instant::now();
+                    let mut http_req = self.http.post(&target_url).json(&outbound_body);
+                    for (hk, hv) in &cand_headers {
+                        http_req = http_req.header(hk.as_str(), hv.as_str());
+                    }
+                    http_req = self
+                        .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
+                        .await?;
+                    let resp_res = http_req.send().await;
+                    latency_ms = start.elapsed().as_millis() as u64;
+
+                    match resp_res {
+                        Ok(r) if r.status().is_success() => {
+                            let hdr_vec: Vec<(String, String)> = r
+                                .headers()
+                                .iter()
+                                .filter_map(|(k, v)| {
+                                    v.to_str()
+                                        .ok()
+                                        .map(|vs| (k.as_str().to_string(), vs.to_string()))
+                                })
+                                .collect();
+                            let event_now = OffsetDateTime::now_utc();
+                            let parsed_hdrs =
+                                orbit_core::parse_rate_limit_headers(&hdr_vec, event_now);
+                            match r.text().await {
+                                Ok(t) => {
+                                    if let Some(tr) = dispatch_guard.finish_success(
+                                        latency_ms as f64,
                                         &parsed_hdrs,
                                         event_now,
                                     ) {
@@ -2147,125 +2796,199 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                             })
                                             .await;
                                     }
+                                    let normalized_text = match cand_protocol {
+                                        ProviderProtocol::AnthropicMessages => {
+                                            match serde_json::from_str::<serde_json::Value>(&t) {
+                                                Ok(anth_val) => {
+                                                    let oai =
+                                                    crate::anthropic::anthropic_to_openai_response(
+                                                        &anth_val,
+                                                        &cand_upstream_model,
+                                                    );
+                                                    serde_json::to_string(&oai).unwrap_or(t)
+                                                }
+                                                Err(_) => t,
+                                            }
+                                        }
+                                        ProviderProtocol::OpenAiCompatible => t,
+                                    };
+                                    if idx > 0 {
+                                        decision_fallback_used = true;
+                                        let _ = self
+                                            .store
+                                            .record_event(RecordEventParams {
+                                                ts: OffsetDateTime::now_utc(),
+                                                workflow_id: wf_id,
+                                                task_id: Some(req.task_id),
+                                                attempt_epoch: Some(req.attempt_epoch),
+                                                execution_mode: exec_mode,
+                                                kind: EventKind::ModelFallbackTriggered,
+                                                detail: serde_json::json!({
+                                                    "failed_primary": candidate_chain[0],
+                                                    "fallback_model": active_model,
+                                                    "fallback_provider": active_provider,
+                                                }),
+                                            })
+                                            .await;
+                                    }
+                                    raw_text_opt = Some(normalized_text);
+                                    winning_dispatch = Some((
+                                        target_url.clone(),
+                                        cand_protocol,
+                                        cand_auth.clone(),
+                                        cand_headers
+                                            .iter()
+                                            .map(|(k, v)| (k.clone(), v.clone()))
+                                            .collect(),
+                                        cand_provider.clone(),
+                                        cand_upstream_model.clone(),
+                                        cand_quirks.disable_thinking_on_json
+                                            || should_disable_thinking_for_url(&cand_base_url),
+                                    ));
+                                    break;
                                 }
-                                last_err = Some((502, self.vault.redact(&e.to_string()), true));
+                                Err(e) => {
+                                    if attempt + 1 == max_attempts {
+                                        if let Some(tr) = dispatch_guard.finish_failure(
+                                            orbit_core::UpstreamErrorKind::ServerTransient,
+                                            &parsed_hdrs,
+                                            event_now,
+                                        ) {
+                                            let _ = self
+                                                .store
+                                                .record_event(RecordEventParams {
+                                                    ts: event_now,
+                                                    workflow_id: wf_id,
+                                                    task_id: Some(req.task_id),
+                                                    attempt_epoch: Some(req.attempt_epoch),
+                                                    execution_mode: exec_mode,
+                                                    kind: EventKind::ProviderHealthChanged,
+                                                    detail: serde_json::to_value(&tr)
+                                                        .unwrap_or(serde_json::Value::Null),
+                                                })
+                                                .await;
+                                        }
+                                    }
+                                    last_err = Some((502, self.vault.redact(&e.to_string()), true));
+                                }
                             }
                         }
-                    }
-                    Ok(r) => {
-                        let status = r.status().as_u16();
-                        let hdr_vec: Vec<(String, String)> = r
-                            .headers()
-                            .iter()
-                            .filter_map(|(k, v)| {
-                                v.to_str()
-                                    .ok()
-                                    .map(|vs| (k.as_str().to_string(), vs.to_string()))
-                            })
-                            .collect();
-                        let event_now = OffsetDateTime::now_utc();
-                        let parsed_hdrs = orbit_core::parse_rate_limit_headers(&hdr_vec, event_now);
-                        let retry_after_ms = parsed_hdrs
-                            .effective_cooldown_secs()
-                            .map(|s| s.saturating_mul(1000).min(5_000));
-                        let body_txt = r.text().await.unwrap_or_default();
-                        let err_kind = orbit_core::classify_upstream_error(status, &body_txt);
-                        let is_transient = matches!(status, 429 | 502 | 503 | 504);
-                        let record_now = attempt + 1 == max_attempts
-                            || !is_transient
-                            || matches!(
-                                err_kind,
-                                orbit_core::UpstreamErrorKind::RateLimited
-                                    | orbit_core::UpstreamErrorKind::QuotaExhausted
-                                    | orbit_core::UpstreamErrorKind::AuthFailed
+                        Ok(r) => {
+                            let status = r.status().as_u16();
+                            let hdr_vec: Vec<(String, String)> = r
+                                .headers()
+                                .iter()
+                                .filter_map(|(k, v)| {
+                                    v.to_str()
+                                        .ok()
+                                        .map(|vs| (k.as_str().to_string(), vs.to_string()))
+                                })
+                                .collect();
+                            let event_now = OffsetDateTime::now_utc();
+                            let parsed_hdrs =
+                                orbit_core::parse_rate_limit_headers(&hdr_vec, event_now);
+                            let retry_after_ms = parsed_hdrs
+                                .effective_cooldown_secs()
+                                .map(|s| s.saturating_mul(1000).min(5_000));
+                            let body_txt = r.text().await.unwrap_or_default();
+                            let err_kind = orbit_core::classify_upstream_error(status, &body_txt);
+                            let is_transient = matches!(status, 429 | 502 | 503 | 504);
+                            let record_now = attempt + 1 == max_attempts
+                                || !is_transient
+                                || matches!(
+                                    err_kind,
+                                    orbit_core::UpstreamErrorKind::RateLimited
+                                        | orbit_core::UpstreamErrorKind::QuotaExhausted
+                                        | orbit_core::UpstreamErrorKind::AuthFailed
+                                );
+                            if record_now {
+                                if let Some(tr) =
+                                    dispatch_guard.finish_failure(err_kind, &parsed_hdrs, event_now)
+                                {
+                                    let _ = self
+                                        .store
+                                        .record_event(RecordEventParams {
+                                            ts: event_now,
+                                            workflow_id: wf_id,
+                                            task_id: Some(req.task_id),
+                                            attempt_epoch: Some(req.attempt_epoch),
+                                            execution_mode: exec_mode,
+                                            kind: EventKind::ProviderHealthChanged,
+                                            detail: serde_json::to_value(&tr)
+                                                .unwrap_or(serde_json::Value::Null),
+                                        })
+                                        .await;
+                                }
+                            } else {
+                                drop(dispatch_guard);
+                            }
+                            let redacted_msg = self.vault.redact(&body_txt);
+                            let summary = format!(
+                                "upstream HTTP {status}: {}",
+                                truncate_str(&redacted_msg, 512)
                             );
-                        if record_now {
-                            if let Some(tr) =
-                                dispatch_guard.finish_failure(err_kind, &parsed_hdrs, event_now)
+                            last_err = Some((status, summary, is_transient));
+                            if !err_kind.should_failover() {
+                                caller_fault_abort = true;
+                                break;
+                            }
+                            if !is_transient
+                                || matches!(
+                                    err_kind,
+                                    orbit_core::UpstreamErrorKind::RateLimited
+                                        | orbit_core::UpstreamErrorKind::QuotaExhausted
+                                        | orbit_core::UpstreamErrorKind::AuthFailed
+                                )
                             {
-                                let _ = self
-                                    .store
-                                    .record_event(RecordEventParams {
-                                        ts: event_now,
-                                        workflow_id: wf_id,
-                                        task_id: Some(req.task_id),
-                                        attempt_epoch: Some(req.attempt_epoch),
-                                        execution_mode: exec_mode,
-                                        kind: EventKind::ProviderHealthChanged,
-                                        detail: serde_json::to_value(&tr)
-                                            .unwrap_or(serde_json::Value::Null),
-                                    })
-                                    .await;
+                                break;
                             }
-                        } else {
-                            drop(dispatch_guard);
-                        }
-                        let redacted_msg = self.vault.redact(&body_txt);
-                        let summary = format!(
-                            "upstream HTTP {status}: {}",
-                            truncate_str(&redacted_msg, 512)
-                        );
-                        last_err = Some((status, summary, is_transient));
-                        if !err_kind.should_failover() {
-                            caller_fault_abort = true;
-                            break;
-                        }
-                        if !is_transient
-                            || matches!(
-                                err_kind,
-                                orbit_core::UpstreamErrorKind::RateLimited
-                                    | orbit_core::UpstreamErrorKind::QuotaExhausted
-                                    | orbit_core::UpstreamErrorKind::AuthFailed
-                            )
-                        {
-                            break;
-                        }
-                        if attempt + 1 < max_attempts {
-                            let backoff_ms = retry_after_ms.unwrap_or_else(|| {
-                                (500u64.saturating_mul(3u64.saturating_pow(attempt as u32)))
-                                    .min(5_000)
-                            });
-                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
-                        }
-                    }
-                    Err(e) => {
-                        let event_now = OffsetDateTime::now_utc();
-                        if attempt + 1 == max_attempts {
-                            if let Some(tr) = dispatch_guard.finish_failure(
-                                orbit_core::UpstreamErrorKind::ServerTransient,
-                                &orbit_core::ParsedRateLimitHint::default(),
-                                event_now,
-                            ) {
-                                let _ = self
-                                    .store
-                                    .record_event(RecordEventParams {
-                                        ts: event_now,
-                                        workflow_id: wf_id,
-                                        task_id: Some(req.task_id),
-                                        attempt_epoch: Some(req.attempt_epoch),
-                                        execution_mode: exec_mode,
-                                        kind: EventKind::ProviderHealthChanged,
-                                        detail: serde_json::to_value(&tr)
-                                            .unwrap_or(serde_json::Value::Null),
-                                    })
-                                    .await;
+                            if attempt + 1 < max_attempts {
+                                let backoff_ms = retry_after_ms.unwrap_or_else(|| {
+                                    (500u64.saturating_mul(3u64.saturating_pow(attempt as u32)))
+                                        .min(5_000)
+                                });
+                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
                             }
-                        } else {
-                            drop(dispatch_guard);
                         }
-                        let redacted = self.vault.redact(&e.to_string());
-                        last_err = Some((502, truncate_str(&redacted, 512), true));
-                        if attempt + 1 < max_attempts {
-                            let backoff_ms = (500u64
-                                .saturating_mul(3u64.saturating_pow(attempt as u32)))
-                            .min(5_000);
-                            tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                        Err(e) => {
+                            let event_now = OffsetDateTime::now_utc();
+                            if attempt + 1 == max_attempts {
+                                if let Some(tr) = dispatch_guard.finish_failure(
+                                    orbit_core::UpstreamErrorKind::ServerTransient,
+                                    &orbit_core::ParsedRateLimitHint::default(),
+                                    event_now,
+                                ) {
+                                    let _ = self
+                                        .store
+                                        .record_event(RecordEventParams {
+                                            ts: event_now,
+                                            workflow_id: wf_id,
+                                            task_id: Some(req.task_id),
+                                            attempt_epoch: Some(req.attempt_epoch),
+                                            execution_mode: exec_mode,
+                                            kind: EventKind::ProviderHealthChanged,
+                                            detail: serde_json::to_value(&tr)
+                                                .unwrap_or(serde_json::Value::Null),
+                                        })
+                                        .await;
+                                }
+                            } else {
+                                drop(dispatch_guard);
+                            }
+                            let redacted = self.vault.redact(&e.to_string());
+                            last_err = Some((502, truncate_str(&redacted, 512), true));
+                            if attempt + 1 < max_attempts {
+                                let backoff_ms = (500u64
+                                    .saturating_mul(3u64.saturating_pow(attempt as u32)))
+                                .min(5_000);
+                                tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                            }
                         }
                     }
                 }
-            }
-            if raw_text_opt.is_some() || caller_fault_abort {
-                break;
+                if raw_text_opt.is_some() || caller_fault_abort {
+                    break;
+                }
             }
         }
 
@@ -2274,6 +2997,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             None => {
                 if !attempted_any_provider {
                     let retry_after_secs = min_blocked_retry.unwrap_or(5);
+                    res_guard.disarm();
+                    res_guard.disarm();
                     self.release_and_audit(
                         res_id,
                         wf_id,
@@ -2287,6 +3012,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
                 let (status, message, retryable) =
                     last_err.unwrap_or((502, "upstream dispatch failed".to_string(), true));
+                res_guard.disarm();
+                res_guard.disarm();
                 self.release_and_audit(
                     res_id,
                     wf_id,
@@ -2502,6 +3229,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 tier: _,
                 reason,
             } => {
+                res_guard.disarm();
+                res_guard.disarm();
                 self.release_and_audit(
                     res_id,
                     wf_id,
@@ -2632,6 +3361,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
 
         let (refunded, thresholds) = {
+            res_guard.disarm();
             let mut b = self.budget.lock().await;
             b.settle(res_id, actual_delta)?
         };
@@ -2718,7 +3448,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 .put_cached_llm_response(PutCachedLlmParams {
                     cache_key,
                     model_id: active_model.clone(),
-                    provider: selected_provider,
+                    provider: active_provider.clone(),
                     response_json: parsed_json.clone(),
                     input_tokens: usage.input_tokens,
                     output_tokens: usage.output_tokens,
@@ -2766,6 +3496,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             cached_prompt_tokens,
             sticky_provider_used,
             pii_redacted_count,
+            provider_used: selected_provider_used,
+            key_name_used: selected_key_name,
+            key_id_used: selected_key_id,
+            failover_attempts,
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            tokens_exact: usage.usage_source == UsageSource::Measured,
+            latency_ms: usage.latency_ms,
         })
     }
 
@@ -3047,6 +3785,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         cached_prompt_tokens: 0,
                         sticky_provider_used: false,
                         pii_redacted_count: 0,
+                        provider_used: None,
+                        key_name_used: None,
+                        key_id_used: None,
+                        failover_attempts: 0,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tokens_exact: false,
+                        latency_ms: 0,
                     });
                 }
             }
@@ -3160,6 +3906,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 estimated_delta,
             )?;
         }
+        let mut res_guard = BudgetReservationGuard::new(Arc::clone(&self.budget), res_id);
 
         self.shaper
             .acquire(
@@ -3185,6 +3932,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         let resp = match resp_res {
             Ok(r) => r,
             Err(e) => {
+                res_guard.disarm();
                 let mut b = self.budget.lock().await;
                 let _ = b.release(res_id);
                 return Err(GatewayError::Upstream {
@@ -3201,6 +3949,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             retryable: true,
         })?;
         if !(200..300).contains(&status) {
+            res_guard.disarm();
             let mut b = self.budget.lock().await;
             let _ = b.release(res_id);
             return Err(GatewayError::Upstream {
@@ -3227,6 +3976,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             runtime_seconds: 0,
         };
         let (refunded, thresholds) = {
+            res_guard.disarm();
             let mut b = self.budget.lock().await;
             b.settle(res_id, actual_delta)?
         };
@@ -3309,6 +4059,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             cached_prompt_tokens: 0,
             sticky_provider_used: false,
             pii_redacted_count,
+            provider_used: None,
+            key_name_used: None,
+            key_id_used: None,
+            failover_attempts: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            tokens_exact: false,
+            latency_ms: 0,
         })
     }
 
@@ -3399,7 +4157,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             None
         };
 
-        let catalog_models: Vec<ModelSpec> = if effective_policy.is_some() {
+        let mut catalog_models: Vec<ModelSpec> = if effective_policy.is_some() {
             self.store
                 .list_models()
                 .await?
@@ -3450,6 +4208,12 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         } else {
             requested_model
         };
+
+        if !catalog_models.iter().any(|m| m.model_id == model) {
+            if let Some(m) = self.store.get_model(&model).await? {
+                catalog_models.push(m.spec);
+            }
+        }
 
         let selected_provider = catalog_models
             .iter()
@@ -3854,6 +4618,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 estimated_delta,
             )?;
         }
+        let mut res_guard = BudgetReservationGuard::new(Arc::clone(&self.budget), res_id);
 
         // 6. Peak-EWMA Candidate Chain & Pre-First-Byte Failover
         let est_total_tokens = u32::try_from(est_in_tokens + max_out_tokens).unwrap_or(u32::MAX);
@@ -4052,6 +4817,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     let cand_upstream_clone = cand_upstream_model.clone();
                     let active_model_res = active_model.clone();
                     let active_provider_res = active_provider.clone();
+                    res_guard.disarm();
 
                     tokio::spawn(async move {
                         struct StreamBudgetGuard<S: StateStore + ?Sized + 'static> {
@@ -4133,9 +4899,18 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                             vec![bytes]
                                         };
                                     for frame in frames {
+                                        let redacted_bytes = {
+                                            let s = String::from_utf8_lossy(&frame);
+                                            let r = gw.vault.redact(&s);
+                                            if r.len() == s.len() && r == s {
+                                                frame
+                                            } else {
+                                                bytes::Bytes::from(r)
+                                            }
+                                        };
                                         if let Some(ref mut scrubber) = pii_scrubber {
                                             match scrubber.push_bytes(
-                                                &frame,
+                                                &redacted_bytes,
                                                 &pii_cfg_stream,
                                                 &mut pii_vault_in,
                                             ) {
@@ -4161,11 +4936,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                                 }
                                             }
                                         } else {
-                                            acc.push_chunk(&frame);
+                                            acc.push_chunk(&redacted_bytes);
                                             if first_token_at.is_none() && acc.has_any_output() {
                                                 first_token_at = Some(Instant::now());
                                             }
-                                            if tx.send(Ok(frame)).await.is_err() {
+                                            if tx.send(Ok(redacted_bytes)).await.is_err() {
                                                 stream_ok = false;
                                                 break;
                                             }
@@ -4181,26 +4956,47 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 Ok(None) => {
                                     if let Some(ref mut tr) = anth_trans {
                                         for frame in tr.finish() {
+                                            let redacted_bytes = {
+                                                let s = String::from_utf8_lossy(&frame);
+                                                let r = gw.vault.redact(&s);
+                                                if r.len() == s.len() && r == s {
+                                                    frame
+                                                } else {
+                                                    bytes::Bytes::from(r)
+                                                }
+                                            };
                                             if let Some(ref mut scrubber) = pii_scrubber {
-                                                if let Ok(clean_frames) = scrubber.push_bytes(
-                                                    &frame,
+                                                match scrubber.push_bytes(
+                                                    &redacted_bytes,
                                                     &pii_cfg_stream,
                                                     &mut pii_vault_in,
                                                 ) {
-                                                    for cf in clean_frames {
-                                                        acc.push_chunk(&cf);
-                                                        if tx.send(Ok(cf)).await.is_err() {
-                                                            stream_ok = false;
-                                                            break;
+                                                    Ok(clean_frames) => {
+                                                        for cf in clean_frames {
+                                                            acc.push_chunk(&cf);
+                                                            if tx.send(Ok(cf)).await.is_err() {
+                                                                stream_ok = false;
+                                                                break;
+                                                            }
                                                         }
+                                                    }
+                                                    Err(e) => {
+                                                        stream_ok = false;
+                                                        let _ = tx
+                                                            .send(Err(GatewayError::Core(e)))
+                                                            .await;
+                                                        break;
                                                     }
                                                 }
                                             } else {
-                                                acc.push_chunk(&frame);
-                                                if tx.send(Ok(frame)).await.is_err() {
+                                                acc.push_chunk(&redacted_bytes);
+                                                if tx.send(Ok(redacted_bytes)).await.is_err() {
                                                     stream_ok = false;
                                                     break;
                                                 }
+                                            }
+                                            if !stream_ok {
+                                                break;
                                             }
                                         }
                                     }
@@ -4499,13 +5295,31 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     let parsed_hdrs = orbit_core::parse_rate_limit_headers(&hdr_vec, event_now);
                     let err_body = resp.text().await.unwrap_or_default();
                     let kind = orbit_core::classify_upstream_error(status, &err_body);
+                    let redacted_err = self.vault.redact(&err_body);
+                    if !kind.should_failover() {
+                        res_guard.disarm();
+                        self.release_and_audit(
+                            res_id,
+                            wf_id,
+                            req.task_id,
+                            req.attempt_epoch,
+                            exec_mode,
+                            &redacted_err,
+                        )
+                        .await;
+                        return Err(GatewayError::Upstream {
+                            status,
+                            message: redacted_err,
+                            retryable: false,
+                        });
+                    }
                     dispatch_guard.finish_failure(kind, &parsed_hdrs, event_now);
                     if let Some(ra) = parsed_hdrs.effective_cooldown_secs() {
                         min_blocked_retry = Some(min_blocked_retry.map_or(ra, |m| m.min(ra)));
                     }
                     last_err = Some(GatewayError::Upstream {
                         status,
-                        message: self.vault.redact(&err_body),
+                        message: redacted_err,
                         retryable: status == 429 || status >= 500,
                     });
                 }
@@ -4525,6 +5339,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
         }
 
+        res_guard.disarm();
         self.release_and_audit(
             res_id,
             wf_id,
@@ -4742,7 +5557,7 @@ pub fn extract_cached_prompt_tokens(body: &serde_json::Value) -> u64 {
         .unwrap_or(0)
 }
 
-fn vault_master_key_from_env() -> Option<[u8; 32]> {
+pub fn vault_master_key_from_env() -> Option<[u8; 32]> {
     let raw = std::env::var("ORBIT_VAULT_MASTER_KEY").ok()?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -4901,7 +5716,9 @@ impl SsePiiScrubber {
     ) -> Result<Vec<bytes::Bytes>, CoreError> {
         self.raw_buf.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some((end_idx, sep_len)) = find_sse_sep(&self.raw_buf) {
+        while let Some((end_idx, sep_len)) =
+            crate::streaming::find_sse_frame_boundary(&self.raw_buf)
+        {
             let frame_bytes = self.raw_buf[..end_idx].to_vec();
             self.raw_buf.drain(..end_idx + sep_len);
             let frame_str = String::from_utf8_lossy(&frame_bytes);
@@ -4979,6 +5796,10 @@ impl SsePiiScrubber {
             out.push(bytes::Bytes::from(format!("data: {trimmed}\n\n")));
             return Ok(());
         };
+        let has_finish_reason = val
+            .pointer("/choices/0/finish_reason")
+            .is_some_and(|v| !v.is_null());
+
         if let Some(content) = val
             .pointer("/choices/0/delta/content")
             .and_then(|v| v.as_str())
@@ -4986,29 +5807,55 @@ impl SsePiiScrubber {
         {
             let (safe, counts) = self.pii_buf.push_chunk(&content, cfg, Some(vault))?;
             merge_pii_counts(&mut self.redactions, counts);
-            if safe.is_empty() {
+            if safe.is_empty() && !has_finish_reason {
                 return Ok(());
             }
             val["choices"][0]["delta"]["content"] = serde_json::Value::String(safe);
         }
+
+        if let Some(reasoning) = val
+            .pointer("/choices/0/delta/reasoning_content")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        {
+            let res = orbit_core::scan_and_transform_text(&reasoning, cfg, Some(vault))?;
+            merge_pii_counts(&mut self.redactions, res.redactions_by_entity);
+            val["choices"][0]["delta"]["reasoning_content"] =
+                serde_json::Value::String(res.transformed_text);
+        }
+
+        if let Some(tool_calls) = val
+            .pointer_mut("/choices/0/delta/tool_calls")
+            .and_then(|v| v.as_array_mut())
+        {
+            for tc in tool_calls.iter_mut() {
+                if let Some(args) = tc
+                    .pointer("/function/arguments")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                {
+                    let res = orbit_core::scan_and_transform_text(&args, cfg, Some(vault))?;
+                    merge_pii_counts(&mut self.redactions, res.redactions_by_entity);
+                    tc["function"]["arguments"] = serde_json::Value::String(res.transformed_text);
+                }
+            }
+        }
+
+        if has_finish_reason {
+            let (tail_txt, counts) = self.pii_buf.flush(cfg, Some(vault))?;
+            merge_pii_counts(&mut self.redactions, counts);
+            if !tail_txt.is_empty() {
+                let tail_frame = serde_json::json!({
+                    "id": "chatcmpl-pii-flush",
+                    "object": "chat.completion.chunk",
+                    "model": self.model,
+                    "choices": [{"index": 0, "delta": {"content": tail_txt}}],
+                });
+                out.push(bytes::Bytes::from(format!("data: {tail_frame}\n\n")));
+            }
+        }
+
         out.push(bytes::Bytes::from(format!("data: {val}\n\n")));
         Ok(())
     }
-}
-
-fn find_sse_sep(buf: &[u8]) -> Option<(usize, usize)> {
-    for i in 0..buf.len() {
-        if i + 1 < buf.len() && buf[i] == b'\n' && buf[i + 1] == b'\n' {
-            return Some((i, 2));
-        }
-        if i + 3 < buf.len()
-            && buf[i] == b'\r'
-            && buf[i + 1] == b'\n'
-            && buf[i + 2] == b'\r'
-            && buf[i + 3] == b'\n'
-        {
-            return Some((i, 4));
-        }
-    }
-    None
 }

@@ -81,11 +81,20 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
 ];
 
 function matchAllowlistedRoute(method: string, targetPath: string): RouteRule | null {
+  if (/%2f|%5c/i.test(targetPath)) {
+    return null;
+  }
+  let decodedPath = targetPath;
+  try {
+    decodedPath = decodeURIComponent(targetPath);
+  } catch {
+    return null;
+  }
   if (
-    targetPath.includes("..") ||
-    targetPath.includes("\\") ||
-    targetPath.includes("//") ||
-    !/^\/v1\/admin\/[A-Za-z0-9\-._~/%]+$/.test(targetPath)
+    decodedPath.includes("..") ||
+    decodedPath.includes("\\") ||
+    decodedPath.includes("//") ||
+    !/^\/v1\/admin\/[A-Za-z0-9\-._~/]+$/.test(decodedPath)
   ) {
     return null;
   }
@@ -210,8 +219,19 @@ export async function handleAdminRequest(
     body,
   });
 
-  const payload = await upstream.json().catch(() => ({}));
-  return adminJsonResponse(payload, upstream.status);
+  const text = await upstream.text();
+  if (!text) {
+    return adminJsonResponse({}, upstream.status);
+  }
+  try {
+    return adminJsonResponse(JSON.parse(text), upstream.status);
+  } catch {
+    return adminErrorResponse(
+      "UPSTREAM_ERROR",
+      text.slice(0, 300) || `Upstream HTTP ${upstream.status}`,
+      upstream.status,
+    );
+  }
 }
 
 export default {

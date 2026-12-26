@@ -343,7 +343,9 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       async () => new Response(JSON.stringify({ signup_mode: "open" }), { status: 200 }),
     );
     expect(cfgRes.status).toBe(200);
-    expect(cfgRes.headers.get("cache-control")).toBe("public, max-age=30");
+    expect(cfgRes.headers.get("cache-control")).toBe(
+      "public, max-age=30, s-maxage=60, stale-while-revalidate=120",
+    );
     expect(cfgRes.headers.get("access-control-allow-origin")).toBe("*");
 
     const leadRes = await handleCloudRequest(
@@ -886,7 +888,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     );
     expect(invRes.status).toBe(201);
     const invJson = (await invRes.json()) as { invite_url?: string };
-    expect(invJson.invite_url).toContain("?invite=orb_inv_test123");
+    expect(invJson.invite_url).toContain("/app/?invite=orb_inv_test123");
 
     const accRes = await handleCloudRequest(
       new Request("http://127.0.0.1/api/cloud/team/invites/accept", {
@@ -1119,5 +1121,870 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       async () => new Response(JSON.stringify({ credited: true, invoice_number: "ORB/26-27/0099" }), { status: 200 }),
     );
     expect(webhookRes.status).toBe(200);
+  });
+
+  it("proxies /api/neon-auth/* same-origin, forwards verifier & restored cookies, and rewrites Set-Cookie for localhost HTTP", async () => {
+    let seenUrl = "";
+    let seenCookie = "";
+    let seenOrigin = "";
+    let seenForceFetch = "";
+
+    const envWithNeon: CloudEnv = {
+      ...BASE_ENV,
+      NEON_AUTH_BASE_URL: "https://ep-test.neonauth.us-east-2.aws.neon.tech/neondb/auth",
+    };
+
+    const res = await handleCloudRequest(
+      new Request(
+        "http://localhost:5173/api/neon-auth/get-session?neon_auth_session_verifier=ver_test_123",
+        {
+          method: "GET",
+          headers: {
+            cookie: "__orbit_sec_better-auth.session_token=tok_123",
+            "x-force-fetch": "true",
+          },
+        },
+      ),
+      envWithNeon,
+      async (input, init) => {
+        seenUrl = String(input);
+        const h = new Headers(init?.headers);
+        seenCookie = h.get("cookie") ?? "";
+        seenOrigin = h.get("origin") ?? "";
+        seenForceFetch = h.get("x-force-fetch") ?? "";
+        return new Response(JSON.stringify({ user: { email: "ada@acme.io" } }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-auth-jwt": "eyJ.eyJ.sig",
+            "set-cookie":
+              "__Secure-better-auth.session_token=new_tok; Path=/; Domain=ep-test.neonauth.us-east-2.aws.neon.tech; HttpOnly; Secure; SameSite=None",
+          },
+        });
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(seenUrl).toBe(
+      "https://ep-test.neonauth.us-east-2.aws.neon.tech/neondb/auth/get-session?neon_auth_session_verifier=ver_test_123",
+    );
+    expect(seenCookie).toBe("__Secure-better-auth.session_token=tok_123");
+    expect(seenOrigin).toBe("http://localhost:5173");
+    expect(seenForceFetch).toBe("true");
+    expect(res.headers.get("set-auth-jwt")).toBe("eyJ.eyJ.sig");
+    const rewrittenCookie = res.headers.get("set-cookie") ?? "";
+    expect(rewrittenCookie).toContain("__orbit_sec_better-auth.session_token=new_tok");
+    expect(rewrittenCookie).toContain("SameSite=Lax");
+    expect(rewrittenCookie).not.toMatch(/Domain=/i);
+    expect(rewrittenCookie).not.toMatch(/;\s*Secure\b/i);
+
+    // Also verify POST /api/neon-auth/sign-in/social strips host & cf-* headers and returns 200
+    let seenHeaders: Headers | null = null;
+    const socialRes = await handleCloudRequest(
+      new Request("http://localhost:5173/api/neon-auth/sign-in/social", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          host: "localhost:5173",
+          "cf-connecting-ip": "1.2.3.4",
+          "x-forwarded-for": "1.2.3.4",
+        },
+        body: JSON.stringify({ provider: "google", callbackURL: "http://localhost:5173/auth/callback" }),
+      }),
+      envWithNeon,
+      async (_input, init) => {
+        seenHeaders = new Headers(init?.headers);
+        return new Response(JSON.stringify({ url: "https://accounts.google.com/o/oauth2/v2/auth?client_id=test" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    );
+    expect(socialRes.status).toBe(200);
+    expect(seenHeaders!.get("host")).toBeNull();
+    expect(seenHeaders!.get("cf-connecting-ip")).toBeNull();
+    expect(seenHeaders!.get("x-forwarded-for")).toBeNull();
+    expect(seenHeaders!.get("origin")).toBe("http://localhost:5173");
+    const socialBody = (await socialRes.json()) as { url?: string };
+    expect(socialBody.url).toContain("https://accounts.google.com/");
+
+    // Verify multiple Set-Cookie headers via getSetCookie() rewrite Path=/neondb/auth -> Path=/ and strip Partitioned
+    const multiCookieRes = await handleCloudRequest(
+      new Request("http://localhost:5173/api/neon-auth/sign-in/social", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ provider: "google" }),
+      }),
+      envWithNeon,
+      async () => {
+        const h = new Headers({ "content-type": "application/json" });
+        h.append(
+          "set-cookie",
+          "__Secure-neon-auth.session_challenge=c1; Path=/neondb/auth; HttpOnly; Secure; SameSite=None; Partitioned",
+        );
+        h.append(
+          "set-cookie",
+          "__Secure-neon-auth.session_challange=c2; Path=/neondb/auth; HttpOnly; Secure; SameSite=None; Partitioned",
+        );
+        return new Response(JSON.stringify({ url: "https://accounts.google.com/o/oauth2/v2/auth" }), {
+          status: 200,
+          headers: h,
+        });
+      },
+    );
+    expect(multiCookieRes.status).toBe(200);
+    const outCookies = multiCookieRes.headers.getSetCookie();
+    expect(outCookies.length).toBe(2);
+    for (const c of outCookies) {
+      expect(c).toContain("Path=/");
+      expect(c).not.toContain("/neondb/auth");
+      expect(c).not.toMatch(/;\s*Partitioned\b/i);
+      expect(c).toContain("SameSite=Lax");
+    }
+  });
+
+  it("proxies approvals, workflows, replay, steering, SSE stream, audit export, and respects security_key_alerts: false", async () => {
+    const proxiedCalls: string[] = [];
+    let sentResendCount = 0;
+    let capturedLastEventId: string | null = null;
+
+    const opsEnv: CloudEnv = {
+      ...BASE_ENV,
+      RESEND_API_KEY: "re_test_ops",
+    };
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      proxiedCalls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url.startsWith("https://api.resend.com")) {
+        sentResendCount += 1;
+        return new Response(JSON.stringify({ id: "em_skip" }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tenants")) return new Response("{}", { status: 200 });
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            key: { key_id: "k_opt_out", key_prefix: "orb_live_OPT", name: "opt-out" },
+            plaintext_key: "orb_live_SECRET_OPT_OUT",
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(
+          JSON.stringify({
+            onboarding_completed: true,
+            profile: { notification_preferences: { security_key_alerts: false } },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/approvals/pending")) {
+        return new Response(
+          JSON.stringify({ outcome_unknown_effects: [], pending_plans: [], quarantined_tools: [] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/audit/export")) {
+        return new Response(
+          JSON.stringify({
+            tenant_id: "u_ops",
+            exported_at: "2026-12-26T00:00:00Z",
+            event_count: 1,
+            bundle_digest: "sha256_abc123",
+            events: [{ seq_id: 1, kind: "task_completed" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/v1/events/stream")) {
+        capturedLastEventId = new Headers(init?.headers).get("last-event-id");
+        const enc = new TextEncoder();
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(enc.encode('id: 11\nevent: message\ndata: {"seq_id":11}\n\n'));
+              c.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true, workflows: [] }), { status: 200 });
+    };
+
+    // Unauthenticated SSE rejected
+    const unauthSse = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/events/stream"),
+      opsEnv,
+      mockFetch,
+    );
+    expect(unauthSse.status).toBe(401);
+
+    // Authenticated SSE forwards Last-Event-ID & sets noindex
+    const authSse = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/events/stream?poll_ms=250", {
+        headers: { "x-orbit-dev-user": "ops@acme.io", "last-event-id": "10" },
+      }),
+      opsEnv,
+      mockFetch,
+    );
+    expect(authSse.status).toBe(200);
+    expect(authSse.headers.get("content-type")).toContain("text/event-stream");
+    expect(authSse.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    expect(capturedLastEventId).toBe("10");
+
+    // Approvals, workflows, events, replay, steer, cancel
+    for (const [method, path, body] of [
+      ["GET", "/api/cloud/approvals/pending", undefined],
+      ["POST", "/api/cloud/effects/eff_1/resolve", '{"source":"human_operator","resolved_status":"succeeded"}'],
+      ["POST", "/api/cloud/plans/plan_1/approve", '{"approved":true}'],
+      ["GET", "/api/cloud/workflows", undefined],
+      ["GET", "/api/cloud/executions/wf_1/events", undefined],
+      ["POST", "/api/cloud/executions/wf_1/replay", "{}"],
+      ["POST", "/api/cloud/tasks/t_1/steer", '{"message":"use tool B"}'],
+      ["POST", "/api/cloud/tasks/t_1/cancel", "{}"],
+    ] as const) {
+      const r = await handleCloudRequest(
+        new Request(`http://127.0.0.1${path}`, {
+          method,
+          headers: { "x-orbit-dev-user": "ops@acme.io", "content-type": "application/json" },
+          body,
+        }),
+        opsEnv,
+        mockFetch,
+      );
+      expect(r.status).toBe(200);
+    }
+
+    // Audit export returns sha256_digest + events_jsonl + private, no-store
+    const auditRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/audit/export", {
+        headers: { "x-orbit-dev-user": "ops@acme.io" },
+      }),
+      opsEnv,
+      mockFetch,
+    );
+    expect(auditRes.status).toBe(200);
+    expect(auditRes.headers.get("cache-control")).toBe("private, no-store");
+    const auditJson = (await auditRes.json()) as { sha256_digest: string; events_jsonl: string };
+    expect(auditJson.sha256_digest).toBe("sha256_abc123");
+    expect(auditJson.events_jsonl).toContain('"task_completed"');
+
+    // security_key_alerts: false skips email dispatch on API key creation
+    const keyRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "ops@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "opt-out" }),
+      }),
+      opsEnv,
+      mockFetch,
+    );
+    expect(keyRes.status).toBe(201);
+    expect(sentResendCount).toBe(0);
+    expect(proxiedCalls.some((c) => c.includes("/v1/effects/eff_1/resolve"))).toBe(true);
+  });
+
+  it("evicts stale cached BFF key on 401 and retries PUT /api/cloud/profile with a fresh key", async () => {
+    let keyMintCount = 0;
+    let profilePutCount = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/v1/tenants") && init?.method === "POST") {
+        return new Response(JSON.stringify({ tenant_id: "u_stale_bff" }), { status: 201 });
+      }
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        keyMintCount += 1;
+        return new Response(
+          JSON.stringify({ plaintext_key: `orb_bff_key_v${keyMintCount}` }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/v1/tenant/profile") && init?.method === "PUT") {
+        profilePutCount += 1;
+        const headers = new Headers(init.headers);
+        const usedKey = headers.get("x-api-key");
+        if (usedKey === "orb_bff_key_v1") {
+          return new Response(
+            JSON.stringify({ code: "UNAUTHORIZED", message: "api key invalid: unknown API key" }),
+            { status: 401 },
+          );
+        }
+        if (usedKey === "orb_bff_key_v2") {
+          return new Response(
+            JSON.stringify({ onboarding_completed: true, profile: { workspace_name: "Recovered" } }),
+            { status: 200 },
+          );
+        }
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const res = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/profile", {
+        method: "PUT",
+        headers: { "x-orbit-dev-user": "stale_bff_user@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({
+          account_type: "individual",
+          workspace_name: "Recovered",
+          onboarding_completed: true,
+        }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+
+    expect(res.status).toBe(200);
+    expect(keyMintCount).toBe(2);
+    expect(profilePutCount).toBe(2);
+  });
+
+  it("filters internal BFF/cloud-sdk-key from api-keys and console/summary, blocks 403 revoke on internal keys, and forwards live verify payload", async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/v1/tenants") && init?.method === "POST") {
+        return new Response(JSON.stringify({ tenant_id: "u_filter_test" }), { status: 201 });
+      }
+      if (url.includes("/v1/auth/keys?tenant_id=") && init?.method === "GET") {
+        return new Response(
+          JSON.stringify({
+            keys: [
+              { key_id: "k_sys_1", name: "orbit-cloud-portal-bff", key_prefix: "orb_sys1", roles: ["admin"] },
+              { key_id: "k_sys_2", name: "cloud-sdk-key", key_prefix: "orb_sys2", roles: ["operator"] },
+              { key_id: "k_usr_1", name: "Cursor Laptop", key_prefix: "orb_usr1", roles: ["operator"] },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_filter" }), { status: 201 });
+      }
+      if (url.endsWith("/v1/tenant/credits")) {
+        return new Response(JSON.stringify({ balance_nano_usd: 1000, enforced: true }), { status: 200 });
+      }
+      if (url.endsWith("/provider-keys") && init?.method === "GET") {
+        return new Response(JSON.stringify({ keys: [] }), { status: 200 });
+      }
+      if (url.endsWith("/projects") && init?.method === "GET") {
+        return new Response(JSON.stringify({ projects: [] }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tenant/activation")) {
+        return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+      }
+      if (url.endsWith("/provider-keys/pvk_bad/verify") && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            key_id: "pvk_bad",
+            provider: "openai",
+            ok: false,
+            status: "invalid_key",
+            http_status: 401,
+            latency_ms: 84,
+            message: "Invalid or unauthorized key (HTTP 401)",
+            checked_at: "2026-12-26T00:00:00Z",
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const keysRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
+        headers: { "x-orbit-dev-user": "filter@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(keysRes.status).toBe(200);
+    const keysJson = (await keysRes.json()) as { keys: Array<{ name: string }> };
+    expect(keysJson.keys.map((k) => k.name)).toEqual(["Cursor Laptop"]);
+
+    const summaryRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/console/summary", {
+        headers: { "x-orbit-dev-user": "filter@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(summaryRes.status).toBe(200);
+    const summaryJson = (await summaryRes.json()) as { api_keys: Array<{ name: string }> };
+    expect(summaryJson.api_keys.map((k) => k.name)).toEqual(["Cursor Laptop"]);
+
+    const revokeSysRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys/k_sys_2/revoke", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "filter@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(revokeSysRes.status).toBe(403);
+
+    const verifyRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/provider-keys/pvk_bad/verify", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "filter@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = (await verifyRes.json()) as {
+      ok: boolean;
+      status: string;
+      http_status: number;
+      latency_ms: number;
+      message: string;
+    };
+    expect(verifyJson.ok).toBe(false);
+    expect(verifyJson.status).toBe("invalid_key");
+    expect(verifyJson.http_status).toBe(401);
+    expect(verifyJson.latency_ms).toBe(84);
+  });
+
+  it("rejects tampered, wrong-secret, expired, and future-skewed webhooks, and deduplicates exact replays", async () => {
+    const bodyObj = {
+      type: "payment.succeeded",
+      data: {
+        payment_id: "pay_replay_900",
+        amount_cents: 2500,
+        metadata: { tenant_id: "u_tenant_a" },
+      },
+    };
+    const rawBody = JSON.stringify(bodyObj);
+    const validSig = await signHmacHex(BASE_ENV.DODO_WEBHOOK_SECRET!, rawBody);
+    const nowSecs = Math.floor(Date.now() / 1000);
+
+    let topupCalls = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/v1/admin/settings")) {
+        return new Response(
+          JSON.stringify({
+            razorpay_enabled: true,
+            dodo_enabled: true,
+            min_topup_inr_paise: 10000,
+            min_topup_usd_cents: 500,
+            inr_per_usd_rate_millis: 92830,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/credits/topup")) {
+        topupCalls += 1;
+        return new Response(JSON.stringify({ ok: true, idempotent_replay: false }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // 1. Wrong secret -> 401
+    const wrongSig = await signHmacHex("wrong_secret", rawBody);
+    const wrongRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
+        method: "POST",
+        headers: { "webhook-signature": wrongSig, "webhook-timestamp": String(nowSecs) },
+        body: rawBody,
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(wrongRes.status).toBe(401);
+
+    // 2. 1-bit tampered body -> 401
+    const tamperedRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
+        method: "POST",
+        headers: { "webhook-signature": validSig, "webhook-timestamp": String(nowSecs) },
+        body: rawBody.replace("2500", "2501"),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(tamperedRes.status).toBe(401);
+
+    // 3. Expired timestamp (> 5 min ago) -> 401 WEBHOOK_TIMESTAMP_EXPIRED
+    const expiredRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
+        method: "POST",
+        headers: { "webhook-signature": validSig, "webhook-timestamp": String(nowSecs - 600) },
+        body: rawBody,
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(expiredRes.status).toBe(401);
+    const expiredJson = (await expiredRes.json()) as { error: string };
+    expect(expiredJson.error).toBe("WEBHOOK_TIMESTAMP_EXPIRED");
+
+    // 4. Future-skewed timestamp (> 5 min ahead) -> 401 WEBHOOK_TIMESTAMP_EXPIRED
+    const futureRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
+        method: "POST",
+        headers: { "webhook-signature": validSig, "webhook-timestamp": String(nowSecs + 600) },
+        body: rawBody,
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(futureRes.status).toBe(401);
+
+    // 5. Valid fresh webhook -> 200 (credits once)
+    const okRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
+        method: "POST",
+        headers: {
+          "webhook-signature": validSig,
+          "webhook-timestamp": String(nowSecs),
+          "webhook-id": "evt_replay_900",
+        },
+        body: rawBody,
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(okRes.status).toBe(200);
+    expect(topupCalls).toBe(1);
+
+    // 6. Exact replayed webhook -> 200 { duplicate: true }, 0 additional topup calls!
+    const replayRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/webhooks/dodo", {
+        method: "POST",
+        headers: {
+          "webhook-signature": validSig,
+          "webhook-timestamp": String(nowSecs),
+          "webhook-id": "evt_replay_900",
+        },
+        body: rawBody,
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(replayRes.status).toBe(200);
+    const replayJson = (await replayRes.json()) as { duplicate?: boolean };
+    expect(replayJson.duplicate).toBe(true);
+    expect(topupCalls).toBe(1);
+  });
+
+  it("blocks cross-tenant spoofing via X-Orbit-Workspace-Tenant with 403 WORKSPACE_ACCESS_DENIED", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/v1/tenant/workspaces")) {
+        return new Response(
+          JSON.stringify({
+            workspaces: [{ tenant_id: "u_tenant_a", name: "Tenant A", role: "owner" }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const res = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
+        method: "GET",
+        headers: {
+          "x-orbit-dev-user": "tenant_a@acme.io",
+          "x-orbit-workspace-tenant": "u_tenant_b_victim",
+        },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(res.status).toBe(403);
+    const json = (await res.json()) as { error: string };
+    expect(json.error).toBe("WORKSPACE_ACCESS_DENIED");
+  });
+
+  it("serves split /api/health/live (zero I/O) and /api/health/ready (200 healthy / 503 down), attaches X-Request-Id, and scrubs telemetry errors", async () => {
+    const liveRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/health/live", { method: "GET" }),
+      BASE_ENV,
+      async () => {
+        throw new Error("live probe must not perform upstream I/O");
+      },
+    );
+    expect(liveRes.status).toBe(200);
+    expect(liveRes.headers.get("x-request-id")).toBeTruthy();
+
+    const readyOk = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/health/ready", { method: "GET" }),
+      BASE_ENV,
+      async (input) => {
+        expect(String(input)).toContain("/v1/health/ready");
+        return new Response(JSON.stringify({ status: "ready" }), { status: 200 });
+      },
+    );
+    expect(readyOk.status).toBe(200);
+
+    const readyDown = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/health/ready", { method: "GET" }),
+      BASE_ENV,
+      async () => new Response("down", { status: 503 }),
+    );
+    expect(readyDown.status).toBe(503);
+
+    const telLogs: string[] = [];
+    const origErr = console.error;
+    console.error = (...args: unknown[]) => {
+      telLogs.push(args.map(String).join(" "));
+    };
+    try {
+      const telRes = await handleCloudRequest(
+        new Request("http://127.0.0.1/api/cloud/telemetry/errors", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            route: "/app/console",
+            component: "ConsoleView",
+            message: "Crash with orb_live_secret123 and sk-proj-secret123 and ada@acme.io",
+            appVersion: "1.0.0",
+          }),
+        }),
+        BASE_ENV,
+      );
+      expect(telRes.status).toBe(202);
+      const joined = telLogs.join("\n");
+      expect(joined).not.toContain("orb_live_secret123");
+      expect(joined).not.toContain("sk-proj-secret123");
+      expect(joined).not.toContain("ada@acme.io");
+    } finally {
+      console.error = origErr;
+    }
+  });
+
+  it("enforces HTTPS production Set-Cookie attributes (HttpOnly; Secure; SameSite=Lax; Path=/) and burst 429 + Retry-After", async () => {
+    const envProd: CloudEnv = {
+      ...BASE_ENV,
+      APP_ENV: "production",
+      NEON_AUTH_BASE_URL: "https://ep-test.neonauth.us-east-2.aws.neon.tech/neondb/auth",
+    };
+
+    const cookieRes = await handleCloudRequest(
+      new Request("https://app.orbit-ai.dev/api/neon-auth/get-session", { method: "GET" }),
+      envProd,
+      async () =>
+        new Response(JSON.stringify({ user: { email: "ada@acme.io" } }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "set-cookie":
+              "__Secure-better-auth.session_token=prod_tok; Path=/neondb/auth; Domain=ep-test.neonauth.us-east-2.aws.neon.tech; HttpOnly; Secure; SameSite=None",
+          },
+        }),
+    );
+    expect(cookieRes.status).toBe(200);
+    const sc = cookieRes.headers.get("set-cookie") ?? "";
+    expect(sc).toContain("HttpOnly");
+    expect(sc).toContain("Secure");
+    expect(sc).toContain("SameSite=Lax");
+    expect(sc).toContain("Path=/");
+    expect(sc).not.toMatch(/Domain=/i);
+
+    // Burst rate limit (>10 req/min on /api/public/enterprise-leads) -> 429 + Retry-After
+    let got429 = false;
+    let retryAfter = "";
+    for (let i = 0; i < 15; i++) {
+      const r = await handleCloudRequest(
+        new Request("https://app.orbit-ai.dev/api/public/enterprise-leads", {
+          method: "POST",
+          headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.77" },
+          body: JSON.stringify({ email: `lead${i}@acme.io`, company: "Acme" }),
+        }),
+        envProd,
+        async () => new Response(JSON.stringify({ ok: true }), { status: 201 }),
+      );
+      if (r.status === 429) {
+        got429 = true;
+        retryAfter = r.headers.get("retry-after") ?? "";
+        break;
+      }
+    }
+    expect(got429).toBe(true);
+    expect(Number(retryAfter)).toBeGreaterThan(0);
+  });
+
+  it("blocks cross-site CSRF on /api/neon-auth/* with 403 and enforces HTTPS redirect + HSTS on non-loopback hosts", async () => {
+    const envWithAuth: CloudEnv = {
+      ...BASE_ENV,
+      NEON_AUTH_BASE_URL: "https://ep-test.neonauth.us-east-2.aws.neon.tech/neondb/auth",
+    };
+
+    // 1. Cross-site Origin on /api/neon-auth POST -> 403 CSRF_ORIGIN_MISMATCH
+    const csrfOriginRes = await handleCloudRequest(
+      new Request("https://app.orbit-ai.dev/api/neon-auth/sign-out", {
+        method: "POST",
+        headers: { origin: "https://evil.attacker.example" },
+      }),
+      envWithAuth,
+    );
+    expect(csrfOriginRes.status).toBe(403);
+    expect(((await csrfOriginRes.json()) as { error: string }).error).toBe("CSRF_ORIGIN_MISMATCH");
+
+    // 2. Sec-Fetch-Site: cross-site on /api/neon-auth POST -> 403 CSRF_ORIGIN_MISMATCH
+    const csrfFetchSiteRes = await handleCloudRequest(
+      new Request("https://app.orbit-ai.dev/api/neon-auth/sign-in/email", {
+        method: "POST",
+        headers: { "sec-fetch-site": "cross-site", "content-type": "application/json" },
+        body: JSON.stringify({ email: "ada@acme.io", password: "password123" }),
+      }),
+      envWithAuth,
+    );
+    expect(csrfFetchSiteRes.status).toBe(403);
+
+    // 3. Non-loopback HTTP -> 301 HTTPS redirect
+    const httpRedirect = await handleCloudRequest(
+      new Request("http://app.orbit-ai.dev/api/health/live", { method: "GET" }),
+      envWithAuth,
+    );
+    expect(httpRedirect.status).toBe(301);
+    expect(httpRedirect.headers.get("location")).toBe("https://app.orbit-ai.dev/api/health/live");
+
+    // 4. Non-loopback HTTPS -> Strict-Transport-Security header
+    const httpsRes = await handleCloudRequest(
+      new Request("https://app.orbit-ai.dev/api/health/live", { method: "GET" }),
+      envWithAuth,
+    );
+    expect(httpsRes.status).toBe(200);
+    expect(httpsRes.headers.get("strict-transport-security")).toContain("max-age=31536000");
+  });
+
+  it("rejects JWTs missing iss when NEON_AUTH_BASE_URL is set and skips redundant POST /v1/tenants on cached BFF key", async () => {
+    const keyPair = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
+    const pubJwk = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as Record<string, unknown>;
+    pubJwk.kid = "kid-missing-iss";
+    const toB64Url = (bytes: Uint8Array) => {
+      let bin = "";
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    };
+    const enc = (obj: unknown) => toB64Url(new TextEncoder().encode(JSON.stringify(obj)));
+    const header = enc({ alg: "EdDSA", typ: "JWT", kid: "kid-missing-iss" });
+    const payload = enc({
+      sub: "user_no_iss",
+      email: "noiss@acme.io",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+    const sigBuf = await crypto.subtle.sign(
+      "Ed25519",
+      keyPair.privateKey,
+      new TextEncoder().encode(`${header}.${payload}`),
+    );
+    const sig = toB64Url(new Uint8Array(sigBuf));
+    const jwtWithoutIss = `${header}.${payload}.${sig}`;
+
+    const envStrictIss: CloudEnv = {
+      ...BASE_ENV,
+      NEON_AUTH_BASE_URL: "https://ep-test.neonauth.us-east-2.aws.neon.tech/neondb/auth",
+      NEON_AUTH_JWKS_URL: "https://ep-test.neonauth.us-east-2.aws.neon.tech/neondb/auth/.well-known/jwks.json",
+    };
+
+    const missingIssRes = await handleCloudRequest(
+      new Request("https://app.orbit-ai.dev/api/cloud/activation", {
+        method: "GET",
+        headers: { authorization: `Bearer ${jwtWithoutIss}` },
+      }),
+      envStrictIss,
+      async (input) => {
+        if (String(input).includes("jwks.json")) {
+          return new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      },
+    );
+    expect(missingIssRes.status).toBe(401);
+
+    let tenantCreateCalls = 0;
+    const cacheFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/tenants") && init?.method === "POST") {
+        tenantCreateCalls += 1;
+        return new Response("{}", { status: 201 });
+      }
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_cached_once" }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+    };
+
+    const first = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/activation", {
+        headers: { "x-orbit-dev-user": "cache_once@acme.io" },
+      }),
+      BASE_ENV,
+      cacheFetch,
+    );
+    const second = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/activation", {
+        headers: { "x-orbit-dev-user": "cache_once@acme.io" },
+      }),
+      BASE_ENV,
+      cacheFetch,
+    );
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(tenantCreateCalls).toBe(1);
+  });
+
+  it("proxies GET and DELETE /api/cloud/projects/:id/memory to tenant-scoped orbitd endpoints", async () => {
+    const calls: Array<{ url: string; method: string }> = [];
+    const memFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ url, method });
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+      }
+      if (url.endsWith("/v1/auth/keys") && method === "POST") {
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_mem" }), { status: 201 });
+      }
+      if (url.endsWith("/projects/prj_123/memory") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            project_id: "prj_123",
+            slug: "alpha",
+            entries: [{ scope: "shared", scope_id: "mem", key: "greeting", tags: [], updated_at: "2026-12-26T00:00:00Z" }],
+            total_count: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/projects/prj_123/memory") && method === "DELETE") {
+        return new Response(
+          JSON.stringify({ project_id: "prj_123", slug: "alpha", deleted_count: 1 }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    };
+
+    const listRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/projects/prj_123/memory", {
+        method: "GET",
+        headers: { "x-orbit-dev-user": "mem@acme.io" },
+      }),
+      BASE_ENV,
+      memFetch,
+    );
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as { total_count: number; entries: Array<{ key: string }> };
+    expect(listBody.total_count).toBe(1);
+    expect(listBody.entries[0].key).toBe("greeting");
+
+    const delRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/projects/prj_123/memory", {
+        method: "DELETE",
+        headers: { "x-orbit-dev-user": "mem@acme.io" },
+      }),
+      BASE_ENV,
+      memFetch,
+    );
+    expect(delRes.status).toBe(200);
+    const delBody = (await delRes.json()) as { deleted_count: number };
+    expect(delBody.deleted_count).toBe(1);
+    expect(calls.some((c) => c.url.endsWith("/projects/prj_123/memory") && c.method === "GET")).toBe(true);
+    expect(calls.some((c) => c.url.endsWith("/projects/prj_123/memory") && c.method === "DELETE")).toBe(true);
   });
 });

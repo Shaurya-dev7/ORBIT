@@ -13,13 +13,13 @@ use orbit_core::{
     ExecutionMode, ExecutionPlan, GrantId, IdempotencyKey, LowBalanceAlertKind, MessageId,
     MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef, PaymentProvider,
     PaymentWebhookDelivery, PlanId, PlanStatus, PlannerConfig, PlatformKillSwitches,
-    PlatformRateOverrides, PlatformSettings, PriorityCounts, ProviderSpec, ReservationId, Role,
-    StateAcl, StateScope, SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord,
-    TaskState, TaskTransitionTrigger, TenantActivationStatus, TenantCreditAccount,
-    TenantGuardrailPolicy, TenantId, TenantInviteRecord, TenantMemberRecord, TenantProfile,
-    TenantQuota, TenantRecord, TenantStatus, ThresholdCrossed, ToolId, ToolSpec, UsageSource,
-    VerificationCheckOutcome, VerificationId, VerificationPolicy, VerificationVerdict,
-    WebhookDeliveryStatus, WorkflowId,
+    PlatformRateOverrides, PlatformSettings, PriorityCounts, ProjectRecord, ProjectRoutingMode,
+    ProjectStatus, ProviderSpec, ReservationId, Role, StateAcl, StateScope, SupervisionDecision,
+    SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState, TaskTransitionTrigger,
+    TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy, TenantId,
+    TenantInviteRecord, TenantMemberRecord, TenantProfile, TenantQuota, TenantRecord, TenantStatus,
+    ThresholdCrossed, ToolId, ToolSpec, UsageSource, VerificationCheckOutcome, VerificationId,
+    VerificationPolicy, VerificationVerdict, WebhookDeliveryStatus, WorkflowId,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -799,6 +799,11 @@ pub trait StateStore: Send + Sync {
 
     async fn list_execution_plans(&self) -> Result<Vec<StoredExecutionPlan>, StateError>;
 
+    async fn list_execution_plans_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredExecutionPlan>, StateError>;
+
     async fn update_execution_plan(
         &self,
         params: UpdateExecutionPlanParams,
@@ -872,6 +877,13 @@ pub trait StateStore: Send + Sync {
         tenant_id: &TenantId,
         key_id: Uuid,
         revoked_at: OffsetDateTime,
+    ) -> Result<StoredApiKey, StateError>;
+
+    async fn rename_api_key(
+        &self,
+        tenant_id: &TenantId,
+        key_id: Uuid,
+        name: &str,
     ) -> Result<StoredApiKey, StateError>;
 
     async fn set_agent_tenant(
@@ -1097,6 +1109,104 @@ pub trait StateStore: Send + Sync {
         tenant_id: &TenantId,
         provider: &str,
     ) -> Result<bool, StateError>;
+
+    async fn create_tenant_provider_key(
+        &self,
+        params: CreateNamedProviderKeyParams,
+    ) -> Result<StoredProviderKeyMeta, StateError>;
+
+    async fn update_tenant_provider_key(
+        &self,
+        params: UpdateNamedProviderKeyParams,
+    ) -> Result<StoredProviderKeyMeta, StateError>;
+
+    async fn delete_tenant_provider_key_by_id(
+        &self,
+        tenant_id: &TenantId,
+        key_id: &str,
+    ) -> Result<bool, StateError>;
+
+    async fn reorder_tenant_provider_keys(
+        &self,
+        tenant_id: &TenantId,
+        ordered_key_ids: &[String],
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredProviderKeyMeta>, StateError>;
+
+    async fn get_tenant_provider_key_encrypted_by_id(
+        &self,
+        tenant_id: &TenantId,
+        key_id: &str,
+    ) -> Result<Option<StoredProviderKeyEncrypted>, StateError>;
+
+    async fn list_tenant_provider_keys_encrypted(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredProviderKeyEncrypted>, StateError>;
+
+    async fn create_tenant_project(
+        &self,
+        params: CreateProjectParams,
+    ) -> Result<ProjectRecord, StateError>;
+
+    async fn list_tenant_projects(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<ProjectRecord>, StateError>;
+
+    async fn touch_api_key_usage(
+        &self,
+        key_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn record_gateway_usage_event(
+        &self,
+        params: RecordGatewayUsageEventParams,
+    ) -> Result<(), StateError>;
+
+    async fn list_gateway_usage_events(
+        &self,
+        tenant_id: &TenantId,
+        from_ts: OffsetDateTime,
+        to_ts: OffsetDateTime,
+        project_id: Option<&str>,
+    ) -> Result<Vec<GatewayUsageEventRow>, StateError>;
+
+    async fn get_tenant_project(
+        &self,
+        tenant_id: &TenantId,
+        project_ref: &str,
+    ) -> Result<Option<ProjectRecord>, StateError>;
+
+    async fn update_tenant_project(
+        &self,
+        params: UpdateProjectParams,
+    ) -> Result<ProjectRecord, StateError>;
+
+    async fn delete_tenant_project(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &str,
+        force: bool,
+    ) -> Result<bool, StateError>;
+
+    async fn reserve_project_daily_budget(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &str,
+        required_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<i64, StateError>;
+
+    async fn settle_project_daily_budget(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &str,
+        reserved_nano_usd: i64,
+        actual_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
 
     async fn get_or_create_credit_account(
         &self,
@@ -1620,23 +1730,117 @@ pub struct AdminSecurityShieldReport {
 /// Safe metadata-only view of a tenant's BYOK provider key (never contains ciphertext).
 #[derive(Debug, Clone)]
 pub struct StoredProviderKeyMeta {
+    pub key_id: String,
     pub tenant_id: TenantId,
+    pub name: String,
     pub provider: String,
     pub key_hint: String,
     pub key_version: i32,
+    pub priority_rank: i32,
+    pub enabled: bool,
+    pub role_tags: Vec<String>,
+    pub starting_balance_nano_usd: Option<i64>,
+    pub provider_reported_remaining_nano_usd: Option<i64>,
+    pub last_health_status: Option<String>,
+    pub last_health_http_status: Option<u16>,
+    pub last_health_message: Option<String>,
+    pub last_health_checked_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
 }
 
 /// Internal encrypted BYOK provider key record for `LlmGateway` decryption.
 #[derive(Debug, Clone)]
 pub struct StoredProviderKeyEncrypted {
+    pub key_id: String,
     pub tenant_id: TenantId,
+    pub name: String,
     pub provider: String,
     pub key_hint: String,
     pub nonce_b64: String,
     pub ciphertext_b64: String,
     pub key_version: i32,
+    pub priority_rank: i32,
+    pub enabled: bool,
+    pub role_tags: Vec<String>,
+    pub last_health_status: Option<String>,
+    pub last_health_http_status: Option<u16>,
+    pub last_health_message: Option<String>,
+    pub last_health_checked_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
     pub updated_at: OffsetDateTime,
+}
+
+/// Parameters for creating a named BYOK provider key (`1..N` per tenant).
+#[derive(Debug, Clone)]
+pub struct CreateNamedProviderKeyParams {
+    pub key_id: String,
+    pub tenant_id: TenantId,
+    pub name: String,
+    pub provider: String,
+    pub key_hint: String,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+    pub key_version: i32,
+    pub enabled: bool,
+    pub role_tags: Vec<String>,
+    pub starting_balance_nano_usd: Option<i64>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for updating a named BYOK provider key.
+#[derive(Debug, Clone)]
+pub struct UpdateNamedProviderKeyParams {
+    pub tenant_id: TenantId,
+    pub key_id: String,
+    pub name: Option<String>,
+    pub rotated_secret: Option<(String, String, String, i32)>,
+    pub enabled: Option<bool>,
+    pub role_tags: Option<Vec<String>>,
+    pub priority_rank: Option<i32>,
+    pub starting_balance_nano_usd: Option<Option<i64>>,
+    pub provider_reported_remaining_nano_usd: Option<Option<i64>>,
+    pub last_health_status: Option<String>,
+    pub last_health_http_status: Option<Option<u16>>,
+    pub last_health_message: Option<Option<String>>,
+    pub last_health_checked_at: Option<OffsetDateTime>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for creating a tenant project.
+#[derive(Debug, Clone)]
+pub struct CreateProjectParams {
+    pub project_id: String,
+    pub tenant_id: TenantId,
+    pub slug: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub daily_budget_nano_usd: Option<i64>,
+    pub protection_enabled: bool,
+    pub pii_preset_override: Option<String>,
+    pub routing_mode: ProjectRoutingMode,
+    pub pinned_provider_key_ids: Option<Vec<String>>,
+    pub default_model: Option<String>,
+    pub routing_config_json: Option<String>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for updating a tenant project.
+#[derive(Debug, Clone)]
+pub struct UpdateProjectParams {
+    pub tenant_id: TenantId,
+    pub project_id: String,
+    pub name: Option<String>,
+    pub description: Option<Option<String>>,
+    pub daily_budget_nano_usd: Option<Option<i64>>,
+    pub protection_enabled: Option<bool>,
+    pub pii_preset_override: Option<Option<String>>,
+    pub routing_mode: Option<ProjectRoutingMode>,
+    pub pinned_provider_key_ids: Option<Option<Vec<String>>>,
+    pub default_model: Option<Option<String>>,
+    pub routing_config_json: Option<Option<String>>,
+    pub status: Option<ProjectStatus>,
+    pub now: OffsetDateTime,
 }
 
 /// Immutable credit ledger entry.
@@ -2341,6 +2545,7 @@ pub struct CreateApiKeyParams {
     pub key_id: Uuid,
     pub tenant_id: TenantId,
     pub name: String,
+    pub project_id: Option<String>,
     pub key_prefix: String,
     pub key_hash_sha256: String,
     pub roles: Vec<Role>,
@@ -2354,11 +2559,70 @@ pub struct StoredApiKey {
     pub key_id: Uuid,
     pub tenant_id: TenantId,
     pub name: String,
+    pub project_id: Option<String>,
     pub key_prefix: String,
     pub key_hash_sha256: String,
     pub roles: Vec<Role>,
     pub expires_at: Option<OffsetDateTime>,
     pub revoked_at: Option<OffsetDateTime>,
+    pub last_used_at: Option<OffsetDateTime>,
+    pub total_requests: i64,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for recording a gateway usage & incident metering event.
+#[derive(Debug, Clone)]
+pub struct RecordGatewayUsageEventParams {
+    pub id: String,
+    pub tenant_id: TenantId,
+    pub project_id: Option<String>,
+    pub api_key_id: Option<String>,
+    pub provider_key_id: Option<String>,
+    pub provider_key_name: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub status_code: i32,
+    pub outcome: String,
+    pub failover_attempts: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_tokens: i64,
+    pub tokens_exact: bool,
+    pub estimated_provider_cost_nano_usd: i64,
+    pub orbit_fee_nano_usd: i64,
+    pub saved_nano_usd: i64,
+    pub latency_ms: i64,
+    pub task_id: Option<String>,
+    pub attempt_epoch: Option<i64>,
+    pub error_code: Option<String>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persisted gateway usage & incident metering event.
+#[derive(Debug, Clone)]
+pub struct GatewayUsageEventRow {
+    pub id: String,
+    pub tenant_id: TenantId,
+    pub project_id: Option<String>,
+    pub api_key_id: Option<String>,
+    pub provider_key_id: Option<String>,
+    pub provider_key_name: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub status_code: i32,
+    pub outcome: String,
+    pub failover_attempts: i32,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cached_tokens: i64,
+    pub tokens_exact: bool,
+    pub estimated_provider_cost_nano_usd: i64,
+    pub orbit_fee_nano_usd: i64,
+    pub saved_nano_usd: i64,
+    pub latency_ms: i64,
+    pub task_id: Option<String>,
+    pub attempt_epoch: Option<i64>,
+    pub error_code: Option<String>,
     pub created_at: OffsetDateTime,
 }
 

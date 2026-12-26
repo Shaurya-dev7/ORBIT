@@ -138,6 +138,29 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("PUT", "/v1/tenant/provider-keys/{provider}"),
         ("GET", "/v1/tenant/provider-keys"),
         ("DELETE", "/v1/tenant/provider-keys/{provider}"),
+        ("GET", "/v1/tenants/{tenant_id}/provider-keys"),
+        ("POST", "/v1/tenants/{tenant_id}/provider-keys"),
+        ("PATCH", "/v1/tenants/{tenant_id}/provider-keys/{key_id}"),
+        ("DELETE", "/v1/tenants/{tenant_id}/provider-keys/{key_id}"),
+        ("PUT", "/v1/tenants/{tenant_id}/provider-keys/order"),
+        (
+            "POST",
+            "/v1/tenants/{tenant_id}/provider-keys/{key_id}/verify",
+        ),
+        ("PATCH", "/v1/tenants/{tenant_id}/api-keys/{key_id}"),
+        ("GET", "/v1/tenants/{tenant_id}/projects"),
+        ("POST", "/v1/tenants/{tenant_id}/projects"),
+        ("PATCH", "/v1/tenants/{tenant_id}/projects/{project_id}"),
+        ("DELETE", "/v1/tenants/{tenant_id}/projects/{project_id}"),
+        (
+            "GET",
+            "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
+        ),
+        (
+            "DELETE",
+            "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
+        ),
+        ("GET", "/v1/tenants/{tenant_id}/dashboard"),
         ("GET", "/v1/tenant/credits"),
         ("GET", "/v1/tenant/guardrails"),
         ("PUT", "/v1/tenant/guardrails"),
@@ -419,6 +442,47 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::put(handlers::upsert_tenant_provider_key)
                 .delete(handlers::delete_tenant_provider_key),
         )
+        .route(
+            "/v1/tenants/{tenant_id}/provider-keys",
+            get(handlers::list_tenant_provider_keys_by_tenant)
+                .post(handlers::create_tenant_provider_key_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/provider-keys/order",
+            axum::routing::put(handlers::reorder_tenant_provider_keys_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/provider-keys/{key_id}",
+            axum::routing::patch(handlers::update_tenant_provider_key_handler)
+                .delete(handlers::delete_tenant_provider_key_by_id_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/provider-keys/{key_id}/verify",
+            post(handlers::verify_tenant_provider_key_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/api-keys/{key_id}",
+            axum::routing::patch(handlers::rename_tenant_api_key_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/projects",
+            get(handlers::list_tenant_projects_handler)
+                .post(handlers::create_tenant_project_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/projects/{project_id}",
+            axum::routing::patch(handlers::update_tenant_project_handler)
+                .delete(handlers::delete_tenant_project_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
+            get(handlers::list_tenant_project_memory_handler)
+                .delete(handlers::clear_tenant_project_memory_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/dashboard",
+            get(handlers::get_tenant_dashboard_handler),
+        )
         .route("/v1/tenant/credits", get(handlers::get_tenant_credits))
         .route(
             "/v1/tenant/guardrails",
@@ -653,6 +717,12 @@ pub fn build_router(state: AppState) -> Router {
         }
     }
 
+    let compression = tower_http::compression::CompressionLayer::new()
+        .br(true)
+        .gzip(true)
+        .compress_when(tower_http::compression::predicate::NotForContentType::SSE);
+    router = router.layer(compression);
+
     router.with_state(state)
 }
 
@@ -706,15 +776,21 @@ async fn auth_and_trace_middleware(
         req.uri().path(),
         "/metrics" | "/v1/health" | "/v1/health/live" | "/v1/health/ready"
     );
-    let client_ip = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("direct")
-        .to_string();
+    let trust_proxy = std::env::var("ORBIT_TRUST_PROXY_HEADERS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let client_ip = if trust_proxy {
+        req.headers()
+            .get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("direct")
+            .to_string()
+    } else {
+        "direct".to_string()
+    };
     let now_inst = std::time::Instant::now();
     if !skip_auth {
         let now = time::OffsetDateTime::now_utc();
@@ -940,6 +1016,7 @@ async fn auth_and_trace_middleware(
     );
     orbit_observability::attach_traceparent(&req_span, incoming_tp.as_deref());
 
+    let req_started = std::time::Instant::now();
     let is_sse = uri == "/v1/events/stream";
     let mut res = if is_sse {
         next.run(req).instrument(req_span).await
@@ -959,6 +1036,12 @@ async fn auth_and_trace_middleware(
                 .into_response(),
         }
     };
+
+    if !is_sse {
+        if let Ok(mut tracker) = state.ops.http_latency.lock() {
+            tracker.record(req_started.elapsed().as_secs_f64(), res.status().as_u16());
+        }
+    }
 
     if let Ok(val) = HeaderValue::from_str(&request_id.to_string()) {
         res.headers_mut().insert("x-request-id", val);

@@ -68,15 +68,24 @@ impl PostgresStore {
     pub(super) async fn compute_metrics_snapshot_impl(
         &self,
     ) -> Result<MetricsSnapshot, StateError> {
-        let task_rows = sqlx::query("SELECT status, priority FROM tasks")
-            .fetch_all(&self.pool)
-            .await?;
+        let mut tx = self.begin_system_tx().await?;
+        let task_rows = sqlx::query(
+            "SELECT status, priority, queued_at, started_at, completed_at, \
+                    last_recovery_started_at \
+             FROM tasks ORDER BY created_at DESC LIMIT 10000",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         let mut tasks_total = 0u64;
         let mut tasks_completed = 0u64;
         let mut tasks_failed = 0u64;
         let mut tasks_paused = 0u64;
         let mut queue_depth = 0u64;
         let mut per_priority = PriorityCounts::default();
+        let mut recoveries_total = 0u64;
+        let mut recoveries_succeeded = 0u64;
+        let mut recovery_durations_ms = Vec::new();
+        let mut queue_waits_ms = Vec::new();
         for r in task_rows {
             tasks_total += 1;
             let st: String = r.try_get("status")?;
@@ -96,11 +105,36 @@ impl PostgresStore {
                 }
                 _ => {}
             }
+            let queued_at: Option<String> = r.try_get("queued_at")?;
+            let started_at: Option<String> = r.try_get("started_at")?;
+            if let (Some(q), Some(s)) = (queued_at.as_deref(), started_at.as_deref()) {
+                if let (Ok(qt), Ok(st_ts)) = (parse_ts(q), parse_ts(s)) {
+                    queue_waits_ms.push((st_ts - qt).whole_milliseconds().max(0) as f64);
+                }
+            }
+            let rec_start: Option<String> = r.try_get("last_recovery_started_at")?;
+            let completed_at: Option<String> = r.try_get("completed_at")?;
+            if let Some(rs) = rec_start.as_deref() {
+                recoveries_total += 1;
+                if st == "completed" {
+                    recoveries_succeeded += 1;
+                    if let Some(ca) = completed_at.as_deref() {
+                        if let (Ok(rt), Ok(ct)) = (parse_ts(rs), parse_ts(ca)) {
+                            recovery_durations_ms
+                                .push((ct - rt).whole_milliseconds().max(0) as f64);
+                        }
+                    }
+                }
+            }
         }
 
-        let usage_rows = sqlx::query("SELECT * FROM usage_records")
-            .fetch_all(&self.pool)
-            .await?;
+        let usage_rows = sqlx::query(
+            "SELECT operation_kind, target_name, usage_source, input_tokens, output_tokens, \
+                    cost_nano_usd, replayed, upstream_latency_ms, cache_hit, fallback_used \
+             FROM usage_records ORDER BY created_at DESC LIMIT 10000",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         let mut measured_in = 0u64;
         let mut measured_out = 0u64;
         let mut measured_cost = 0u64;
@@ -111,6 +145,7 @@ impl PostgresStore {
         let mut llm_calls_replayed = 0u64;
         let mut tool_calls_total = 0u64;
         let mut tool_calls_replayed = 0u64;
+        let mut replay_avoided_cost_nano_usd = 0u64;
         let mut cache_hits = 0u64;
         let mut fallbacks = 0u64;
         let mut by_model_map: BTreeMap<String, ModelMetrics> = BTreeMap::new();
@@ -135,6 +170,8 @@ impl PostgresStore {
                 llm_calls_total += 1;
                 if replayed {
                     llm_calls_replayed += 1;
+                    replay_avoided_cost_nano_usd =
+                        replay_avoided_cost_nano_usd.saturating_add(cost);
                 }
                 let m = by_model_map.entry(target.clone()).or_insert(ModelMetrics {
                     model: target,
@@ -183,9 +220,10 @@ impl PostgresStore {
         let cache_avoided: i64 = sqlx::query(
             "SELECT COALESCE(SUM(hit_count * saved_cost_nano_usd), 0) AS s FROM llm_response_cache",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?
         .try_get("s")?;
+        tx.commit().await?;
 
         let by_tool = by_tool_map
             .into_iter()
@@ -201,6 +239,22 @@ impl PostgresStore {
             })
             .collect();
 
+        let recovery_success_rate = if recoveries_total > 0 {
+            recoveries_succeeded as f64 / recoveries_total as f64
+        } else {
+            0.0
+        };
+        let mean_recovery_time_ms = if recovery_durations_ms.is_empty() {
+            0.0
+        } else {
+            recovery_durations_ms.iter().sum::<f64>() / recovery_durations_ms.len() as f64
+        };
+        let mean_queue_wait_ms = if queue_waits_ms.is_empty() {
+            0.0
+        } else {
+            queue_waits_ms.iter().sum::<f64>() / queue_waits_ms.len() as f64
+        };
+
         Ok(MetricsSnapshot {
             tasks_total,
             tasks_completed,
@@ -211,10 +265,10 @@ impl PostgresStore {
             } else {
                 0.0
             },
-            recoveries_total: 0,
-            recovery_success_rate: 0.0,
-            mean_recovery_time_ms: 0.0,
-            mean_queue_wait_ms: 0.0,
+            recoveries_total,
+            recovery_success_rate,
+            mean_recovery_time_ms,
+            mean_queue_wait_ms,
             measured_input_tokens: measured_in,
             measured_output_tokens: measured_out,
             measured_cost_nano_usd: measured_cost,
@@ -245,7 +299,7 @@ impl PostgresStore {
             } else {
                 0.0
             },
-            replay_avoided_cost_nano_usd: 0,
+            replay_avoided_cost_nano_usd,
             gateway_overhead_median_ms: 0.0,
             gateway_overhead_p95_ms: 0.0,
             by_model: by_model_map.into_values().collect(),
@@ -350,13 +404,14 @@ impl PostgresStore {
         let created_str = format_ts(params.created_at)?;
         sqlx::query(
             "INSERT INTO api_keys (
-                key_id, tenant_id, name, key_prefix, key_hash_sha256,
+                key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
                 roles_json, expires_at, revoked_at, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, $8)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)",
         )
         .bind(params.key_id.to_string())
         .bind(params.tenant_id.as_str())
         .bind(&params.name)
+        .bind(&params.project_id)
         .bind(&params.key_prefix)
         .bind(&params.key_hash_sha256)
         .bind(&roles_json)
@@ -369,11 +424,14 @@ impl PostgresStore {
             key_id: params.key_id,
             tenant_id: params.tenant_id,
             name: params.name,
+            project_id: params.project_id,
             key_prefix: params.key_prefix,
             key_hash_sha256: params.key_hash_sha256,
             roles: params.roles,
             expires_at: params.expires_at,
             revoked_at: None,
+            last_used_at: None,
+            total_requests: 0,
             created_at: params.created_at,
         })
     }
@@ -383,8 +441,8 @@ impl PostgresStore {
         key_hash_sha256: &str,
     ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_hash_sha256 = $1",
         )
         .bind(key_hash_sha256)
@@ -398,8 +456,8 @@ impl PostgresStore {
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
         let rows = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC",
         )
         .bind(tenant_id.as_str())
@@ -430,8 +488,8 @@ impl PostgresStore {
         }
         tx.commit().await?;
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_id = $1 AND tenant_id = $2",
         )
         .bind(key_id.to_string())
@@ -439,6 +497,51 @@ impl PostgresStore {
         .fetch_one(&self.pool)
         .await?;
         row_to_pg_api_key(&row)
+    }
+
+    pub(super) async fn rename_api_key_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+        name: &str,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        let mut tx = self.pool.begin().await?;
+        let res = sqlx::query("UPDATE api_keys SET name = $1 WHERE key_id = $2 AND tenant_id = $3")
+            .bind(name)
+            .bind(key_id.to_string())
+            .bind(tenant_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(StateError::NotFound(format!("api_key {key_id}")));
+        }
+        tx.commit().await?;
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+             FROM api_keys WHERE key_id = $1 AND tenant_id = $2",
+        )
+        .bind(key_id.to_string())
+        .bind(tenant_id.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        row_to_pg_api_key(&row)
+    }
+
+    pub(super) async fn touch_api_key_usage_impl(
+        &self,
+        key_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        let now_str = format_ts(now)?;
+        sqlx::query(
+            "UPDATE api_keys SET last_used_at = $1, total_requests = total_requests + 1 WHERE key_id = $2",
+        )
+        .bind(&now_str)
+        .bind(key_id.to_string())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn set_agent_tenant_impl(
@@ -781,12 +884,23 @@ impl PostgresStore {
         tenant_id: &orbit_core::TenantId,
         range: &str,
     ) -> Result<crate::store::AnalyticsTimeseriesData, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let lookback_hours: i64 = match range.trim().to_ascii_lowercase().as_str() {
+            "1h" => 1,
+            "6h" => 6,
+            "24h" | "1d" => 24,
+            "30d" => 24 * 30,
+            _ => 24 * 7,
+        };
+        let cutoff = format_ts(OffsetDateTime::now_utc() - time::Duration::hours(lookback_hours))?;
         let task_rows = sqlx::query(
             "SELECT task_id, workflow_id, agent_id, status, attempt_epoch, \
-                    created_at, updated_at FROM tasks WHERE tenant_id = $1",
+                    created_at, updated_at FROM tasks \
+             WHERE tenant_id = $1 AND created_at >= $2 ORDER BY created_at DESC LIMIT 5000",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .bind(&cutoff)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut tasks = Vec::with_capacity(task_rows.len());
@@ -815,10 +929,11 @@ impl PostgresStore {
                     u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd, \
                     u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at \
              FROM usage_records u INNER JOIN tasks t ON t.task_id = u.task_id \
-             WHERE t.tenant_id = $1",
+             WHERE t.tenant_id = $1 AND u.created_at >= $2 ORDER BY u.created_at DESC LIMIT 10000",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .bind(&cutoff)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut usage = Vec::with_capacity(usage_rows.len());
@@ -847,11 +962,15 @@ impl PostgresStore {
             });
         }
 
-        let event_rows =
-            sqlx::query("SELECT event_kind, ts, detail_json FROM events WHERE tenant_id = $1")
-                .bind(tenant_id.as_str())
-                .fetch_all(&self.pool)
-                .await?;
+        let event_rows = sqlx::query(
+            "SELECT event_kind, ts, detail_json FROM events \
+             WHERE tenant_id = $1 AND ts >= $2 ORDER BY ts DESC LIMIT 10000",
+        )
+        .bind(tenant_id.as_str())
+        .bind(&cutoff)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
         let mut events = Vec::with_capacity(event_rows.len());
         for row in &event_rows {
             events.push(crate::analytics::RawEventRow {

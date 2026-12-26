@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   Cpu,
+  Database,
   GitBranch,
   Globe,
   Play,
@@ -85,6 +86,13 @@ export function CommandPalette({ open, onClose, onSimulate }: CommandPaletteProp
         hint: "/governance",
         icon: ShieldCheck,
         action: () => navigate("/governance"),
+      },
+      {
+        id: "memory",
+        label: "Go to Memory",
+        hint: "/memory",
+        icon: Database,
+        action: () => navigate("/memory"),
       },
       {
         id: "simulate",

@@ -184,6 +184,50 @@ test("OrbitClient wire contracts match orbit-api router and handlers", async () 
         "POST /v1/state/search",
       ],
     );
+
+    seen.length = 0;
+    let seenWriteBody = "";
+    server.removeAllListeners("request");
+    server.on("request", (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const rawBody = Buffer.concat(chunks).toString("utf8");
+        seen.push({
+          method: req.method ?? "",
+          url: req.url ?? "",
+          body: rawBody ? JSON.parse(rawBody) : undefined,
+        });
+        if (req.method === "PUT" && req.url?.startsWith("/v1/state/")) {
+          seenWriteBody = rawBody;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ key: "k1", version: 1, value: { ok: true }, ttl_seconds: 120 }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+
+    await client.writeState("workflow", "wf-1", "k1", { value: { ok: true }, ttl_seconds: 120 });
+    assert.ok(seenWriteBody.includes('"ttl_seconds":120'));
+    await client.runVerification({
+      workflow_id: "wf-1",
+      target_output: { answer: "ok" },
+      policy: { checks: [] },
+    });
+    await client.createApiKey("t1", { name: "ci-key", roles: ["operator"], expires_in_seconds: 3600 });
+    await client.exportAudit({ since: "2026-01-01T00:00:00Z", limit: 50 });
+
+    assert.deepEqual(
+      seen.map((s) => `${s.method} ${s.url}`),
+      [
+        "PUT /v1/state/workflow/wf-1/k1",
+        "POST /v1/verifications/run",
+        "POST /v1/auth/keys",
+        "GET /v1/audit/export?since=2026-01-01T00%3A00%3A00Z&limit=50",
+      ],
+    );
   } finally {
     await new Promise<void>((resolve, reject) => server.close((e) => (e ? reject(e) : resolve())));
   }

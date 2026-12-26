@@ -641,48 +641,21 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                 let req_bytes = serde_json::to_vec(&body).map_err(StateError::Serialization)?;
                 let req_digest = ContentDigest::new(hex::encode(Sha256::digest(&req_bytes)))?;
 
-                let mut attempt_caps = CapabilitySet::new();
-                for g in verifier_caps.grants() {
-                    let _ = attempt_caps.insert(CapabilityGrant {
-                        id: orbit_core::GrantId::from_uuid(Uuid::new_v4()),
-                        capability: g.capability.clone(),
-                        expires_at: g.expires_at,
-                        revoked: g.revoked,
-                        bound_params: g.bound_params.clone(),
-                    });
-                }
-
-                self.store
-                    .submit_task(SubmitTaskParams {
-                        task_id: verifier_task_id,
-                        workflow_id,
-                        agent_id: verifier_agent_id,
-                        agent_version: "1.0.0".to_string(),
-                        priority: "high".to_string(),
-                        idempotency_key: IdempotencyKey::new(format!(
-                            "verifier-{}",
-                            verifier_task_id.as_uuid()
-                        ))?,
-                        request_digest: req_digest,
-                        input_json: json!({ "kind": "verification_judge" }),
-                        requested_caps: attempt_caps,
-                        budget_limits: BudgetLimits::default(),
-                        deadline_at: None,
-                        required_tags: Vec::new(),
-                        now,
-                    })
-                    .await?;
-                self.store
-                    .transition_task(verifier_task_id, TaskTransitionTrigger::Admitted, None, now)
-                    .await?;
-                self.store
-                    .transition_task(
-                        verifier_task_id,
-                        TaskTransitionTrigger::Dispatched,
-                        None,
-                        now,
-                    )
-                    .await?;
+                crate::proxy::submit_internal_kernel_task(
+                    &*self.store,
+                    verifier_agent_id,
+                    "orbit-internal-verifier",
+                    "orbit:verifier",
+                    workflow_id,
+                    verifier_task_id,
+                    "verifier",
+                    req_digest,
+                    json!({ "kind": "verification_judge" }),
+                    &verifier_caps,
+                    BudgetLimits::default(),
+                    now,
+                )
+                .await?;
 
                 let proxy_res = self
                     .gateway

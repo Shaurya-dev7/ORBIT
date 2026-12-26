@@ -434,7 +434,7 @@ impl SqliteStore {
         tenant_id: &TenantId,
     ) -> Result<Vec<StoredApiKey>, StateError> {
         let rows = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys
              WHERE tenant_id = ?1
              ORDER BY created_at DESC",
@@ -448,15 +448,19 @@ impl SqliteStore {
                 let key_id_str: String = row.try_get("key_id")?;
                 let expires_str: Option<String> = row.try_get("expires_at")?;
                 let revoked_str: Option<String> = row.try_get("revoked_at")?;
+                let last_used_str: Option<String> = row.try_get("last_used_at").ok().flatten();
                 Ok(StoredApiKey {
                     key_id: super::parse_uuid(&key_id_str)?,
                     tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
                     name: row.try_get("name")?,
+                    project_id: row.try_get("project_id").ok().flatten(),
                     key_prefix: row.try_get("key_prefix")?,
                     key_hash_sha256: String::new(),
                     roles: serde_json::from_str(&row.try_get::<String, _>("roles_json")?)?,
                     expires_at: expires_str.as_deref().map(parse_ts).transpose()?,
                     revoked_at: revoked_str.as_deref().map(parse_ts).transpose()?,
+                    last_used_at: last_used_str.as_deref().map(parse_ts).transpose()?,
+                    total_requests: row.try_get("total_requests").unwrap_or(0),
                     created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
                 })
             })

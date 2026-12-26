@@ -1,15 +1,14 @@
 ---
 import "../styles/cinematic.css";
 import {
-  buildCloudUrl,
   CLOUD_PORTAL_URL,
   CONTACT_EMAIL,
   LEGAL_ENTITY_NAME,
   SITE_URL,
 } from "../config/site";
 
-const cloudNavUrl = buildCloudUrl("/", { intent: "login", from: "nav" });
-const cloudVisitUrl = buildCloudUrl("/", { intent: "signup", from: "home-footer-cta" });
+const cloudNavUrl = CLOUD_PORTAL_URL;
+const cloudVisitUrl = CLOUD_PORTAL_URL;
 
 const title = "ORBIT — Zero-Trust Execution Kernel for Production AI Agents";
 const description =
@@ -86,27 +85,6 @@ const jsonLd = JSON.stringify({
   ],
 });
 
-const swarmMiniCards = [
-  {
-    img: "/assets/orbit-cinematic/thumb-swarm-dag.png",
-    kpi: "126 CONCURRENT TASKS",
-    sub: "25-NODE DAG",
-    alt: "Dark obsidian DAG execution graph showing 126 concurrent tasks",
-  },
-  {
-    img: "/assets/orbit-cinematic/thumb-budget-meter.png",
-    kpi: "$0.00 OVERSHOOT",
-    sub: "0 x 429 STORMS",
-    alt: "Atomic NanoUsd budget cap curve showing zero overshoot",
-  },
-  {
-    img: "/assets/orbit-cinematic/thumb-trace-waterfall.png",
-    kpi: "39.18 MB TOTAL RSS",
-    sub: "190 CAS CONFLICTS CAUGHT",
-    alt: "Execution span waterfall showing 39.18 MB resident kernel memory",
-  },
-];
-
 const servicePillars = [
   {
     code: "01 CRASH SAFETY",
@@ -137,8 +115,6 @@ const servicePillars = [
     <link rel="canonical" href={canonicalUrl} />
     <meta name="theme-color" content="#060709" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="preload" as="image" href="/assets/orbit-cinematic/sky-horizon-bg.webp" fetchpriority="high" />
-    <link rel="preload" as="image" href="/assets/orbit-cinematic/mountain-foreground.webp" fetchpriority="high" />
     <link rel="sitemap" href="/sitemap-index.xml" />
     <link rel="describedby" type="text/markdown" href="/llms.txt" />
     <link rel="alternate" type="application/rss+xml" title="ORBIT Engineering Blog" href="/rss.xml" />
@@ -279,13 +255,13 @@ const servicePillars = [
 
       <!-- Accessible & No-WebGL Fallback Condensed Wordmark strictly BEHIND mountain ridge -->
       <div class="hero-orbit-fallback-wrap">
-        <h1 id="hero-orbit-h1" class="hero-orbit-h1" aria-label="ORBIT">
+        <div id="hero-orbit-h1" class="hero-orbit-h1">
           <span class="hero-orbit-letter">O</span>
           <span class="hero-orbit-letter">R</span>
           <span class="hero-orbit-letter">B</span>
           <span class="hero-orbit-letter">I</span>
           <span class="hero-orbit-letter">T</span>
-        </h1>
+        </div>
       </div>
 
       <!-- Foreground Alpha-Cutout Mountain Peak Overlapping ORBIT (z-20) -->
@@ -323,6 +299,7 @@ const servicePillars = [
 
     <!-- Scroll-Driven Foreground Content (z-30) -->
     <main id="main-content" class="cinematic-main">
+      <h1 class="sr-only">ORBIT — Deterministic Execution Kernel for Production AI Agents</h1>
       <!-- 1. HERO SECTION -->
       <section id="hero" class="hero-section" aria-label="ORBIT Execution Kernel Hero">
         <p class="hero-tagline">
@@ -697,177 +674,6 @@ const servicePillars = [
       </div>
       <div class="footer-watermark" aria-hidden="true">ORBIT</div>
     </footer>
-
-    <!-- Deploy ORBIT Quickstart Modal -->
-    <div id="deploy-modal" class="orbit-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="deploy-modal-title" hidden>
-      <div class="orbit-modal-panel">
-        <div class="modal-header">
-          <div>
-            <div class="section-micro-label" style="margin-bottom: 0.35rem;">2-LINE SYSCALL DROP-IN</div>
-            <h2 id="deploy-modal-title" class="modal-title">Deploy ORBIT Kernel</h2>
-          </div>
-          <button id="close-deploy-btn" type="button" class="overlay-close-btn" aria-label="Close deploy modal">
-            Close
-          </button>
-        </div>
-
-        <p style="margin: 0; font-size: 13.5px; line-height: 1.55; color: rgba(245, 243, 236, 0.82);">
-          Route any OpenAI-compatible SDK, Python worker, or TypeScript agent through <code>orbitd</code> with zero framework rewrites.
-        </p>
-
-        <div class="console-box">
-          <div class="console-bar">
-            <div class="tab-row" role="tablist" aria-label="Quickstart SDK language">
-              <button
-                id="deploy-tab-cli"
-                type="button"
-                class="sdk-tab-btn is-active"
-                role="tab"
-                aria-selected="true"
-                aria-controls="deploy-panel-cli"
-                tabindex="0"
-                data-deploy-tab="cli"
-              >
-                CLI
-              </button>
-              <button
-                id="deploy-tab-python"
-                type="button"
-                class="sdk-tab-btn"
-                role="tab"
-                aria-selected="false"
-                aria-controls="deploy-panel-python"
-                tabindex="-1"
-                data-deploy-tab="python"
-              >
-                Python
-              </button>
-              <button
-                id="deploy-tab-ts"
-                type="button"
-                class="sdk-tab-btn"
-                role="tab"
-                aria-selected="false"
-                aria-controls="deploy-panel-ts"
-                tabindex="-1"
-                data-deploy-tab="ts"
-              >
-                TypeScript
-              </button>
-            </div>
-            <button id="deploy-copy-btn" type="button" class="copy-code-btn">Copy</button>
-          </div>
-
-          <pre id="deploy-panel-cli" class="console-pre" role="tabpanel" aria-labelledby="deploy-tab-cli" data-deploy-panel="cli"><code>pip install orbit-sdk
-orbitd --auth-mode api_key --bind 127.0.0.1:8080</code></pre>
-          <pre id="deploy-panel-python" class="console-pre" role="tabpanel" aria-labelledby="deploy-tab-python" data-deploy-panel="python" hidden><code>from openai import OpenAI
-client = OpenAI(base_url="https://api.orbit-os.example.com/v1", api_key=ORBIT_KEY)</code></pre>
-          <pre id="deploy-panel-ts" class="console-pre" role="tabpanel" aria-labelledby="deploy-tab-ts" data-deploy-panel="ts" hidden><code>import &#123; OrbitClient &#125; from "@orbit/sdk";
-const orbit = new OrbitClient(&#123; baseUrl: process.env.ORBIT_URL, apiKey: process.env.ORBIT_KEY &#125;);</code></pre>
-        </div>
-
-        <div class="modal-cta-row">
-          <a href={cloudVisitUrl} class="modal-btn-primary">Launch ORBIT Cloud &#8594;</a>
-          <a href="/contact/" class="modal-btn-secondary">Book 14-Day VPC Pilot</a>
-          <a href="/docs/quickstart/" class="modal-btn-secondary">Read Quickstart Docs</a>
-        </div>
-      </div>
-    </div>
-
-    <!-- Benchmark Detail Drawer -->
-    <div id="benchmark-drawer" class="orbit-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="benchmark-drawer-title" hidden>
-      <div class="orbit-modal-panel">
-        <div class="modal-header">
-          <div>
-            <div class="section-micro-label" style="margin-bottom: 0.35rem;">TELEMETRY &amp; INVARIANTS</div>
-            <h2 id="benchmark-drawer-title" class="modal-title">Benchmark Breakdown</h2>
-          </div>
-          <button id="close-benchmark-btn" type="button" class="overlay-close-btn" aria-label="Close benchmark drawer">
-            Close
-          </button>
-        </div>
-
-        <div class="tab-row" style="margin-bottom: 1rem;" role="tablist" aria-label="Benchmark suite tabs">
-          <button id="bench-tab-gauntlet" type="button" class="sdk-tab-btn is-active" role="tab" aria-selected="true" data-bench-tab="gauntlet">
-            01 Gauntlet (Verified)
-          </button>
-          <button id="bench-tab-swarm" type="button" class="sdk-tab-btn" role="tab" aria-selected="false" data-bench-tab="swarm">
-            02 Swarm-100 (Verified)
-          </button>
-          <button id="bench-tab-chaos" type="button" class="sdk-tab-btn" role="tab" aria-selected="false" data-bench-tab="chaos">
-            03 Chaos-Kill (Verified)
-          </button>
-        </div>
-
-        <div data-bench-panel="gauntlet">
-          <p style="margin: 0 0 0.75rem; font-size: 13px; color: rgba(245, 243, 236, 0.8);">
-            Verified <strong>6/6 pass&#179;</strong> across G1&ndash;G6 vs 0/6 unmanaged Python runner in CI (<code>$0.0000</code> budget overshoot vs <code>$0.0150</code>, <code>0</code> duplicate external receipts).
-          </p>
-          <table class="telemetry-table">
-            <thead>
-              <tr>
-                <th>Scenario</th>
-                <th>ORBIT v1.0.0</th>
-                <th>Unmanaged</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td>G1 Crash Receipt Safety</td><td>1 receipt (OUTCOME_UNKNOWN)</td><td>2 double-charges</td></tr>
-              <tr><td>G2 Atomic Budget Race</td><td>$0.0000 overshoot, 17 blocked</td><td>+$0.0150 overshoot</td></tr>
-              <tr><td>G3 Hallucination Surgical Repair</td><td>0 fabricated citations</td><td>1 fabricated</td></tr>
-              <tr><td>G4 Loop &amp; Tool Dedup</td><td>4 turns</td><td>8 turns</td></tr>
-              <tr><td>G5 Zero-Trust Security &amp; Privacy</td><td>4/4 layers survived</td><td>0/4 layers</td></tr>
-              <tr><td>G6 Swarm Auto-Steer &amp; Hybrid Memory</td><td>1-RTT RRF + Verified</td><td>N/A</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div data-bench-panel="swarm" hidden>
-          <p style="margin: 0 0 0.75rem; font-size: 13px; color: rgba(245, 243, 236, 0.8);">
-            <strong>Local Release Harness:</strong> <strong>126 concurrent tasks</strong> scheduled at <strong>34.9 tasks/sec</strong> inside <strong>39.18 MB total RSS</strong> (<code>orbitd</code> + 3 warm workers), with <code>57.8ms</code> warm p50 latency (<code>41.7&#215;</code> faster).
-          </p>
-          <table class="telemetry-table">
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th>Measured Release Harness</th>
-                <th>Kernel Mechanism</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td>Swarm Throughput &amp; DAG</td><td>126 concurrent tasks &middot; 25-node DAG &middot; 34.9 tasks/s</td><td>Tokio + DRR fair-share</td></tr>
-              <tr><td>Warm Pool Dispatch Latency</td><td>57.8ms warm p50 (41.7&#215; faster)</td><td>Multiplexed IPC warm pool</td></tr>
-              <tr><td>Memory &amp; Race Integrity</td><td>39.18 MB RSS &middot; 190 CAS conflicts caught</td><td>Atomic CAS + SQLite 3.54.1 WAL</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div data-bench-panel="chaos" hidden>
-          <p style="margin: 0 0 0.75rem; font-size: 13px; color: rgba(245, 243, 236, 0.8);">
-            <strong>Local Release Harness:</strong> <strong>120/120</strong> seeded SIGKILL scenarios recovered at <strong>105.5ms p50</strong> with <strong>0 silent duplicates</strong>, <strong>$0.00</strong> zero-network recorded LLM replay, and <strong>12,999 reads/sec</strong> on SQLite 3.54.1 WAL.
-          </p>
-          <table class="telemetry-table">
-            <thead>
-              <tr>
-                <th>Harness Check</th>
-                <th>Measured Result</th>
-                <th>Invariant</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr><td>Seeded SIGKILL Scenarios</td><td>120/120 pass &middot; 105.5ms p50 recovery</td><td>INV-01 / INV-05</td></tr>
-              <tr><td>Recorded LLM Replay</td><td>$0.00 zero-network LLM replay</td><td>INV-01</td></tr>
-              <tr><td>Concurrent WAL Reads</td><td>12,999 reads/sec &middot; SQLite 3.54.1 WAL</td><td>INV-04 / Concurrency</td></tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div class="modal-cta-row">
-          <a href="/benchmarks/" class="modal-btn-primary">Open Full Benchmark Report &#8594;</a>
-          <a href="/docs/errors/#outcome-unknown" class="modal-btn-secondary">Inspect OUTCOME_UNKNOWN Docs</a>
-        </div>
-      </div>
-    </div>
 
     <script>
       import "../scripts/orbit-cinematic";

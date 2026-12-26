@@ -6,8 +6,8 @@ use orbit_core::{
     LicenseCommandSpec, ModelPricingOverride, PaymentProvider, PaymentWebhookDelivery,
     PlatformKillSwitches, PlatformRateOverrides, PlatformSettings, ProviderCircuitMode,
     ProviderCircuitOverride, PublicSiteConfig, Role, SignupMode, SiteAnnouncementBanner, TaskId,
-    TaskTransitionTrigger, TenantGuardrailPolicy, TenantId, TenantQuota, TenantRecord,
-    TenantStatus, WebhookDeliveryStatus, DEFAULT_TENANT_ID,
+    TenantGuardrailPolicy, TenantId, TenantQuota, TenantRecord, TenantStatus,
+    WebhookDeliveryStatus, DEFAULT_TENANT_ID,
 };
 use orbit_protocol::{
     AcceptTenantInviteRequest, AcceptTenantInviteResponse, AdminAdjustCreditsRequest,
@@ -342,9 +342,21 @@ pub async fn admin_get_tenant(
         byok_keys: byok_keys
             .into_iter()
             .map(|k| TenantProviderKeyMetaDto {
+                key_id: k.key_id,
+                name: k.name,
                 provider: k.provider,
                 key_hint: k.key_hint,
                 key_version: k.key_version,
+                priority_rank: k.priority_rank,
+                enabled: k.enabled,
+                role_tags: k.role_tags,
+                starting_balance_nano_usd: k.starting_balance_nano_usd,
+                provider_reported_remaining_nano_usd: k.provider_reported_remaining_nano_usd,
+                last_health_status: k.last_health_status,
+                last_health_http_status: k.last_health_http_status,
+                last_health_message: k.last_health_message,
+                last_health_checked_at: k.last_health_checked_at.map(fmt_ts),
+                created_at: fmt_ts(k.created_at),
                 updated_at: fmt_ts(k.updated_at),
             })
             .collect(),
@@ -1114,11 +1126,29 @@ pub async fn admin_tenant_kill_all(
             ApiError::from_state(StateError::NotFound(format!("tenant {tenant_id}")), rid)
         })?;
 
-    let kill_res = state
+    let running_tasks = state
+        .store
+        .list_tasks_for_tenant(&tenant_id, Some(orbit_core::TaskState::Running), 500)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let mut supervisor_cancelled = 0u64;
+    for task in running_tasks {
+        if state
+            .supervisor
+            .cancel_task(task.record.id, reason.clone())
+            .await
+            .is_ok()
+        {
+            supervisor_cancelled += 1;
+        }
+    }
+
+    let mut kill_res = state
         .store
         .cancel_all_active_tasks_for_tenant(&tenant_id, &reason, now)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
+    kill_res.cancelled_tasks += supervisor_cancelled;
 
     let suspend = body.and_then(|b| b.0.suspend_tenant).unwrap_or(false);
     if suspend {
@@ -1299,18 +1329,18 @@ pub async fn admin_cancel_task(
         .unwrap_or_else(TenantId::default_tenant);
     let now = state.ops.clock.now();
 
-    let updated = state
-        .store
-        .transition_task(
-            task_id,
-            TaskTransitionTrigger::Cancelled {
-                reason: reason.clone(),
-            },
-            None,
-            now,
-        )
+    state
+        .supervisor
+        .cancel_task(task_id, reason.clone())
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
+    let updated = state
+        .store
+        .get_task(task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| ApiError::from_state(StateError::NotFound(format!("task {task_id}")), rid))?
+        .record;
 
     state
         .store

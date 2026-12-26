@@ -2176,6 +2176,7 @@ impl SqliteStore {
         tenant_id: &orbit_core::TenantId,
         limit: usize,
     ) -> Result<Vec<crate::store::WorkflowProgressRecord>, StateError> {
+        let bounded_limit = limit.clamp(1, 500) as i64;
         let task_rows = sqlx::query(
             "SELECT t.task_id, t.workflow_id, t.agent_id, t.status, t.attempt_epoch,
                     t.created_at, t.updated_at,
@@ -2183,9 +2184,11 @@ impl SqliteStore {
                      ORDER BY c.created_at DESC LIMIT 1) AS latest_step
              FROM tasks t
              WHERE t.tenant_id = ?1
-             ORDER BY t.updated_at DESC",
+             ORDER BY t.updated_at DESC
+             LIMIT ?2",
         )
         .bind(tenant_id.as_str())
+        .bind(bounded_limit)
         .fetch_all(&self.reader_pool)
         .await?;
 

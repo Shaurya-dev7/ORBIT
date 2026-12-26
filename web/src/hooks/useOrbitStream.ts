@@ -19,10 +19,9 @@ export interface StreamState {
 
 const RESYNC_QUERY_KEYS = [
   "dashboardSummary",
-  "dashboard",
   "workflows",
   "tasks",
-  "approvals",
+  "pendingApprovals",
   "providers",
   "analytics",
 ] as const;

@@ -148,13 +148,25 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
                   title: "Update Live FX & Payment Controls",
                   description: `Applies ₹${inrRate}/USD, min ₹${minInrRupees} / $${minUsdDollars}, starter grant $${starterGrantUsd}.`,
                   onConfirm: async (reason) => {
+                    const fx = Number(inrRate);
+                    const minInr = Number(minInrRupees);
+                    const minUsd = Number(minUsdDollars);
+                    const starter = Number(starterGrantUsd);
+                    if (
+                      !Number.isFinite(fx) || fx <= 0 ||
+                      !Number.isFinite(minInr) || minInr < 0 ||
+                      !Number.isFinite(minUsd) || minUsd < 0 ||
+                      !Number.isFinite(starter) || starter < 0
+                    ) {
+                      throw new Error("All numeric billing values must be valid non-negative numbers.");
+                    }
                     await api.put(
                       "/api/admin/platform-settings",
                       {
-                        inr_per_usd_rate_millis: Math.round(Number(inrRate) * 1000),
-                        min_topup_inr_paise: Math.round(Number(minInrRupees) * 100),
-                        min_topup_usd_cents: Math.round(Number(minUsdDollars) * 100),
-                        starter_grant_nano_usd: Math.round(Number(starterGrantUsd) * 1_000_000_000),
+                        inr_per_usd_rate_millis: Math.round(fx * 1000),
+                        min_topup_inr_paise: Math.round(minInr * 100),
+                        min_topup_usd_cents: Math.round(minUsd * 100),
+                        starter_grant_nano_usd: Math.round(starter * 1_000_000_000),
                         razorpay_enabled: razorpayOn,
                         dodo_enabled: dodoOn,
                         supplier_tax: {

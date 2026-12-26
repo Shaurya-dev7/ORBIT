@@ -1699,6 +1699,8 @@ pub struct ListTenantsResponse {
 pub struct CreateApiKeyRequest {
     pub tenant_id: TenantId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub roles: Vec<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_in_seconds: Option<u64>,
@@ -1710,6 +1712,8 @@ pub struct ApiKeyDto {
     pub key_id: Uuid,
     pub tenant_id: TenantId,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
     pub key_prefix: String,
     pub roles: Vec<Role>,
     #[serde(default, with = "time::serde::rfc3339::option")]
@@ -1971,10 +1975,224 @@ pub struct UpsertTenantProviderKeyRequest {
 /// Metadata-only view of a tenant's BYOK provider key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantProviderKeyMetaDto {
+    #[serde(default)]
+    pub key_id: String,
+    #[serde(default)]
+    pub name: String,
     pub provider: String,
     pub key_hint: String,
     pub key_version: i32,
+    #[serde(default)]
+    pub priority_rank: i32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub role_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_balance_nano_usd: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_reported_remaining_nano_usd: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_health_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_health_http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_health_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_health_checked_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
     pub updated_at: String,
+}
+
+/// `POST /v1/tenants/{tenant_id}/provider-keys` request (`+ Add Key`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreateNamedProviderKeyRequest {
+    pub name: String,
+    pub provider: String,
+    pub api_key: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub role_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_balance_usd: Option<f64>,
+    #[serde(default)]
+    pub verify: bool,
+}
+
+/// `PATCH /v1/tenants/{tenant_id}/provider-keys/{key_id}` request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct UpdateNamedProviderKeyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role_tags: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority_rank: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_balance_usd: Option<Option<f64>>,
+}
+
+/// `PUT /v1/tenants/{tenant_id}/provider-keys/order` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReorderProviderKeysRequest {
+    pub key_ids: Vec<String>,
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/provider-keys/{key_id}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteNamedProviderKeyResponse {
+    pub key_id: String,
+    pub deleted: bool,
+}
+
+/// `POST /v1/tenants/{tenant_id}/provider-keys/{key_id}/verify` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyProviderKeyResponse {
+    pub key_id: String,
+    pub provider: String,
+    #[serde(default)]
+    pub ok: bool,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub message: String,
+    pub checked_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_reported_remaining_nano_usd: Option<i64>,
+}
+
+/// `PATCH /v1/tenants/{tenant_id}/api-keys/{key_id}` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameApiKeyRequest {
+    pub name: String,
+}
+
+/// Project DTO for `/v1/tenants/{tenant_id}/projects`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDto {
+    pub project_id: String,
+    pub tenant_id: String,
+    pub slug: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_budget_nano_usd: Option<i64>,
+    pub daily_spent_nano_usd: i64,
+    pub budget_day_utc: String,
+    pub protection_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii_preset_override: Option<String>,
+    pub routing_mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_provider_key_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_config_json: Option<String>,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// `GET /v1/tenants/{tenant_id}/projects` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListProjectsResponse {
+    pub projects: Vec<ProjectDto>,
+}
+
+/// `POST /v1/tenants/{tenant_id}/projects` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateProjectRequest {
+    pub slug: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_budget_nano_usd: Option<i64>,
+    #[serde(default = "default_true")]
+    pub protection_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii_preset_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_provider_key_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_config_json: Option<String>,
+}
+
+/// `PATCH /v1/tenants/{tenant_id}/projects/{project_id}` request.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProjectRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_budget_nano_usd: Option<Option<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pii_preset_override: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_provider_key_ids: Option<Option<Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_config_json: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteProjectResponse {
+    pub project_id: String,
+    pub deleted: bool,
+}
+
+/// A single project-isolated memory entry (`proj:<slug>:` prefix stripped).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMemoryEntryDto {
+    pub scope: String,
+    pub scope_id: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    pub updated_at: String,
+}
+
+/// `GET /v1/tenants/{tenant_id}/projects/{project_id}/memory` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMemoryListResponse {
+    pub project_id: String,
+    pub slug: String,
+    pub entries: Vec<ProjectMemoryEntryDto>,
+    pub total_count: usize,
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}/memory` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearProjectMemoryResponse {
+    pub project_id: String,
+    pub slug: String,
+    pub deleted_count: usize,
 }
 
 /// `GET /v1/tenant/provider-keys` response.
@@ -2889,12 +3107,42 @@ pub struct TenantBillingProfileDto {
     pub gstin: Option<String>,
 }
 
+/// Notification preferences DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantNotificationPreferencesDto {
+    #[serde(default = "default_true")]
+    pub low_balance_alerts: bool,
+    #[serde(default = "default_true")]
+    pub billing_receipts: bool,
+    #[serde(default = "default_true")]
+    pub security_key_alerts: bool,
+    #[serde(default)]
+    pub weekly_usage_digest: bool,
+}
+
+impl Default for TenantNotificationPreferencesDto {
+    fn default() -> Self {
+        Self {
+            low_balance_alerts: true,
+            billing_receipts: true,
+            security_key_alerts: true,
+            weekly_usage_digest: false,
+        }
+    }
+}
+
 /// Progressive onboarding & billing profile DTO.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantProfileDto {
     pub tenant_id: String,
     pub account_type: String,
     pub workspace_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub notification_preferences: TenantNotificationPreferencesDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2932,6 +3180,14 @@ pub struct UpsertTenantProfileRequest {
     pub account_type: Option<String>,
     #[serde(default)]
     pub workspace_name: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub clear_avatar: Option<bool>,
+    #[serde(default)]
+    pub notification_preferences: Option<TenantNotificationPreferencesDto>,
     #[serde(default)]
     pub workspace_slug: Option<String>,
     #[serde(default)]
@@ -3230,4 +3486,188 @@ pub struct PublicStatusResponse {
     pub providers_degraded: u32,
     pub providers_total: u32,
     pub checked_at: String,
+}
+
+/// Top-level KPIs for `GET /v1/tenants/{tenant_id}/dashboard`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DashboardKpisDto {
+    pub orbit_balance_nano_usd: i64,
+    pub enforce_credits: bool,
+    pub approx_provider_bill_nano_usd: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub tokens_cached: i64,
+    pub tokens_exact_ratio: f64,
+    pub total_requests: i64,
+    pub total_runs: i64,
+    pub success_rate_pct: f64,
+    pub p50_latency_ms: i64,
+    pub crashes_recovered: i64,
+    pub failovers_recovered: i64,
+    pub duplicates_prevented: i64,
+    pub loops_stopped: i64,
+    pub pii_masked_count: i64,
+    pub estimated_saved_nano_usd: i64,
+}
+
+/// Time-series bucket for `GET /v1/tenants/{tenant_id}/dashboard`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardTimeseriesBucketDto {
+    pub bucket_ts: String,
+    pub requests: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub tokens_cached: i64,
+    pub approx_provider_bill_nano_usd: i64,
+    pub orbit_deducted_nano_usd: i64,
+    pub crashes_recovered: i64,
+    pub failovers: i64,
+    pub loops_stopped: i64,
+    pub pii_masked: i64,
+    pub outcome_unknown_paused: i64,
+}
+
+/// Exact `NanoUsd` ORBIT fee breakdown by category.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrbitDeductionBreakdownDto {
+    pub gateway_calls: i64,
+    pub durable_steps: i64,
+    pub security_checks: i64,
+    pub sandbox_compute: i64,
+    pub storage_gb_day: i64,
+}
+
+/// Per-named-BYOK-key health, traffic, and cost statistics.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProviderKeyStatDto {
+    pub key_id: String,
+    pub name: String,
+    pub provider: String,
+    pub key_hint: String,
+    pub priority_rank: i32,
+    pub enabled: bool,
+    pub requests: i64,
+    pub traffic_share_pct: f64,
+    pub succeeded: i64,
+    pub rate_limited_429: i64,
+    pub upstream_errors_5xx: i64,
+    pub auth_quota_errors: i64,
+    pub failovers_away: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub tokens_cached: i64,
+    pub p50_ms: i64,
+    pub p95_ms: i64,
+    pub approx_cost_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_balance_nano_usd: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_reported_remaining_nano_usd: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_remaining_nano_usd: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<String>,
+}
+
+/// Per-named-ORBIT-access-key (`orb_...`) usage summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrbitApiKeyStatDto {
+    pub key_id: String,
+    pub name: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub requests: i64,
+    pub projects_touched: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<String>,
+    pub revoked: bool,
+}
+
+/// Per-(provider, model) estimated bill breakdown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelBillBreakdownDto {
+    pub provider: String,
+    pub model: String,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub tokens_cached: i64,
+    pub input_rate_per_1m_usd: f64,
+    pub output_rate_per_1m_usd: f64,
+    pub tokens_exact: bool,
+    pub approx_cost_nano_usd: i64,
+}
+
+/// Per-project daily cap & token summary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardProjectSummaryDto {
+    pub project_id: String,
+    pub slug: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_budget_nano_usd: Option<i64>,
+    pub daily_spent_nano_usd: i64,
+    pub total_tokens: i64,
+    pub requests: i64,
+    pub status: String,
+}
+
+/// Crash, failover, loop, PII, or `OUTCOME_UNKNOWN` incident item.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardIncidentDto {
+    pub ts: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_key_name: Option<String>,
+    pub plain_summary: String,
+    pub saved_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_error_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_epoch: Option<i64>,
+}
+
+/// Exact ORBIT recharge & coin deduction ledger row for `/dashboard`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardLedgerRowDto {
+    pub entry_id: String,
+    pub ts: String,
+    pub entry_type: String,
+    pub operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_or_ref: Option<String>,
+    pub quantity: i64,
+    pub unit_rate_label: String,
+    pub delta_nano_usd: i64,
+    pub balance_after_nano_usd: i64,
+}
+
+/// `GET /v1/tenants/{tenant_id}/dashboard` complete analytics payload.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TenantDashboardResponse {
+    pub tenant_id: String,
+    pub range: String,
+    pub from_ts: String,
+    pub to_ts: String,
+    pub kpis: DashboardKpisDto,
+    pub timeseries: Vec<DashboardTimeseriesBucketDto>,
+    pub orbit_deduction_breakdown: OrbitDeductionBreakdownDto,
+    pub provider_key_stats: Vec<ProviderKeyStatDto>,
+    pub orbit_api_key_stats: Vec<OrbitApiKeyStatDto>,
+    pub model_bill_breakdown: Vec<ModelBillBreakdownDto>,
+    pub project_summaries: Vec<DashboardProjectSummaryDto>,
+    pub incident_feed: Vec<DashboardIncidentDto>,
+    pub ledger: Vec<DashboardLedgerRowDto>,
 }

@@ -291,13 +291,23 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
                   title: "Update Live Credit Pricing Schedule",
                   description: "Updates metered NanoUsd pricing immediately across orbitd.",
                   onConfirm: async (reason) => {
+                    const gNano = Number(gatewayCallNano);
+                    const dNano = Number(durableStepNano);
+                    const sNano = Number(securityCheckNano);
+                    if (
+                      !Number.isFinite(gNano) || gNano < 0 ||
+                      !Number.isFinite(dNano) || dNano < 0 ||
+                      !Number.isFinite(sNano) || sNano < 0
+                    ) {
+                      throw new Error("Pricing values must be valid non-negative integers.");
+                    }
                     await api.put(
                       "/api/admin/pricing",
                       {
                         credit_schedule: {
-                          gateway_call_nano_usd: Number(gatewayCallNano),
-                          durable_step_nano_usd: Number(durableStepNano),
-                          security_check_nano_usd: Number(securityCheckNano),
+                          gateway_call_nano_usd: Math.round(gNano),
+                          durable_step_nano_usd: Math.round(dNano),
+                          security_check_nano_usd: Math.round(sNano),
                         },
                       },
                       reason,

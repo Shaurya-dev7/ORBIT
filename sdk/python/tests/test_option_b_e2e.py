@@ -151,8 +151,10 @@ def test_python_sdk_responses_embeddings_and_swarm_auto_steer() -> None:
                     ],
                     auto_steer_topics=["swarm.updates"],
                 )
+                dl = time.monotonic() + 15.0
                 for tid in (t_a.task_id, t_b.task_id):
                     while client.get_task(tid).state != TaskState.RUNNING:
+                        assert time.monotonic() < dl, f"task {tid} did not enter RUNNING"
                         time.sleep(0.05)
 
                 resp = client.responses_create(
@@ -190,8 +192,14 @@ def test_python_sdk_responses_embeddings_and_swarm_auto_steer() -> None:
                 )
                 pub.raise_for_status()
                 assert pub.json()["auto_steered_tasks"] == 1
+                b_directives = client.list_steering(t_b.task_id)
+                assert len(b_directives.directives) == 1
         finally:
             proc.terminate()
-            proc.wait(timeout=5)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
             up_srv.shutdown()
             up_srv.server_close()

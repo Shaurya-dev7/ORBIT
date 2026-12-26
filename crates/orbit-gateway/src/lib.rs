@@ -23,8 +23,9 @@ pub use health::{DispatchGuard, ProviderHealthRegistry, ProviderHealthSnapshot};
 pub use planner::PlanningEngine;
 pub use pricing::{ModelRate, NormalizedUsage, PricingTable};
 pub use proxy::{
-    resolve_provider_env, BudgetCoordinator, GatewayConfig, GatewayError, LlmGateway,
-    LlmProxyRequest, LlmProxyResponse, LlmStreamResponse,
+    resolve_provider_env, vault_master_key_from_env, BudgetCoordinator, GatewayConfig,
+    GatewayError, LlmGateway, LlmProxyRequest, LlmProxyResponse, LlmStreamResponse,
+    ProjectDispatchContext,
 };
 pub use shaper::{RateLimitConfig, RateLimitShaper};
 pub use streaming::{synthesize_openai_sse_frames, SseTeeAccumulator};

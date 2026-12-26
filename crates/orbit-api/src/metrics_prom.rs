@@ -26,6 +26,7 @@ pub struct OpsCounters {
     pub gc_rows_reclaimed_total: u64,
     pub gc_artifacts_reclaimed_total: u64,
     pub rate_limited_requests_total: u64,
+    pub http_latency: crate::rate_limit::HttpLatencySnapshot,
 }
 
 fn escape_label_value(v: &str) -> String {
@@ -257,6 +258,79 @@ pub fn render_prometheus_metrics(
         out,
         "orbit_rate_limited_requests_total {}",
         ops.rate_limited_requests_total
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP orbit_http_request_duration_seconds HTTP request latency histogram."
+    );
+    let _ = writeln!(out, "# TYPE orbit_http_request_duration_seconds histogram");
+    for (idx, bound) in crate::rate_limit::HTTP_LATENCY_BUCKETS_SECS
+        .iter()
+        .enumerate()
+    {
+        let _ = writeln!(
+            out,
+            "orbit_http_request_duration_seconds_bucket{{le=\"{bound}\"}} {}",
+            ops.http_latency.bucket_counts[idx]
+        );
+    }
+    let _ = writeln!(
+        out,
+        "orbit_http_request_duration_seconds_bucket{{le=\"+Inf\"}} {}",
+        ops.http_latency.total_count
+    );
+    let _ = writeln!(
+        out,
+        "orbit_http_request_duration_seconds_sum {:.6}",
+        ops.http_latency.sum_secs
+    );
+    let _ = writeln!(
+        out,
+        "orbit_http_request_duration_seconds_count {}",
+        ops.http_latency.total_count
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP orbit_http_requests_total Total HTTP requests by status class."
+    );
+    let _ = writeln!(out, "# TYPE orbit_http_requests_total counter");
+    let _ = writeln!(
+        out,
+        "orbit_http_requests_total{{status_class=\"2xx\"}} {}",
+        ops.http_latency.count_2xx
+    );
+    let _ = writeln!(
+        out,
+        "orbit_http_requests_total{{status_class=\"4xx\"}} {}",
+        ops.http_latency.count_4xx
+    );
+    let _ = writeln!(
+        out,
+        "orbit_http_requests_total{{status_class=\"5xx\"}} {}",
+        ops.http_latency.count_5xx
+    );
+
+    let _ = writeln!(
+        out,
+        "# HELP orbit_http_latency_ms Rolling HTTP request latency quantiles in milliseconds."
+    );
+    let _ = writeln!(out, "# TYPE orbit_http_latency_ms gauge");
+    let _ = writeln!(
+        out,
+        "orbit_http_latency_ms{{quantile=\"0.5\"}} {:.3}",
+        ops.http_latency.p50_ms
+    );
+    let _ = writeln!(
+        out,
+        "orbit_http_latency_ms{{quantile=\"0.95\"}} {:.3}",
+        ops.http_latency.p95_ms
+    );
+    let _ = writeln!(
+        out,
+        "orbit_http_latency_ms{{quantile=\"0.99\"}} {:.3}",
+        ops.http_latency.p99_ms
     );
 
     out

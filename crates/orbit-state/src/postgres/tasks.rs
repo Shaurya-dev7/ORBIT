@@ -188,7 +188,7 @@ impl PostgresStore {
                 attempt_epoch: Some(AttemptEpoch::new(0)),
                 execution_mode: ExecutionMode::Live,
                 kind: EventKind::TaskStateChanged,
-                detail: json!({ "from": "created", "to": "queued" }),
+                detail: json!({ "from": serde_json::Value::Null, "to": "created" }),
             },
         )
         .await?;
@@ -334,13 +334,15 @@ impl PostgresStore {
     ) -> Result<Vec<StoredTask>, StateError> {
         let rows = match state {
             Some(s) => {
-                sqlx::query("SELECT * FROM tasks WHERE status = $1 ORDER BY created_at ASC")
-                    .bind(state_to_str(s))
-                    .fetch_all(&self.pool)
-                    .await?
+                sqlx::query(
+                    "SELECT * FROM tasks WHERE status = $1 ORDER BY created_at ASC LIMIT 1000",
+                )
+                .bind(state_to_str(s))
+                .fetch_all(&self.pool)
+                .await?
             }
             None => {
-                sqlx::query("SELECT * FROM tasks ORDER BY created_at ASC")
+                sqlx::query("SELECT * FROM tasks ORDER BY created_at ASC LIMIT 1000")
                     .fetch_all(&self.pool)
                     .await?
             }
@@ -440,7 +442,23 @@ impl PostgresStore {
         let mut stored = row_to_stored_task(&row)?;
 
         if let Err(err) = stored.record.attempt_epoch.verify(presented_epoch) {
-            tx.rollback().await?;
+            insert_event_tx(
+                &mut tx,
+                RecordEventParams {
+                    ts: now,
+                    workflow_id: stored.record.workflow_id,
+                    task_id: Some(task_id),
+                    attempt_epoch: Some(stored.record.attempt_epoch),
+                    execution_mode: stored.execution_mode,
+                    kind: EventKind::ZombieEpochRejected,
+                    detail: json!({
+                        "expected_epoch": stored.record.attempt_epoch,
+                        "presented_epoch": presented_epoch,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await?;
             return Err(err.into());
         }
         stored
@@ -942,6 +960,34 @@ impl PostgresStore {
         params: SettleLlmCallParams,
     ) -> Result<(), StateError> {
         let mut tx = self.pool.begin().await?;
+        let task_row = sqlx::query(
+            "SELECT attempt_epoch, budget_usage_json FROM tasks WHERE task_id = $1 FOR UPDATE",
+        )
+        .bind(params.task_id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StateError::NotFound(format!("task {} not found", params.task_id)))?;
+
+        let current_epoch =
+            AttemptEpoch::new(task_row.try_get::<i64, _>("attempt_epoch")?.max(0) as u64);
+        current_epoch.verify(params.attempt_epoch)?;
+
+        let prev_usage_str: String = task_row.try_get("budget_usage_json")?;
+        let prev_usage: BudgetDelta = serde_json::from_str(&prev_usage_str)?;
+        let next_usage = prev_usage.checked_add(params.actual_delta)?;
+        let ts_str = format_ts(params.ts)?;
+
+        sqlx::query(
+            "UPDATE tasks SET budget_usage_json = $1, updated_at = $2 \
+             WHERE task_id = $3 AND attempt_epoch = $4",
+        )
+        .bind(serde_json::to_string(&next_usage)?)
+        .bind(&ts_str)
+        .bind(params.task_id.as_uuid().to_string())
+        .bind(current_epoch.as_u64() as i64)
+        .execute(&mut *tx)
+        .await?;
+
         sqlx::query("DELETE FROM budget_reservations WHERE reservation_id = $1")
             .bind(params.reservation_id.as_uuid().to_string())
             .execute(&mut *tx)
@@ -995,7 +1041,8 @@ impl PostgresStore {
                    payload_digest = EXCLUDED.payload_digest, \
                    request_digest = EXCLUDED.request_digest, \
                    cost_nano_usd = EXCLUDED.cost_nano_usd, \
-                   created_at = EXCLUDED.created_at",
+                   created_at = EXCLUDED.created_at \
+                 WHERE checkpoints.attempt_epoch <= EXCLUDED.attempt_epoch",
             )
             .bind(cp.task_id.as_uuid().to_string())
             .bind(cp.step_key.as_str())
@@ -1008,6 +1055,40 @@ impl PostgresStore {
             .bind(cp.cost_nano_usd.as_u64() as i64)
             .bind(format_ts(cp.created_at)?)
             .execute(&mut *tx)
+            .await?;
+
+            insert_event_tx(
+                &mut tx,
+                RecordEventParams {
+                    ts: params.ts,
+                    workflow_id: params.workflow_id,
+                    task_id: Some(cp.task_id),
+                    attempt_epoch: Some(cp.attempt_epoch),
+                    execution_mode: params.execution_mode,
+                    kind: EventKind::CheckpointCommitted,
+                    detail: json!({
+                        "step_key": cp.step_key,
+                        "schema_version": cp.schema_version,
+                        "digest": cp.payload_digest,
+                    }),
+                },
+            )
+            .await?;
+        }
+
+        for th in params.thresholds {
+            insert_event_tx(
+                &mut tx,
+                RecordEventParams {
+                    ts: params.ts,
+                    workflow_id: params.workflow_id,
+                    task_id: Some(params.task_id),
+                    attempt_epoch: Some(params.attempt_epoch),
+                    execution_mode: params.execution_mode,
+                    kind: EventKind::BudgetThresholdCrossed,
+                    detail: serde_json::to_value(th)?,
+                },
+            )
             .await?;
         }
 
@@ -1161,12 +1242,116 @@ impl PostgresStore {
                 StateError::NotFound(format!("parent task '{}' not found", params.parent_task_id))
             })?;
         let parent = row_to_stored_task(&parent_row)?;
-        parent.record.attempt_epoch.verify(params.parent_epoch)?;
 
-        let parent_caps = self.list_capability_grants(params.parent_task_id).await?;
-        for (gid, cap, exp) in &params.requested_grant_specs {
-            let _ = parent_caps.delegate(&[(*gid, cap.clone())], *exp, params.now)?;
+        if parent.record.state != TaskState::Running {
+            return Err(CoreError::InvalidTransition {
+                from: parent.record.state,
+                to: TaskState::Running,
+                reason: "spawning a child task requires parent task to be RUNNING".to_string(),
+            }
+            .into());
         }
+
+        if let Err(err) = parent.record.attempt_epoch.verify(params.parent_epoch) {
+            insert_event_tx(
+                &mut tx,
+                RecordEventParams {
+                    ts: params.now,
+                    workflow_id: parent.record.workflow_id,
+                    task_id: Some(parent.record.id),
+                    attempt_epoch: Some(parent.record.attempt_epoch),
+                    execution_mode: parent.execution_mode,
+                    kind: EventKind::ZombieEpochRejected,
+                    detail: json!({
+                        "expected_epoch": parent.record.attempt_epoch,
+                        "presented_epoch": params.parent_epoch,
+                    }),
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(err.into());
+        }
+
+        // Idempotency check on (workflow_id, idempotency_key)
+        if let Some(existing_row) = sqlx::query(
+            "SELECT * FROM tasks WHERE workflow_id = $1 AND idempotency_key = $2 LIMIT 1",
+        )
+        .bind(parent.record.workflow_id.as_uuid().to_string())
+        .bind(params.idempotency_key.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        {
+            let existing = row_to_stored_task(&existing_row)?;
+            if existing.request_digest != params.request_digest {
+                return Err(CoreError::IdempotencyConflict {
+                    key: params.idempotency_key,
+                }
+                .into());
+            }
+            tx.commit().await?;
+            return Ok(existing);
+        }
+
+        // Query capability_grants on `&mut *tx` (never `&self.pool` while holding FOR UPDATE)
+        let grant_rows = sqlx::query(
+            "SELECT grant_id, capability_json, bound_params_json, expires_at, revoked_at \
+             FROM capability_grants WHERE task_id = $1 ORDER BY created_at ASC",
+        )
+        .bind(parent.record.id.as_uuid().to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut parent_caps = CapabilitySet::new();
+        for r in grant_rows {
+            let gid = GrantId::from_uuid(parse_uuid_str(&r.try_get::<String, _>("grant_id")?)?);
+            let cap: orbit_core::Capability =
+                serde_json::from_str(&r.try_get::<String, _>("capability_json")?)?;
+            let bound_json: Option<String> = r.try_get("bound_params_json")?;
+            let bound_params = match bound_json {
+                Some(ref j) if !j.is_empty() => serde_json::from_str(j)?,
+                _ => std::collections::BTreeMap::new(),
+            };
+            let exp = parse_ts(&r.try_get::<String, _>("expires_at")?)?;
+            let rev: Option<String> = r.try_get("revoked_at")?;
+            parent_caps.insert(CapabilityGrant {
+                id: gid,
+                capability: cap,
+                expires_at: exp,
+                revoked: rev.is_some(),
+                bound_params,
+            })?;
+        }
+
+        let mut child_caps = CapabilitySet::new();
+        for (gid, cap, exp) in &params.requested_grant_specs {
+            let delegated = parent_caps
+                .delegate(&[(*gid, cap.clone())], *exp, params.now)
+                .map_err(|e| match e {
+                    CoreError::CapabilityEscalation { reason } => {
+                        CoreError::CapabilityEscalationDenied { reason }
+                    }
+                    other => other,
+                })?;
+            for g in delegated.grants() {
+                child_caps.insert(g.clone())?;
+            }
+        }
+
+        let agent_row =
+            sqlx::query("SELECT * FROM agents WHERE agent_id = $1 AND version = $2 LIMIT 1")
+                .bind(params.agent_id.as_uuid().to_string())
+                .bind(&params.agent_version)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| {
+                    StateError::NotFound(format!(
+                        "agent {}@{} not registered",
+                        params.agent_id, params.agent_version
+                    ))
+                })?;
+        let agent_spec = row_to_agent(&agent_row)?;
+        validate_task_admission(&agent_spec, &child_caps, params.now)?;
+        params.budget_limits.validate()?;
 
         let now_str = format_ts(params.now)?;
         let child_id_str = params.child_task_id.as_uuid().to_string();
@@ -1196,6 +1381,27 @@ impl PostgresStore {
         .bind(&now_str)
         .execute(&mut *tx)
         .await?;
+
+        for g in child_caps.grants() {
+            let bound_json = if g.bound_params.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&g.bound_params)?)
+            };
+            sqlx::query(
+                "INSERT INTO capability_grants \
+                 (grant_id, task_id, capability_json, bound_params_json, expires_at, created_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(g.id.as_uuid().to_string())
+            .bind(&child_id_str)
+            .bind(serde_json::to_string(&g.capability)?)
+            .bind(bound_json)
+            .bind(format_ts(g.expires_at)?)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await?;
+        }
 
         Self::notify_wakeup_tx(&mut tx, "child_spawned", Some(parent.record.workflow_id)).await;
         tx.commit().await?;
@@ -1321,21 +1527,27 @@ impl PostgresStore {
         tenant_id: &orbit_core::TenantId,
         limit: usize,
     ) -> Result<Vec<crate::store::WorkflowProgressRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let bounded_limit = limit.clamp(1, 500) as i64;
         let task_rows = sqlx::query(
             "SELECT t.task_id, t.workflow_id, t.agent_id, t.status, t.attempt_epoch, \
                     t.created_at, t.updated_at, \
                     (SELECT c.step_key FROM checkpoints c WHERE c.task_id = t.task_id \
                      ORDER BY c.created_at DESC LIMIT 1) AS latest_step \
-             FROM tasks t WHERE t.tenant_id = $1 ORDER BY t.updated_at DESC",
+             FROM tasks t WHERE t.tenant_id = $1 ORDER BY t.updated_at DESC LIMIT $2",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .bind(bounded_limit)
+        .fetch_all(&mut *tx)
         .await?;
 
         let mut tasks = Vec::with_capacity(task_rows.len());
+        let mut task_id_strs = Vec::with_capacity(task_rows.len());
         for row in &task_rows {
+            let tid_str: String = row.try_get("task_id")?;
+            task_id_strs.push(tid_str.clone());
             tasks.push(crate::analytics::RawTaskRow {
-                task_id: TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?),
+                task_id: TaskId::from_uuid(parse_uuid_str(&tid_str)?),
                 workflow_id: WorkflowId::from_uuid(parse_uuid_str(
                     &row.try_get::<String, _>("workflow_id")?,
                 )?),
@@ -1353,16 +1565,21 @@ impl PostgresStore {
             });
         }
 
-        let usage_rows = sqlx::query(
-            "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name, \
-                    u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd, \
-                    u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at \
-             FROM usage_records u INNER JOIN tasks t ON t.task_id = u.task_id \
-             WHERE t.tenant_id = $1",
-        )
-        .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
-        .await?;
+        let usage_rows = if task_id_strs.is_empty() {
+            Vec::new()
+        } else {
+            sqlx::query(
+                "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name, \
+                        u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd, \
+                        u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at \
+                 FROM usage_records u \
+                 WHERE u.task_id = ANY($1)",
+            )
+            .bind(&task_id_strs)
+            .fetch_all(&mut *tx)
+            .await?
+        };
+        tx.commit().await?;
 
         let mut usage = Vec::with_capacity(usage_rows.len());
         for row in &usage_rows {

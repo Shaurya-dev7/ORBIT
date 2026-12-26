@@ -203,6 +203,93 @@ pub(super) fn lease_to_dto(l: StoredLease) -> LeaseResponse {
 }
 
 /// `GET /v1/state` — List versioned blackboard keys.
+pub(crate) async fn resolve_project_memory_prefix(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    headers: &HeaderMap,
+    rid: Option<Uuid>,
+) -> Result<Option<String>, ApiError> {
+    let header_proj = headers
+        .get("x-orbit-project")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let locked_proj = if principal.auth_method != orbit_core::AuthMethod::Local {
+        principal.project_id.as_ref().map(|p| p.as_str())
+    } else {
+        None
+    };
+
+    if let Some(locked_pid) = locked_proj {
+        let locked = state
+            .store
+            .get_tenant_project(&principal.tenant_id, locked_pid)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::ProjectNotFound {
+                        project_ref: locked_pid.to_string(),
+                    }),
+                    rid,
+                )
+            })?;
+        if let Some(req_proj) = header_proj {
+            if req_proj != locked.project_id && req_proj != locked.slug {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::PermissionDenied {
+                        action: format!(
+                            "api_key_project_mismatch: key is pinned to project '{}'",
+                            locked.slug
+                        ),
+                    }),
+                    rid,
+                ));
+            }
+        }
+        return Ok(Some(format!("proj:{}:", locked.slug)));
+    }
+
+    if let Some(req_proj) = header_proj {
+        let proj = state
+            .store
+            .get_tenant_project(&principal.tenant_id, req_proj)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::ProjectNotFound {
+                        project_ref: req_proj.to_string(),
+                    }),
+                    rid,
+                )
+            })?;
+        return Ok(Some(format!("proj:{}:", proj.slug)));
+    }
+
+    Ok(None)
+}
+
+pub(crate) fn apply_project_key_prefix(prefix: Option<&str>, key: &str) -> String {
+    match prefix {
+        Some(p) if !key.starts_with(p) => format!("{p}{key}"),
+        _ => key.to_string(),
+    }
+}
+
+pub(crate) fn strip_project_key_prefix(prefix: Option<&str>, key: &str) -> Option<String> {
+    match prefix {
+        Some(p) => key.strip_prefix(p).map(ToString::to_string),
+        None => {
+            if key.starts_with("proj:") {
+                None
+            } else {
+                Some(key.to_string())
+            }
+        }
+    }
+}
+
 pub async fn list_shared_state(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthPrincipal>,
@@ -212,6 +299,7 @@ pub async fn list_shared_state(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let prefix = resolve_project_memory_prefix(&state, &principal, &headers, rid).await?;
     let scope = q
         .scope_kind
         .as_deref()
@@ -225,17 +313,20 @@ pub async fn list_shared_state(
         .map_err(|e| ApiError::from_state(e, rid))?;
     Ok(Json(
         rows.into_iter()
-            .map(|r| StateSummaryDto {
-                scope: r.scope,
-                scope_id: r.scope_id,
-                key: r.key,
-                version: r.version,
-                conflict_policy: r.conflict_policy,
-                offloaded: r.offloaded,
-                expires_at: r.expires_at,
-                updated_at: r.updated_at,
-                summary: r.summary,
-                tags: r.tags,
+            .filter_map(|r| {
+                let visible_key = strip_project_key_prefix(prefix.as_deref(), &r.key)?;
+                Some(StateSummaryDto {
+                    scope: r.scope,
+                    scope_id: r.scope_id,
+                    key: visible_key,
+                    version: r.version,
+                    conflict_policy: r.conflict_policy,
+                    offloaded: r.offloaded,
+                    expires_at: r.expires_at,
+                    updated_at: r.updated_at,
+                    summary: r.summary,
+                    tags: r.tags,
+                })
             })
             .collect(),
     ))
@@ -252,6 +343,7 @@ pub async fn search_shared_state(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let prefix = resolve_project_memory_prefix(&state, &principal, &headers, rid).await?;
 
     let scope_kind = req
         .scope_kind
@@ -339,6 +431,9 @@ pub async fn search_shared_state(
         .map(|t| serde_json::to_value(t).unwrap_or(serde_json::Value::Null));
     let mut hits = Vec::with_capacity(res.hits.len());
     for (idx, h) in res.hits.into_iter().enumerate() {
+        let Some(visible_key) = strip_project_key_prefix(prefix.as_deref(), &h.key) else {
+            continue;
+        };
         let mut hydrated_value = h.hydrated_value;
         let mut hydrated_truncated = h.hydrated_truncated;
         if idx < hydrate_k && hydrated_value.is_none() {
@@ -367,7 +462,7 @@ pub async fn search_shared_state(
         hits.push(StateSearchHitDto {
             scope_kind: h.scope.as_str().to_string(),
             scope_id: h.scope_id,
-            key: h.key,
+            key: visible_key,
             version: h.version,
             summary: h.summary,
             tags: h.tags,
@@ -387,9 +482,10 @@ pub async fn search_shared_state(
         });
     }
 
+    let visible_total = hits.len();
     Ok(Json(SearchStateResponse {
         query: res.query,
-        total_hits: res.total_hits,
+        total_hits: visible_total,
         task_taint,
         hits,
     }))
@@ -405,6 +501,8 @@ pub async fn get_shared_state(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let prefix = resolve_project_memory_prefix(&state, &principal, &headers, rid).await?;
+    let stored_key = apply_project_key_prefix(prefix.as_deref(), &key);
     let scope = StateScope::parse(&scope_kind)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     if scope == StateScope::Workflow {
@@ -425,7 +523,7 @@ pub async fn get_shared_state(
         .read_shared_state(ReadStateParams {
             scope,
             scope_id: scope_id.clone(),
-            key: key.clone(),
+            key: stored_key,
             caller,
             now: OffsetDateTime::now_utc(),
         })
@@ -435,12 +533,16 @@ pub async fn get_shared_state(
             ApiError::from_state(
                 StateError::Core(CoreError::StateNotFound {
                     scope: format!("{}.{scope_id}", scope.as_str()),
-                    key,
+                    key: key.clone(),
                 }),
                 rid,
             )
         })?;
-    Ok(Json(state_entry_to_dto(entry)))
+    let mut dto = state_entry_to_dto(entry);
+    if let Some(visible_key) = strip_project_key_prefix(prefix.as_deref(), &dto.key) {
+        dto.key = visible_key;
+    }
+    Ok(Json(dto))
 }
 
 /// `PUT /v1/state/{scope_kind}/{scope_id}/{key}` — CAS / conflict-policy blackboard write.
@@ -452,6 +554,8 @@ pub async fn put_shared_state(
     Json(req): Json<PutStateRequest>,
 ) -> Result<Json<StateEntryResponse>, ApiError> {
     let rid = req_id(&headers);
+    let prefix = resolve_project_memory_prefix(&state, &principal, &headers, rid).await?;
+    let stored_key = apply_project_key_prefix(prefix.as_deref(), &key);
     let scope = StateScope::parse(&scope_kind)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let (tid, _epoch, caller) = extract_required_task_caller(&headers, rid)?;
@@ -468,7 +572,7 @@ pub async fn put_shared_state(
         .write_shared_state(WriteStateParams {
             scope,
             scope_id,
-            key,
+            key: stored_key,
             value: req.value,
             expected_version: req.expected_version,
             conflict_policy: req.conflict_policy,
@@ -485,7 +589,11 @@ pub async fn put_shared_state(
         })
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-    Ok(Json(state_entry_to_dto(entry)))
+    let mut dto = state_entry_to_dto(entry);
+    if let Some(visible_key) = strip_project_key_prefix(prefix.as_deref(), &dto.key) {
+        dto.key = visible_key;
+    }
+    Ok(Json(dto))
 }
 
 /// `DELETE /v1/state/{scope_kind}/{scope_id}/{key}` — Fenced blackboard key deletion.
@@ -497,6 +605,8 @@ pub async fn delete_shared_state(
     body: Option<Json<DeleteStateRequest>>,
 ) -> Result<StatusCode, ApiError> {
     let rid = req_id(&headers);
+    let prefix = resolve_project_memory_prefix(&state, &principal, &headers, rid).await?;
+    let stored_key = apply_project_key_prefix(prefix.as_deref(), &key);
     let scope = StateScope::parse(&scope_kind)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let (tid, _epoch, caller) = extract_required_task_caller(&headers, rid)?;
@@ -514,7 +624,7 @@ pub async fn delete_shared_state(
         .delete_shared_state(DeleteStateParams {
             scope,
             scope_id,
-            key,
+            key: stored_key,
             expected_version,
             caller,
             now: OffsetDateTime::now_utc(),
@@ -532,6 +642,7 @@ pub async fn commit_state_tx(
     Json(req): Json<StateTxRequest>,
 ) -> Result<Json<StateTxResponse>, ApiError> {
     let rid = req_id(&headers);
+    let prefix = resolve_project_memory_prefix(&state, &principal, &headers, rid).await?;
     let (tid, _epoch, caller) = extract_required_task_caller(&headers, rid)?;
     require_task_access(
         &state,
@@ -560,7 +671,7 @@ pub async fn commit_state_tx(
             } => StateTxOperation::Put {
                 scope,
                 scope_id,
-                key,
+                key: apply_project_key_prefix(prefix.as_deref(), &key),
                 value,
                 expected_version,
                 conflict_policy,
@@ -578,7 +689,7 @@ pub async fn commit_state_tx(
             } => StateTxOperation::Delete {
                 scope,
                 scope_id,
-                key,
+                key: apply_project_key_prefix(prefix.as_deref(), &key),
                 expected_version,
             },
         })
@@ -596,8 +707,22 @@ pub async fn commit_state_tx(
         .map_err(|e| ApiError::from_state(e, rid))?;
 
     Ok(Json(StateTxResponse {
-        results: res.results.into_iter().map(state_entry_to_dto).collect(),
-        deleted_keys: res.deleted_keys,
+        results: res
+            .results
+            .into_iter()
+            .map(|entry| {
+                let mut dto = state_entry_to_dto(entry);
+                if let Some(visible_key) = strip_project_key_prefix(prefix.as_deref(), &dto.key) {
+                    dto.key = visible_key;
+                }
+                dto
+            })
+            .collect(),
+        deleted_keys: res
+            .deleted_keys
+            .into_iter()
+            .map(|k| strip_project_key_prefix(prefix.as_deref(), &k).unwrap_or(k))
+            .collect(),
     }))
 }
 

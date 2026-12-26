@@ -25,6 +25,18 @@ export interface CloudEnv {
   CLOUD_INVITE_CODES?: string;
   CLOUD_PUBLIC_SITE_ORIGINS?: string;
   CLOUD_DEV_AUTH_BYPASS?: string;
+  APP_ENV?: "local" | "staging" | "production";
+  SENTRY_DSN?: string;
+  ERROR_ALERT_WEBHOOK_URL?: string;
+  FEATURE_FLAGS_KV?: {
+    get(key: string): Promise<string | null>;
+    put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>;
+  };
+  SITE_CONFIG_KV?: {
+    get(key: string): Promise<string | null>;
+    put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>;
+    delete(key: string): Promise<void>;
+  };
   ASSETS?: { fetch(req: Request): Promise<Response> };
 }
 

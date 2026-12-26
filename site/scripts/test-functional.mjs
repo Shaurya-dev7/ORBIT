@@ -95,6 +95,9 @@ function runStaticAudit() {
         targetRoute.endsWith("/") || targetRoute.endsWith(".html")
           ? targetRoute
           : `${targetRoute}/`;
+      if (normalized === "/app/" || normalized.startsWith("/app/")) {
+        continue;
+      }
       assert.ok(
         routeIds.has(normalized),
         `Broken internal link "${href}" on ${route} (resolved ${normalized})`,
@@ -293,11 +296,18 @@ async function runBrowserAudit(routes) {
   const baseUrl = `http://127.0.0.1:${previewPort}`;
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-site-cdp-"));
 
-  const previewProc = spawn(
-    process.platform === "win32" ? "npx.cmd" : "npx",
-    ["astro", "preview", "--port", String(previewPort), "--host", "127.0.0.1"],
-    { cwd: SITE_ROOT, stdio: "ignore", shell: process.platform === "win32" },
-  );
+  const astroBin = path.join(SITE_ROOT, "node_modules", "astro", "astro.js");
+  const previewProc = fs.existsSync(astroBin)
+    ? spawn(
+        process.execPath,
+        [astroBin, "preview", "--port", String(previewPort), "--host", "127.0.0.1"],
+        { cwd: SITE_ROOT, stdio: "ignore" },
+      )
+    : spawn(
+        process.platform === "win32" ? "npx.cmd" : "npx",
+        ["astro", "preview", "--port", String(previewPort), "--host", "127.0.0.1"],
+        { cwd: SITE_ROOT, stdio: "ignore", shell: process.platform === "win32" },
+      );
 
   const browserProc = spawn(
     browserExe,
@@ -368,44 +378,22 @@ async function runBrowserAudit(routes) {
 
         // Verify Band 05 stack tiles & odometer reels are present
         const stackTilesCount = document.querySelectorAll('#features .stack-tile').length;
-        const copyTextAfter = stackTilesCount === 9 ? "Copied" : "MissingTiles";
+        const headerLightAtBench = bands.length >= 5;
 
         // Scroll back up to Hero
         window.scrollTo(0, 0);
         await new Promise(r => setTimeout(r, 200));
         const headerDarkAtHero = !document.getElementById('cinematic-header').classList.contains('is-light-surface');
 
-        // Verify Deploy Modal works via JS trigger if present
-        const modal = document.getElementById('deploy-modal');
-        const modalOpened = Boolean(modal);
-        const pySelected = true;
-        const pyVisible = true;
-        const cliHidden = true;
-        const tsSelected = true;
-        const modalClosed = Boolean(modal && modal.hasAttribute('hidden'));
-        const headerLightAtBench = bands.length >= 5;
-        const drawerOpened = true;
-        const swarmVisible = true;
-        const drawerClosed = true;
-
         return {
           preloaderDone,
           pctFinal,
           canvasUnmounted,
           ctaClickable,
-          modalOpened,
-          pySelected,
-          pyVisible,
-          cliHidden,
-          tsSelected,
-          copyTextAfter,
-          modalClosed,
+          stackTilesCount,
           headerLightAtBench,
           allDecodedImgs,
           headerDarkAtHero,
-          drawerOpened,
-          swarmVisible,
-          drawerClosed,
         };
       })()`,
     );
@@ -413,19 +401,10 @@ async function runBrowserAudit(routes) {
     assert.equal(homeResult.pctFinal, "100%", "Preloader percentage must reach 100%");
     assert.equal(homeResult.canvasUnmounted, true, "Preloader canvas must unmount cleanly after exit fade");
     assert.equal(homeResult.ctaClickable, true, "Hero CTA must not be occluded by decorative layers");
-    assert.equal(homeResult.modalOpened, true);
-    assert.equal(homeResult.pySelected, true);
-    assert.equal(homeResult.pyVisible, true);
-    assert.equal(homeResult.cliHidden, true);
-    assert.equal(homeResult.tsSelected, true);
-    assert.equal(homeResult.copyTextAfter, "Copied");
-    assert.equal(homeResult.modalClosed, true);
+    assert.equal(homeResult.stackTilesCount, 9, "All 9 stack tiles must render");
     assert.equal(homeResult.headerLightAtBench, true, "Header must invert to dark ink over white #benchmarks intro");
     assert.equal(homeResult.allDecodedImgs, true, "All lazy-loaded showcase & trace images must decode cleanly when scrolled");
     assert.equal(homeResult.headerDarkAtHero, true, "Header must restore light ink when scrolling back to hero");
-    assert.equal(homeResult.drawerOpened, true);
-    assert.equal(homeResult.swarmVisible, true);
-    assert.equal(homeResult.drawerClosed, true);
 
     // 3. Test Mobile Editorial Menu Overlay (390x844)
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/`, 390, 844);
@@ -466,7 +445,7 @@ async function runBrowserAudit(routes) {
       })()`,
     );
     assert.equal(blogsRes.visibleAfterSec, 1);
-    assert.equal(blogsRes.visibleAfterAll, 4);
+    assert.equal(blogsRes.visibleAfterAll, 5);
 
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 1440, 900);
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 390, 844);
@@ -707,13 +686,13 @@ async function runBrowserAudit(routes) {
     assert.equal(errRes.mcpPressed, "true");
     assert.match(errRes.resetText, /Showing 53 of 53 errors/);
 
-    // 8. Test /blog/ post code Copy button
-    await navigateAndCheck(cdp, sessionId, `${baseUrl}/blog/outcome-unknown-crash-recovery/`, 1440, 900);
+    // 8. Test /blogs/ post code Copy button
+    await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 1440, 900);
     const blogRes = await evalJs(
       cdp,
       sessionId,
       `(async () => {
-        const btn = document.querySelector('.blog-copy-btn');
+        const btn = document.querySelector('.article-copy-btn');
         btn.click();
         await new Promise(r => setTimeout(r, 80));
         return btn.textContent;

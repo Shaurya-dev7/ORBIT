@@ -18,6 +18,115 @@ function constantTimeEqualHex(a: string, b: string): boolean {
   return diff === 0;
 }
 
+const WEBHOOK_MAX_DRIFT_SECS = 300;
+const WEBHOOK_REPLAY_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_REPLAY_CACHE_ENTRIES = 10_000;
+const seenWebhookDeliveries = new Map<string, number>();
+
+export function clearWebhookReplayCacheForTest(): void {
+  seenWebhookDeliveries.clear();
+}
+
+function parseWebhookTimestampSecs(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw > 1e12 ? Math.floor(raw / 1000) : Math.floor(raw);
+  }
+  const str = String(raw).trim();
+  if (!str) return null;
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    const num = Number(str);
+    return num > 1e12 ? Math.floor(num / 1000) : Math.floor(num);
+  }
+  const ms = Date.parse(str);
+  return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+}
+
+function checkWebhookTimestamp(
+  req: Request,
+  payload: Record<string, unknown>,
+  env: CloudEnv,
+): { ok: true } | { ok: false; reason: string } {
+  const headerTs =
+    req.headers.get("webhook-timestamp") ??
+    req.headers.get("x-razorpay-timestamp") ??
+    req.headers.get("x-webhook-timestamp");
+  const bodyTs =
+    (payload.created_at as string | number | undefined) ??
+    (payload.timestamp as string | number | undefined);
+  const rawTs = headerTs ?? bodyTs;
+
+  if (rawTs === undefined || rawTs === null || rawTs === "") {
+    if (env.APP_ENV === "production") {
+      return { ok: false, reason: "Missing webhook timestamp" };
+    }
+    return { ok: true };
+  }
+
+  const tsSecs = parseWebhookTimestampSecs(rawTs);
+  if (tsSecs === null) {
+    return { ok: false, reason: "Invalid webhook timestamp format" };
+  }
+  const nowSecs = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSecs - tsSecs) > WEBHOOK_MAX_DRIFT_SECS) {
+    return {
+      ok: false,
+      reason: `Webhook timestamp drift exceeded ${WEBHOOK_MAX_DRIFT_SECS}s`,
+    };
+  }
+  return { ok: true };
+}
+
+async function isDuplicateWebhookDelivery(
+  env: CloudEnv,
+  provider: "razorpay" | "dodo",
+  deliveryKey: string,
+): Promise<boolean> {
+  const now = Date.now();
+  const fullKey = `webhook_replay:${provider}:${deliveryKey}`;
+  const existing = seenWebhookDeliveries.get(fullKey);
+  if (existing && now - existing < WEBHOOK_REPLAY_TTL_MS) {
+    return true;
+  }
+
+  if (env.SITE_CONFIG_KV) {
+    try {
+      const kvHit = await env.SITE_CONFIG_KV.get(fullKey);
+      if (kvHit) {
+        seenWebhookDeliveries.set(fullKey, now);
+        return true;
+      }
+    } catch {
+      // Fall back to in-memory + orbitd ledger idempotency
+    }
+  }
+  return false;
+}
+
+async function markWebhookDeliveryProcessed(
+  env: CloudEnv,
+  provider: "razorpay" | "dodo",
+  deliveryKey: string,
+): Promise<void> {
+  const now = Date.now();
+  const fullKey = `webhook_replay:${provider}:${deliveryKey}`;
+  if (seenWebhookDeliveries.size >= MAX_REPLAY_CACHE_ENTRIES) {
+    const oldest = seenWebhookDeliveries.keys().next().value;
+    if (oldest) seenWebhookDeliveries.delete(oldest);
+  }
+  seenWebhookDeliveries.set(fullKey, now);
+
+  if (env.SITE_CONFIG_KV) {
+    try {
+      await env.SITE_CONFIG_KV.put(fullKey, new Date(now).toISOString(), {
+        expirationTtl: Math.floor(WEBHOOK_REPLAY_TTL_MS / 1000),
+      });
+    } catch {
+      // Best-effort KV replay persistence
+    }
+  }
+}
+
 export async function verifyHmacSha256Hex(
   secret: string,
   rawBody: string,
@@ -174,44 +283,72 @@ async function issueInvoiceForPayment(
   }
 }
 
-export async function handleDodoWebhook(
+interface ParsedWebhookEvent {
+  eventType: string;
+  paymentId: string;
+  tenantId: string;
+  amountMinorUnits: number;
+  deliveryId: string;
+  amountNanoUsd: number;
+  lineDescription: string;
+  topupDescription: string;
+  minPayloadKey: "amount_cents" | "amount_paise";
+}
+
+type ResolvedPlatformSettings = Awaited<ReturnType<typeof getPlatformSettings>>;
+
+interface PaymentWebhookSpec {
+  provider: "dodo" | "razorpay";
+  providerLabel: string;
+  currency: "USD" | "INR";
+  refPrefix: "dodo" | "rzp";
+  isEnabled: (s: ResolvedPlatformSettings) => boolean;
+  getSignature: (req: Request) => string;
+  getSecret: (env: CloudEnv) => string;
+  minAmount: (s: ResolvedPlatformSettings) => number;
+  minAmountMessage: (s: ResolvedPlatformSettings) => string;
+  missingIdsMessage: string;
+  parseEvent: (
+    req: Request,
+    payload: Record<string, unknown>,
+    settings: ResolvedPlatformSettings,
+  ) => ParsedWebhookEvent;
+}
+
+async function processPaymentWebhook(
   req: Request,
   env: CloudEnv,
-  fetchFn: typeof fetch = fetch,
+  fetchFn: typeof fetch,
+  spec: PaymentWebhookSpec,
 ): Promise<Response> {
   const settings = await getPlatformSettings(env, fetchFn);
-  if (!settings.dodo_enabled) {
+  if (!spec.isEnabled(settings)) {
     await recordWebhookDelivery(env, fetchFn, {
-      provider: "dodo",
+      provider: spec.provider,
       event_type: "payment.disabled",
       external_payment_id: "unknown",
-      external_ref: "dodo:disabled",
+      external_ref: `${spec.refPrefix}:disabled`,
       tenant_id: null,
-      currency: "USD",
+      currency: spec.currency,
       amount_minor_units: 0,
       computed_nano_usd: 0,
       signature_verified: false,
       status: "rejected",
       error_message: "PROVIDER_DISABLED",
-      payload_sanitized_json: { reason: "dodo_enabled=false" },
+      payload_sanitized_json: { reason: `${spec.provider}_enabled=false` },
     });
-    return errorResponse("PROVIDER_DISABLED", "Dodo Payments webhook processing is disabled", 503);
+    return errorResponse("PROVIDER_DISABLED", `${spec.providerLabel} webhook processing is disabled`, 503);
   }
 
   const rawBody = await req.text();
-  const sig =
-    req.headers.get("webhook-signature") ??
-    req.headers.get("x-dodo-signature") ??
-    "";
-  const secret = env.DODO_WEBHOOK_SECRET ?? "";
-  if (!(await verifyHmacSha256Hex(secret, rawBody, sig))) {
+  if (!(await verifyHmacSha256Hex(spec.getSecret(env), rawBody, spec.getSignature(req)))) {
     await recordWebhookDelivery(env, fetchFn, {
-      provider: "dodo",
+      provider: spec.provider,
       event_type: "payment.unauthorized",
       external_payment_id: "unknown",
-      external_ref: "dodo:unauthorized",
+      external_ref: `${spec.refPrefix}:unauthorized`,
       tenant_id: null,
-      currency: "USD",
+      currency: spec.currency,
       amount_minor_units: 0,
       computed_nano_usd: 0,
       signature_verified: false,
@@ -219,7 +356,7 @@ export async function handleDodoWebhook(
       error_message: "UNAUTHORIZED",
       payload_sanitized_json: { reason: "invalid_signature" },
     });
-    return errorResponse("UNAUTHORIZED", "Invalid Dodo webhook signature", 401);
+    return errorResponse("UNAUTHORIZED", `Invalid ${spec.providerLabel} webhook signature`, 401);
   }
 
   let payload: Record<string, unknown>;
@@ -229,78 +366,109 @@ export async function handleDodoWebhook(
     return errorResponse("INVALID_PAYLOAD", "Malformed JSON body", 400);
   }
 
-  const data = (payload.data as Record<string, unknown> | undefined) ?? payload;
-  const metadata = (data.metadata as Record<string, unknown> | undefined) ?? {};
-  const paymentId = String(data.payment_id ?? data.id ?? "").trim();
-  const tenantId = String(metadata.tenant_id ?? data.tenant_id ?? "").trim();
-  const amountCents = Number(data.amount_cents ?? data.total_amount ?? data.amount ?? 0);
-  const eventType = String(payload.type ?? payload.event ?? "payment.succeeded");
-
-  if (!paymentId || !tenantId) {
+  const tsCheck = checkWebhookTimestamp(req, payload, env);
+  if (!tsCheck.ok) {
     await recordWebhookDelivery(env, fetchFn, {
-      provider: "dodo",
-      event_type: eventType,
-      external_payment_id: paymentId || "missing",
-      external_ref: paymentId ? `dodo:${paymentId}` : "dodo:missing",
-      tenant_id: tenantId || null,
-      currency: "USD",
-      amount_minor_units: Number.isInteger(amountCents) ? amountCents : 0,
+      provider: spec.provider,
+      event_type: String(payload.type ?? payload.event ?? "payment.timestamp_expired"),
+      external_payment_id: "unknown",
+      external_ref: `${spec.refPrefix}:timestamp_expired`,
+      tenant_id: null,
+      currency: spec.currency,
+      amount_minor_units: 0,
       computed_nano_usd: 0,
       signature_verified: true,
       status: "rejected",
-      error_message: "Missing payment_id or metadata.tenant_id",
-      payload_sanitized_json: { payment_id: paymentId, tenant_id: tenantId },
+      error_message: tsCheck.reason,
+      payload_sanitized_json: { reason: "timestamp_expired" },
     });
-    return errorResponse(
-      "INVALID_PAYLOAD",
-      "Missing payment_id or metadata.tenant_id",
-      400,
-    );
+    return errorResponse("WEBHOOK_TIMESTAMP_EXPIRED", tsCheck.reason, 401);
   }
-  if (!Number.isInteger(amountCents) || amountCents < settings.min_topup_usd_cents) {
+
+  const ev = spec.parseEvent(req, payload, settings);
+  if (ev.deliveryId && (await isDuplicateWebhookDelivery(env, spec.provider, ev.deliveryId))) {
     await recordWebhookDelivery(env, fetchFn, {
-      provider: "dodo",
-      event_type: eventType,
-      external_payment_id: paymentId,
-      external_ref: `dodo:${paymentId}`,
-      tenant_id: tenantId,
-      currency: "USD",
-      amount_minor_units: Number.isInteger(amountCents) ? amountCents : 0,
+      provider: spec.provider,
+      event_type: ev.eventType,
+      external_payment_id: ev.paymentId || ev.deliveryId,
+      external_ref: ev.paymentId ? `${spec.refPrefix}:${ev.paymentId}` : `${spec.refPrefix}:${ev.deliveryId}`,
+      tenant_id: ev.tenantId || null,
+      currency: spec.currency,
+      amount_minor_units: Number.isInteger(ev.amountMinorUnits) ? ev.amountMinorUnits : 0,
+      computed_nano_usd: 0,
+      signature_verified: true,
+      status: "duplicate",
+      error_message: null,
+      payload_sanitized_json: { payment_id: ev.paymentId, delivery_id: ev.deliveryId, duplicate: true },
+    });
+    return jsonResponse({ ok: true, duplicate: true, idempotent_replay: true }, 200);
+  }
+
+  if (!ev.paymentId || !ev.tenantId) {
+    await recordWebhookDelivery(env, fetchFn, {
+      provider: spec.provider,
+      event_type: ev.eventType,
+      external_payment_id: ev.paymentId || "missing",
+      external_ref: ev.paymentId ? `${spec.refPrefix}:${ev.paymentId}` : `${spec.refPrefix}:missing`,
+      tenant_id: ev.tenantId || null,
+      currency: spec.currency,
+      amount_minor_units: Number.isInteger(ev.amountMinorUnits) ? ev.amountMinorUnits : 0,
       computed_nano_usd: 0,
       signature_verified: true,
       status: "rejected",
-      error_message: `Minimum USD top-up is ${settings.min_topup_usd_cents} cents`,
-      payload_sanitized_json: { payment_id: paymentId, tenant_id: tenantId, amount_cents: amountCents },
+      error_message: spec.missingIdsMessage,
+      payload_sanitized_json: { payment_id: ev.paymentId, tenant_id: ev.tenantId },
     });
-    return errorResponse(
-      "MINIMUM_TOPUP_NOT_MET",
-      `Minimum USD top-up is $${(settings.min_topup_usd_cents / 100).toFixed(2)} (${settings.min_topup_usd_cents} cents)`,
-      400,
-    );
+    return errorResponse("INVALID_PAYLOAD", spec.missingIdsMessage, 400);
   }
 
-  const amountNanoUsd = amountCents * 10_000_000;
-  const externalRef = `dodo:${paymentId}`;
+  const minAmt = spec.minAmount(settings);
+  if (!Number.isInteger(ev.amountMinorUnits) || ev.amountMinorUnits < minAmt) {
+    await recordWebhookDelivery(env, fetchFn, {
+      provider: spec.provider,
+      event_type: ev.eventType,
+      external_payment_id: ev.paymentId,
+      external_ref: `${spec.refPrefix}:${ev.paymentId}`,
+      tenant_id: ev.tenantId,
+      currency: spec.currency,
+      amount_minor_units: Number.isInteger(ev.amountMinorUnits) ? ev.amountMinorUnits : 0,
+      computed_nano_usd: 0,
+      signature_verified: true,
+      status: "rejected",
+      error_message: `Minimum ${spec.currency} top-up is ${minAmt}`,
+      payload_sanitized_json: {
+        payment_id: ev.paymentId,
+        tenant_id: ev.tenantId,
+        [ev.minPayloadKey]: ev.amountMinorUnits,
+      },
+    });
+    return errorResponse("MINIMUM_TOPUP_NOT_MET", spec.minAmountMessage(settings), 400);
+  }
+
+  const externalRef = `${spec.refPrefix}:${ev.paymentId}`;
   const res = await forwardCreditTopup(
     env,
-    tenantId,
-    amountNanoUsd,
+    ev.tenantId,
+    ev.amountNanoUsd,
     externalRef,
-    `Dodo Payments top-up ($${(amountCents / 100).toFixed(2)})`,
+    ev.topupDescription,
     fetchFn,
   );
 
   const ok = res.status >= 200 && res.status < 300;
+  if (ok && ev.deliveryId) {
+    await markWebhookDeliveryProcessed(env, spec.provider, ev.deliveryId);
+  }
   if (ok) {
     await issueInvoiceForPayment(env, fetchFn, {
-      tenant_id: tenantId,
+      tenant_id: ev.tenantId,
       external_ref: externalRef,
-      provider: "dodo",
-      external_payment_id: paymentId,
-      currency: "USD",
-      amount_minor_units: amountCents,
-      credited_nano_usd: amountNanoUsd,
-      line_description: `ORBIT Cloud Prepaid Credits ($${(amountCents / 100).toFixed(2)})`,
+      provider: spec.provider,
+      external_payment_id: ev.paymentId,
+      currency: spec.currency,
+      amount_minor_units: ev.amountMinorUnits,
+      credited_nano_usd: ev.amountNanoUsd,
+      line_description: ev.lineDescription,
     });
   }
   const deliveryStatus = !ok
@@ -309,21 +477,63 @@ export async function handleDodoWebhook(
       ? "duplicate"
       : "credited";
   await recordWebhookDelivery(env, fetchFn, {
-    provider: "dodo",
-    event_type: eventType,
-    external_payment_id: paymentId,
+    provider: spec.provider,
+    event_type: ev.eventType,
+    external_payment_id: ev.paymentId,
     external_ref: externalRef,
-    tenant_id: tenantId,
-    currency: "USD",
-    amount_minor_units: amountCents,
-    computed_nano_usd: amountNanoUsd,
+    tenant_id: ev.tenantId,
+    currency: spec.currency,
+    amount_minor_units: ev.amountMinorUnits,
+    computed_nano_usd: ev.amountNanoUsd,
     signature_verified: true,
     status: deliveryStatus,
     error_message: ok ? null : String(res.body.message ?? `HTTP ${res.status}`),
-    payload_sanitized_json: { payment_id: paymentId, tenant_id: tenantId, amount_cents: amountCents },
+    payload_sanitized_json: {
+      payment_id: ev.paymentId,
+      tenant_id: ev.tenantId,
+      [ev.minPayloadKey]: ev.amountMinorUnits,
+    },
   });
 
   return jsonResponse(res.body, res.status);
+}
+
+export async function handleDodoWebhook(
+  req: Request,
+  env: CloudEnv,
+  fetchFn: typeof fetch = fetch,
+): Promise<Response> {
+  return processPaymentWebhook(req, env, fetchFn, {
+    provider: "dodo",
+    providerLabel: "Dodo Payments",
+    currency: "USD",
+    refPrefix: "dodo",
+    isEnabled: (s) => s.dodo_enabled,
+    getSignature: (r) => r.headers.get("webhook-signature") ?? r.headers.get("x-dodo-signature") ?? "",
+    getSecret: (e) => e.DODO_WEBHOOK_SECRET ?? "",
+    minAmount: (s) => s.min_topup_usd_cents,
+    minAmountMessage: (s) =>
+      `Minimum USD top-up is $${(s.min_topup_usd_cents / 100).toFixed(2)} (${s.min_topup_usd_cents} cents)`,
+    missingIdsMessage: "Missing payment_id or metadata.tenant_id",
+    parseEvent: (r, payload) => {
+      const data = (payload.data as Record<string, unknown> | undefined) ?? payload;
+      const metadata = (data.metadata as Record<string, unknown> | undefined) ?? {};
+      const paymentId = String(data.payment_id ?? data.id ?? "").trim();
+      const tenantId = String(metadata.tenant_id ?? data.tenant_id ?? "").trim();
+      const amountCents = Number(data.amount_cents ?? data.total_amount ?? data.amount ?? 0);
+      return {
+        eventType: String(payload.type ?? payload.event ?? "payment.succeeded"),
+        paymentId,
+        tenantId,
+        amountMinorUnits: amountCents,
+        deliveryId: r.headers.get("webhook-id")?.trim() || (paymentId ? `dodo:${paymentId}` : ""),
+        amountNanoUsd: amountCents * 10_000_000,
+        lineDescription: `ORBIT Cloud Prepaid Credits ($${(amountCents / 100).toFixed(2)})`,
+        topupDescription: `Dodo Payments top-up ($${(amountCents / 100).toFixed(2)})`,
+        minPayloadKey: "amount_cents",
+      };
+    },
+  });
 }
 
 export async function handleRazorpayWebhook(
@@ -331,150 +541,42 @@ export async function handleRazorpayWebhook(
   env: CloudEnv,
   fetchFn: typeof fetch = fetch,
 ): Promise<Response> {
-  const settings = await getPlatformSettings(env, fetchFn);
-  if (!settings.razorpay_enabled) {
-    await recordWebhookDelivery(env, fetchFn, {
-      provider: "razorpay",
-      event_type: "payment.disabled",
-      external_payment_id: "unknown",
-      external_ref: "rzp:disabled",
-      tenant_id: null,
-      currency: "INR",
-      amount_minor_units: 0,
-      computed_nano_usd: 0,
-      signature_verified: false,
-      status: "rejected",
-      error_message: "PROVIDER_DISABLED",
-      payload_sanitized_json: { reason: "razorpay_enabled=false" },
-    });
-    return errorResponse("PROVIDER_DISABLED", "Razorpay webhook processing is disabled", 503);
-  }
-
-  const rawBody = await req.text();
-  const sig = req.headers.get("x-razorpay-signature") ?? "";
-  const secret = env.RAZORPAY_WEBHOOK_SECRET ?? "";
-  if (!(await verifyHmacSha256Hex(secret, rawBody, sig))) {
-    await recordWebhookDelivery(env, fetchFn, {
-      provider: "razorpay",
-      event_type: "payment.unauthorized",
-      external_payment_id: "unknown",
-      external_ref: "rzp:unauthorized",
-      tenant_id: null,
-      currency: "INR",
-      amount_minor_units: 0,
-      computed_nano_usd: 0,
-      signature_verified: false,
-      status: "rejected",
-      error_message: "UNAUTHORIZED",
-      payload_sanitized_json: { reason: "invalid_signature" },
-    });
-    return errorResponse("UNAUTHORIZED", "Invalid Razorpay webhook signature", 401);
-  }
-
-  let body: Record<string, unknown>;
-  try {
-    body = JSON.parse(rawBody) as Record<string, unknown>;
-  } catch {
-    return errorResponse("INVALID_PAYLOAD", "Malformed JSON body", 400);
-  }
-
-  const entity =
-    ((body.payload as Record<string, unknown> | undefined)?.payment as
-      | Record<string, unknown>
-      | undefined)?.entity as Record<string, unknown> | undefined ??
-    body;
-  const notes = (entity.notes as Record<string, unknown> | undefined) ?? {};
-  const paymentId = String(entity.id ?? "").trim();
-  const tenantId = String(notes.tenant_id ?? entity.tenant_id ?? "").trim();
-  const paise = Number(entity.amount ?? 0);
-  const eventType = String(body.event ?? "payment.captured");
-
-  if (!paymentId || !tenantId) {
-    await recordWebhookDelivery(env, fetchFn, {
-      provider: "razorpay",
-      event_type: eventType,
-      external_payment_id: paymentId || "missing",
-      external_ref: paymentId ? `rzp:${paymentId}` : "rzp:missing",
-      tenant_id: tenantId || null,
-      currency: "INR",
-      amount_minor_units: Number.isInteger(paise) ? paise : 0,
-      computed_nano_usd: 0,
-      signature_verified: true,
-      status: "rejected",
-      error_message: "Missing payment id or notes.tenant_id",
-      payload_sanitized_json: { payment_id: paymentId, tenant_id: tenantId },
-    });
-    return errorResponse(
-      "INVALID_PAYLOAD",
-      "Missing payment id or notes.tenant_id",
-      400,
-    );
-  }
-  if (!Number.isInteger(paise) || paise < settings.min_topup_inr_paise) {
-    await recordWebhookDelivery(env, fetchFn, {
-      provider: "razorpay",
-      event_type: eventType,
-      external_payment_id: paymentId,
-      external_ref: `rzp:${paymentId}`,
-      tenant_id: tenantId,
-      currency: "INR",
-      amount_minor_units: Number.isInteger(paise) ? paise : 0,
-      computed_nano_usd: 0,
-      signature_verified: true,
-      status: "rejected",
-      error_message: `Minimum INR top-up is ${settings.min_topup_inr_paise} paise`,
-      payload_sanitized_json: { payment_id: paymentId, tenant_id: tenantId, amount_paise: paise },
-    });
-    return errorResponse(
-      "MINIMUM_TOPUP_NOT_MET",
-      `Minimum INR top-up is ₹${Math.floor(settings.min_topup_inr_paise / 100)} (${settings.min_topup_inr_paise} paise)`,
-      400,
-    );
-  }
-
-  const amountNanoUsd = inrPaiseToNanoUsd(paise, settings.inr_per_usd_rate_millis);
-  const externalRef = `rzp:${paymentId}`;
-  const res = await forwardCreditTopup(
-    env,
-    tenantId,
-    amountNanoUsd,
-    externalRef,
-    `Razorpay INR top-up (₹${Math.floor(paise / 100)})`,
-    fetchFn,
-  );
-
-  const ok = res.status >= 200 && res.status < 300;
-  if (ok) {
-    await issueInvoiceForPayment(env, fetchFn, {
-      tenant_id: tenantId,
-      external_ref: externalRef,
-      provider: "razorpay",
-      external_payment_id: paymentId,
-      currency: "INR",
-      amount_minor_units: paise,
-      credited_nano_usd: amountNanoUsd,
-      line_description: `ORBIT Cloud Prepaid Credits (₹${Math.floor(paise / 100)})`,
-    });
-  }
-  const deliveryStatus = !ok
-    ? "failed"
-    : res.body.idempotent_replay === true
-      ? "duplicate"
-      : "credited";
-  await recordWebhookDelivery(env, fetchFn, {
+  return processPaymentWebhook(req, env, fetchFn, {
     provider: "razorpay",
-    event_type: eventType,
-    external_payment_id: paymentId,
-    external_ref: externalRef,
-    tenant_id: tenantId,
+    providerLabel: "Razorpay",
     currency: "INR",
-    amount_minor_units: paise,
-    computed_nano_usd: amountNanoUsd,
-    signature_verified: true,
-    status: deliveryStatus,
-    error_message: ok ? null : String(res.body.message ?? `HTTP ${res.status}`),
-    payload_sanitized_json: { payment_id: paymentId, tenant_id: tenantId, amount_paise: paise },
+    refPrefix: "rzp",
+    isEnabled: (s) => s.razorpay_enabled,
+    getSignature: (r) => r.headers.get("x-razorpay-signature") ?? "",
+    getSecret: (e) => e.RAZORPAY_WEBHOOK_SECRET ?? "",
+    minAmount: (s) => s.min_topup_inr_paise,
+    minAmountMessage: (s) =>
+      `Minimum INR top-up is ₹${Math.floor(s.min_topup_inr_paise / 100)} (${s.min_topup_inr_paise} paise)`,
+    missingIdsMessage: "Missing payment id or notes.tenant_id",
+    parseEvent: (r, body, settings) => {
+      const entity =
+        ((body.payload as Record<string, unknown> | undefined)?.payment as
+          | Record<string, unknown>
+          | undefined)?.entity as Record<string, unknown> | undefined ??
+        body;
+      const notes = (entity.notes as Record<string, unknown> | undefined) ?? {};
+      const paymentId = String(entity.id ?? "").trim();
+      const tenantId = String(notes.tenant_id ?? entity.tenant_id ?? "").trim();
+      const paise = Number(entity.amount ?? 0);
+      return {
+        eventType: String(body.event ?? "payment.captured"),
+        paymentId,
+        tenantId,
+        amountMinorUnits: paise,
+        deliveryId:
+          r.headers.get("x-razorpay-event-id")?.trim() ||
+          r.headers.get("webhook-id")?.trim() ||
+          (paymentId ? `rzp:${paymentId}` : ""),
+        amountNanoUsd: inrPaiseToNanoUsd(paise, settings.inr_per_usd_rate_millis),
+        lineDescription: `ORBIT Cloud Prepaid Credits (₹${Math.floor(paise / 100)})`,
+        topupDescription: `Razorpay INR top-up (₹${Math.floor(paise / 100)})`,
+        minPayloadKey: "amount_paise",
+      };
+    },
   });
-
-  return jsonResponse(res.body, res.status);
 }

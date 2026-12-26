@@ -13,7 +13,6 @@ async-trait = { workspace = true }
 prost = "0.14"
 serde = { workspace = true }
 serde_json = { workspace = true }
-subtle = "2.6"
 thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }

@@ -135,14 +135,6 @@ pub async fn submit_task(
         });
     }
     let lic_status = enforce_runtime_license(&state, rid).await?;
-    let credit_debit = enforce_and_debit_credits(
-        &state,
-        &principal.tenant_id,
-        orbit_core::MeteredOperation::DurableStep,
-        "POST /v1/tasks",
-        rid,
-    )
-    .await?;
     if let Some(max_tasks) = lic_status.max_concurrent_tasks {
         let counts = state
             .store
@@ -168,19 +160,14 @@ pub async fn submit_task(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    state
-        .store
-        .ensure_workflow(req.workflow_id, &BudgetLimits::default(), now)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
-
-    if let Some(policy) = req.supervision_policy {
-        state
-            .store
-            .set_workflow_supervision_policy(req.workflow_id, policy, now)
-            .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
-    }
+    require_workflow_access(
+        &state,
+        &principal,
+        req.workflow_id,
+        AuthAction::SubmitTask,
+        rid,
+    )
+    .await?;
 
     let mut caps = CapabilitySet::new();
     for g in &req.requested_capabilities {
@@ -199,6 +186,29 @@ pub async fn submit_task(
     let digest = ContentDigest::new(hex::encode(Sha256::digest(&canonical_req)))
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
 
+    let credit_debit = enforce_and_debit_credits(
+        &state,
+        &principal.tenant_id,
+        orbit_core::MeteredOperation::DurableStep,
+        "POST /v1/tasks",
+        rid,
+    )
+    .await?;
+
+    state
+        .store
+        .ensure_workflow(req.workflow_id, &BudgetLimits::default(), now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    if let Some(policy) = req.supervision_policy {
+        state
+            .store
+            .set_workflow_supervision_policy(req.workflow_id, policy, now)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+    }
+
     let auto_steer_topics: Vec<String> = req
         .auto_steer_topics
         .into_iter()
@@ -207,7 +217,7 @@ pub async fn submit_task(
         .take(16)
         .collect();
     let task_id = TaskId::from_uuid(Uuid::new_v4());
-    let stored = state
+    let stored = match state
         .store
         .submit_task(SubmitTaskParams {
             task_id,
@@ -225,7 +235,32 @@ pub async fn submit_task(
             now,
         })
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+    {
+        Ok(s) => s,
+        Err(e) => {
+            let charged = credit_debit
+                .entry
+                .as_ref()
+                .map(|entry| entry.amount_nano_usd.abs())
+                .unwrap_or(0);
+            if charged > 0 {
+                let refund_ref = format!("refund:submit_task:{task_id}");
+                let _ = state
+                    .store
+                    .credit_tenant_balance_idempotent(
+                        &principal.tenant_id,
+                        orbit_core::CreditLedgerKind::Refund,
+                        charged,
+                        Some(&refund_ref),
+                        "Refund failed POST /v1/tasks",
+                        None,
+                        now,
+                    )
+                    .await;
+            }
+            return Err(ApiError::from_state(e, rid));
+        }
+    };
 
     if !auto_steer_topics.is_empty() {
         state

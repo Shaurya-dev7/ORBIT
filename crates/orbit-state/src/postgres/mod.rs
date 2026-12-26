@@ -88,12 +88,14 @@ impl PostgresStore {
     /// Connects to PostgreSQL using [`PostgresConfig`], applying PgBouncer settings and
     /// embedded migrations when `config.run_migrations` is enabled.
     pub async fn connect(config: PostgresConfig) -> Result<Self, StateError> {
+        config.validate()?;
         let opts = config.connect_options()?;
         let pool = PgPoolOptions::new()
             .max_connections(config.max_connections)
             .min_connections(config.min_connections)
             .acquire_timeout(Duration::from_secs(config.acquire_timeout_secs))
             .idle_timeout(Duration::from_secs(config.idle_timeout_secs))
+            .max_lifetime(Duration::from_secs(config.max_lifetime_secs))
             .connect_with(opts)
             .await?;
 
@@ -121,6 +123,16 @@ impl PostgresStore {
         let mut tx = self.pool.begin().await?;
         sqlx::query("SELECT set_config('orbit.current_tenant', $1, true)")
             .bind(tenant_id)
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
+    /// Begins a PostgreSQL system transaction with transaction-local `orbit.bypass_rls = '1'`
+    /// for legitimate cross-tenant dispatcher, reconciliation, artifact GC, and admin operations.
+    pub async fn begin_system_tx(&self) -> Result<Transaction<'_, Postgres>, StateError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SELECT set_config('orbit.bypass_rls', '1', true)")
             .execute(&mut *tx)
             .await?;
         Ok(tx)
@@ -208,7 +220,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<Option<StoredTask>, StateError> {
         let now_str = format_ts(now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT * FROM tasks WHERE status = 'queued' \
              ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC, \
@@ -1058,8 +1070,8 @@ pub(super) async fn insert_event_tx(
         .unwrap_or("task_state_changed")
         .to_string();
     sqlx::query(
-        "INSERT INTO events (ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO events (ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json, tenant_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT tenant_id FROM workflows WHERE workflow_id = $2 LIMIT 1), NULLIF(current_setting('orbit.current_tenant', true), ''), 'default'))",
     )
     .bind(format_ts(params.ts)?)
     .bind(params.workflow_id.as_uuid().to_string())
@@ -1381,7 +1393,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<StartupReconciliationReport, StateError> {
         let now_str = format_ts(now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let mut report = StartupReconciliationReport::default();
 
         let eff_rows = sqlx::query(
@@ -1444,7 +1456,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<SyncReconcileReport, StateError> {
         let now_str = format_ts(now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let mut report = SyncReconcileReport::default();
 
         let b_rows = sqlx::query("SELECT * FROM barriers WHERE status = 'waiting' FOR UPDATE")
@@ -1453,13 +1465,21 @@ impl PostgresStore {
         for br in b_rows {
             let b = row_to_barrier(&br)?;
             let mut states = HashMap::new();
-            for wid in &b.watched_task_ids {
-                if let Some(tr) = sqlx::query("SELECT status FROM tasks WHERE task_id = $1")
-                    .bind(wid.as_uuid().to_string())
-                    .fetch_optional(&mut *tx)
-                    .await?
-                {
-                    states.insert(*wid, str_to_state(&tr.try_get::<String, _>("status")?)?);
+            if !b.watched_task_ids.is_empty() {
+                let watched_strs: Vec<String> = b
+                    .watched_task_ids
+                    .iter()
+                    .map(|wid| wid.as_uuid().to_string())
+                    .collect();
+                let t_rows =
+                    sqlx::query("SELECT task_id, status FROM tasks WHERE task_id = ANY($1)")
+                        .bind(&watched_strs)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                for tr in t_rows {
+                    let tid =
+                        TaskId::from_uuid(parse_uuid_str(&tr.try_get::<String, _>("task_id")?)?);
+                    states.insert(tid, str_to_state(&tr.try_get::<String, _>("status")?)?);
                 }
             }
             let spec = BarrierSpec {
@@ -1646,49 +1666,97 @@ impl PostgresStore {
     pub(super) async fn list_referenced_artifact_digests_impl(
         &self,
     ) -> Result<std::collections::HashSet<String>, StateError> {
+        const PAGE_SIZE: i64 = 1000;
+        let mut tx = self.begin_system_tx().await?;
         let mut out = std::collections::HashSet::new();
 
-        let cp_rows = sqlx::query("SELECT payload_ref_json, payload_digest FROM checkpoints")
-            .fetch_all(&self.pool)
+        let mut offset = 0i64;
+        loop {
+            let cp_rows = sqlx::query(
+                "SELECT payload_ref_json, payload_digest FROM checkpoints ORDER BY task_id, step_key LIMIT $1 OFFSET $2",
+            )
+            .bind(PAGE_SIZE)
+            .bind(offset)
+            .fetch_all(&mut *tx)
             .await?;
-        for r in cp_rows {
-            if let Ok(pref) = r.try_get::<String, _>("payload_ref_json") {
-                crate::store::extract_sha256_digests_into(&pref, &mut out);
+            let count = cp_rows.len() as i64;
+            for r in cp_rows {
+                if let Ok(pref) = r.try_get::<String, _>("payload_ref_json") {
+                    crate::store::extract_sha256_digests_into(&pref, &mut out);
+                }
+                if let Ok(dig) = r.try_get::<String, _>("payload_digest") {
+                    crate::store::extract_sha256_digests_into(&dig, &mut out);
+                }
             }
-            if let Ok(dig) = r.try_get::<String, _>("payload_digest") {
-                crate::store::extract_sha256_digests_into(&dig, &mut out);
+            if count < PAGE_SIZE {
+                break;
             }
+            offset += PAGE_SIZE;
         }
 
-        let ss_rows = sqlx::query(
-            "SELECT payload_ref_json FROM shared_state WHERE payload_ref_json IS NOT NULL",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for r in ss_rows {
-            if let Ok(Some(pref)) = r.try_get::<Option<String>, _>("payload_ref_json") {
-                crate::store::extract_sha256_digests_into(&pref, &mut out);
-            }
-        }
-
-        let cb_rows = sqlx::query("SELECT bundle_json FROM context_bundles")
-            .fetch_all(&self.pool)
+        offset = 0;
+        loop {
+            let ss_rows = sqlx::query(
+                "SELECT payload_ref_json FROM shared_state WHERE payload_ref_json IS NOT NULL ORDER BY scope, scope_id, key LIMIT $1 OFFSET $2",
+            )
+            .bind(PAGE_SIZE)
+            .bind(offset)
+            .fetch_all(&mut *tx)
             .await?;
-        for r in cb_rows {
-            if let Ok(b) = r.try_get::<String, _>("bundle_json") {
-                crate::store::extract_sha256_digests_into(&b, &mut out);
+            let count = ss_rows.len() as i64;
+            for r in ss_rows {
+                if let Ok(Some(pref)) = r.try_get::<Option<String>, _>("payload_ref_json") {
+                    crate::store::extract_sha256_digests_into(&pref, &mut out);
+                }
             }
+            if count < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
         }
 
-        let ev_rows = sqlx::query("SELECT detail_json FROM events")
-            .fetch_all(&self.pool)
+        offset = 0;
+        loop {
+            let cb_rows = sqlx::query(
+                "SELECT bundle_json FROM context_bundles ORDER BY bundle_id LIMIT $1 OFFSET $2",
+            )
+            .bind(PAGE_SIZE)
+            .bind(offset)
+            .fetch_all(&mut *tx)
             .await?;
-        for r in ev_rows {
-            if let Ok(d) = r.try_get::<String, _>("detail_json") {
-                crate::store::extract_sha256_digests_into(&d, &mut out);
+            let count = cb_rows.len() as i64;
+            for r in cb_rows {
+                if let Ok(b) = r.try_get::<String, _>("bundle_json") {
+                    crate::store::extract_sha256_digests_into(&b, &mut out);
+                }
             }
+            if count < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
         }
 
+        offset = 0;
+        loop {
+            let ev_rows =
+                sqlx::query("SELECT detail_json FROM events ORDER BY event_id LIMIT $1 OFFSET $2")
+                    .bind(PAGE_SIZE)
+                    .bind(offset)
+                    .fetch_all(&mut *tx)
+                    .await?;
+            let count = ev_rows.len() as i64;
+            for r in ev_rows {
+                if let Ok(d) = r.try_get::<String, _>("detail_json") {
+                    crate::store::extract_sha256_digests_into(&d, &mut out);
+                }
+            }
+            if count < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
+        }
+
+        tx.commit().await?;
         Ok(out)
     }
 
@@ -2297,6 +2365,13 @@ impl StateStore for PostgresStore {
         self.list_execution_plans_impl().await
     }
 
+    async fn list_execution_plans_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<StoredExecutionPlan>, StateError> {
+        self.list_execution_plans_for_tenant_impl(tenant_id).await
+    }
+
     async fn update_execution_plan(
         &self,
         params: UpdateExecutionPlanParams,
@@ -2416,6 +2491,15 @@ impl StateStore for PostgresStore {
     ) -> Result<crate::store::StoredApiKey, StateError> {
         self.revoke_api_key_impl(tenant_id, key_id, revoked_at)
             .await
+    }
+
+    async fn rename_api_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+        name: &str,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        self.rename_api_key_impl(tenant_id, key_id, name).await
     }
 
     async fn set_agent_tenant(
@@ -2799,6 +2883,150 @@ impl StateStore for PostgresStore {
     ) -> Result<bool, StateError> {
         self.delete_tenant_provider_key_impl(tenant_id, provider)
             .await
+    }
+
+    async fn create_tenant_provider_key(
+        &self,
+        params: crate::store::CreateNamedProviderKeyParams,
+    ) -> Result<crate::store::StoredProviderKeyMeta, StateError> {
+        self.create_tenant_provider_key_impl(params).await
+    }
+
+    async fn update_tenant_provider_key(
+        &self,
+        params: crate::store::UpdateNamedProviderKeyParams,
+    ) -> Result<crate::store::StoredProviderKeyMeta, StateError> {
+        self.update_tenant_provider_key_impl(params).await
+    }
+
+    async fn delete_tenant_provider_key_by_id(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: &str,
+    ) -> Result<bool, StateError> {
+        self.delete_tenant_provider_key_by_id_impl(tenant_id, key_id)
+            .await
+    }
+
+    async fn reorder_tenant_provider_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        ordered_key_ids: &[String],
+        now: OffsetDateTime,
+    ) -> Result<Vec<crate::store::StoredProviderKeyMeta>, StateError> {
+        self.reorder_tenant_provider_keys_impl(tenant_id, ordered_key_ids, now)
+            .await
+    }
+
+    async fn get_tenant_provider_key_encrypted_by_id(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: &str,
+    ) -> Result<Option<crate::store::StoredProviderKeyEncrypted>, StateError> {
+        self.get_tenant_provider_key_encrypted_by_id_impl(tenant_id, key_id)
+            .await
+    }
+
+    async fn list_tenant_provider_keys_encrypted(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredProviderKeyEncrypted>, StateError> {
+        self.list_tenant_provider_keys_encrypted_impl(tenant_id)
+            .await
+    }
+
+    async fn create_tenant_project(
+        &self,
+        params: crate::store::CreateProjectParams,
+    ) -> Result<orbit_core::ProjectRecord, StateError> {
+        self.create_tenant_project_impl(params).await
+    }
+
+    async fn list_tenant_projects(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::ProjectRecord>, StateError> {
+        self.list_tenant_projects_impl(tenant_id).await
+    }
+
+    async fn touch_api_key_usage(
+        &self,
+        key_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.touch_api_key_usage_impl(key_id, now).await
+    }
+
+    async fn record_gateway_usage_event(
+        &self,
+        params: crate::store::RecordGatewayUsageEventParams,
+    ) -> Result<(), StateError> {
+        self.record_gateway_usage_event_impl(params).await
+    }
+
+    async fn list_gateway_usage_events(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        from_ts: OffsetDateTime,
+        to_ts: OffsetDateTime,
+        project_id: Option<&str>,
+    ) -> Result<Vec<crate::store::GatewayUsageEventRow>, StateError> {
+        self.list_gateway_usage_events_impl(tenant_id, from_ts, to_ts, project_id)
+            .await
+    }
+
+    async fn get_tenant_project(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_ref: &str,
+    ) -> Result<Option<orbit_core::ProjectRecord>, StateError> {
+        self.get_tenant_project_impl(tenant_id, project_ref).await
+    }
+
+    async fn update_tenant_project(
+        &self,
+        params: crate::store::UpdateProjectParams,
+    ) -> Result<orbit_core::ProjectRecord, StateError> {
+        self.update_tenant_project_impl(params).await
+    }
+
+    async fn delete_tenant_project(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: &str,
+        force: bool,
+    ) -> Result<bool, StateError> {
+        self.delete_tenant_project_impl(tenant_id, project_id, force)
+            .await
+    }
+
+    async fn reserve_project_daily_budget(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: &str,
+        required_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<i64, StateError> {
+        self.reserve_project_daily_budget_impl(tenant_id, project_id, required_nano_usd, now)
+            .await
+    }
+
+    async fn settle_project_daily_budget(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: &str,
+        reserved_nano_usd: i64,
+        actual_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.settle_project_daily_budget_impl(
+            tenant_id,
+            project_id,
+            reserved_nano_usd,
+            actual_nano_usd,
+            now,
+        )
+        .await
     }
 
     async fn get_or_create_credit_account(
@@ -3333,15 +3561,19 @@ pub(super) fn row_to_pg_api_key(
 ) -> Result<crate::store::StoredApiKey, StateError> {
     let expires_str: Option<String> = r.try_get("expires_at")?;
     let revoked_str: Option<String> = r.try_get("revoked_at")?;
+    let last_used_str: Option<String> = r.try_get("last_used_at").ok().flatten();
     Ok(crate::store::StoredApiKey {
         key_id: parse_uuid_str(&r.try_get::<String, _>("key_id")?)?,
         tenant_id: orbit_core::TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
         name: r.try_get("name")?,
+        project_id: r.try_get("project_id").ok().flatten(),
         key_prefix: r.try_get("key_prefix")?,
         key_hash_sha256: r.try_get("key_hash_sha256")?,
         roles: serde_json::from_str(&r.try_get::<String, _>("roles_json")?)?,
         expires_at: expires_str.as_deref().map(parse_ts).transpose()?,
         revoked_at: revoked_str.as_deref().map(parse_ts).transpose()?,
+        last_used_at: last_used_str.as_deref().map(parse_ts).transpose()?,
+        total_requests: r.try_get("total_requests").unwrap_or(0),
         created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
     })
 }

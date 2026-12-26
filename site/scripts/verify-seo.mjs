@@ -11,14 +11,12 @@ const EXPECTED_ROUTES = [
   "/docs/quickstart/",
   "/docs/capabilities/",
   "/docs/errors/",
-  "/blog/",
-  "/blog/outcome-unknown-crash-recovery/",
-  "/blog/126-agents-in-39mb-rust-kernel/",
   "/blogs/",
   "/blogs/crash-safe-agents-outcome-unknown/",
   "/blogs/four-tier-self-healing-agent-loops/",
   "/blogs/zero-overshoot-nanousd-budgets-24-provider-gateway/",
   "/blogs/zero-trust-agent-security-taint-mcp-pinning/",
+  "/blogs/126-agents-in-39mb-rust-kernel/",
   "/status/",
   "/changelog/",
   "/pricing/",
@@ -160,6 +158,11 @@ for (const route of EXPECTED_ROUTES) {
   const html = fs.readFileSync(filePath, "utf8");
   totalHtmlBytes += Buffer.byteLength(html, "utf8");
 
+  // Placeholder leak check
+  if (html.includes("orbit-os.example.com") || html.includes("00000-00000")) {
+    fail(`${route}: placeholder domain/phone string leaked into built HTML`);
+  }
+
   // Title check
   const titleMatch = html.match(/<title>([^<]+)<\/title>/i);
   if (!titleMatch) {
@@ -270,7 +273,7 @@ for (const route of EXPECTED_ROUTES) {
   const hrefs = [...html.matchAll(/href="(\/[^"]*)"/gi)].map((m) => m[1]);
   for (const rawHref of hrefs) {
     const href = rawHref.split("#")[0].split("?")[0] || "/";
-    if (href.startsWith("/_astro/") || href.startsWith("/assets/") || href === "/favicon.svg" || href === "/og-image.png" || href === "/llms.txt" || href === "/llms-full.txt" || href === "/docs/errors.json" || href === "/docs/search-index.json" || href === "/rss.xml" || href === "/sitemap-index.xml" || href === "/robots.txt") {
+    if (href === "/app" || href.startsWith("/app/") || href.startsWith("/_astro/") || href.startsWith("/assets/") || href === "/favicon.svg" || href === "/og-image.png" || href === "/llms.txt" || href === "/llms-full.txt" || href === "/docs/errors.json" || href === "/docs/search-index.json" || href === "/rss.xml" || href === "/sitemap-index.xml" || href === "/robots.txt") {
       continue;
     }
     const target = routeToFile(href);

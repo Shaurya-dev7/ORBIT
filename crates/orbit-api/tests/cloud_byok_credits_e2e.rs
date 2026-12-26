@@ -207,6 +207,7 @@ async fn cloud_byok_dynamic_pii_and_idempotent_credits_e2e() {
             key_id: Uuid::new_v4(),
             tenant_id: TenantId::default_tenant(),
             name: "global-admin".into(),
+            project_id: None,
             key_prefix: apfx,
             key_hash_sha256: ahash,
             roles: vec![Role::Admin],
@@ -237,6 +238,7 @@ async fn cloud_byok_dynamic_pii_and_idempotent_credits_e2e() {
             key_id: Uuid::new_v4(),
             tenant_id: ta.clone(),
             name: "key-a".into(),
+            project_id: None,
             key_prefix: pfx_a,
             key_hash_sha256: hash_a,
             roles: vec![Role::Admin],
@@ -252,6 +254,7 @@ async fn cloud_byok_dynamic_pii_and_idempotent_credits_e2e() {
             key_id: Uuid::new_v4(),
             tenant_id: tb.clone(),
             name: "key-b".into(),
+            project_id: None,
             key_prefix: pfx_b,
             key_hash_sha256: hash_b,
             roles: vec![Role::Admin],
@@ -760,4 +763,128 @@ async fn cloud_byok_dynamic_pii_and_idempotent_credits_e2e() {
     .await;
     assert_eq!(st, StatusCode::OK);
     assert!(cred_after["balance_nano_usd"].as_i64().unwrap_or(0) > 0);
+
+    // 1. Save display_name + WebP avatar + notification_preferences -> persists across GET
+    let (st, _, prof_full) = send_req(
+        &client,
+        Method::PUT,
+        &format!("{base}/v1/tenant/profile"),
+        &key_a,
+        &[],
+        Some(json!({
+            "display_name": "Shaurya Verma",
+            "avatar_url": "data:image/webp;base64,UklGRh4AAABXRUJQVlA4",
+            "notification_preferences": {
+                "low_balance_alerts": true,
+                "billing_receipts": false,
+                "security_key_alerts": true,
+                "weekly_usage_digest": true
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prof_full}");
+    assert_eq!(prof_full["profile"]["display_name"], "Shaurya Verma");
+    assert_eq!(
+        prof_full["profile"]["avatar_url"],
+        "data:image/webp;base64,UklGRh4AAABXRUJQVlA4"
+    );
+    assert_eq!(
+        prof_full["profile"]["notification_preferences"]["weekly_usage_digest"],
+        true
+    );
+
+    // 2. Partial PUT updating only notification_preferences does NOT clobber display_name, avatar_url, GSTIN, or consent
+    let (st, _, prof_partial) = send_req(
+        &client,
+        Method::PUT,
+        &format!("{base}/v1/tenant/profile"),
+        &key_a,
+        &[],
+        Some(json!({
+            "notification_preferences": {
+                "low_balance_alerts": false,
+                "billing_receipts": true,
+                "security_key_alerts": true,
+                "weekly_usage_digest": false
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prof_partial}");
+    assert_eq!(prof_partial["profile"]["display_name"], "Shaurya Verma");
+    assert_eq!(
+        prof_partial["profile"]["avatar_url"],
+        "data:image/webp;base64,UklGRh4AAABXRUJQVlA4"
+    );
+    assert_eq!(
+        prof_partial["profile"]["billing"]["gstin"],
+        "21ABCDE1234F1Z5"
+    );
+    assert!(prof_partial["profile"]["consent"]["consent_version"].is_string());
+
+    // 3. Toggling compliance_preset dpdp -> standard with apply_compliance_preset: true flips pii_mode to "off"
+    let (st, _, _) = send_req(
+        &client,
+        Method::PUT,
+        &format!("{base}/v1/tenant/profile"),
+        &key_a,
+        &[],
+        Some(json!({
+            "compliance_preset": "dpdp",
+            "apply_compliance_preset": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, g_on) = send_req(
+        &client,
+        Method::GET,
+        &format!("{base}/v1/tenant/guardrails"),
+        &key_a,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(g_on["pii_mode"], "mask");
+
+    let (st, _, _) = send_req(
+        &client,
+        Method::PUT,
+        &format!("{base}/v1/tenant/profile"),
+        &key_a,
+        &[],
+        Some(json!({
+            "compliance_preset": "standard",
+            "apply_compliance_preset": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, g_off) = send_req(
+        &client,
+        Method::GET,
+        &format!("{base}/v1/tenant/guardrails"),
+        &key_a,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(g_off["pii_mode"], "off");
+
+    // 4. SVG avatar returns 400 INVALID_AVATAR_URL
+    let (st, _, svg_err) = send_req(
+        &client,
+        Method::PUT,
+        &format!("{base}/v1/tenant/profile"),
+        &key_a,
+        &[],
+        Some(json!({
+            "avatar_url": "data:image/svg+xml;base64,PHN2Zz4="
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{svg_err}");
 }

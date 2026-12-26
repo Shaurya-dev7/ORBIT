@@ -152,6 +152,7 @@ def test_python_metrics_workers_and_cli(tmp_path: Path) -> None:
             )
             done = _wait_terminal(client, task.task_id)
             assert done.state == TaskState.COMPLETED
+            assert done.output is not None
 
             metrics = client.get_metrics()
             assert metrics.tasks_total == 1
@@ -188,6 +189,7 @@ def test_python_metrics_workers_and_cli(tmp_path: Path) -> None:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=5)
         log_file.close()
         mock_srv.shutdown()
         mock_srv.server_close()

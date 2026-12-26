@@ -206,11 +206,8 @@ class OrbitLangGraphCheckpointer:
 
 def orbit_langgraph_node(
     step_key: str | None = None,
-    *,
-    use_context_builder: bool = False,
 ) -> Callable[[Callable[..., dict[str, Any]]], Callable[..., dict[str, Any]]]:
     """Decorator wrapping a LangGraph node in a durable `ctx.step(...)` checkpoint."""
-    del use_context_builder
 
     def _decorator(fn: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
         resolved_key = step_key or f"lg_node:{fn.__name__}"

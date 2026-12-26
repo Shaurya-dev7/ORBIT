@@ -1,6 +1,5 @@
 //! Constant-time Bearer token authentication for `orbit-grpc`.
 
-use subtle::ConstantTimeEq;
 use tonic::metadata::MetadataValue;
 use tonic::service::Interceptor;
 use tonic::{Request, Status};
@@ -27,15 +26,10 @@ impl BearerAuthConfig {
         }
     }
 
-    /// Constant-time token verification (`subtle::ConstantTimeEq`).
+    /// Constant-time token verification (`orbit_core::constant_time_eq_bytes`).
     #[must_use]
     pub fn verify(&self, presented: &str) -> bool {
-        let expected = self.token.as_bytes();
-        let actual = presented.as_bytes();
-        if expected.len() != actual.len() {
-            return false;
-        }
-        expected.ct_eq(actual).into()
+        orbit_core::constant_time_eq_bytes(self.token.as_bytes(), presented.as_bytes())
     }
 }
 

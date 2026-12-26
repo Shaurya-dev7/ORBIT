@@ -11,10 +11,25 @@ use wasmtime::{Config, Engine, Module, Store, StoreLimits, StoreLimitsBuilder, T
 
 use crate::{SandboxError, SandboxExecRequest, SandboxExecResult, SandboxExecutor, SandboxPayload};
 
+struct SharedEpochTicker {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for SharedEpochTicker {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Hardened Wasmtime executor enforcing memory limits, deterministic fuel, and epoch timeouts.
 #[derive(Clone)]
 pub struct WasmSandboxExecutor {
     engine: Arc<Engine>,
+    _ticker: Arc<SharedEpochTicker>,
 }
 
 impl WasmSandboxExecutor {
@@ -22,11 +37,26 @@ impl WasmSandboxExecutor {
         let mut cfg = Config::new();
         cfg.consume_fuel(true);
         cfg.epoch_interruption(true);
-        let engine = Engine::new(&cfg).map_err(|e| CoreError::SandboxUnavailable {
-            reason: format!("failed to initialize Wasmtime engine: {e}"),
-        })?;
+        let engine = Arc::new(
+            Engine::new(&cfg).map_err(|e| CoreError::SandboxUnavailable {
+                reason: format!("failed to initialize Wasmtime engine: {e}"),
+            })?,
+        );
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let engine_bg = Arc::clone(&engine);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+                engine_bg.increment_epoch();
+            }
+        });
         Ok(Self {
-            engine: Arc::new(engine),
+            engine,
+            _ticker: Arc::new(SharedEpochTicker {
+                stop,
+                handle: Some(handle),
+            }),
         })
     }
 
@@ -69,21 +99,11 @@ impl WasmSandboxExecutor {
                 reason: format!("failed to set Wasm fuel: {e}"),
             })?;
 
-        // Epoch ticker: 10ms per tick.
+        // Shared executor epoch ticker: 10ms per tick.
         let tick_ms: u64 = 10;
         let deadline_ticks = (quota.max_wall_time_ms / tick_ms).max(1);
         store.set_epoch_deadline(deadline_ticks);
         store.epoch_deadline_trap();
-
-        let ticker_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let ticker_stop_bg = Arc::clone(&ticker_stop);
-        let engine_bg = Arc::clone(&self.engine);
-        let ticker_handle = std::thread::spawn(move || {
-            while !ticker_stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(tick_ms));
-                engine_bg.increment_epoch();
-            }
-        });
 
         let started = Instant::now();
         let exec_res = (|| -> Result<serde_json::Value, CoreError> {
@@ -114,8 +134,13 @@ impl WasmSandboxExecutor {
                 let in_ptr = alloc_fn
                     .call(&mut store, in_len)
                     .map_err(|e| classify_wasm_err(&e))?;
+                if in_ptr <= 0 {
+                    return Err(CoreError::SandboxExecutionFailed {
+                        reason: format!("Wasm guest alloc returned invalid pointer {in_ptr}"),
+                    });
+                }
                 mem.write(&mut store, in_ptr as usize, &input_bytes)
-                    .map_err(|e| CoreError::SandboxQuotaExceeded {
+                    .map_err(|e| CoreError::SandboxExecutionFailed {
                         reason: format!("Wasm memory write failed: {e}"),
                     })?;
 
@@ -160,8 +185,6 @@ impl WasmSandboxExecutor {
             })
         })();
 
-        ticker_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = ticker_handle.join();
         let wall_time_ms = started.elapsed().as_millis() as u64;
         let remaining_fuel = store.get_fuel().unwrap_or(0);
         let fuel_consumed = max_fuel.saturating_sub(remaining_fuel);

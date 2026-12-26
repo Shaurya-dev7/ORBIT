@@ -96,8 +96,25 @@ async function verifyJwtWithJwks(
   if (typeof payload.exp === "number" && Date.now() / 1000 >= payload.exp) {
     throw new Error("JWT expired");
   }
-  if (expectedIssuer && payload.iss && payload.iss.replace(/\/+$/, "") !== expectedIssuer) {
-    throw new Error("JWT issuer mismatch");
+  if (expectedIssuer) {
+    if (!payload.iss) {
+      throw new Error("JWT missing issuer claim");
+    }
+    let gotOrigin: string | null = null;
+    let expOrigin: string | null = null;
+    try {
+      gotOrigin = new URL(payload.iss).origin;
+      expOrigin = new URL(expectedIssuer).origin;
+    } catch {
+      // Fall back to normalized string comparison for non-URL issuers
+    }
+    if (gotOrigin && expOrigin) {
+      if (gotOrigin !== expOrigin) {
+        throw new Error("JWT issuer origin mismatch");
+      }
+    } else if (payload.iss.replace(/\/+$/, "") !== expectedIssuer) {
+      throw new Error("JWT issuer mismatch");
+    }
   }
 
   const keys = await fetchJwks(jwksUrl, fetchFn);

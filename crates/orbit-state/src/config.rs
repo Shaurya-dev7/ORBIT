@@ -23,6 +23,7 @@ pub struct PostgresConfig {
     pub min_connections: u32,
     pub acquire_timeout_secs: u64,
     pub idle_timeout_secs: u64,
+    pub max_lifetime_secs: u64,
     pub pgbouncer_compatible: bool,
     pub run_migrations: bool,
     pub mailbox_rate_limit_max: usize,
@@ -37,6 +38,26 @@ impl PostgresConfig {
             .and_then(|v| v.parse().ok())
             .filter(|&v| v > 0)
             .unwrap_or(20);
+        let min_connections = std::env::var("ORBIT_PG_MIN_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2)
+            .min(max_connections);
+        let acquire_timeout_secs = std::env::var("ORBIT_PG_ACQUIRE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(10);
+        let idle_timeout_secs = std::env::var("ORBIT_PG_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(300);
+        let max_lifetime_secs = std::env::var("ORBIT_PG_MAX_LIFETIME_SECS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(1800);
         let pgbouncer_compatible = std::env::var("ORBIT_PG_PGBOUNCER")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         let mailbox_rate_limit_max = std::env::var("ORBIT_MAILBOX_RATE_MAX")
@@ -50,14 +71,38 @@ impl PostgresConfig {
         Self {
             url: url.into(),
             max_connections,
-            min_connections: 2,
-            acquire_timeout_secs: 10,
-            idle_timeout_secs: 300,
+            min_connections,
+            acquire_timeout_secs,
+            idle_timeout_secs,
+            max_lifetime_secs,
             pgbouncer_compatible,
             run_migrations: true,
             mailbox_rate_limit_max,
             mailbox_rate_limit_window_secs,
         }
+    }
+
+    /// Validates bounded connection pool settings, rejecting zero limits cleanly.
+    pub fn validate(&self) -> Result<(), StateError> {
+        if self.max_connections == 0 {
+            return Err(StateError::InvalidState(
+                "PostgresConfig.max_connections must be > 0".to_string(),
+            ));
+        }
+        if self.min_connections > self.max_connections {
+            return Err(StateError::InvalidState(
+                "PostgresConfig.min_connections cannot exceed max_connections".to_string(),
+            ));
+        }
+        if self.acquire_timeout_secs == 0
+            || self.idle_timeout_secs == 0
+            || self.max_lifetime_secs == 0
+        {
+            return Err(StateError::InvalidState(
+                "PostgresConfig pool timeouts/max_lifetime_secs must be > 0".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Builds `sqlx::postgres::PgConnectOptions`, disabling prepared statement caching when

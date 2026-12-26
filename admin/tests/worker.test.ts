@@ -245,6 +245,18 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     );
     expect(traversal.status).toBe(404);
 
+    for (const encoded of [
+      "https://admin.orbit.dev/api/admin/tenants/%2e%2e",
+      "https://admin.orbit.dev/api/admin/tenants/t1%2f..%2f..%2fsecrets/status",
+    ]) {
+      const res = await handleAdminRequest(
+        new Request(encoded, { headers: { authorization: `Bearer ${neonJwt}` } }),
+        baseEnv(),
+        jwksOnly,
+      );
+      expect(res.status).toBe(404);
+    }
+
     const sessionRes = await handleAdminRequest(
       new Request("https://admin.orbit.dev/api/admin/session", {
         headers: { authorization: `Bearer ${neonJwt}` },

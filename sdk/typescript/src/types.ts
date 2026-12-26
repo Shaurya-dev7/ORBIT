@@ -253,7 +253,7 @@ export interface PutStateRequest {
   tags?: string[];
   embedding?: number[] | null;
   embedding_model?: string | null;
-  ttl_secs?: number | null;
+  ttl_seconds?: number | null;
   acl?: Record<string, unknown> | null;
 }
 
@@ -269,7 +269,7 @@ export interface StateTxOp {
   tags?: string[];
   embedding?: number[] | null;
   embedding_model?: string | null;
-  ttl_secs?: number | null;
+  ttl_seconds?: number | null;
 }
 
 export interface StateTxRequest {
@@ -628,7 +628,7 @@ export interface CompactContextRequest {
   task_id: string;
   attempt_epoch: number;
   messages: Array<Record<string, unknown>>;
-  target_tokens?: number;
+  context_window_tokens?: number;
   preserve_recent_turns?: number;
 }
 

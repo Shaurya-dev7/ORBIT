@@ -93,6 +93,9 @@ impl SqliteSynchronousMode {
 #[derive(Debug, Clone)]
 pub struct SqliteConfig {
     pub reader_max_connections: u32,
+    pub acquire_timeout_secs: u64,
+    pub idle_timeout_secs: u64,
+    pub max_lifetime_secs: u64,
     pub busy_timeout: Duration,
     pub enforce_min_sqlite_version: bool,
     pub min_sqlite_version: (u32, u32, u32),
@@ -103,6 +106,12 @@ pub struct SqliteConfig {
 
 impl Default for SqliteConfig {
     fn default() -> Self {
+        let reader_max_connections = std::env::var("ORBIT_SQLITE_READER_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|&v: &u32| v > 0)
+            .map(|v| v.min(32))
+            .unwrap_or(6);
         let rl_max = std::env::var("ORBIT_MAILBOX_RATE_MAX")
             .ok()
             .and_then(|v| v.parse().ok())
@@ -112,7 +121,10 @@ impl Default for SqliteConfig {
             .and_then(|v| v.parse().ok())
             .unwrap_or(10);
         Self {
-            reader_max_connections: 6,
+            reader_max_connections,
+            acquire_timeout_secs: 5,
+            idle_timeout_secs: 300,
+            max_lifetime_secs: 1800,
             busy_timeout: Duration::from_millis(5000),
             enforce_min_sqlite_version: true,
             min_sqlite_version: MIN_SQLITE_VERSION,
@@ -120,6 +132,26 @@ impl Default for SqliteConfig {
             mailbox_rate_limit_max: rl_max,
             mailbox_rate_limit_window_secs: rl_win,
         }
+    }
+}
+
+impl SqliteConfig {
+    /// Validates bounded SQLite reader/writer pool settings, rejecting zero limits cleanly.
+    pub fn validate(&self) -> Result<(), StateError> {
+        if self.reader_max_connections == 0 {
+            return Err(StateError::InvalidState(
+                "SqliteConfig.reader_max_connections must be > 0".to_string(),
+            ));
+        }
+        if self.acquire_timeout_secs == 0
+            || self.idle_timeout_secs == 0
+            || self.max_lifetime_secs == 0
+        {
+            return Err(StateError::InvalidState(
+                "SqliteConfig pool timeouts/max_lifetime_secs must be > 0".to_string(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -173,6 +205,7 @@ impl SqliteStore {
         db_path: &Path,
         config: SqliteConfig,
     ) -> Result<Self, StateError> {
+        config.validate()?;
         let sync_pragma = match config.synchronous_mode {
             SqliteSynchronousMode::Full => SqliteSynchronous::Full,
             SqliteSynchronousMode::Normal => SqliteSynchronous::Normal,
@@ -189,6 +222,7 @@ impl SqliteStore {
 
         let writer_pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(Duration::from_secs(config.acquire_timeout_secs))
             .connect_with(writer_opts)
             .await?;
 
@@ -204,7 +238,10 @@ impl SqliteStore {
             .pragma("temp_store", "MEMORY");
 
         let reader_pool = SqlitePoolOptions::new()
-            .max_connections(config.reader_max_connections.max(1))
+            .max_connections(config.reader_max_connections.min(32))
+            .acquire_timeout(Duration::from_secs(config.acquire_timeout_secs))
+            .idle_timeout(Duration::from_secs(config.idle_timeout_secs))
+            .max_lifetime(Duration::from_secs(config.max_lifetime_secs))
             .connect_with(reader_opts)
             .await?;
 
@@ -2147,6 +2184,13 @@ impl StateStore for SqliteStore {
         self.list_execution_plans_impl().await
     }
 
+    async fn list_execution_plans_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<StoredExecutionPlan>, StateError> {
+        self.list_execution_plans_for_tenant_impl(tenant_id).await
+    }
+
     async fn update_execution_plan(
         &self,
         params: UpdateExecutionPlanParams,
@@ -2266,6 +2310,15 @@ impl StateStore for SqliteStore {
     ) -> Result<crate::store::StoredApiKey, StateError> {
         self.revoke_api_key_impl(tenant_id, key_id, revoked_at)
             .await
+    }
+
+    async fn rename_api_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+        name: &str,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        self.rename_api_key_impl(tenant_id, key_id, name).await
     }
 
     async fn set_agent_tenant(
@@ -2595,6 +2648,150 @@ impl StateStore for SqliteStore {
     ) -> Result<bool, StateError> {
         self.delete_tenant_provider_key_impl(tenant_id, provider)
             .await
+    }
+
+    async fn create_tenant_provider_key(
+        &self,
+        params: crate::store::CreateNamedProviderKeyParams,
+    ) -> Result<crate::store::StoredProviderKeyMeta, StateError> {
+        self.create_tenant_provider_key_impl(params).await
+    }
+
+    async fn update_tenant_provider_key(
+        &self,
+        params: crate::store::UpdateNamedProviderKeyParams,
+    ) -> Result<crate::store::StoredProviderKeyMeta, StateError> {
+        self.update_tenant_provider_key_impl(params).await
+    }
+
+    async fn delete_tenant_provider_key_by_id(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: &str,
+    ) -> Result<bool, StateError> {
+        self.delete_tenant_provider_key_by_id_impl(tenant_id, key_id)
+            .await
+    }
+
+    async fn reorder_tenant_provider_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        ordered_key_ids: &[String],
+        now: OffsetDateTime,
+    ) -> Result<Vec<crate::store::StoredProviderKeyMeta>, StateError> {
+        self.reorder_tenant_provider_keys_impl(tenant_id, ordered_key_ids, now)
+            .await
+    }
+
+    async fn get_tenant_provider_key_encrypted_by_id(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: &str,
+    ) -> Result<Option<crate::store::StoredProviderKeyEncrypted>, StateError> {
+        self.get_tenant_provider_key_encrypted_by_id_impl(tenant_id, key_id)
+            .await
+    }
+
+    async fn list_tenant_provider_keys_encrypted(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredProviderKeyEncrypted>, StateError> {
+        self.list_tenant_provider_keys_encrypted_impl(tenant_id)
+            .await
+    }
+
+    async fn create_tenant_project(
+        &self,
+        params: crate::store::CreateProjectParams,
+    ) -> Result<orbit_core::ProjectRecord, StateError> {
+        self.create_tenant_project_impl(params).await
+    }
+
+    async fn list_tenant_projects(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::ProjectRecord>, StateError> {
+        self.list_tenant_projects_impl(tenant_id).await
+    }
+
+    async fn touch_api_key_usage(
+        &self,
+        key_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.touch_api_key_usage_impl(key_id, now).await
+    }
+
+    async fn record_gateway_usage_event(
+        &self,
+        params: crate::store::RecordGatewayUsageEventParams,
+    ) -> Result<(), StateError> {
+        self.record_gateway_usage_event_impl(params).await
+    }
+
+    async fn list_gateway_usage_events(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        from_ts: OffsetDateTime,
+        to_ts: OffsetDateTime,
+        project_id: Option<&str>,
+    ) -> Result<Vec<crate::store::GatewayUsageEventRow>, StateError> {
+        self.list_gateway_usage_events_impl(tenant_id, from_ts, to_ts, project_id)
+            .await
+    }
+
+    async fn get_tenant_project(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_ref: &str,
+    ) -> Result<Option<orbit_core::ProjectRecord>, StateError> {
+        self.get_tenant_project_impl(tenant_id, project_ref).await
+    }
+
+    async fn update_tenant_project(
+        &self,
+        params: crate::store::UpdateProjectParams,
+    ) -> Result<orbit_core::ProjectRecord, StateError> {
+        self.update_tenant_project_impl(params).await
+    }
+
+    async fn delete_tenant_project(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: &str,
+        force: bool,
+    ) -> Result<bool, StateError> {
+        self.delete_tenant_project_impl(tenant_id, project_id, force)
+            .await
+    }
+
+    async fn reserve_project_daily_budget(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: &str,
+        required_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<i64, StateError> {
+        self.reserve_project_daily_budget_impl(tenant_id, project_id, required_nano_usd, now)
+            .await
+    }
+
+    async fn settle_project_daily_budget(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: &str,
+        reserved_nano_usd: i64,
+        actual_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.settle_project_daily_budget_impl(
+            tenant_id,
+            project_id,
+            reserved_nano_usd,
+            actual_nano_usd,
+            now,
+        )
+        .await
     }
 
     async fn get_or_create_credit_account(
@@ -3126,15 +3323,19 @@ pub(super) fn row_to_tenant(row: &SqliteRow) -> Result<orbit_core::TenantRecord,
 pub(super) fn row_to_api_key(row: &SqliteRow) -> Result<crate::store::StoredApiKey, StateError> {
     let expires_str: Option<String> = row.try_get("expires_at")?;
     let revoked_str: Option<String> = row.try_get("revoked_at")?;
+    let last_used_str: Option<String> = row.try_get("last_used_at").ok().flatten();
     Ok(crate::store::StoredApiKey {
         key_id: parse_uuid(row.try_get("key_id")?)?,
         tenant_id: orbit_core::TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
         name: row.try_get("name")?,
+        project_id: row.try_get("project_id").ok().flatten(),
         key_prefix: row.try_get("key_prefix")?,
         key_hash_sha256: row.try_get("key_hash_sha256")?,
         roles: serde_json::from_str(&row.try_get::<String, _>("roles_json")?)?,
         expires_at: expires_str.as_deref().map(parse_ts).transpose()?,
         revoked_at: revoked_str.as_deref().map(parse_ts).transpose()?,
+        last_used_at: last_used_str.as_deref().map(parse_ts).transpose()?,
+        total_requests: row.try_get("total_requests").unwrap_or(0),
         created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
     })
 }

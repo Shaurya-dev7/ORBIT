@@ -207,17 +207,6 @@ export class OrbitClient {
     return this.requestJson<StateSummaryDto[]>("GET", `/v1/state${suffix}`);
   }
 
-  async getState(
-    scope: StateScope,
-    scopeId: string,
-    key: string,
-  ): Promise<StateEntryResponse> {
-    return this.requestJson<StateEntryResponse>(
-      "GET",
-      `/v1/state/${scope}/${scopeId}/${key}`,
-    );
-  }
-
   async searchState(req: SearchStateRequest): Promise<SearchStateResponse> {
     return this.requestJson<SearchStateResponse>("POST", "/v1/state/search", req);
   }
@@ -303,7 +292,11 @@ export class OrbitClient {
   async runVerification(
     req: RunVerificationRequest,
   ): Promise<VerificationResponse> {
-    return this.requestJson<VerificationResponse>("POST", "/v1/verify", req);
+    return this.requestJson<VerificationResponse>(
+      "POST",
+      "/v1/verifications/run",
+      req,
+    );
   }
 
   async listVerifications(
@@ -547,19 +540,26 @@ export class OrbitClient {
 
   async createApiKey(
     tenantId: string,
-    req: { name: string; roles: string[]; expires_in_days?: number },
+    req: { name: string; roles: string[]; expires_in_seconds?: number },
   ): Promise<{ key: ApiKeyDto; raw_key: string }> {
     return this.requestJson<{ key: ApiKeyDto; raw_key: string }>(
       "POST",
-      `/v1/tenants/${tenantId}/api-keys`,
-      req,
+      "/v1/auth/keys",
+      { tenant_id: tenantId, ...req },
     );
   }
 
-  async exportAudit(tenantId: string): Promise<AuditExportResponse> {
+  async exportAudit(params?: {
+    since?: string;
+    limit?: number;
+  }): Promise<AuditExportResponse> {
+    const qs = new URLSearchParams();
+    if (params?.since) qs.set("since", params.since);
+    if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
     return this.requestJson<AuditExportResponse>(
       "GET",
-      `/v1/tenants/${tenantId}/audit-export`,
+      `/v1/audit/export${suffix}`,
     );
   }
 

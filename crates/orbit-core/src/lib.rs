@@ -78,16 +78,19 @@ pub use checkpoint::{CheckpointKind, CheckpointRecord, ExecutionMode, PayloadRef
 pub use clock::{OrbitClock, VirtualClock};
 pub use cloud::{
     compute_data_export_digest, decide_low_balance_alert, decrypt_tenant_secret,
-    encrypt_tenant_secret, evaluate_credit_access, evaluate_credit_access_with_mode,
-    evaluate_invite_acceptance, hash_invite_token, mask_secret_hint, parse_vault_master_key_hex,
-    redact_profile_for_deletion, validate_and_normalize_gstin, validate_team_invite_role,
+    decrypt_tenant_secret_v2, encrypt_tenant_secret, encrypt_tenant_secret_v2,
+    evaluate_credit_access, evaluate_credit_access_with_mode, evaluate_invite_acceptance,
+    evaluate_project_daily_budget, hash_invite_token, mask_secret_hint, parse_vault_master_key_hex,
+    redact_profile_for_deletion, utc_day_string, validate_and_normalize_gstin, validate_avatar_url,
+    validate_key_display_name, validate_project_slug, validate_team_invite_role,
     validate_workspace_deletion_confirmation, AccountType, CreditAccessOutcome, CreditLedgerKind,
-    CreditPricingSchedule, DpdpConsentRecord, LowBalanceAlertKind, MeteredOperation,
-    TenantActivationStatus, TenantBillingProfile, TenantCreditAccount, TenantGuardrailPolicy,
-    TenantInviteRecord, TenantInviteStatus, TenantMemberRecord, TenantProfile,
+    CreditPricingSchedule, DpdpConsentRecord, LowBalanceAlertKind, MeteredOperation, ProjectRecord,
+    ProjectRoutingMode, ProjectStatus, TenantActivationStatus, TenantBillingProfile,
+    TenantCreditAccount, TenantGuardrailPolicy, TenantInviteRecord, TenantInviteStatus,
+    TenantMemberRecord, TenantNotificationPreferences, TenantProfile, TenantProviderKey,
     DEFAULT_CREDIT_GRACE_HOURS, DEFAULT_DELETION_PURGE_DAYS, DEFAULT_DPDP_NOTICE_PURPOSES,
     DEFAULT_LOW_BALANCE_THRESHOLD_NANO_USD, DEFAULT_MAX_INFLIGHT_OVERDRAFT_NANO_USD,
-    LOW_BALANCE_WARNING_THRESHOLD_NANO_USD,
+    LOW_BALANCE_WARNING_THRESHOLD_NANO_USD, MAX_PROVIDER_KEYS_PER_TENANT,
 };
 pub use comms::{
     check_mailbox_rate_limit, evaluate_supervision, validate_mailbox_or_topic_name,

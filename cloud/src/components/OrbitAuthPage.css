@@ -1,12 +1,14 @@
+/* ORBIT Cloud Auth — Dusk Horizon Obsidian & Titanium-Bronze */
+
 .oap-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  background: #ffffff;
-  color: #0b192c;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  background: #08090c;
+  color: #f5f6f8;
 }
 
-/* 50% Navy Left Panel */
+/* Left Dusk Showcase Panel */
 .oap-left {
   position: relative;
   overflow: hidden;
@@ -14,8 +16,15 @@
   flex-direction: column;
   justify-content: space-between;
   padding: clamp(2rem, 4vw, 3.25rem);
-  background: radial-gradient(120% 90% at 20% 10%, #122847 0%, #0b192c 60%, #07111f 100%);
-  color: #ffffff;
+  background: radial-gradient(
+      120% 90% at 30% 90%,
+      rgba(198, 125, 72, 0.35) 0%,
+      rgba(22, 25, 34, 0.94) 62%,
+      #08090c 100%
+    ),
+    #08090c;
+  color: #f5f6f8;
+  border-right: 1px solid rgba(244, 234, 213, 0.12);
 }
 
 .oap-left-aurora {
@@ -33,19 +42,7 @@
   width: 75%;
   height: 55%;
   border-radius: 999px;
-  background: radial-gradient(circle, rgba(217, 93, 36, 0.24) 0%, transparent 70%);
-  filter: blur(80px);
-}
-
-.oap-left-aurora::after {
-  content: "";
-  position: absolute;
-  bottom: 10%;
-  right: -10%;
-  width: 65%;
-  height: 45%;
-  border-radius: 999px;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.1) 0%, transparent 72%);
+  background: radial-gradient(circle, rgba(229, 152, 75, 0.16) 0%, transparent 70%);
   filter: blur(80px);
 }
 
@@ -65,52 +62,58 @@
   display: inline-flex;
   align-items: center;
   gap: 0.65rem;
-  font-size: 1.15rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: #f5f6f8;
   text-decoration: none;
 }
 
 .oap-brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  border: 1px solid rgba(217, 93, 36, 0.6);
-  background: rgba(217, 93, 36, 0.2);
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  border: 1px solid rgba(229, 152, 75, 0.65);
+  background: rgba(229, 152, 75, 0.14);
   display: grid;
   place-items: center;
-  color: #ff9c6e;
+  color: #f4ead5;
 }
 
 .oap-quote-wrap {
   position: relative;
   z-index: 2;
   max-width: 44ch;
+  padding: 1.25rem 1.35rem;
+  border-radius: 12px;
+  background: rgba(17, 20, 28, 0.78);
+  border: 1px solid rgba(244, 234, 213, 0.14);
+  backdrop-filter: blur(10px);
 }
 
 .oap-quote {
-  margin: 0 0 0.75rem;
-  font-size: clamp(1rem, 1.45vw, 1.2rem);
+  margin: 0 0 0.65rem;
+  font-size: clamp(0.98rem, 1.35vw, 1.12rem);
   line-height: 1.55;
-  color: #ffffff;
+  color: #f5f6f8;
   font-weight: 500;
 }
 
 .oap-quote-author {
-  font-size: 0.82rem;
-  color: #ff9c6e;
+  font-size: 0.8rem;
+  color: #e5984b;
+  font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-/* 30% White Right Auth Form Panel */
+/* Right Obsidian Auth Form Panel */
 .oap-right {
   position: relative;
   display: flex;
   flex-direction: column;
   padding: clamp(1.5rem, 3.5vw, 2.75rem);
-  background: #ffffff;
-  color: #0b192c;
+  background: #0b0d13;
+  color: #f5f6f8;
 }
 
 .oap-top-bar {
@@ -125,14 +128,14 @@
   align-items: center;
   gap: 0.4rem;
   font-size: 0.875rem;
-  font-weight: 600;
-  color: #0b192c;
+  font-weight: 500;
+  color: rgba(245, 246, 248, 0.8);
   text-decoration: none;
   min-height: 36px;
 }
 
 .oap-back-link:hover {
-  color: #d95d24;
+  color: #f4ead5;
 }
 
 .oap-center {
@@ -143,32 +146,36 @@
 
 .oap-box {
   width: 100%;
-  max-width: 390px;
+  max-width: 416px;
   display: grid;
   gap: 0.9rem;
+  background: #11141c;
+  border: 1px solid rgba(244, 234, 213, 0.14);
+  border-radius: 16px;
+  padding: 1.75rem;
 }
 
 .oap-title {
   margin: 0;
-  font-size: 1.7rem;
-  font-weight: 800;
+  font-size: 1.65rem;
+  font-weight: 700;
   letter-spacing: -0.025em;
-  color: #0b192c;
+  color: #f5f6f8;
 }
 
 .oap-sub {
   margin: -0.35rem 0 0.35rem;
   font-size: 0.9rem;
-  color: #475569;
+  color: #b7becb;
 }
 
 .oap-oauth-btn {
   width: 100%;
   min-height: 46px;
   border-radius: 10px;
-  border: 1.5px solid #0b192c;
-  background: #0b192c;
-  color: #ffffff;
+  border: 1px solid rgba(244, 234, 213, 0.22);
+  background: #181c27;
+  color: #f5f6f8;
   font-size: 0.92rem;
   font-weight: 600;
   display: inline-flex;
@@ -180,8 +187,8 @@
 }
 
 .oap-oauth-btn:hover:not(:disabled) {
-  background: #142b4b;
-  border-color: #d95d24;
+  background: #222838;
+  border-color: #e5984b;
   transform: translateY(-1px);
 }
 
@@ -198,7 +205,7 @@
   font-size: 0.72rem;
   font-weight: 700;
   letter-spacing: 0.1em;
-  color: #526075;
+  color: #8a93a4;
 }
 
 .oap-divider::before,
@@ -206,14 +213,14 @@
   content: "";
   flex: 1;
   height: 1px;
-  background: rgba(11, 25, 44, 0.16);
+  background: rgba(244, 234, 213, 0.14);
 }
 
 .oap-field-label {
   display: block;
   font-size: 0.82rem;
   font-weight: 600;
-  color: #0b192c;
+  color: #f5f6f8;
   margin-bottom: 0.4rem;
 }
 
@@ -225,32 +232,33 @@
 
 .oap-input-icon {
   position: absolute;
-  left: 0.85rem;
-  color: #526075;
+  left: 0.9rem;
+  color: #8a93a4;
   pointer-events: none;
   display: grid;
   place-items: center;
+  z-index: 1;
 }
 
 .oap-input {
   width: 100%;
   min-height: 46px;
-  padding: 0 0.9rem 0 2.45rem;
+  padding: 0 2.6rem 0 2.75rem;
   border-radius: 10px;
-  border: 1.5px solid rgba(11, 25, 44, 0.22);
-  background: #f8fafc;
-  color: #0b192c;
+  border: 1px solid rgba(244, 234, 213, 0.2);
+  background: #0c0f16;
+  color: #f5f6f8;
   font-size: 0.9rem;
   outline: none;
 }
 
 .oap-input--plain {
-  padding-left: 0.9rem;
+  padding: 0 0.95rem;
 }
 
 .oap-input:focus {
-  border-color: #d95d24;
-  box-shadow: 0 0 0 3px rgba(217, 93, 36, 0.2);
+  border-color: #e5984b;
+  box-shadow: 0 0 0 3px rgba(229, 152, 75, 0.2);
 }
 
 .oap-mode-row {
@@ -258,16 +266,16 @@
   justify-content: space-between;
   align-items: center;
   font-size: 0.82rem;
-  color: #475569;
+  color: #b7becb;
 }
 
 .oap-text-btn {
   background: none;
   border: 0;
   padding: 0;
-  color: #d95d24;
+  color: #f4ead5;
   font-size: 0.82rem;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -279,17 +287,17 @@
   gap: 0.55rem;
   font-size: 0.78rem;
   line-height: 1.5;
-  color: #475569;
+  color: #b7becb;
   cursor: pointer;
 }
 
 .oap-consent input {
   margin-top: 3px;
-  accent-color: #d95d24;
+  accent-color: #e5984b;
 }
 
 .oap-consent a {
-  color: #0b192c;
+  color: #f4ead5;
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -298,9 +306,9 @@
 .oap-error {
   padding: 0.65rem 0.85rem;
   border-radius: 8px;
-  background: #fff5f2;
-  border: 1px solid #d95d24;
-  color: #9f2d08;
+  background: rgba(248, 113, 113, 0.12);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
   font-size: 0.82rem;
 }
 

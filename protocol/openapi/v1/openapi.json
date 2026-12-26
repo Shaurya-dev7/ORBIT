@@ -4180,6 +4180,159 @@
         "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
       }
     },
+    "/v1/tenants/{tenant_id}/provider-keys": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "List 1-to-N named BYOK provider keys for a tenant in priority order",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Success" }, "401": { "description": "Unauthenticated" } }
+      },
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Add a named BYOK provider key (supports multiple keys per provider)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "201": { "description": "Created" }, "409": { "description": "Name conflict" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/provider-keys/order": {
+      "put": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Reorder failover priority for a tenant's named BYOK keys",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Key not found" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/provider-keys/{key_id}": {
+      "patch": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Rename, rotate, toggle, or edit tags on a named BYOK key",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Key not found" }, "409": { "description": "Name conflict" } }
+      },
+      "delete": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Delete a named BYOK key by key_id",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Key not found" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/provider-keys/{key_id}/verify": {
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Verify decryption and health status of a named BYOK key",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Verified" }, "404": { "description": "Key not found" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/api-keys/{key_id}": {
+      "patch": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Rename an existing orb_... API key without rotating its secret",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "404": { "description": "API key not found" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/dashboard": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Get unified usage, named keys, crashes, and billing dashboard analytics for a tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "range", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "from", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "query", "required": false, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Success" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/projects": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "List isolated projects and daily budget usage for a tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Success" } }
+      },
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Create a new isolated project with optional daily spend cap",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [{ "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "201": { "description": "Created" }, "409": { "description": "Slug conflict" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/projects/{project_id}": {
+      "patch": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Update project daily budget, protection toggle, or routing overrides",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Project not found" } }
+      },
+      "delete": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Delete a tenant project (rejects active tasks unless force=true)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "force", "in": "query", "required": false, "schema": { "type": "boolean" } }
+        ],
+        "responses": { "200": { "description": "Success" }, "409": { "description": "Active tasks" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/projects/{project_id}/memory": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "List isolated project memory entries (proj:<slug>: prefix stripped)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Project not found" } }
+      },
+      "delete": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Clear all isolated memory entries for a project",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Project not found" } }
+      }
+    },
     "/v1/tenant/credits": {
       "get": {
         "tags": ["Multi-Tenancy & Governance"],

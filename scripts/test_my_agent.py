@@ -56,16 +56,24 @@ def main() -> int:
 
     print(f"[2/2] Running durable orbit-sdk task against {root_url}...")
     with OrbitClient(base_url=root_url, api_key=api_key) as client:
+        agent_id = uuid.uuid4()
+        wf_id = uuid.uuid4()
         agent = client.register_agent(
+            agent_id=agent_id,
+            version="1.0.0",
             name=f"self-test-agent-{uuid.uuid4().hex[:6]}",
-            capabilities=["llm:infer"],
+            runtime="python",
+            entrypoint="self_test:main",
+            capability_ceiling=["llm:infer"],
         )
         task = client.submit_task(
-            agent_id=agent["agent_id"],
-            goal="Self-test durable checkpoint step",
-            input_payload={"check": "local_self_test"},
+            workflow_id=wf_id,
+            agent_id=agent.id,
+            agent_version=agent.version,
+            idempotency_key=f"self-test-{uuid.uuid4().hex[:12]}",
+            input_data={"goal": "Self-test durable checkpoint step", "check": "local_self_test"},
         )
-        print(f"  Submitted durable task_id={task['task_id']} status={task['status']}")
+        print(f"  Submitted durable task_id={task.id} state={task.state}")
 
     return 0
 

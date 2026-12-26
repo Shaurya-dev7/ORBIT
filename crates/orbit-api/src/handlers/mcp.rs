@@ -666,6 +666,10 @@ pub async fn mcp_rpc(
                         .get("hydrate_top_k")
                         .and_then(Value::as_u64)
                         .map(|v| (v as usize).min(16));
+                    let prefix = super::coord::resolve_project_memory_prefix(
+                        &state, &principal, &headers, rid,
+                    )
+                    .await?;
                     let res = state
                         .store
                         .search_shared_state(SearchSharedStateParams {
@@ -693,16 +697,18 @@ pub async fn mcp_rpc(
                     let hits: Vec<Value> = res
                         .hits
                         .into_iter()
-                        .map(|h| {
-                            json!({
+                        .filter_map(|h| {
+                            let visible_key =
+                                super::coord::strip_project_key_prefix(prefix.as_deref(), &h.key)?;
+                            Some(json!({
                                 "scope": format!("{:?}", h.scope),
                                 "scope_id": h.scope_id,
-                                "key": h.key,
+                                "key": visible_key,
                                 "summary": h.summary,
                                 "snippet": h.snippet,
                                 "score": h.score,
                                 "hydrated_value": h.hydrated_value,
-                            })
+                            }))
                         })
                         .collect();
                     Ok(rpc_ok(id, mcp_tool_text(json!({ "hits": hits }), false)))

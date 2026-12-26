@@ -19,8 +19,7 @@ use orbit_protocol::{
 };
 use orbit_state::{
     DagNodeInsertParams, RecordEventParams, RecordPlanRevisionParams, SaveExecutionPlanParams,
-    StateError, StateStore, StoredPlanRevision, SubmitDagParams, SubmitTaskParams,
-    UpdateExecutionPlanParams,
+    StateError, StateStore, StoredPlanRevision, SubmitDagParams, UpdateExecutionPlanParams,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -607,6 +606,17 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         Ok(plans.into_iter().map(|p| p.plan).collect())
     }
 
+    pub async fn list_plans_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<ExecutionPlan>, StateError> {
+        let plans = self
+            .store
+            .list_execution_plans_for_tenant(tenant_id)
+            .await?;
+        Ok(plans.into_iter().map(|p| p.plan).collect())
+    }
+
     async fn load_active_agents(
         &self,
         filter_ids: Option<&[AgentId]>,
@@ -669,39 +679,6 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
             }
         }
 
-        if self
-            .store
-            .get_agent(planner_agent_id, "1.0.0")
-            .await?
-            .is_none()
-        {
-            // Register the internal planner blueprint once with an `llm:*` ceiling so
-            // newly-registered models and future replans remain within its immutable
-            // ceiling, while each individual planner task still receives attenuated
-            // per-model grants (`WildcardPolicy::Deny`, 24h TTL).
-            let mut ceiling = CapabilitySet::new();
-            let _ = ceiling.insert(CapabilityGrant {
-                id: GrantId::from_uuid(Uuid::new_v4()),
-                capability: Capability::llm("*", WildcardPolicy::AllowExplicit)?,
-                expires_at: now + TimeDuration::days(3650),
-                revoked: false,
-                bound_params: std::collections::BTreeMap::new(),
-            });
-            let spec = AgentSpec {
-                agent_id: planner_agent_id,
-                version: "1.0.0".to_string(),
-                name: "orbit-internal-planner".to_string(),
-                runtime: "kernel".to_string(),
-                entrypoint: "orbit:planner".to_string(),
-                capability_ceiling: ceiling,
-                default_budget: BudgetLimits::default(),
-                checkpoint_schema_version: 1,
-                status: AgentStatus::Active,
-                created_at: now,
-            };
-            self.store.register_agent(&spec).await?;
-        }
-
         let base_max_tokens = std::env::var("ORBIT_PLANNER_MAX_TOKENS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -730,45 +707,21 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
             let req_bytes = serde_json::to_vec(&body).map_err(StateError::Serialization)?;
             let req_digest = ContentDigest::new(hex::encode(Sha256::digest(&req_bytes)))?;
 
-            let mut attempt_caps = CapabilitySet::new();
-            for g in planner_caps.grants() {
-                let _ = attempt_caps.insert(CapabilityGrant {
-                    id: GrantId::from_uuid(Uuid::new_v4()),
-                    capability: g.capability.clone(),
-                    expires_at: g.expires_at,
-                    revoked: g.revoked,
-                    bound_params: g.bound_params.clone(),
-                });
-            }
-
-            self.store
-                .submit_task(SubmitTaskParams {
-                    task_id: planner_task_id,
-                    workflow_id,
-                    agent_id: planner_agent_id,
-                    agent_version: "1.0.0".to_string(),
-                    priority: "high".to_string(),
-                    idempotency_key: IdempotencyKey::new(format!("planner-{planner_task_id}"))?,
-                    request_digest: req_digest,
-                    input_json: json!({ "internal_planner": true }),
-                    requested_caps: attempt_caps,
-                    budget_limits: *wf_limits,
-                    deadline_at: None,
-                    required_tags: Vec::new(),
-                    now,
-                })
-                .await?;
-            self.store
-                .transition_task(planner_task_id, TaskTransitionTrigger::Admitted, None, now)
-                .await?;
-            self.store
-                .transition_task(
-                    planner_task_id,
-                    TaskTransitionTrigger::Dispatched,
-                    None,
-                    now,
-                )
-                .await?;
+            crate::proxy::submit_internal_kernel_task(
+                &*self.store,
+                planner_agent_id,
+                "orbit-internal-planner",
+                "orbit:planner",
+                workflow_id,
+                planner_task_id,
+                "planner",
+                req_digest,
+                json!({ "internal_planner": true }),
+                &planner_caps,
+                *wf_limits,
+                now,
+            )
+            .await?;
 
             let proxy_res = self
                 .gateway

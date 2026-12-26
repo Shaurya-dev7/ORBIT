@@ -1,0 +1,42 @@
+name: Synthetic Uptime Monitor
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Optional health URL override"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Probe ORBIT Cloud & Kernel Health
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run synthetic health probe
+        env:
+          TARGET_URL: ${{ inputs.target_url || vars.ORBIT_HEALTH_URL }}
+        run: |
+          if [ -z "${TARGET_URL}" ]; then
+            echo "ORBIT_HEALTH_URL is not configured; skipping synthetic probe cleanly."
+            exit 0
+          fi
+          node -e '
+            const url = process.env.TARGET_URL;
+            const start = performance.now();
+            fetch(url, { signal: AbortSignal.timeout(8000) })
+              .then(async (res) => {
+                const ms = Math.round(performance.now() - start);
+                console.log(JSON.stringify({ url, status: res.status, latency_ms: ms }));
+                if (!res.ok) process.exit(1);
+              })
+              .catch((err) => {
+                console.error("Uptime probe failed:", err.message);
+                process.exit(1);
+              });
+          '

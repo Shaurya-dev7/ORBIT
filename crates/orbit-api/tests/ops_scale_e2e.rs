@@ -258,6 +258,7 @@ async fn rate_limiter_brute_force_guard_and_prometheus_metrics_scrape() {
             key_id: Uuid::new_v4(),
             tenant_id: TenantId::default_tenant(),
             name: "ops-admin".into(),
+            project_id: None,
             key_prefix: pfx,
             key_hash_sha256: hash,
             roles: vec![Role::Admin],

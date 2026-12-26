@@ -184,7 +184,8 @@ impl ApiError {
                     | CoreError::LicenseClockRollback { .. }
                     | CoreError::LicenseBindingMismatch { .. }
                     | CoreError::LicenseVersionExceeded { .. }
-                    | CoreError::LicenseExpired { .. } => StatusCode::FORBIDDEN,
+                    | CoreError::LicenseExpired { .. }
+                    | CoreError::ProjectScopeMismatch { .. } => StatusCode::FORBIDDEN,
                     CoreError::Unauthenticated { .. } | CoreError::ApiKeyInvalid { .. } => {
                         StatusCode::UNAUTHORIZED
                     }
@@ -207,7 +208,10 @@ impl ApiError {
                     | CoreError::ToolDefinitionDrift { .. }
                     | CoreError::MessageNotDeliverable { .. }
                     | CoreError::PlanReplanLimitExceeded { .. }
-                    | CoreError::PlanInvalidState { .. } => StatusCode::CONFLICT,
+                    | CoreError::PlanInvalidState { .. }
+                    | CoreError::ProviderKeyNameConflict { .. }
+                    | CoreError::ProjectSlugConflict { .. }
+                    | CoreError::ProjectHasActiveTasks { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
@@ -217,11 +221,14 @@ impl ApiError {
                     | CoreError::ModelNotFound { .. }
                     | CoreError::PlanNotFound { .. }
                     | CoreError::VerificationNotFound { .. }
-                    | CoreError::TenantNotFound { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::TenantNotFound { .. }
+                    | CoreError::ProviderKeyNotFound { .. }
+                    | CoreError::ProjectNotFound { .. } => StatusCode::NOT_FOUND,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }
-                    | CoreError::TenantCreditsExhausted { .. } => StatusCode::PAYMENT_REQUIRED,
+                    | CoreError::TenantCreditsExhausted { .. }
+                    | CoreError::ProjectBudgetExhausted { .. } => StatusCode::PAYMENT_REQUIRED,
                     CoreError::RateLimited { .. }
                     | CoreError::Backpressure { .. }
                     | CoreError::VelocityWatchdogTripped { .. }
@@ -229,6 +236,7 @@ impl ApiError {
                     CoreError::TransientStore { .. }
                     | CoreError::SandboxUnavailable { .. }
                     | CoreError::VaultMasterKeyMissing => StatusCode::SERVICE_UNAVAILABLE,
+                    CoreError::AllProvidersExhausted { .. } => StatusCode::BAD_GATEWAY,
                     CoreError::ToolTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
                     CoreError::EpochOverflow { .. }
                     | CoreError::BudgetOverflow { .. }
@@ -253,7 +261,9 @@ impl ApiError {
                             ),
                         };
                     }
-                    CoreError::InvalidInput { .. } => StatusCode::BAD_REQUEST,
+                    CoreError::InvalidInput { .. } | CoreError::ProviderKeyLimitReached { .. } => {
+                        StatusCode::BAD_REQUEST
+                    }
                 };
                 Self {
                     status,

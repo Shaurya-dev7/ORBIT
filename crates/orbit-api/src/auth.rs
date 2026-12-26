@@ -2,7 +2,9 @@
 
 use axum::http::{header, HeaderMap};
 use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
-use orbit_core::{verify_tenant_active, AuthMethod, AuthPrincipal, CoreError, Role, TenantId};
+use orbit_core::{
+    verify_tenant_active, AuthMethod, AuthPrincipal, CoreError, ProjectId, Role, TenantId,
+};
 use orbit_state::StateStore;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -179,7 +181,11 @@ pub async fn authenticate_request(
     if auth.mode == AuthMode::Local {
         if let Some(expected) = legacy_api_key {
             match presented {
-                Some(tok) if tok == expected => return Ok(AuthPrincipal::local_admin()),
+                Some(tok)
+                    if orbit_core::constant_time_eq_bytes(tok.as_bytes(), expected.as_bytes()) =>
+                {
+                    return Ok(AuthPrincipal::local_admin())
+                }
                 _ => {
                     return Err(CoreError::Unauthenticated {
                         reason: "missing or invalid API key".to_string(),
@@ -236,7 +242,10 @@ pub async fn authenticate_request(
         return Ok(AuthPrincipal {
             subject: format!("key:{}", stored.key_id),
             tenant_id: stored.tenant_id,
-            project_id: None,
+            project_id: stored
+                .project_id
+                .as_deref()
+                .and_then(|s| ProjectId::new(s).ok()),
             roles: stored.roles,
             auth_method: AuthMethod::ApiKey,
         });

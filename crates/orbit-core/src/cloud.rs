@@ -29,6 +29,11 @@ fn byok_aad(tenant_id: &TenantId, provider: &str) -> Vec<u8> {
     format!("orbit:byok:v1:{tenant_id}:{provider}").into_bytes()
 }
 
+/// Builds the domain-separated v2 AAD binding ciphertext to `(tenant_id, key_id, provider)`.
+fn byok_aad_v2(tenant_id: &TenantId, key_id: &str, provider: &str) -> Vec<u8> {
+    format!("orbit:byok:v2:{tenant_id}:{key_id}:{provider}").into_bytes()
+}
+
 /// Parses a 64-character hex-encoded 32-byte AES-256-GCM master key.
 pub fn parse_vault_master_key_hex(hex_str: &str) -> Result<[u8; 32], CoreError> {
     let trimmed = hex_str.trim();
@@ -102,6 +107,64 @@ pub fn decrypt_tenant_secret(
         )
         .map_err(|_| CoreError::InvalidInput {
             reason: "AES-256-GCM authentication/decryption failed".to_string(),
+        })?;
+    String::from_utf8(pt).map_err(|_| CoreError::InvalidInput {
+        reason: "decrypted tenant secret is not valid UTF-8".to_string(),
+    })
+}
+
+/// Encrypts a named tenant provider API key using AES-256-GCM with `(tenant_id, key_id, provider)` AAD binding.
+pub fn encrypt_tenant_secret_v2(
+    master_key: &[u8; 32],
+    nonce: &[u8; 12],
+    tenant_id: &TenantId,
+    key_id: &str,
+    provider: &str,
+    plaintext: &str,
+) -> Result<Vec<u8>, CoreError> {
+    if key_id.trim().is_empty() || provider.trim().is_empty() || plaintext.trim().is_empty() {
+        return Err(CoreError::InvalidInput {
+            reason: "key_id, provider, and api_key must be non-empty".to_string(),
+        });
+    }
+    let cipher = Aes256Gcm::new(master_key.into());
+    let nonce_ref = Nonce::from(*nonce);
+    let aad = byok_aad_v2(tenant_id, key_id, provider);
+    cipher
+        .encrypt(
+            &nonce_ref,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CoreError::InvalidInput {
+            reason: "AES-256-GCM v2 encryption failed".to_string(),
+        })
+}
+
+/// Decrypts a named tenant provider API key using AES-256-GCM, verifying `(tenant_id, key_id, provider)` AAD.
+pub fn decrypt_tenant_secret_v2(
+    master_key: &[u8; 32],
+    nonce: &[u8; 12],
+    tenant_id: &TenantId,
+    key_id: &str,
+    provider: &str,
+    ciphertext: &[u8],
+) -> Result<String, CoreError> {
+    let cipher = Aes256Gcm::new(master_key.into());
+    let nonce_ref = Nonce::from(*nonce);
+    let aad = byok_aad_v2(tenant_id, key_id, provider);
+    let pt = cipher
+        .decrypt(
+            &nonce_ref,
+            Payload {
+                msg: ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| CoreError::InvalidInput {
+            reason: "AES-256-GCM v2 authentication/decryption failed".to_string(),
         })?;
     String::from_utf8(pt).map_err(|_| CoreError::InvalidInput {
         reason: "decrypted tenant secret is not valid UTF-8".to_string(),
@@ -450,12 +513,121 @@ pub fn validate_and_normalize_gstin(raw: &str) -> Result<String, CoreError> {
     Ok(norm)
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Notification preferences stored inside `TenantProfile`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantNotificationPreferences {
+    #[serde(default = "default_true")]
+    pub low_balance_alerts: bool,
+    #[serde(default = "default_true")]
+    pub billing_receipts: bool,
+    #[serde(default = "default_true")]
+    pub security_key_alerts: bool,
+    #[serde(default)]
+    pub weekly_usage_digest: bool,
+}
+
+impl Default for TenantNotificationPreferences {
+    fn default() -> Self {
+        Self {
+            low_balance_alerts: true,
+            billing_receipts: true,
+            security_key_alerts: true,
+            weekly_usage_digest: false,
+        }
+    }
+}
+
+/// Validates an avatar URL or raster data URI (`https://` <= 512 chars or PNG/JPEG/WebP base64 <= 180,000 bytes).
+pub fn validate_avatar_url(raw: &str) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(char::is_control)
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "INVALID_AVATAR_URL: avatar_url cannot be empty or contain whitespace"
+                .to_string(),
+        });
+    }
+    if trimmed.starts_with("https://") {
+        if trimmed.len() > 512 {
+            return Err(CoreError::InvalidInput {
+                reason: "INVALID_AVATAR_URL: https avatar_url exceeds 512 characters".to_string(),
+            });
+        }
+        return Ok(trimmed.to_string());
+    }
+    let prefix_len = if trimmed.starts_with("data:image/png;base64,") {
+        ("png", "data:image/png;base64,".len())
+    } else if trimmed.starts_with("data:image/jpeg;base64,") {
+        ("jpeg", "data:image/jpeg;base64,".len())
+    } else if trimmed.starts_with("data:image/webp;base64,") {
+        ("webp", "data:image/webp;base64,".len())
+    } else {
+        return Err(CoreError::InvalidInput {
+            reason:
+                "INVALID_AVATAR_URL: only https:// URLs or png/jpeg/webp base64 data URIs are allowed"
+                    .to_string(),
+        });
+    };
+
+    if trimmed.len() > 180_000 {
+        return Err(CoreError::InvalidInput {
+            reason: "INVALID_AVATAR_URL: avatar data URI exceeds 180000 bytes".to_string(),
+        });
+    }
+
+    let b64_payload = &trimmed[prefix_len.1..];
+    // Decode at least the first 16 bytes (24 base64 chars, aligned to 4) to verify genuine binary magic bytes.
+    let sample_len = b64_payload.len().min(24);
+    let aligned_len = sample_len - (sample_len % 4);
+    if aligned_len < 4 {
+        return Err(CoreError::InvalidInput {
+            reason: "INVALID_AVATAR_CONTENT: empty or truncated image payload".to_string(),
+        });
+    }
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        &b64_payload[..aligned_len],
+    )
+    .map_err(|_| CoreError::InvalidInput {
+        reason: "INVALID_AVATAR_CONTENT: malformed base64 avatar payload".to_string(),
+    })?;
+
+    let valid_magic = match prefix_len.0 {
+        "png" => decoded.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        "jpeg" => decoded.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "webp" => decoded.len() >= 12 && &decoded[0..4] == b"RIFF" && &decoded[8..12] == b"WEBP",
+        _ => false,
+    };
+
+    if !valid_magic {
+        return Err(CoreError::InvalidInput {
+            reason:
+                "INVALID_AVATAR_CONTENT: image binary signature does not match declared MIME type"
+                    .to_string(),
+        });
+    }
+
+    Ok(trimmed.to_string())
+}
+
 /// Progressive workspace onboarding, DPDP consent, and GST billing profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TenantProfile {
     pub tenant_id: TenantId,
     pub account_type: AccountType,
     pub workspace_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub notification_preferences: TenantNotificationPreferences,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_slug: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -495,6 +667,22 @@ impl TenantProfile {
             return Err(CoreError::InvalidInput {
                 reason: "workspace_name must be 2..=120 characters".to_string(),
             });
+        }
+        if let Some(dn) = &self.display_name {
+            let t = dn.trim();
+            if t.chars().count() < 2
+                || t.chars().count() > 120
+                || t.chars().any(char::is_control)
+                || t.contains('<')
+                || t.contains('>')
+            {
+                return Err(CoreError::InvalidInput {
+                    reason: "display_name must be 2..=120 safe characters without '<', '>', or control chars".to_string(),
+                });
+            }
+        }
+        if let Some(av) = &self.avatar_url {
+            validate_avatar_url(av)?;
         }
         if let Some(slug) = &self.workspace_slug {
             let s = slug.trim();
@@ -668,6 +856,8 @@ pub fn validate_workspace_deletion_confirmation(
 pub fn redact_profile_for_deletion(profile: &TenantProfile, now: OffsetDateTime) -> TenantProfile {
     let mut next = profile.clone();
     next.workspace_name = "Deleted Workspace".to_string();
+    next.display_name = None;
+    next.avatar_url = None;
     next.role_title = None;
     next.team_size = None;
     next.billing.phone = None;
@@ -884,4 +1074,231 @@ impl TenantActivationStatus {
             total_steps: 5,
         }
     }
+}
+
+/// Maximum number of named BYOK provider keys per tenant.
+pub const MAX_PROVIDER_KEYS_PER_TENANT: usize = 50;
+
+/// Reserved project slugs that cannot be claimed by tenant projects.
+const RESERVED_PROJECT_SLUGS: &[&str] = &["default", "admin", "system", "api", "mcp"];
+
+/// Validates and normalizes a user-defined display name for BYOK or ORBIT API keys (`1..=64` chars).
+pub fn validate_key_display_name(raw: &str) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return Err(CoreError::InvalidInput {
+            reason: "key name must be between 1 and 64 characters".to_string(),
+        });
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c == '<' || c == '>')
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "key name contains forbidden control or HTML characters".to_string(),
+        });
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates and normalizes a project slug (`2..=48` chars, lowercase `[a-z0-9-]`, no reserved words).
+pub fn validate_project_slug(raw: &str) -> Result<String, CoreError> {
+    let slug = raw.trim().to_ascii_lowercase();
+    if slug.len() < 2 || slug.len() > 48 {
+        return Err(CoreError::InvalidInput {
+            reason: "project slug must be 2..=48 characters".to_string(),
+        });
+    }
+    if slug.contains("..")
+        || slug.contains('/')
+        || slug.contains('\\')
+        || slug.contains('\0')
+        || slug.contains("--")
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "project slug contains invalid path or separator sequence".to_string(),
+        });
+    }
+    let bytes = slug.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "project slug must use lowercase alphanumeric characters and single hyphens"
+                .to_string(),
+        });
+    }
+    if RESERVED_PROJECT_SLUGS.contains(&slug.as_str()) {
+        return Err(CoreError::InvalidInput {
+            reason: format!("project slug '{slug}' is reserved"),
+        });
+    }
+    Ok(slug)
+}
+
+/// Named BYOK provider key metadata (`orbit-core` domain record; never contains plaintext).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantProviderKey {
+    pub key_id: String,
+    pub tenant_id: TenantId,
+    pub name: String,
+    pub provider: String,
+    pub key_hint: String,
+    pub key_version: i64,
+    pub priority_rank: i32,
+    pub enabled: bool,
+    pub role_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting_balance_nano_usd: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_reported_remaining_nano_usd: Option<i64>,
+    pub last_health_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_health_http_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_health_message: Option<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_health_checked_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// Routing mode for a tenant project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectRoutingMode {
+    #[default]
+    SimpleAutoFailover,
+    AdvancedRoleRouting,
+}
+
+impl ProjectRoutingMode {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::SimpleAutoFailover => "simple_auto_failover",
+            Self::AdvancedRoleRouting => "advanced_role_routing",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, CoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "simple_auto_failover" | "simple" => Ok(Self::SimpleAutoFailover),
+            "advanced_role_routing" | "advanced" => Ok(Self::AdvancedRoleRouting),
+            other => Err(CoreError::InvalidInput {
+                reason: format!("unsupported project routing_mode '{other}'"),
+            }),
+        }
+    }
+}
+
+/// Lifecycle status of a tenant project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectStatus {
+    #[default]
+    Active,
+    Paused,
+    Archived,
+}
+
+impl ProjectStatus {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, CoreError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" => Ok(Self::Active),
+            "paused" => Ok(Self::Paused),
+            "archived" => Ok(Self::Archived),
+            other => Err(CoreError::InvalidInput {
+                reason: format!("unsupported project status '{other}'"),
+            }),
+        }
+    }
+}
+
+/// Tenant project configuration & daily budget record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRecord {
+    pub project_id: String,
+    pub tenant_id: TenantId,
+    pub slug: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub daily_budget_nano_usd: Option<i64>,
+    pub daily_spent_nano_usd: i64,
+    pub budget_day_utc: String,
+    pub protection_enabled: bool,
+    pub pii_preset_override: Option<String>,
+    pub routing_mode: ProjectRoutingMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_provider_key_ids: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    pub routing_config_json: Option<String>,
+    pub status: ProjectStatus,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// Formats `now` as `YYYY-MM-DD` in UTC (zero system-clock calls).
+#[must_use]
+pub fn utc_day_string(now: OffsetDateTime) -> String {
+    let utc = now.to_offset(time::UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02}",
+        utc.year(),
+        u8::from(utc.month()),
+        utc.day()
+    )
+}
+
+/// Pure integer `NanoUsd` evaluation of a project's daily spend cap.
+/// Returns remaining nano-USD after `required_nano_usd` (or `i64::MAX` when uncapped).
+pub fn evaluate_project_daily_budget(
+    project: &ProjectRecord,
+    required_nano_usd: i64,
+    today_utc: &str,
+) -> Result<i64, CoreError> {
+    if required_nano_usd < 0 {
+        return Err(CoreError::InvalidBudgetConfig {
+            reason: "required_nano_usd must be non-negative".to_string(),
+        });
+    }
+    let Some(limit) = project.daily_budget_nano_usd else {
+        return Ok(i64::MAX);
+    };
+    if limit < 0 {
+        return Err(CoreError::InvalidBudgetConfig {
+            reason: "daily_budget_nano_usd must be non-negative".to_string(),
+        });
+    }
+    let effective_spent = if project.budget_day_utc == today_utc {
+        project.daily_spent_nano_usd.max(0)
+    } else {
+        0
+    };
+    let next_spent = effective_spent.saturating_add(required_nano_usd);
+    if next_spent > limit {
+        return Err(CoreError::ProjectBudgetExhausted {
+            project_id: project.project_id.clone(),
+            daily_budget_nano_usd: limit,
+            daily_spent_nano_usd: effective_spent,
+        });
+    }
+    Ok(limit - next_spent)
 }

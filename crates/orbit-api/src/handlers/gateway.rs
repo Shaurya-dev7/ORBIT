@@ -7,7 +7,7 @@ pub async fn llm_chat_completions(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthPrincipal>,
     headers: HeaderMap,
-    Json(body): Json<serde_json::Value>,
+    Json(mut body): Json<serde_json::Value>,
 ) -> Result<Response, ApiError> {
     let rid = req_id(&headers);
     authorize_action(
@@ -17,6 +17,88 @@ pub async fn llm_chat_completions(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let requested_project = headers
+        .get("x-orbit-project")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            body.get("project_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
+
+    let locked_project_id = if principal.auth_method != orbit_core::AuthMethod::Local {
+        principal.project_id.as_ref()
+    } else {
+        None
+    };
+    let resolved_project: Option<orbit_core::ProjectRecord> =
+        if let Some(locked_pid) = locked_project_id {
+            let locked_proj = state
+                .store
+                .get_tenant_project(&principal.tenant_id, locked_pid.as_str())
+                .await
+                .map_err(|e| ApiError::from_state(e, rid))?
+                .ok_or_else(|| {
+                    ApiError::from_state(
+                        StateError::Core(CoreError::ProjectNotFound {
+                            project_ref: locked_pid.to_string(),
+                        }),
+                        rid,
+                    )
+                })?;
+            if let Some(ref req_proj) = requested_project {
+                if req_proj != &locked_proj.project_id && req_proj != &locked_proj.slug {
+                    return Err(ApiError::from_state(
+                        StateError::Core(CoreError::ProjectScopeMismatch {
+                            expected_project_id: locked_proj.project_id,
+                            requested_project: req_proj.clone(),
+                        }),
+                        rid,
+                    ));
+                }
+            }
+            Some(locked_proj)
+        } else if let Some(ref req_proj) = requested_project {
+            let proj = state
+                .store
+                .get_tenant_project(&principal.tenant_id, req_proj)
+                .await
+                .map_err(|e| ApiError::from_state(e, rid))?
+                .ok_or_else(|| {
+                    ApiError::from_state(
+                        StateError::Core(CoreError::ProjectNotFound {
+                            project_ref: req_proj.clone(),
+                        }),
+                        rid,
+                    )
+                })?;
+            Some(proj)
+        } else {
+            None
+        };
+
+    if let Some(ref proj) = resolved_project {
+        let call_cost = state
+            .ops
+            .credit_pricing_snapshot()
+            .cost_for(orbit_core::MeteredOperation::GatewayCall);
+        let now = state.ops.clock.now();
+        let _ = state
+            .store
+            .reserve_project_daily_budget(&principal.tenant_id, &proj.project_id, call_cost, now)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+    }
+
+    let call_cost = state
+        .ops
+        .credit_pricing_snapshot()
+        .cost_for(orbit_core::MeteredOperation::GatewayCall);
     let credit_debit = enforce_and_debit_credits(
         &state,
         &principal.tenant_id,
@@ -25,6 +107,49 @@ pub async fn llm_chat_completions(
         rid,
     )
     .await?;
+
+    let api_key_id_opt = principal
+        .subject
+        .strip_prefix("key:")
+        .and_then(|s| Uuid::parse_str(s).ok());
+    if let Some(kid) = api_key_id_opt {
+        let _ = state
+            .store
+            .touch_api_key_usage(kid, state.ops.clock.now())
+            .await;
+    }
+    if let Some(ref proj) = resolved_project {
+        if let Some(ref default_model) = proj.default_model {
+            let trimmed = default_model.trim();
+            if !trimmed.is_empty() {
+                let current_model = body
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("");
+                if current_model.is_empty() || current_model.eq_ignore_ascii_case("auto") {
+                    if let Some(obj) = body.as_object_mut() {
+                        obj.insert(
+                            "model".to_string(),
+                            serde_json::Value::String(trimmed.to_string()),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let req_model_label = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    let project_ctx = resolved_project
+        .as_ref()
+        .map(|p| orbit_gateway::ProjectDispatchContext {
+            project_id: Some(p.project_id.clone()),
+            pinned_provider_key_ids: p.pinned_provider_key_ids.clone(),
+        });
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -149,18 +274,132 @@ pub async fn llm_chat_completions(
         return Ok(resp);
     }
 
-    let proxy_res = gw
-        .chat_completions(LlmProxyRequest {
-            task_id,
-            attempt_epoch,
-            step_key,
-            priority,
-            body,
-        })
+    let proxy_res = match gw
+        .chat_completions_with_project(
+            LlmProxyRequest {
+                task_id,
+                attempt_epoch,
+                step_key,
+                priority,
+                body,
+            },
+            project_ctx,
+        )
         .await
-        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    {
+        Ok(res) => {
+            let outcome = if res.failover_attempts > 0 {
+                "failover_recovered"
+            } else {
+                "succeeded"
+            };
+            let est_cost = res.cost_nano_usd.as_u64() as i64;
+            let saved = if res.cache_hit || res.replayed {
+                est_cost
+            } else if res.failover_attempts > 0 {
+                500_000
+            } else {
+                0
+            };
+            let _ = state
+                .store
+                .record_gateway_usage_event(orbit_state::RecordGatewayUsageEventParams {
+                    id: format!("gwu_{}", Uuid::new_v4().simple()),
+                    tenant_id: principal.tenant_id.clone(),
+                    project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+                    api_key_id: api_key_id_opt.map(|u| u.to_string()),
+                    provider_key_id: res.key_id_used.clone(),
+                    provider_key_name: res.key_name_used.clone(),
+                    provider: res
+                        .provider_used
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    model: res.selected_model.clone(),
+                    status_code: 200,
+                    outcome: outcome.to_string(),
+                    failover_attempts: res.failover_attempts as i32,
+                    input_tokens: res.input_tokens as i64,
+                    output_tokens: res.output_tokens as i64,
+                    cached_tokens: res.cached_prompt_tokens as i64,
+                    tokens_exact: res.tokens_exact,
+                    estimated_provider_cost_nano_usd: est_cost,
+                    orbit_fee_nano_usd: call_cost,
+                    saved_nano_usd: saved,
+                    latency_ms: res.latency_ms as i64,
+                    task_id: Some(task_id.as_uuid().to_string()),
+                    attempt_epoch: Some(attempt_epoch.as_u64() as i64),
+                    error_code: None,
+                    created_at: state.ops.clock.now(),
+                })
+                .await;
+            res
+        }
+        Err(e) => {
+            let api_err = ApiError::from_gateway(e, rid);
+            let st_code = i32::from(api_err.status.as_u16());
+            let outcome = if st_code == 429 {
+                "rate_limited"
+            } else if st_code == 402 {
+                "blocked_budget"
+            } else {
+                "upstream_error"
+            };
+            let _ = state
+                .store
+                .record_gateway_usage_event(orbit_state::RecordGatewayUsageEventParams {
+                    id: format!("gwu_{}", Uuid::new_v4().simple()),
+                    tenant_id: principal.tenant_id.clone(),
+                    project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+                    api_key_id: api_key_id_opt.map(|u| u.to_string()),
+                    provider_key_id: None,
+                    provider_key_name: None,
+                    provider: "unknown".to_string(),
+                    model: req_model_label,
+                    status_code: st_code,
+                    outcome: outcome.to_string(),
+                    failover_attempts: 0,
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cached_tokens: 0,
+                    tokens_exact: false,
+                    estimated_provider_cost_nano_usd: 0,
+                    orbit_fee_nano_usd: call_cost,
+                    saved_nano_usd: 0,
+                    latency_ms: 0,
+                    task_id: Some(task_id.as_uuid().to_string()),
+                    attempt_epoch: Some(attempt_epoch.as_u64() as i64),
+                    error_code: Some(api_err.body.code.clone()),
+                    created_at: state.ops.clock.now(),
+                })
+                .await;
+            return Err(api_err);
+        }
+    };
 
     let mut resp = Json(proxy_res.body).into_response();
+    if let Some(ref proj) = resolved_project {
+        if let Ok(val) = axum::http::HeaderValue::from_str(&proj.slug) {
+            resp.headers_mut().insert("x-orbit-project", val);
+        }
+    }
+    if let Some(ref prov) = proxy_res.provider_used {
+        if let Ok(val) = axum::http::HeaderValue::from_str(prov) {
+            resp.headers_mut().insert("x-orbit-provider-used", val);
+        }
+    }
+    if let Some(ref key_name) = proxy_res.key_name_used {
+        if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
+            resp.headers_mut().insert("x-orbit-key-name", val);
+        }
+    }
+    if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.failover_attempts.to_string()) {
+        resp.headers_mut().insert("x-orbit-failover-attempts", val);
+    }
+    let rem_usd = (credit_debit.account.balance_nano_usd as f64) / 1_000_000_000.0;
+    if let Ok(val) = axum::http::HeaderValue::from_str(&format!("{rem_usd:.6}")) {
+        resp.headers_mut()
+            .insert("x-orbit-budget-remaining-usd", val);
+    }
     if let Ok(val) =
         axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
     {

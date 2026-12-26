@@ -480,6 +480,20 @@ impl SqliteStore {
         rows.iter().map(row_to_stored_plan).collect()
     }
 
+    pub(super) async fn list_execution_plans_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<StoredExecutionPlan>, StateError> {
+        let rows = sqlx::query(
+            "SELECT plan_json, planner_config_json, capability_ceiling_json, updated_at
+             FROM execution_plans WHERE tenant_id = ?1 ORDER BY created_at DESC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.reader_pool)
+        .await?;
+        rows.iter().map(row_to_stored_plan).collect()
+    }
+
     pub(super) async fn update_execution_plan_impl(
         &self,
         params: UpdateExecutionPlanParams,

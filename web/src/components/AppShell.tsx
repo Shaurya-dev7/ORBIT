@@ -68,6 +68,36 @@ export function AppShell() {
   const tenantId = summaryQuery.data?.tenant_id ?? "default";
   const authMode = summaryQuery.data?.auth_mode ?? "local";
 
+  const renderNavLinks = (onNavigate?: () => void) =>
+    NAV_ITEMS.map((item) => {
+      const Icon = item.icon;
+      return (
+        <NavLink
+          key={item.to}
+          to={item.to}
+          end={item.end}
+          onClick={onNavigate}
+          className={({ isActive }) =>
+            `flex items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition-colors ${
+              isActive
+                ? "bg-[#161B26] text-white"
+                : "text-[#94A3B8] hover:bg-[#11151E] hover:text-[#F1F5F9]"
+            }`
+          }
+        >
+          <span className="flex items-center gap-2.5">
+            <Icon className="h-4 w-4 shrink-0" />
+            {item.label}
+          </span>
+          {item.badge && pendingApprovals > 0 && (
+            <span className="rounded-full bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FBBF24] tabular-nums">
+              {pendingApprovals}
+            </span>
+          )}
+        </NavLink>
+      );
+    });
+
   return (
     <div className="flex min-h-screen bg-[#0B0D12] text-[#F1F5F9]">
       {/* Desktop Sidebar */}
@@ -87,33 +117,7 @@ export function AppShell() {
         </div>
 
         <nav className="flex-1 space-y-1 p-3" aria-label="Primary navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            return (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  `flex items-center justify-between rounded-md px-3 py-2 text-[13px] font-medium transition-colors ${
-                    isActive
-                      ? "bg-[#161B26] text-white"
-                      : "text-[#94A3B8] hover:bg-[#11151E] hover:text-[#F1F5F9]"
-                  }`
-                }
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {item.label}
-                </span>
-                {item.badge && pendingApprovals > 0 && (
-                  <span className="rounded-full bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#FBBF24] tabular-nums">
-                    {pendingApprovals}
-                  </span>
-                )}
-              </NavLink>
-            );
-          })}
+          {renderNavLinks()}
         </nav>
 
         <div className="border-t border-[#1F2633] p-4 text-xs text-[#64748B]">
@@ -149,34 +153,7 @@ export function AppShell() {
               </button>
             </div>
             <nav className="space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    end={item.end}
-                    onClick={() => setMobileNavOpen(false)}
-                    className={({ isActive }) =>
-                      `flex items-center justify-between rounded-md px-3 py-2 text-sm ${
-                        isActive
-                          ? "bg-[#161B26] text-white"
-                          : "text-[#94A3B8] hover:bg-[#11151E]"
-                      }`
-                    }
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon className="h-4 w-4" />
-                      {item.label}
-                    </span>
-                    {item.badge && pendingApprovals > 0 && (
-                      <span className="rounded-full bg-[#F59E0B]/20 px-1.5 py-0.5 font-mono text-[10px] text-[#FBBF24]">
-                        {pendingApprovals}
-                      </span>
-                    )}
-                  </NavLink>
-                );
-              })}
+              {renderNavLinks(() => setMobileNavOpen(false))}
             </nav>
           </aside>
         </div>
@@ -257,7 +234,7 @@ export function AppShell() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.2 }}
           >
-            <Outlet />
+            <Outlet context={stream} />
           </m.div>
         </main>
       </div>

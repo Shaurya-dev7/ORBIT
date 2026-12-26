@@ -30,6 +30,7 @@ export function initScrollExperience(): void {
       .then(({ initWebGLStage }) => {
         webgl = initWebGLStage(canvas, reducedMotion);
         webgl?.setScrollState(heroOutProgress, servicesProgress, cloudProgress);
+        ScrollTrigger.refresh();
       })
       .catch(() => {});
   }
@@ -128,9 +129,10 @@ export function initScrollExperience(): void {
   window.addEventListener("pointermove", onHeroMouse, { passive: true });
 
   const startTime = performance.now();
-  const tick = (time: number) => {
-    lenis?.raf(time * 1000);
-    webgl?.renderFrame((performance.now() - startTime) * 0.001);
+  const tick = () => {
+    const nowMs = performance.now();
+    lenis?.raf(nowMs);
+    webgl?.renderFrame((nowMs - startTime) * 0.001);
   };
   if (lenis || (!isMobileViewport && !reducedMotion && canvas)) {
     gsap.ticker.add(tick);

@@ -2,6 +2,12 @@
   "name": "orbit-cloud-portal",
   "main": "./worker/index.ts",
   "compatibility_date": "2026-12-22",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
   "triggers": {
     "crons": ["*/10 * * * *"]
   },
@@ -10,5 +16,13 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
+  },
+  "env": {
+    "staging": {
+      "name": "orbit-cloud-staging",
+      "vars": {
+        "APP_ENV": "staging"
+      }
+    }
   }
 }

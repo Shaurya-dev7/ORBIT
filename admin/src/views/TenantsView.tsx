@@ -437,12 +437,22 @@ export const TenantsView: React.FC<Props> = ({
                       title: `Update Quotas for ${tid}`,
                       description: "Applies new concurrency, agent, and API key limits.",
                       onConfirm: async (reason) => {
+                        const tasks = Number(maxTasks);
+                        const agents = Number(maxAgents);
+                        const keys = Number(maxKeys);
+                        if (
+                          !Number.isFinite(tasks) || tasks <= 0 ||
+                          !Number.isFinite(agents) || agents <= 0 ||
+                          !Number.isFinite(keys) || keys <= 0
+                        ) {
+                          throw new Error("Quota limits must be positive numbers.");
+                        }
                         await api.put(
                           `/api/admin/tenants/${encodeURIComponent(tid)}/quotas`,
                           {
-                            max_concurrent_tasks: Number(maxTasks),
-                            max_agents: Number(maxAgents),
-                            max_api_keys: Number(maxKeys),
+                            max_concurrent_tasks: Math.round(tasks),
+                            max_agents: Math.round(agents),
+                            max_api_keys: Math.round(keys),
                           },
                           reason,
                         );
@@ -486,12 +496,16 @@ export const TenantsView: React.FC<Props> = ({
                       title: `Update Guardrails for ${tid}`,
                       description: "Updates PII mode, preset, daily spend cap, and loop healing.",
                       onConfirm: async (reason) => {
+                        const cap = Number(dailyCapUsd);
+                        if (!Number.isFinite(cap) || cap < 0) {
+                          throw new Error("Daily USD cap must be a valid non-negative number.");
+                        }
                         await api.put(
                           `/api/admin/tenants/${encodeURIComponent(tid)}/guardrails`,
                           {
                             pii_mode: piiMode,
                             pii_preset: piiPreset,
-                            daily_spend_cap_nano_usd: Math.round(Number(dailyCapUsd) * 1_000_000_000),
+                            daily_spend_cap_nano_usd: Math.round(cap * 1_000_000_000),
                             enforce_loop_healing: loopHealing,
                           },
                           reason,

@@ -172,7 +172,7 @@ let effect = store.record_effect_in_flight(task_id, attempt_epoch, &idempotency_
         ],
         codeTitle: "2-LINE DROP-IN // ALL 24 PROVIDERS VIA ONE BOUNDARY",
         code: `from openai import OpenAI
-client = OpenAI(base_url="https://api.orbit-os.example.com/v1", api_key=ORBIT_KEY)`,
+client = OpenAI(base_url="https://api.orbitkernel.dev/v1", api_key=ORBIT_KEY)`,
       },
       {
         id: "cache-aware-compaction",
@@ -226,6 +226,60 @@ client = OpenAI(base_url="https://api.orbit-os.example.com/v1", api_key=ORBIT_KE
           "Malicious or compromised MCP servers can silently mutate tool descriptions after approval to inject hidden instructions (a rug-pull attack). ORBIT hashes every approved MCP tool definition with SHA-256 and quarantines the server immediately on any 1-byte `TOOL_DEFINITION_DRIFT`.",
           "For untrusted compute, Tier-2 execution isolates payloads inside Wasmtime/WASI fuel-and-memory sandboxes or hardened OCI containers—achieving 4/4 security layer survival in our Gauntlet.",
         ],
+      },
+    ],
+  },
+  {
+    slug: "126-agents-in-39mb-rust-kernel",
+    title: "126 Concurrent AI Agents in 39 MB of RAM: Building an Out-of-Band Rust Execution Kernel",
+    seoTitle: "126 Concurrent AI Agents in 39 MB of RAM — ORBIT",
+    description:
+      "How ORBIT's Tokio, SQLite WAL, and DRR Rust kernel runs 126 concurrent AI agents in 39.18 MB of RAM while eliminating 429 retry storms.",
+    summary:
+      "Moving scheduling, budgets, BYOK vaults, and checkpoints out of Python/Node into a single Rust daemon cuts idle memory to 39.18 MB for 126 agents while eliminating 429 retry storms.",
+    category: "Runtime",
+    pubDate: "2026-12-23",
+    readingTime: "7 min read",
+    image: "/assets/orbit-cinematic/feature-gateway-swarm.webp",
+    imageAlt: "Orbital multi-agent swarm router and telemetry ring in dark obsidian",
+    invariants: ["39.18 MB RSS", "183ms Failover", "2.18ms Wasm"],
+    sections: [
+      {
+        id: "memory-and-429-storms",
+        heading: "1. Why Python & Node Orchestrators Hit a Wall at 100 Agents",
+        paragraphs: [
+          "When teams scale from 3 AI agents to 100+ concurrent workflows, holding 100+ Python or Node event loops, SDK clients, and in-memory transcripts alive while waiting on slow LLM/tool responses consumes gigabytes of RAM.",
+          "At the same time, each agent independently retries upstream 429 rate limits—creating coordinated retry storms that amplify provider throttling and blow past budgets.",
+        ],
+      },
+      {
+        id: "out-of-band-rust-kernel",
+        heading: "2. Thin SDKs, Pure Rust Kernel (`orbitd`)",
+        paragraphs: [
+          "ORBIT splits the workspace cleanly so domain invariants never tangle with I/O: `orbit-core` is a 100% zero-I/O, zero-system-clock domain engine (Task FSM, `NanoUsd` budgets, DRR fair-share scheduling, capability attenuation, Peak-EWMA routing).",
+          "`orbit-state` pairs split SQLite WAL (`writer_pool(1)` + `reader_pool` with FTS5) with PostgreSQL 17 RLS (`orbit_tenant_isolation`), while `orbit-sandbox` runs Tier-2 Wasmtime/WASI fuel-metered sandboxes at 2.18 ms p50.",
+        ],
+        table: {
+          headers: ["Metric", "Observed Result"],
+          rows: [
+            ["Memory footprint (126 concurrent agents)", "39.18 MB RSS"],
+            ["Live 5-Industry Production Gauntlet", "96.0 / 100 (Grade A)"],
+            ["Seeded SIGKILL chaos recovery", "120 / 120 passed"],
+            ["Concurrent budget overshoot (INV-04)", "$0.00"],
+            ["Abrupt provider failover (Peak-EWMA)", "183 ms"],
+            ["Wasmtime/WASI Tier-2 execution", "2.18 ms p50"],
+          ],
+        },
+      },
+      {
+        id: "two-line-drop-in",
+        heading: "3. Centralized Shaping in 2 Lines",
+        paragraphs: [
+          "Instead of rewriting your Python or TypeScript agent framework, point your OpenAI-compatible client at `orbitd` (or ORBIT Cloud) so every call shares centralized RPM/TPM shaping and atomic `NanoUsd` pre-reservation.",
+        ],
+        codeTitle: "2-LINE DROP-IN // PYTHON SDK",
+        code: `from openai import OpenAI
+client = OpenAI(base_url="https://api.orbitkernel.dev/v1", api_key=os.environ["ORBIT_API_KEY"])`,
       },
     ],
   },

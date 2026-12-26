@@ -11,6 +11,7 @@ interface OrbitAuthPageProps {
   neonAuthUrl?: string;
   siteBaseUrl: string;
   signupConsent: boolean;
+  initialDiagnostic?: string | null;
   onConsentChange: (checked: boolean) => void;
   onAuthenticated: (token: string, email?: string) => void;
   onDevSignIn: (email: string) => void;
@@ -21,6 +22,7 @@ export function OrbitAuthPage({
   neonAuthUrl,
   siteBaseUrl,
   signupConsent,
+  initialDiagnostic,
   onConsentChange,
   onAuthenticated,
   onDevSignIn,
@@ -34,7 +36,36 @@ export function OrbitAuthPage({
   const [showDevBypass, setShowDevBypass] = useState(false);
   const [devEmail, setDevEmail] = useState("");
   const [busy, setBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialDiagnostic ?? null);
+  const [resetMsg, setResetMsg] = useState<string | null>(null);
+
+  const handleForgotPassword = async () => {
+    const trimmed = email.trim();
+    if (!trimmed || !trimmed.includes("@")) {
+      setErrorMsg("Enter your email address above first.");
+      return;
+    }
+    setBusy(true);
+    setErrorMsg(null);
+    setResetMsg(null);
+    try {
+      const base =
+        typeof window !== "undefined" ? `${window.location.origin}/api/neon-auth` : "/api/neon-auth";
+      await fetch(`${base}/forget-password`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: trimmed,
+          redirectTo: typeof window !== "undefined" ? `${window.location.origin}/app/login` : "/app/login",
+        }),
+      }).catch(() => undefined);
+      // Always non-enumerating regardless of upstream account existence
+      setResetMsg("If an account exists for that email, a single-use reset link has been sent.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const ensureConsent = () => {
     if (!signupConsent) {
@@ -119,7 +150,7 @@ export function OrbitAuthPage({
               <path
                 key={i}
                 d={`M -40 ${y} C 220 ${y - 90 + i * 4}, 480 ${y + 110 - i * 3}, 840 ${y - 20}`}
-                stroke={i % 4 === 0 ? "rgba(217, 93, 36, 0.36)" : "rgba(255, 255, 255, 0.14)"}
+                stroke={i % 4 === 0 ? "rgba(229, 152, 75, 0.34)" : "rgba(244, 234, 213, 0.14)"}
                 strokeWidth="1"
               />
             );
@@ -269,16 +300,43 @@ export function OrbitAuthPage({
                     <span>
                       {authMode === "signin" ? "New to ORBIT?" : "Already have an account?"}
                     </span>
-                    <button
-                      type="button"
-                      className="oap-text-btn"
-                      onClick={() =>
-                        setAuthMode(authMode === "signin" ? "signup" : "signin")
-                      }
-                    >
-                      {authMode === "signin" ? "Create Account" : "Sign In instead"}
-                    </button>
+                    <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+                      {authMode === "signin" ? (
+                        <button
+                          type="button"
+                          className="oap-text-btn"
+                          onClick={() => void handleForgotPassword()}
+                          disabled={busy}
+                        >
+                          Forgot password?
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="oap-text-btn"
+                        onClick={() =>
+                          setAuthMode(authMode === "signin" ? "signup" : "signin")
+                        }
+                      >
+                        {authMode === "signin" ? "Create Account" : "Sign In instead"}
+                      </button>
+                    </div>
                   </div>
+                  {resetMsg ? (
+                    <div
+                      role="status"
+                      style={{
+                        fontSize: "0.82rem",
+                        color: "#4ADE80",
+                        background: "rgba(74, 222, 128, 0.08)",
+                        border: "1px solid rgba(74, 222, 128, 0.28)",
+                        borderRadius: 8,
+                        padding: "0.55rem 0.75rem",
+                      }}
+                    >
+                      {resetMsg}
+                    </div>
+                  ) : null}
                 </>
               )}
 

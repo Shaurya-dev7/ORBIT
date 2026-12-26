@@ -213,6 +213,11 @@ def test_python_steer_sdk_cli_and_analytics_e2e(tmp_path: Path) -> None:
             assert shield["steering_interventions"] >= 2
     finally:
         mock_srv.shutdown()
+        mock_srv.server_close()
         proc.terminate()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
         log_file.close()

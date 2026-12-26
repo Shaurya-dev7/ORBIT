@@ -208,7 +208,7 @@ export class TaskContext {
           ...(params.embeddingModel !== undefined
             ? { embedding_model: params.embeddingModel }
             : {}),
-          ...(params.ttlSecs !== undefined ? { ttl_secs: params.ttlSecs } : {}),
+          ...(params.ttlSecs !== undefined ? { ttl_seconds: params.ttlSecs } : {}),
         }),
       },
     );

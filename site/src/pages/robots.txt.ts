@@ -7,6 +7,8 @@ export const GET: APIRoute = () => {
   const origin = SITE_URL.replace(/\/+$/, "");
   const body = `User-agent: *
 Allow: /
+Disallow: /app/
+Disallow: /api/
 Disallow: /404/
 
 # AI Search & Answer Engine Crawlers (explicitly permitted)

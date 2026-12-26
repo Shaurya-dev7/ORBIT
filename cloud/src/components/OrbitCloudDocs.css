@@ -1,22 +1,28 @@
-/* ORBIT Cloud Documentation — Navy (50%) / White (30%) / Burnt Orange (20%) */
+/* ORBIT Cloud Documentation — Dusk Horizon Obsidian & Titanium-Bronze */
 
 .ocd-page {
   min-height: 100svh;
-  background: #f8fafc;
-  color: #0b192c;
+  background: #08090c;
+  color: #f5f6f8;
   font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 .ocd-header {
-  background: #0b192c;
-  color: #ffffff;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: radial-gradient(
+      115% 85% at 50% 100%,
+      rgba(198, 125, 72, 0.28) 0%,
+      rgba(17, 20, 28, 0.96) 65%,
+      #08090c 100%
+    ),
+    #08090c;
+  color: #f5f6f8;
+  border-bottom: 1px solid rgba(244, 234, 213, 0.12);
 }
 
 .ocd-nav {
-  max-width: 1200px;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 18px 24px;
+  padding: 18px 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -27,7 +33,7 @@
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  color: #ffffff;
+  color: #f5f6f8;
   background: transparent;
   border: 0;
   padding: 0;
@@ -35,7 +41,7 @@
   font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 13px;
   font-weight: 700;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
   text-decoration: none;
 }
@@ -43,54 +49,57 @@
 .ocd-brand-mark {
   width: 30px;
   height: 30px;
-  border-radius: 7px;
+  border-radius: 9999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: #d95d24;
-  color: #ffffff;
+  background: rgba(229, 152, 75, 0.16);
+  color: #f4ead5;
+  border: 1px solid rgba(229, 152, 75, 0.55);
 }
 
 .ocd-nav-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
 }
 
 .ocd-nav-link {
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(245, 246, 248, 0.78);
   text-decoration: none;
   font-size: 13px;
   font-weight: 500;
-  padding: 8px 12px;
-  border-radius: 6px;
+  letter-spacing: 0.06em;
+  padding: 7px 14px;
+  border-radius: 9999px;
   border: 1px solid transparent;
   background: transparent;
   cursor: pointer;
-  transition: color 150ms ease, background 150ms ease, border-color 150ms ease;
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
 }
 
 .ocd-nav-link:hover {
   color: #ffffff;
-  background: rgba(255, 255, 255, 0.08);
 }
 
 .ocd-nav-link.is-active {
   color: #ffffff;
-  background: rgba(217, 93, 36, 0.16);
-  border-color: rgba(217, 93, 36, 0.45);
+  background: rgba(244, 234, 213, 0.14);
+  border-color: rgba(244, 234, 213, 0.24);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
 }
 
 .ocd-nav-cta {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 9px 16px;
-  border-radius: 6px;
-  border: 1px solid #d95d24;
-  background: #d95d24;
-  color: #ffffff;
+  padding: 9px 18px;
+  border-radius: 999px;
+  border: 0;
+  background: #f4ead5;
+  color: #0a0d13;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -98,15 +107,14 @@
 }
 
 .ocd-nav-cta:hover {
-  background: #c24e1a;
+  background: #ffffff;
   transform: translateY(-1px);
 }
 
-/* Navy Hero Banner */
 .ocd-hero {
-  max-width: 1200px;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 40px 24px 44px;
+  padding: 36px 32px 42px;
 }
 
 .ocd-badge {
@@ -115,9 +123,9 @@
   gap: 6px;
   padding: 5px 12px;
   border-radius: 999px;
-  background: rgba(217, 93, 36, 0.16);
-  border: 1px solid rgba(217, 93, 36, 0.45);
-  color: #ff9c6e;
+  background: rgba(229, 152, 75, 0.14);
+  border: 1px solid rgba(229, 152, 75, 0.35);
+  color: #f4ead5;
   font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 11px;
   font-weight: 600;
@@ -126,20 +134,20 @@
 }
 
 .ocd-h1 {
-  margin: 16px 0 10px;
+  margin: 14px 0 10px;
   font-size: clamp(28px, 4vw, 42px);
-  font-weight: 800;
+  font-weight: 700;
   line-height: 1.12;
   letter-spacing: -0.025em;
-  color: #ffffff;
+  color: #f5f6f8;
 }
 
 .ocd-sub {
-  margin: 0 0 24px;
+  margin: 0 0 22px;
   max-width: 68ch;
   font-size: 16px;
   line-height: 1.6;
-  color: rgba(255, 255, 255, 0.8);
+  color: rgba(245, 246, 248, 0.76);
 }
 
 .ocd-search-wrap {
@@ -152,7 +160,7 @@
   left: 14px;
   top: 50%;
   transform: translateY(-50%);
-  color: rgba(255, 255, 255, 0.56);
+  color: #8a93a4;
   pointer-events: none;
 }
 
@@ -160,28 +168,27 @@
   width: 100%;
   padding: 12px 16px 12px 42px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
+  border: 1px solid rgba(244, 234, 213, 0.2);
+  background: #11141c;
+  color: #f5f6f8;
   font-size: 14px;
   outline: none;
-  transition: border-color 150ms ease, background 150ms ease;
+  transition: border-color 150ms ease;
 }
 
 .ocd-search-input::placeholder {
-  color: rgba(255, 255, 255, 0.55);
+  color: #8a93a4;
 }
 
 .ocd-search-input:focus {
-  border-color: #d95d24;
-  background: rgba(255, 255, 255, 0.12);
+  border-color: #e5984b;
 }
 
-/* Main 2-Column Layout */
+/* Main 2-Column Reading Workspace */
 .ocd-shell {
-  max-width: 1200px;
+  max-width: 1480px;
   margin: 0 auto;
-  padding: 32px 24px 72px;
+  padding: 32px 32px 72px;
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
   gap: 32px;
@@ -197,8 +204,8 @@
 }
 
 .ocd-toc {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: #11141c;
+  border: 1px solid rgba(244, 234, 213, 0.13);
   border-radius: 10px;
   padding: 14px;
   display: flex;
@@ -212,7 +219,7 @@
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #64748b;
+  color: #8a93a4;
   padding: 4px 10px 8px;
 }
 
@@ -226,7 +233,7 @@
   border-radius: 6px;
   border: 0;
   background: transparent;
-  color: #334155;
+  color: #b7becb;
   font-size: 13.5px;
   font-weight: 500;
   text-decoration: none;
@@ -235,36 +242,36 @@
 }
 
 .ocd-toc-link:hover {
-  background: #f1f5f9;
-  color: #0b192c;
+  background: rgba(244, 234, 213, 0.08);
+  color: #f5f6f8;
 }
 
 .ocd-toc-link.is-active {
-  background: rgba(217, 93, 36, 0.1);
-  color: #d95d24;
-  font-weight: 600;
+  background: #f4ead5;
+  color: #0a0d13;
+  font-weight: 700;
 }
 
 .ocd-side-cta {
-  background: #0b192c;
-  color: #ffffff;
+  background: #11141c;
+  color: #f5f6f8;
   border-radius: 10px;
   padding: 18px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(229, 152, 75, 0.3);
 }
 
 .ocd-side-cta h3 {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 700;
-  color: #ffffff;
+  color: #f5f6f8;
 }
 
 .ocd-side-cta p {
   margin: 0 0 14px;
   font-size: 13px;
   line-height: 1.5;
-  color: rgba(255, 255, 255, 0.76);
+  color: #b7becb;
 }
 
 .ocd-side-btn {
@@ -274,17 +281,17 @@
   justify-content: center;
   gap: 6px;
   padding: 10px 14px;
-  border-radius: 6px;
-  border: 1px solid #d95d24;
-  background: #d95d24;
-  color: #ffffff;
+  border-radius: 999px;
+  border: 0;
+  background: #f4ead5;
+  color: #0a0d13;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
 }
 
 .ocd-side-btn:hover {
-  background: #c24e1a;
+  background: #ffffff;
 }
 
 /* Content Cards */
@@ -296,8 +303,8 @@
 }
 
 .ocd-card {
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  background: #11141c;
+  border: 1px solid rgba(244, 234, 213, 0.13);
   border-radius: 10px;
   padding: 28px;
 }
@@ -307,25 +314,25 @@
   font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
-  color: #d95d24;
+  color: #e5984b;
   margin-bottom: 6px;
 }
 
 .ocd-card h2 {
   margin: 0 0 10px;
   font-size: 22px;
-  font-weight: 750;
+  font-weight: 700;
   letter-spacing: -0.015em;
-  color: #0b192c;
+  color: #f5f6f8;
 }
 
 .ocd-card p {
   margin: 0 0 16px;
   font-size: 14.5px;
   line-height: 1.65;
-  color: #334155;
+  color: #b7becb;
 }
 
 /* Steps */
@@ -337,8 +344,8 @@
 }
 
 .ocd-step {
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: #0b0d13;
+  border: 1px solid rgba(244, 234, 213, 0.12);
   border-radius: 8px;
   padding: 14px 16px;
 }
@@ -350,8 +357,8 @@
   width: 22px;
   height: 22px;
   border-radius: 999px;
-  background: #d95d24;
-  color: #ffffff;
+  background: #f4ead5;
+  color: #0a0d13;
   font-family: var(--font-mono, monospace);
   font-size: 11px;
   font-weight: 700;
@@ -362,22 +369,22 @@
   margin: 0 0 4px;
   font-size: 14px;
   font-weight: 700;
-  color: #0b192c;
+  color: #f5f6f8;
 }
 
 .ocd-step p {
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
-  color: #475569;
+  color: #b7becb;
 }
 
-/* Code Blocks (Navy surface) */
+/* Code Blocks */
 .ocd-code-box {
-  background: #0b192c;
+  background: #0b0d13;
   border-radius: 8px;
   overflow: hidden;
-  border: 1px solid #1e293b;
+  border: 1px solid rgba(244, 234, 213, 0.14);
 }
 
 .ocd-code-head {
@@ -385,8 +392,8 @@
   align-items: center;
   justify-content: space-between;
   padding: 10px 14px;
-  background: #07111f;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #07080b;
+  border-bottom: 1px solid rgba(244, 234, 213, 0.1);
   gap: 12px;
 }
 
@@ -401,7 +408,7 @@
   border-radius: 5px;
   border: 1px solid transparent;
   background: transparent;
-  color: rgba(255, 255, 255, 0.72);
+  color: #8a93a4;
   font-family: var(--font-mono, monospace);
   font-size: 12px;
   font-weight: 600;
@@ -409,9 +416,9 @@
 }
 
 .ocd-tab.is-active {
-  background: rgba(217, 93, 36, 0.2);
-  border-color: rgba(217, 93, 36, 0.55);
-  color: #ffffff;
+  background: rgba(244, 234, 213, 0.14);
+  border-color: rgba(244, 234, 213, 0.3);
+  color: #f4ead5;
 }
 
 .ocd-copy-btn {
@@ -420,17 +427,16 @@
   gap: 6px;
   padding: 5px 10px;
   border-radius: 5px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
+  border: 1px solid rgba(244, 234, 213, 0.2);
+  background: rgba(244, 234, 213, 0.08);
+  color: #f5f6f8;
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .ocd-copy-btn:hover {
-  border-color: #d95d24;
-  background: rgba(217, 93, 36, 0.22);
+  border-color: #e5984b;
 }
 
 .ocd-pre {
@@ -440,7 +446,7 @@
   font-family: var(--font-mono, "JetBrains Mono", monospace);
   font-size: 12.5px;
   line-height: 1.6;
-  color: #f1f5f9;
+  color: #f5f6f8;
 }
 
 /* Provider Pills */
@@ -454,9 +460,9 @@
 .ocd-pill {
   padding: 5px 10px;
   border-radius: 6px;
-  background: #f1f5f9;
-  border: 1px solid #cbd5e1;
-  color: #0b192c;
+  background: #0b0d13;
+  border: 1px solid rgba(244, 234, 213, 0.16);
+  color: #f4ead5;
   font-family: var(--font-mono, monospace);
   font-size: 12px;
   font-weight: 600;
@@ -466,7 +472,7 @@
 .ocd-table-wrap {
   width: 100%;
   overflow-x: auto;
-  border: 1px solid #e2e8f0;
+  border: 1px solid rgba(244, 234, 213, 0.14);
   border-radius: 8px;
 }
 
@@ -479,11 +485,11 @@
 }
 
 .ocd-table th {
-  background: #0b192c;
-  color: #ffffff;
+  background: #181c27;
+  color: #f4ead5;
   font-family: var(--font-mono, monospace);
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
   padding: 11px 14px;
@@ -491,8 +497,9 @@
 
 .ocd-table td {
   padding: 11px 14px;
-  border-top: 1px solid #e2e8f0;
-  color: #334155;
+  border-top: 1px solid rgba(244, 234, 213, 0.1);
+  color: #b7becb;
+  background: #0b0d13;
   vertical-align: top;
 }
 
@@ -501,8 +508,8 @@
   font-size: 12px;
   padding: 2px 6px;
   border-radius: 4px;
-  background: #f1f5f9;
-  color: #0b192c;
+  background: #181c27;
+  color: #f4ead5;
   font-weight: 600;
 }
 
@@ -513,9 +520,8 @@
   font-family: var(--font-mono, monospace);
   font-size: 11px;
   font-weight: 700;
-  background: rgba(217, 93, 36, 0.12);
-  color: #b84816;
-  border: 1px solid rgba(217, 93, 36, 0.35);
+  background: rgba(229, 152, 75, 0.18);
+  color: #f4ead5;
 }
 
 .ocd-callout {
@@ -524,16 +530,16 @@
   gap: 10px;
   padding: 12px 14px;
   border-radius: 8px;
-  background: rgba(217, 93, 36, 0.08);
-  border: 1px solid rgba(217, 93, 36, 0.3);
-  color: #0b192c;
+  background: rgba(229, 152, 75, 0.12);
+  border: 1px solid rgba(229, 152, 75, 0.35);
+  color: #f5f6f8;
   font-size: 13.5px;
   line-height: 1.55;
   margin-top: 14px;
 }
 
 .ocd-callout-icon {
-  color: #d95d24;
+  color: #e5984b;
   flex-shrink: 0;
   margin-top: 2px;
 }
@@ -583,4 +589,3 @@
     padding: 20px 16px;
   }
 }
-

@@ -87,6 +87,45 @@ export default function App() {
   }, [api, jwtToken, devEmail]);
 
   useEffect(() => {
+    if (!neonAuthUrl || jwtToken) return;
+    const base = neonAuthUrl.replace(/\/+$/, "");
+    const params = new URLSearchParams(window.location.search);
+    const verifier = params.get("neon_auth_session_verifier");
+    const sessionUrl = verifier
+      ? `${base}/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`
+      : `${base}/get-session`;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(sessionUrl, { credentials: "include" });
+        if (!res.ok) return;
+        let tok = res.headers.get("set-auth-jwt") ?? "";
+        if (!tok) {
+          const tokRes = await fetch(`${base}/token`, { credentials: "include" });
+          if (tokRes.ok) {
+            const d = (await tokRes.json().catch(() => ({}))) as { token?: string; jwt?: string };
+            tok = d.token ?? d.jwt ?? "";
+          }
+        }
+        if (tok && !cancelled) {
+          localStorage.setItem("orbit_admin_jwt", tok);
+          setJwtToken(tok);
+          if (verifier) {
+            params.delete("neon_auth_session_verifier");
+            const qs = params.toString();
+            window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+          }
+        }
+      } catch {
+        // Ignore silent Neon Auth session probe failures when signed out
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [neonAuthUrl, jwtToken]);
+
+  useEffect(() => {
     void loadSession();
   }, [loadSession]);
 

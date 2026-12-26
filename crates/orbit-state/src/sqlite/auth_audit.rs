@@ -469,13 +469,14 @@ impl SqliteStore {
         let created_str = fmt_ts(params.created_at)?;
         sqlx::query(
             "INSERT INTO api_keys (
-                key_id, tenant_id, name, key_prefix, key_hash_sha256,
+                key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
                 roles_json, expires_at, revoked_at, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
         )
         .bind(params.key_id.to_string())
         .bind(params.tenant_id.as_str())
         .bind(&params.name)
+        .bind(&params.project_id)
         .bind(&params.key_prefix)
         .bind(&params.key_hash_sha256)
         .bind(&roles_json)
@@ -488,11 +489,14 @@ impl SqliteStore {
             key_id: params.key_id,
             tenant_id: params.tenant_id,
             name: params.name,
+            project_id: params.project_id,
             key_prefix: params.key_prefix,
             key_hash_sha256: params.key_hash_sha256,
             roles: params.roles,
             expires_at: params.expires_at,
             revoked_at: None,
+            last_used_at: None,
+            total_requests: 0,
             created_at: params.created_at,
         })
     }
@@ -502,8 +506,8 @@ impl SqliteStore {
         key_hash_sha256: &str,
     ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_hash_sha256 = ?1",
         )
         .bind(key_hash_sha256)
@@ -517,8 +521,8 @@ impl SqliteStore {
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
         let rows = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE tenant_id = ?1 ORDER BY created_at DESC",
         )
         .bind(tenant_id.as_str())
@@ -549,8 +553,8 @@ impl SqliteStore {
         }
         tx.commit().await?;
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_id = ?1 AND tenant_id = ?2",
         )
         .bind(key_id.to_string())
@@ -558,6 +562,51 @@ impl SqliteStore {
         .fetch_one(&self.reader_pool)
         .await?;
         row_to_api_key(&row)
+    }
+
+    pub(super) async fn rename_api_key_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+        name: &str,
+    ) -> Result<crate::store::StoredApiKey, StateError> {
+        let mut tx = self.begin_immediate().await?;
+        let res = sqlx::query("UPDATE api_keys SET name = ?1 WHERE key_id = ?2 AND tenant_id = ?3")
+            .bind(name)
+            .bind(key_id.to_string())
+            .bind(tenant_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(StateError::NotFound(format!("api_key {key_id}")));
+        }
+        tx.commit().await?;
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
+                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+             FROM api_keys WHERE key_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(key_id.to_string())
+        .bind(tenant_id.as_str())
+        .fetch_one(&self.reader_pool)
+        .await?;
+        row_to_api_key(&row)
+    }
+
+    pub(super) async fn touch_api_key_usage_impl(
+        &self,
+        key_id: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        let now_str = fmt_ts(now)?;
+        sqlx::query(
+            "UPDATE api_keys SET last_used_at = ?1, total_requests = total_requests + 1 WHERE key_id = ?2",
+        )
+        .bind(&now_str)
+        .bind(key_id.to_string())
+        .execute(&self.writer_pool)
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn set_agent_tenant_impl(

@@ -337,35 +337,6 @@ class TaskContext:
                 ) from exc
         return resp.json()
 
-    def _post_gateway_json(
-        self, path: str, payload: dict[str, Any], gateway_url: str | None = None
-    ) -> dict[str, Any]:
-        base = (gateway_url or os.environ.get("ORBIT_GATEWAY_URL", "")).rstrip("/")
-        if not base:
-            raise OrbitError(
-                code="GATEWAY_UNCONFIGURED",
-                message="ORBIT_GATEWAY_URL is not set",
-                retryable=False,
-            )
-        headers: dict[str, str] = {**_worker_auth_headers(self._task_token)}
-        if self.traceparent:
-            headers["traceparent"] = self.traceparent
-        poster = self._http.post if self._http is not None else httpx.post
-        resp = poster(f"{base}{path}", headers=headers, json=payload, timeout=60.0)
-        if not resp.is_success:
-            try:
-                api_err = ApiErrorResponse.model_validate(resp.json())
-                raise error_from_api(api_err)
-            except OrbitError:
-                raise
-            except Exception as exc:
-                raise OrbitError(
-                    code=f"HTTP_{resp.status_code}",
-                    message=resp.text,
-                    retryable=resp.status_code >= 500 or resp.status_code == 429,
-                ) from exc
-        return resp.json()
-
     def tool(
         self,
         step_key: str,

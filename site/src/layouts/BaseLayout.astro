@@ -5,9 +5,7 @@ import {
   CLOUD_PORTAL_URL,
   CONTACT_EMAIL,
   LEGAL_ENTITY_NAME,
-  LEGAL_JURISDICTION,
   PUBLIC_SITE_CONFIG_URL,
-  REGISTERED_ADDRESS,
   SITE_URL,
 } from "../config/site";
 
@@ -43,7 +41,7 @@ const ogImageUrl = new URL("/og-image.png", SITE_URL).toString();
 const orgId = new URL("/#organization", SITE_URL).toString();
 const siteId = new URL("/#website", SITE_URL).toString();
 
-const cloudNavUrl = buildCloudUrl("/", { intent: "login", from: "nav" });
+const cloudNavUrl = CLOUD_PORTAL_URL;
 const cloudSignupUrl = buildCloudUrl("/", { intent: "signup", from: "site" });
 
 const pillNavItems = [

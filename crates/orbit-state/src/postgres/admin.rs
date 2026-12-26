@@ -245,6 +245,7 @@ impl PostgresStore {
     pub(super) async fn get_admin_overview_stats_impl(
         &self,
     ) -> Result<AdminOverviewStats, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let tenant_row = sqlx::query(
             "SELECT
                 COUNT(*) AS total_tenants,
@@ -252,7 +253,7 @@ impl PostgresStore {
                 COALESCE(SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END), 0) AS suspended_tenants
              FROM tenants",
         )
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
 
         let task_row = sqlx::query(
@@ -262,7 +263,7 @@ impl PostgresStore {
                 COALESCE(SUM(CASE WHEN status IN ('failed', 'timed_out') THEN 1 ELSE 0 END), 0) AS failed_tasks
              FROM tasks",
         )
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
 
         let credit_row = sqlx::query(
@@ -272,17 +273,18 @@ impl PostgresStore {
                 COALESCE(SUM(lifetime_debited_nano_usd), 0)::BIGINT AS total_debited
              FROM tenant_credit_accounts",
         )
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
 
         let key_row =
             sqlx::query("SELECT COUNT(*) AS active_keys FROM api_keys WHERE revoked_at IS NULL")
-                .fetch_one(self.pool())
+                .fetch_one(&mut *tx)
                 .await?;
 
         let byok_row = sqlx::query("SELECT COUNT(*) AS byok_keys FROM tenant_provider_keys")
-            .fetch_one(self.pool())
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
 
         Ok(AdminOverviewStats {
             total_tenants: tenant_row.try_get::<i64, _>("total_tenants")?.max(0) as u64,
@@ -312,6 +314,7 @@ impl PostgresStore {
             .map(|s| format!("%{}%", s.to_ascii_lowercase()));
         let limit = limit.clamp(1, 500) as i64;
 
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT
                 t.tenant_id,
@@ -339,8 +342,9 @@ impl PostgresStore {
         .bind(&status_str)
         .bind(&search_like)
         .bind(limit)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         rows.iter()
             .map(|row| {
@@ -438,7 +442,7 @@ impl PostgresStore {
         tenant_id: &TenantId,
     ) -> Result<Vec<StoredApiKey>, StateError> {
         let rows = sqlx::query(
-            "SELECT key_id, tenant_id, name, key_prefix, roles_json, expires_at, revoked_at, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys
              WHERE tenant_id = $1
              ORDER BY created_at DESC",
@@ -452,15 +456,19 @@ impl PostgresStore {
                 let key_id_str: String = row.try_get("key_id")?;
                 let expires_str: Option<String> = row.try_get("expires_at")?;
                 let revoked_str: Option<String> = row.try_get("revoked_at")?;
+                let last_used_str: Option<String> = row.try_get("last_used_at").ok().flatten();
                 Ok(StoredApiKey {
                     key_id: parse_uuid_str(&key_id_str)?,
                     tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
                     name: row.try_get("name")?,
+                    project_id: row.try_get("project_id").ok().flatten(),
                     key_prefix: row.try_get("key_prefix")?,
                     key_hash_sha256: String::new(),
                     roles: serde_json::from_str(&row.try_get::<String, _>("roles_json")?)?,
                     expires_at: expires_str.as_deref().map(parse_ts).transpose()?,
                     revoked_at: revoked_str.as_deref().map(parse_ts).transpose()?,
+                    last_used_at: last_used_str.as_deref().map(parse_ts).transpose()?,
+                    total_requests: row.try_get("total_requests").unwrap_or(0),
                     created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
                 })
             })
@@ -548,6 +556,7 @@ impl PostgresStore {
         &self,
         filter: &AdminLiveTasksFilter,
     ) -> Result<Vec<AdminLiveTaskSummary>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let limit = filter.limit.clamp(1, 200) as i64;
         let rows = sqlx::query(
             "SELECT task_id, tenant_id, workflow_id, agent_id, status, attempt_epoch, priority, created_at, updated_at
@@ -560,8 +569,9 @@ impl PostgresStore {
         .bind(&filter.tenant_id)
         .bind(&filter.status)
         .bind(limit)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         rows.iter()
             .map(|row| {
@@ -592,7 +602,7 @@ impl PostgresStore {
         reason: &str,
         now: OffsetDateTime,
     ) -> Result<TenantKillAllResult, StateError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let now_str = format_ts(now)?;
 
         let active_rows = sqlx::query(

@@ -13,7 +13,6 @@ import {
 import { orbitApi } from "../api/client";
 import type { ProviderResponse } from "../api/types";
 import { StatusBadge } from "../components/StatusBadge";
-import { useOrbitStream } from "../hooks/useOrbitStream";
 import { formatUsdFromNano } from "../lib/format";
 
 type ProviderFilter = "all" | "configured" | "local" | "degraded" | "unconfigured";
@@ -53,19 +52,6 @@ export default function ProvidersPage() {
     queryKey: ["models"],
     queryFn: orbitApi.listModels,
   });
-
-  const stream = useOrbitStream(20);
-  const latestHealthSeq = useMemo(
-    () =>
-      stream.events.find((ev) => ev.kind === "provider_health_changed")?.seq_id ?? 0,
-    [stream.events]
-  );
-
-  useEffect(() => {
-    if (latestHealthSeq > 0) {
-      void queryClient.invalidateQueries({ queryKey: ["providers"] });
-    }
-  }, [latestHealthSeq, queryClient]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {

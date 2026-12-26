@@ -610,7 +610,7 @@ const extraGraphNodes = [
         }
       }
 
-      const targetEmail = form?.dataset.email || "support@orbit-os.example.com";
+      const targetEmail = form?.dataset.email || "support@orbitkernel.dev";
       await copyText(buildPilotBrief(input));
       if (statusEl) {
         statusEl.textContent = `Request prepared for ${targetEmail} (brief copied to clipboard).`;

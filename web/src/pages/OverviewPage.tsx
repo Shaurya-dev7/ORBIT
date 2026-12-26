@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -9,7 +9,7 @@ import {
   Zap,
 } from "lucide-react";
 import { orbitApi } from "../api/client";
-import { useOrbitStream } from "../hooks/useOrbitStream";
+import type { StreamState } from "../hooks/useOrbitStream";
 import { MetricCard } from "../components/MetricCard";
 import { ProgressEtaBar } from "../components/ProgressEtaBar";
 import { StatusBadge } from "../components/StatusBadge";
@@ -40,7 +40,7 @@ export default function OverviewPage() {
     refetchInterval: 6000,
   });
 
-  const stream = useOrbitStream(20);
+  const stream = useOutletContext<StreamState | undefined>();
   const summary = summaryQuery.data;
   const workflows = workflowsQuery.data?.workflows ?? [];
   const analytics = analyticsQuery.data;
@@ -59,7 +59,7 @@ export default function OverviewPage() {
     : 0;
 
   const recentEvents =
-    stream.events.length > 0 ? stream.events : (summary?.recent_events ?? []);
+    stream && stream.events.length > 0 ? stream.events : (summary?.recent_events ?? []);
 
   return (
     <div className="space-y-6">

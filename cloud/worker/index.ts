@@ -18,6 +18,13 @@ import {
   rateLimitedResponse,
   readBodyWithLimit,
 } from "./security";
+import {
+  CACHE_TTL_SECS,
+  invalidateMetadataKeys,
+  readThroughMetadataCache,
+  tenantCacheKeys,
+} from "./cache";
+import { detectOrbitEnv, resolveFeatureFlags } from "./flags";
 import { getPlatformSettings } from "./settings";
 import { AuthenticatedUser, CloudEnv, errorResponse, jsonResponse } from "./types";
 import { handleDodoWebhook, handleRazorpayWebhook } from "./webhooks";
@@ -33,6 +40,45 @@ const RATE_CARD = {
 
 // In-memory short-lived cache of tenant-scoped operational API keys created for BFF proxying
 const tenantBffKeyCache = new Map<string, string>();
+const tenantBffKeyInflight = new Map<string, Promise<string>>();
+
+function isInternalOrbitKey(k: { name?: string } | null | undefined): boolean {
+  const name = typeof k?.name === "string" ? k.name.trim() : "";
+  return (
+    name === "orbit-cloud-portal-bff" ||
+    name === "cloud-sdk-key" ||
+    name.startsWith("__orbit_internal_")
+  );
+}
+
+function filterUserOrbitKeys<T extends { name?: string }>(keys: T[] | undefined): T[] {
+  if (!Array.isArray(keys)) return [];
+  return keys.filter((k) => !isInternalOrbitKey(k));
+}
+
+async function isProtectedInternalKeyId(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  keyId: string,
+  fetchFn: typeof fetch,
+): Promise<boolean> {
+  try {
+    const listRes = await orbitAdminFetch(
+      env,
+      `/v1/auth/keys?tenant_id=${encodeURIComponent(user.tenantId)}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    if (!listRes.ok) return false;
+    const data = (await listRes.json().catch(() => ({}))) as {
+      keys?: Array<{ key_id?: string; name?: string }>;
+    };
+    const match = (data.keys ?? []).find((k) => k.key_id === keyId);
+    return isInternalOrbitKey(match);
+  } catch {
+    return false;
+  }
+}
 
 async function orbitAdminFetch(
   env: CloudEnv,
@@ -46,7 +92,12 @@ async function orbitAdminFetch(
   if (env.ORBIT_ADMIN_API_KEY) {
     headers.set("x-api-key", env.ORBIT_ADMIN_API_KEY);
   }
-  return fetchFn(`${base}${path}`, { ...init, headers });
+  const signal =
+    init.signal ??
+    (!path.startsWith("/v1/events/stream") && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(15_000)
+      : undefined);
+  return fetchFn(`${base}${path}`, { ...init, headers, ...(signal ? { signal } : {}) });
 }
 
 async function ensureTenantAndBffKey(
@@ -54,52 +105,64 @@ async function ensureTenantAndBffKey(
   user: AuthenticatedUser,
   fetchFn: typeof fetch,
 ): Promise<string> {
-  // 1. Ensure tenant exists idempotently
-  await orbitAdminFetch(
-    env,
-    "/v1/tenants",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        tenant_id: user.tenantId,
-        display_name: user.email,
-      }),
-    },
-    fetchFn,
-  );
-
-  // 2. Ensure a cached tenant-scoped API key exists so all /v1/tenant/* calls are strictly tenant-bound
   const cached = tenantBffKeyCache.get(user.tenantId);
   if (cached) {
     return cached;
   }
 
-  const keyResp = await orbitAdminFetch(
-    env,
-    "/v1/auth/keys",
-    {
-      method: "POST",
-      body: JSON.stringify({
-        tenant_id: user.tenantId,
-        name: "orbit-cloud-portal-bff",
-        roles: ["admin"],
-      }),
-    },
-    fetchFn,
-  );
-  if (keyResp.ok) {
-    const data = (await keyResp.json()) as { plaintext_key?: string; raw_key?: string };
-    const tenantKey = data.plaintext_key ?? data.raw_key;
-    if (tenantKey) {
-      if (tenantBffKeyCache.size >= 500) {
-        const oldest = tenantBffKeyCache.keys().next().value;
-        if (oldest) tenantBffKeyCache.delete(oldest);
-      }
-      tenantBffKeyCache.set(user.tenantId, tenantKey);
-      return tenantKey;
-    }
+  const inflight = tenantBffKeyInflight.get(user.tenantId);
+  if (inflight) {
+    return inflight;
   }
-  throw new Error(`Failed to mint tenant BFF key for ${user.tenantId} (status ${keyResp.status})`);
+
+  const mintPromise = (async () => {
+    await orbitAdminFetch(
+      env,
+      "/v1/tenants",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          tenant_id: user.tenantId,
+          display_name: user.email,
+        }),
+      },
+      fetchFn,
+    );
+
+    const keyResp = await orbitAdminFetch(
+      env,
+      "/v1/auth/keys",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          tenant_id: user.tenantId,
+          name: "orbit-cloud-portal-bff",
+          roles: ["admin"],
+        }),
+      },
+      fetchFn,
+    );
+    if (keyResp.ok) {
+      const data = (await keyResp.json()) as { plaintext_key?: string; raw_key?: string };
+      const tenantKey = data.plaintext_key ?? data.raw_key;
+      if (tenantKey) {
+        if (tenantBffKeyCache.size >= 500) {
+          const oldest = tenantBffKeyCache.keys().next().value;
+          if (oldest) tenantBffKeyCache.delete(oldest);
+        }
+        tenantBffKeyCache.set(user.tenantId, tenantKey);
+        return tenantKey;
+      }
+    }
+    throw new Error(`Failed to mint tenant BFF key for ${user.tenantId} (status ${keyResp.status})`);
+  })();
+
+  tenantBffKeyInflight.set(user.tenantId, mintPromise);
+  try {
+    return await mintPromise;
+  } finally {
+    tenantBffKeyInflight.delete(user.tenantId);
+  }
 }
 
 async function orbitTenantFetch(
@@ -116,7 +179,41 @@ async function orbitTenantFetch(
   if (tenantKey) {
     headers.set("x-api-key", tenantKey);
   }
-  return fetchFn(`${base}${path}`, { ...init, headers });
+  const signal =
+    init.signal ??
+    (!path.startsWith("/v1/events/stream") && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(15_000)
+      : undefined);
+  const firstRes = await fetchFn(`${base}${path}`, { ...init, headers, ...(signal ? { signal } : {}) });
+  if (firstRes.status === 401) {
+    // Evict stale/revoked cached BFF key (e.g. after orbitd DB reset or key rotation) and retry once.
+    tenantBffKeyCache.delete(user.tenantId);
+    const freshKey = await ensureTenantAndBffKey(env, user, fetchFn);
+    const retryHeaders = new Headers(init.headers);
+    retryHeaders.set("content-type", "application/json");
+    if (freshKey) {
+      retryHeaders.set("x-api-key", freshKey);
+    }
+    return fetchFn(`${base}${path}`, { ...init, headers: retryHeaders, ...(signal ? { signal } : {}) });
+  }
+  return firstRes;
+}
+
+async function shouldSendSecurityKeyAlert(
+  env: CloudEnv,
+  user: AuthenticatedUser,
+  fetchFn: typeof fetch,
+): Promise<boolean> {
+  try {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/profile", { method: "GET" }, fetchFn);
+    if (!r.ok) return true;
+    const data = (await r.json().catch(() => ({}))) as {
+      profile?: { notification_preferences?: { security_key_alerts?: boolean } };
+    };
+    return data.profile?.notification_preferences?.security_key_alerts !== false;
+  } catch {
+    return true;
+  }
 }
 
 function resolvePublicCorsOrigin(req: Request, env: CloudEnv): string | null {
@@ -152,19 +249,373 @@ function withPublicCorsHeaders(
   };
 }
 
+function isHttpLoopbackUrl(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1")
+  );
+}
+
+function restoreUpstreamCookieHeader(rawCookie: string, isHttpLoopback: boolean): string {
+  if (!isHttpLoopback || !rawCookie) return rawCookie;
+  return rawCookie
+    .replace(/(^|;\s*)__orbit_sec_/g, "$1__Secure-")
+    .replace(/(^|;\s*)__orbit_host_/g, "$1__Host-");
+}
+
+function rewriteSetCookieForPortal(rawSetCookie: string, isHttpLoopback: boolean): string {
+  let out = rawSetCookie
+    .replace(/;\s*domain=[^;]*/gi, "")
+    .replace(/;\s*path=[^;]*/gi, "; Path=/")
+    .replace(/;\s*samesite=none/gi, "; SameSite=Lax");
+  if (!/;\s*path=/i.test(out)) {
+    out += "; Path=/";
+  }
+  if (!/;\s*samesite=/i.test(out)) {
+    out += "; SameSite=Lax";
+  }
+  if (isHttpLoopback) {
+    out = out
+      .replace(/;\s*secure\b/gi, "")
+      .replace(/;\s*partitioned\b/gi, "")
+      .replace(/^__Secure-/i, "__orbit_sec_")
+      .replace(/^__Host-/i, "__orbit_host_");
+  }
+  return out;
+}
+
+async function handleNeonAuthProxy(
+  req: Request,
+  env: CloudEnv,
+  url: URL,
+  fetchFn: typeof fetch,
+): Promise<Response> {
+  const methodUpper = req.method.toUpperCase();
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(methodUpper)) {
+    const secFetchSite = (req.headers.get("sec-fetch-site") || "").trim().toLowerCase();
+    if (secFetchSite === "cross-site") {
+      return errorResponse("CSRF_ORIGIN_MISMATCH", "Cross-site state-changing auth request blocked", 403);
+    }
+    const reqOrigin = req.headers.get("origin")?.trim();
+    if (reqOrigin) {
+      const allowedOrigins = new Set([url.origin]);
+      if (env.CLOUD_PUBLIC_URL) {
+        try {
+          allowedOrigins.add(new URL(env.CLOUD_PUBLIC_URL).origin);
+        } catch {
+          // ignore malformed CLOUD_PUBLIC_URL
+        }
+      }
+      if (!allowedOrigins.has(reqOrigin)) {
+        return errorResponse("CSRF_ORIGIN_MISMATCH", "Untrusted Origin for auth mutation", 403);
+      }
+    }
+  }
+
+  if (!env.NEON_AUTH_BASE_URL || !env.NEON_AUTH_BASE_URL.trim()) {
+    return errorResponse("NEON_AUTH_NOT_CONFIGURED", "NEON_AUTH_BASE_URL is not configured", 503);
+  }
+  const base = env.NEON_AUTH_BASE_URL.trim().replace(/\/+$/, "");
+  const suffix = url.pathname.slice("/api/neon-auth".length);
+  const targetUrl = `${base}${suffix}${url.search}`;
+  const isLoopbackHttp = isHttpLoopbackUrl(url);
+
+  // Strict header allowlist: never forward host, cf-*, x-forwarded-*, or content-length
+  const headers = new Headers();
+  const contentType = req.headers.get("content-type");
+  if (contentType) headers.set("content-type", contentType);
+  const accept = req.headers.get("accept");
+  if (accept) headers.set("accept", accept);
+  const authorization = req.headers.get("authorization");
+  if (authorization) headers.set("authorization", authorization);
+  const forceFetch = req.headers.get("x-force-fetch");
+  if (forceFetch) headers.set("x-force-fetch", forceFetch);
+  const cookie = req.headers.get("cookie");
+  if (cookie) {
+    headers.set("cookie", restoreUpstreamCookieHeader(cookie, isLoopbackHttp));
+  }
+  headers.set("origin", url.origin);
+
+  const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
+  const body = hasBody ? await req.arrayBuffer() : undefined;
+
+  let upstream: Response;
+  try {
+    upstream = await fetchFn(targetUrl, {
+      method: req.method,
+      headers,
+      body,
+      redirect: "manual",
+    });
+  } catch (err) {
+    return errorResponse(
+      "NEON_AUTH_UPSTREAM_FAILED",
+      err instanceof Error ? err.message : "Failed to reach Neon Auth upstream",
+      502,
+    );
+  }
+
+  const respHeaders = new Headers();
+  const upContentType = upstream.headers.get("content-type");
+  if (upContentType) respHeaders.set("content-type", upContentType);
+  const setAuthJwt = upstream.headers.get("set-auth-jwt");
+  if (setAuthJwt) respHeaders.set("set-auth-jwt", setAuthJwt);
+  const location = upstream.headers.get("location");
+  if (location) respHeaders.set("location", location);
+  respHeaders.set("cache-control", "private, no-store");
+  respHeaders.set("x-robots-tag", "noindex, nofollow");
+
+  const headersWithGetSetCookie = upstream.headers as Headers & {
+    getSetCookie?: () => string[];
+  };
+  const setCookies: string[] =
+    typeof headersWithGetSetCookie.getSetCookie === "function"
+      ? headersWithGetSetCookie.getSetCookie()
+      : upstream.headers.get("set-cookie")
+        ? [upstream.headers.get("set-cookie") as string]
+        : [];
+  for (const sc of setCookies) {
+    respHeaders.append("set-cookie", rewriteSetCookieForPortal(sc, isLoopbackHttp));
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: respHeaders,
+  });
+}
+
 export async function handleCloudRequest(
   req: Request,
   env: CloudEnv,
   fetchFn: typeof fetch = fetch,
 ): Promise<Response> {
+  const startedAt = Date.now();
+  const requestId = req.headers.get("x-request-id")?.trim() || crypto.randomUUID();
+  const url = new URL(req.url);
+  const res = await handleCloudRequestInner(req, env, fetchFn, requestId);
+
+  if (res.status >= 500) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        request_id: requestId,
+        route: url.pathname,
+        method: req.method,
+        status: res.status,
+        origin: url.origin,
+        duration_ms: Date.now() - startedAt,
+      }),
+    );
+  }
+
+  try {
+    const outHeaders = new Headers(res.headers);
+    if (!outHeaders.has("x-request-id")) {
+      outHeaders.set("x-request-id", requestId);
+    }
+    const isLoopbackHost =
+      url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
+    if (!isLoopbackHost && url.protocol === "https:" && !outHeaders.has("strict-transport-security")) {
+      outHeaders.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+    }
+    return new Response(res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: outHeaders,
+    });
+  } catch {
+    return res;
+  }
+}
+
+async function handleCloudRequestInner(
+  req: Request,
+  env: CloudEnv,
+  fetchFn: typeof fetch = fetch,
+  requestId: string = crypto.randomUUID(),
+): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
+  const isLoopbackHost =
+    url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
+
+  if (!isLoopbackHost && url.protocol === "http:") {
+    const httpsUrl = new URL(url.toString());
+    httpsUrl.protocol = "https:";
+    return Response.redirect(httpsUrl.toString(), 301);
+  }
 
   if (!path.startsWith("/api/")) {
+    if (path === "/app") {
+      return Response.redirect(new URL(`/app/${url.search}`, url.origin).toString(), 301);
+    }
+    if (path === "/console") {
+      return Response.redirect(new URL(`/app/console${url.search}`, url.origin).toString(), 302);
+    }
+    if (path === "/dashboard") {
+      return Response.redirect(new URL(`/app/dashboard${url.search}`, url.origin).toString(), 302);
+    }
+    if (path === "/login") {
+      return Response.redirect(new URL(`/app/${url.search}`, url.origin).toString(), 302);
+    }
+    if (path === "/onboarding" || path === "/onboarding/") {
+      return Response.redirect(new URL(`/app/onboarding${url.search}`, url.origin).toString(), 302);
+    }
     if (env.ASSETS) {
-      return env.ASSETS.fetch(req);
+      if (path.startsWith("/app/")) {
+        const sub = path.slice("/app/".length);
+        const isAssetFile = sub.includes(".");
+        const targetReq = isAssetFile
+          ? req
+          : new Request(new URL("/app/index.html", url.origin).toString(), {
+              method: "GET",
+              headers: req.headers,
+            });
+        const assetRes = await env.ASSETS.fetch(targetReq);
+        const headers = new Headers(assetRes.headers);
+        headers.set("x-robots-tag", "noindex, nofollow");
+        return new Response(assetRes.body, {
+          status: assetRes.status,
+          headers,
+        });
+      }
+      const res = await env.ASSETS.fetch(req);
+      if (res.status === 404 && !path.includes(".")) {
+        const notFoundRes = await env.ASSETS.fetch(
+          new Request(new URL("/404.html", url.origin).toString(), { method: "GET" }),
+        );
+        if (notFoundRes.ok) {
+          return new Response(notFoundRes.body, {
+            status: 404,
+            headers: notFoundRes.headers,
+          });
+        }
+      }
+      return res;
     }
     return errorResponse("NOT_FOUND", "Static assets binding unavailable", 404);
+  }
+
+  if (path === "/api/health/live" && req.method === "GET") {
+    return new Response(
+      JSON.stringify({
+        status: "alive",
+        service: "orbit-cloud-bff",
+        env: detectOrbitEnv(env),
+        timestamp: new Date().toISOString(),
+        request_id: requestId,
+      }),
+      {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      },
+    );
+  }
+
+  if (path === "/api/health/ready" && req.method === "GET") {
+    const started = Date.now();
+    const orbitConfigured = Boolean(env.ORBIT_API_BASE_URL?.trim());
+    const authConfigured = Boolean(env.NEON_AUTH_BASE_URL?.trim());
+    let orbitdReady = false;
+    let orbitdStatus = 0;
+
+    if (orbitConfigured) {
+      try {
+        const base = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
+        const r = await fetchFn(`${base}/v1/health/ready`, {
+          method: "GET",
+          signal: AbortSignal.timeout(3000),
+          headers: { "x-request-id": requestId },
+        });
+        orbitdStatus = r.status;
+        orbitdReady = r.ok;
+      } catch {
+        orbitdReady = false;
+      }
+    }
+
+    const ready = orbitConfigured && orbitdReady;
+    return new Response(
+      JSON.stringify({
+        status: ready ? "ready" : "not_ready",
+        service: "orbit-cloud-bff",
+        env: detectOrbitEnv(env),
+        checks: {
+          bff: "ok",
+          orbitd: orbitdReady ? "ok" : `unhealthy (${orbitdStatus || "unreachable"})`,
+          auth_config: authConfigured ? "configured" : "not_set",
+        },
+        latency_ms: Date.now() - started,
+        request_id: requestId,
+      }),
+      {
+        status: ready ? 200 : 503,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      },
+    );
+  }
+
+  if (path === "/api/public/flags" && req.method === "GET") {
+    const flags = await resolveFeatureFlags(env, "public");
+    return new Response(JSON.stringify({ env: detectOrbitEnv(env), flags }), {
+      status: 200,
+      headers: withPublicCorsHeaders(
+        {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120",
+        },
+        req,
+        env,
+      ),
+    });
+  }
+
+  if (path === "/api/cloud/telemetry/errors" && req.method === "POST") {
+    const telLimit = checkRateLimit(`client-telemetry:${getClientIp(req)}`, 20, 60_000);
+    if (!telLimit.allowed) {
+      return rateLimitedResponse(telLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 16_384);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(bodyOrErr) as Record<string, unknown>;
+    } catch {
+      return errorResponse("INVALID_PAYLOAD", "Malformed JSON telemetry body", 400);
+    }
+    const scrub = (v: unknown, maxLen: number) =>
+      String(v ?? "")
+        .replace(/\borb_(?:live|test|wt)_[A-Za-z0-9_-]+/g, "[ORBIT_KEY_REDACTED]")
+        .replace(/\b(?:sk-ant-|sk-or-|sk-|nvapi-|gsk_|AIza)[A-Za-z0-9_-]{8,}/g, "[PROVIDER_KEY_REDACTED]")
+        .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [JWT_REDACTED]")
+        .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL_REDACTED]")
+        .slice(0, maxLen);
+
+    const safeEvent = {
+      level: "client_error",
+      request_id: requestId,
+      env: detectOrbitEnv(env),
+      route: scrub(parsed.route, 120),
+      component: scrub(parsed.component, 120),
+      message: scrub(parsed.message, 400),
+      app_version: scrub(parsed.appVersion, 32),
+      timestamp: new Date().toISOString(),
+    };
+    console.error(JSON.stringify(safeEvent));
+    if (env.ERROR_ALERT_WEBHOOK_URL) {
+      void fetchFn(env.ERROR_ALERT_WEBHOOK_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(safeEvent),
+      }).catch(() => undefined);
+    }
+    return jsonResponse({ ok: true, request_id: requestId }, 202);
   }
 
   if (
@@ -186,7 +637,7 @@ export async function handleCloudRequest(
       headers: withPublicCorsHeaders(
         {
           "content-type": "application/json; charset=utf-8",
-          "cache-control": "public, max-age=15",
+          "cache-control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120",
         },
         req,
         env,
@@ -194,14 +645,22 @@ export async function handleCloudRequest(
     });
   }
   if (path === "/api/public/site-config" && req.method === "GET") {
-    const r = await orbitAdminFetch(env, "/v1/public/site-config", { method: "GET" }, fetchFn);
-    const body = await r.json().catch(() => ({}));
-    return new Response(JSON.stringify(body), {
-      status: r.status,
+    const cached = await readThroughMetadataCache<{ status: number; body: unknown }>(
+      env,
+      "meta:public:site-config",
+      CACHE_TTL_SECS.siteConfig,
+      async () => {
+        const r = await orbitAdminFetch(env, "/v1/public/site-config", { method: "GET" }, fetchFn);
+        const body = await r.json().catch(() => ({}));
+        return { status: r.status, body };
+      },
+    );
+    return new Response(JSON.stringify(cached.value.body), {
+      status: cached.value.status,
       headers: withPublicCorsHeaders(
         {
           "content-type": "application/json; charset=utf-8",
-          "cache-control": "public, max-age=30",
+          "cache-control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120",
         },
         req,
         env,
@@ -253,6 +712,9 @@ export async function handleCloudRequest(
         env,
       ),
     });
+  }
+  if (path === "/api/neon-auth" || path.startsWith("/api/neon-auth/")) {
+    return handleNeonAuthProxy(req, env, url, fetchFn);
   }
   if (path === "/api/cloud/webhooks/dodo" && req.method === "POST") {
     // Verified webhooks are excluded from IP user throttles; enforce bounded payload size only.
@@ -309,6 +771,7 @@ export async function handleCloudRequest(
         authorization: `Bearer ${token}`,
       },
       body,
+      ...(typeof AbortSignal.timeout === "function" ? { signal: AbortSignal.timeout(30_000) } : {}),
     });
     const respText = await upstream.text();
     return new Response(respText, {
@@ -443,11 +906,41 @@ export async function handleCloudRequest(
 
   if (path === "/api/cloud/profile") {
     if (req.method === "GET") {
-      const r = await orbitTenantFetch(env, user, "/v1/tenant/profile", { method: "GET" }, fetchFn);
-      return jsonResponse(await r.json().catch(() => ({})), r.status);
+      const cached = await readThroughMetadataCache<{ status: number; body: unknown }>(
+        env,
+        `meta:profile:${user.tenantId}`,
+        CACHE_TTL_SECS.profile,
+        async () => {
+          const r = await orbitTenantFetch(env, user, "/v1/tenant/profile", { method: "GET" }, fetchFn);
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        },
+      );
+      return jsonResponse(cached.value.body, cached.value.status);
     }
     if (req.method === "PUT") {
-      const raw = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+      await invalidateMetadataKeys(env, tenantCacheKeys(user.tenantId));
+      const contentLen = Number(req.headers.get("content-length") ?? "0");
+      if (Number.isFinite(contentLen) && contentLen > 256 * 1024) {
+        return errorResponse(
+          "PAYLOAD_TOO_LARGE",
+          "Profile payload exceeds 256 KB limit.",
+          413,
+        );
+      }
+      const rawText = await req.text();
+      if (new TextEncoder().encode(rawText).byteLength > 256 * 1024) {
+        return errorResponse(
+          "PAYLOAD_TOO_LARGE",
+          "Profile payload exceeds 256 KB limit.",
+          413,
+        );
+      }
+      let raw: Record<string, unknown> = {};
+      try {
+        raw = rawText ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+      } catch {
+        return errorResponse("INVALID_JSON", "Malformed JSON body.", 400);
+      }
       const payload: Record<string, unknown> = { ...raw, actor_email: user.email };
       const clientIp =
         req.headers.get("cf-connecting-ip") ??
@@ -486,48 +979,309 @@ export async function handleCloudRequest(
     }
   }
 
-  if (path === "/api/cloud/provider-keys" && req.method === "GET") {
-    const r = await orbitTenantFetch(env, user, "/v1/tenant/provider-keys", { method: "GET" }, fetchFn);
-    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  if (path === "/api/cloud/console/summary" && req.method === "GET") {
+    const [creditsRes, keysRes, apiKeysRes, projRes, actRes] = await Promise.all([
+      orbitTenantFetch(env, user, "/v1/tenant/credits", { method: "GET" }, fetchFn),
+      orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys`,
+        { method: "GET" },
+        fetchFn,
+      ),
+      orbitAdminFetch(
+        env,
+        `/v1/auth/keys?tenant_id=${encodeURIComponent(user.tenantId)}`,
+        { method: "GET" },
+        fetchFn,
+      ),
+      orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects`,
+        { method: "GET" },
+        fetchFn,
+      ),
+      orbitTenantFetch(env, user, "/v1/tenant/activation", { method: "GET" }, fetchFn),
+    ]);
+
+    const wallet = (await creditsRes.json().catch(() => ({}))) as {
+      balance_nano_usd?: number;
+      enforced?: boolean;
+    };
+    const providerKeysData = (await keysRes.json().catch(() => ({ keys: [] }))) as {
+      keys?: Array<{ enabled?: boolean; last_health_status?: string | null }>;
+    };
+    const apiKeysData = (await apiKeysRes.json().catch(() => ({ keys: [] }))) as {
+      keys?: Array<{ name?: string }>;
+    };
+    apiKeysData.keys = filterUserOrbitKeys(apiKeysData.keys);
+    const projectsData = (await projRes.json().catch(() => ({ projects: [] }))) as {
+      projects?: Array<{
+        project_id: string;
+        slug: string;
+        name: string;
+        daily_budget_nano_usd?: number | null;
+        daily_spent_nano_usd?: number;
+      }>;
+    };
+    const onboardingChecklist = await actRes.json().catch(() => ({}));
+
+    const activeAlerts: Array<{
+      code: string;
+      severity: "warning" | "error";
+      title: string;
+      message: string;
+    }> = [];
+    if (wallet.enforced && typeof wallet.balance_nano_usd === "number" && wallet.balance_nano_usd <= 0) {
+      activeAlerts.push({
+        code: "TENANT_CREDITS_EXHAUSTED",
+        severity: "error",
+        title: "Wallet balance is $0.00",
+        message: "Top up prepaid credits so your agents can continue executing.",
+      });
+    }
+    const providerKeys = Array.isArray(providerKeysData.keys) ? providerKeysData.keys : [];
+    if (providerKeys.length > 0 && providerKeys.every((k) => k.enabled === false)) {
+      activeAlerts.push({
+        code: "TENANT_BYOK_REQUIRED",
+        severity: "error",
+        title: "All provider keys are paused",
+        message: "Enable at least one AI provider key to resume agent calls.",
+      });
+    }
+    const projects = Array.isArray(projectsData.projects) ? projectsData.projects : [];
+    for (const p of projects) {
+      if (
+        typeof p.daily_budget_nano_usd === "number" &&
+        typeof p.daily_spent_nano_usd === "number" &&
+        p.daily_spent_nano_usd >= p.daily_budget_nano_usd
+      ) {
+        activeAlerts.push({
+          code: "PROJECT_BUDGET_EXHAUSTED",
+          severity: "warning",
+          title: `Daily limit reached for ${p.name}`,
+          message: `Project '${p.slug}' hit its daily spend cap. Raise the cap or wait until 00:00 UTC.`,
+        });
+      }
+    }
+
+    return jsonResponse({
+      wallet,
+      provider_keys: providerKeys,
+      api_keys: Array.isArray(apiKeysData.keys) ? apiKeysData.keys : [],
+      projects,
+      active_alerts: activeAlerts,
+      onboarding_checklist: onboardingChecklist,
+    });
   }
 
-  if (path.startsWith("/api/cloud/provider-keys/")) {
-    const provider = decodeURIComponent(path.slice("/api/cloud/provider-keys/".length));
-    if (req.method === "PUT") {
-      const body = await req.text();
+  if (path === "/api/cloud/dashboard" && req.method === "GET") {
+    const qs = url.search || "";
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenants/${encodeURIComponent(user.tenantId)}/dashboard${qs}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    const data = (await r.json().catch(() => ({}))) as {
+      orbit_api_key_stats?: Array<{ name?: string }>;
+    };
+    if (r.ok && Array.isArray(data.orbit_api_key_stats)) {
+      data.orbit_api_key_stats = filterUserOrbitKeys(data.orbit_api_key_stats);
+    }
+    return jsonResponse(data, r.status);
+  }
+
+  if (path === "/api/cloud/dashboard/ledger.csv" && req.method === "GET") {
+    const qs = url.search || "";
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenants/${encodeURIComponent(user.tenantId)}/dashboard${qs}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    if (!r.ok) {
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+    const dash = (await r.json().catch(() => ({ ledger: [] }))) as {
+      ledger?: Array<{
+        entry_id?: string;
+        ts?: string;
+        entry_type?: string;
+        operation?: string;
+        project_name?: string | null;
+        task_or_ref?: string | null;
+        quantity?: number;
+        unit_rate_label?: string;
+        delta_nano_usd?: number;
+        balance_after_nano_usd?: number;
+      }>;
+    };
+    const esc = (v: unknown): string => {
+      const s = String(v ?? "");
+      if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+      return s;
+    };
+    const lines = [
+      "entry_id,timestamp,type,operation,project,task_or_ref,quantity,rate_label,delta_usd,delta_coins,balance_after_usd,balance_after_coins",
+    ];
+    for (const row of dash.ledger ?? []) {
+      const deltaUsd = ((row.delta_nano_usd ?? 0) / 1_000_000_000).toFixed(6);
+      const deltaCoins = ((row.delta_nano_usd ?? 0) / 1_000_000).toFixed(2);
+      const balUsd = ((row.balance_after_nano_usd ?? 0) / 1_000_000_000).toFixed(6);
+      const balCoins = ((row.balance_after_nano_usd ?? 0) / 1_000_000).toFixed(2);
+      lines.push(
+        [
+          esc(row.entry_id),
+          esc(row.ts),
+          esc(row.entry_type),
+          esc(row.operation),
+          esc(row.project_name ?? ""),
+          esc(row.task_or_ref ?? ""),
+          esc(row.quantity ?? 1),
+          esc(row.unit_rate_label ?? ""),
+          esc(deltaUsd),
+          esc(deltaCoins),
+          esc(balUsd),
+          esc(balCoins),
+        ].join(","),
+      );
+    }
+    return new Response(lines.join("\n") + "\n", {
+      status: 200,
+      headers: {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": 'attachment; filename="orbit-ledger.csv"',
+        "cache-control": "no-store",
+      },
+    });
+  }
+
+  if (path === "/api/cloud/provider-keys") {
+    if (req.method === "GET") {
       const r = await orbitTenantFetch(
         env,
         user,
-        `/v1/tenant/provider-keys/${encodeURIComponent(provider)}`,
-        { method: "PUT", body },
+        "/v1/tenant/provider-keys",
+        { method: "GET" },
         fetchFn,
       );
-      if (r.ok) {
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+    if (req.method === "POST") {
+      const bodyText = await req.text();
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(bodyText) as Record<string, unknown>;
+      } catch {
+        return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+      }
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys`,
+        { method: "POST", body: JSON.stringify(parsed) },
+        fetchFn,
+      );
+      if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
+        const keyName = typeof parsed.name === "string" ? parsed.name : "Named Key";
+        const provider = typeof parsed.provider === "string" ? parsed.provider : "provider";
         await sendSecurityAlertEmail(env, fetchFn, {
           to: user.email,
           tenantId: user.tenantId,
           eventKind: "byok_saved",
-          detail: `Encrypted BYOK credential saved for provider '${provider}'`,
+          detail: `Encrypted BYOK credential '${keyName}' saved for provider '${provider}'`,
           idempotencySuffix: `${provider}:${Date.now()}`,
         });
       }
       return jsonResponse(await r.json().catch(() => ({})), r.status);
     }
-    if (req.method === "DELETE") {
+  }
+
+  if (path === "/api/cloud/provider-keys/order" && req.method === "PUT") {
+    const bodyText = await req.text();
+    try {
+      JSON.parse(bodyText);
+    } catch {
+      return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+    }
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys/order`,
+      { method: "PUT", body: bodyText },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path.startsWith("/api/cloud/provider-keys/")) {
+    if (path.endsWith("/verify") && req.method === "POST") {
+      const keyId = decodeURIComponent(
+        path.slice("/api/cloud/provider-keys/".length, -"/verify".length),
+      );
       const r = await orbitTenantFetch(
         env,
         user,
-        `/v1/tenant/provider-keys/${encodeURIComponent(provider)}`,
-        { method: "DELETE" },
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys/${encodeURIComponent(keyId)}/verify`,
+        { method: "POST" },
         fetchFn,
       );
-      if (r.ok) {
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+
+    const segment = decodeURIComponent(path.slice("/api/cloud/provider-keys/".length));
+    if (req.method === "PATCH") {
+      const bodyText = await req.text();
+      try {
+        JSON.parse(bodyText);
+      } catch {
+        return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+      }
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys/${encodeURIComponent(segment)}`,
+        { method: "PATCH", body: bodyText },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+    if (req.method === "PUT") {
+      const body = await req.text();
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenant/provider-keys/${encodeURIComponent(segment)}`,
+        { method: "PUT", body },
+        fetchFn,
+      );
+      if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
+        await sendSecurityAlertEmail(env, fetchFn, {
+          to: user.email,
+          tenantId: user.tenantId,
+          eventKind: "byok_saved",
+          detail: `Encrypted BYOK credential saved for provider '${segment}'`,
+          idempotencySuffix: `${segment}:${Date.now()}`,
+        });
+      }
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+    if (req.method === "DELETE") {
+      const targetUrl = segment.startsWith("pvk_")
+        ? `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys/${encodeURIComponent(segment)}`
+        : `/v1/tenant/provider-keys/${encodeURIComponent(segment)}`;
+      const r = await orbitTenantFetch(env, user, targetUrl, { method: "DELETE" }, fetchFn);
+      if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
         await sendSecurityAlertEmail(env, fetchFn, {
           to: user.email,
           tenantId: user.tenantId,
           eventKind: "byok_deleted",
-          detail: `Encrypted BYOK credential deleted for provider '${provider}'`,
-          idempotencySuffix: `${provider}:${Date.now()}`,
+          detail: `Encrypted BYOK credential '${segment}' deleted`,
+          idempotencySuffix: `${segment}:${Date.now()}`,
         });
       }
       return jsonResponse(await r.json().catch(() => ({})), r.status);
@@ -536,10 +1290,19 @@ export async function handleCloudRequest(
 
   if (path === "/api/cloud/guardrails") {
     if (req.method === "GET") {
-      const r = await orbitTenantFetch(env, user, "/v1/tenant/guardrails", { method: "GET" }, fetchFn);
-      return jsonResponse(await r.json().catch(() => ({})), r.status);
+      const cached = await readThroughMetadataCache<{ status: number; body: unknown }>(
+        env,
+        `meta:guardrails:${user.tenantId}`,
+        CACHE_TTL_SECS.guardrails,
+        async () => {
+          const r = await orbitTenantFetch(env, user, "/v1/tenant/guardrails", { method: "GET" }, fetchFn);
+          return { status: r.status, body: await r.json().catch(() => ({})) };
+        },
+      );
+      return jsonResponse(cached.value.body, cached.value.status);
     }
     if (req.method === "PUT") {
+      await invalidateMetadataKeys(env, tenantCacheKeys(user.tenantId));
       const body = await req.text();
       const r = await orbitTenantFetch(
         env,
@@ -653,7 +1416,7 @@ export async function handleCloudRequest(
     };
     if (r.ok && data.invite_token) {
       const basePortal = (env.CLOUD_PUBLIC_URL ?? url.origin).replace(/\/+$/, "");
-      const inviteUrl = `${basePortal}/?invite=${encodeURIComponent(data.invite_token)}`;
+      const inviteUrl = `${basePortal}/app/?invite=${encodeURIComponent(data.invite_token)}`;
       await sendTeamInviteEmail(env, fetchFn, {
         to: data.invite?.email ?? raw.email ?? "",
         tenantId: user.tenantId,
@@ -669,11 +1432,12 @@ export async function handleCloudRequest(
 
   if (
     path.startsWith("/api/cloud/team/invites/") &&
-    path.endsWith("/revoke") &&
-    req.method === "POST"
+    ((path.endsWith("/revoke") && req.method === "POST") ||
+      (!path.endsWith("/accept") && req.method === "DELETE"))
   ) {
+    const rawSeg = path.slice("/api/cloud/team/invites/".length);
     const inviteId = decodeURIComponent(
-      path.slice("/api/cloud/team/invites/".length, -"/revoke".length),
+      rawSeg.endsWith("/revoke") ? rawSeg.slice(0, -"/revoke".length) : rawSeg,
     );
     const r = await orbitTenantFetch(
       env,
@@ -722,7 +1486,11 @@ export async function handleCloudRequest(
         { method: "GET" },
         fetchFn,
       );
-      return jsonResponse(await r.json().catch(() => ({})), r.status);
+      const data = (await r.json().catch(() => ({}))) as { keys?: Array<{ name?: string }> };
+      if (r.ok && Array.isArray(data.keys)) {
+        data.keys = filterUserOrbitKeys(data.keys);
+      }
+      return jsonResponse(data, r.status);
     }
     if (req.method === "POST") {
       const profResp = await orbitTenantFetch(
@@ -734,6 +1502,7 @@ export async function handleCloudRequest(
       );
       const profData = (await profResp.json().catch(() => ({}))) as {
         onboarding_completed?: boolean;
+        profile?: { notification_preferences?: { security_key_alerts?: boolean } };
       };
       if (!profResp.ok || !profData.onboarding_completed) {
         return errorResponse(
@@ -743,10 +1512,13 @@ export async function handleCloudRequest(
         );
       }
 
-      const parsed = (await req.json().catch(() => ({}))) as {
-        name?: string;
-        roles?: string[];
-      };
+      const rawBody = await req.text();
+      let parsed: { name?: string; roles?: string[]; project_id?: string };
+      try {
+        parsed = rawBody ? (JSON.parse(rawBody) as typeof parsed) : {};
+      } catch {
+        return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+      }
       const r = await orbitAdminFetch(
         env,
         "/v1/auth/keys",
@@ -755,6 +1527,7 @@ export async function handleCloudRequest(
           body: JSON.stringify({
             tenant_id: user.tenantId,
             name: parsed.name ?? "portal-key",
+            project_id: parsed.project_id,
             roles: parsed.roles ?? ["operator"],
           }),
         },
@@ -766,7 +1539,7 @@ export async function handleCloudRequest(
         key_prefix?: string;
         name?: string;
       };
-      if (r.ok) {
+      if (r.ok && profData.profile?.notification_preferences?.security_key_alerts !== false) {
         const keyId = created.key?.key_id ?? created.key_id ?? String(Date.now());
         const keyPrefix = created.key?.key_prefix ?? created.key_prefix ?? "orb_";
         const keyName = created.key?.name ?? created.name ?? parsed.name ?? "portal-key";
@@ -784,19 +1557,186 @@ export async function handleCloudRequest(
 
   if (
     path.startsWith("/api/cloud/api-keys/") &&
+    !path.endsWith("/revoke") &&
+    req.method === "PATCH"
+  ) {
+    const keyId = decodeURIComponent(path.slice("/api/cloud/api-keys/".length)).trim();
+    if (await isProtectedInternalKeyId(env, user, keyId, fetchFn)) {
+      return errorResponse(
+        "INTERNAL_KEY_PROTECTED",
+        "Internal portal system keys cannot be modified.",
+        403,
+      );
+    }
+    const bodyText = await req.text();
+    try {
+      JSON.parse(bodyText);
+    } catch {
+      return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+    }
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenants/${encodeURIComponent(user.tenantId)}/api-keys/${encodeURIComponent(keyId)}`,
+      { method: "PATCH", body: bodyText },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/projects") {
+    if (req.method === "GET") {
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects`,
+        { method: "GET" },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+    if (req.method === "POST") {
+      const bodyText = await req.text();
+      try {
+        JSON.parse(bodyText);
+      } catch {
+        return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+      }
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects`,
+        { method: "POST", body: bodyText },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+  }
+
+  if (path.startsWith("/api/cloud/projects/")) {
+    if (path.endsWith("/connect-kit") && req.method === "GET") {
+      const projectRef = decodeURIComponent(
+        path.slice("/api/cloud/projects/".length, -"/connect-kit".length),
+      );
+      const listRes = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects`,
+        { method: "GET" },
+        fetchFn,
+      );
+      const listData = (await listRes.json().catch(() => ({ projects: [] }))) as {
+        projects?: Array<{ project_id: string; slug: string; name: string }>;
+      };
+      const proj = (listData.projects ?? []).find(
+        (p) => p.project_id === projectRef || p.slug === projectRef,
+      );
+      if (!proj) {
+        return errorResponse("PROJECT_NOT_FOUND", `Project '${projectRef}' not found.`, 404);
+      }
+      const apiBase = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
+      const portalOrigin = url.origin.replace(/\/+$/, "");
+      const mcpUrl = `${portalOrigin}/api/mcp`;
+      return jsonResponse({
+        project_id: proj.project_id,
+        slug: proj.slug,
+        name: proj.name,
+        api_base_url: `${apiBase}/v1`,
+        mcp_url: mcpUrl,
+        prompt: `Connect my app to ORBIT project '${proj.slug}':\n1. Set ORBIT_API_KEY=$ORBIT_API_KEY in .env (never commit raw keys).\n2. Use base_url="${apiBase}/v1" and header "X-Orbit-Project: ${proj.slug}".\n3. MCP server: ${mcpUrl} with Authorization: Bearer $ORBIT_API_KEY.`,
+        python_snippet: `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${apiBase}/v1",\n    api_key=os.environ["ORBIT_API_KEY"],\n    default_headers={"X-Orbit-Project": "${proj.slug}"},\n)`,
+        typescript_snippet: `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${apiBase}/v1",\n  apiKey: process.env.ORBIT_API_KEY,\n  defaultHeaders: { "X-Orbit-Project": "${proj.slug}" },\n});`,
+        mcp_json: {
+          mcpServers: {
+            orbit: {
+              url: mcpUrl,
+              headers: {
+                Authorization: "Bearer $ORBIT_API_KEY",
+                "X-Orbit-Project": proj.slug,
+              },
+            },
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/memory")) {
+      const projectId = decodeURIComponent(
+        path.slice("/api/cloud/projects/".length, -"/memory".length),
+      );
+      if (req.method === "GET") {
+        const r = await orbitTenantFetch(
+          env,
+          user,
+          `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}/memory`,
+          { method: "GET" },
+          fetchFn,
+        );
+        return jsonResponse(await r.json().catch(() => ({})), r.status);
+      }
+      if (req.method === "DELETE") {
+        const r = await orbitTenantFetch(
+          env,
+          user,
+          `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}/memory`,
+          { method: "DELETE" },
+          fetchFn,
+        );
+        return jsonResponse(await r.json().catch(() => ({})), r.status);
+      }
+    }
+
+    const projectId = decodeURIComponent(path.slice("/api/cloud/projects/".length));
+    if (req.method === "PATCH") {
+      const bodyText = await req.text();
+      try {
+        JSON.parse(bodyText);
+      } catch {
+        return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+      }
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}`,
+        { method: "PATCH", body: bodyText },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+    if (req.method === "DELETE") {
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}${url.search}`,
+        { method: "DELETE" },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+  }
+
+  if (
+    path.startsWith("/api/cloud/api-keys/") &&
     path.endsWith("/revoke") &&
     req.method === "POST"
   ) {
-    const keyId = path
-      .slice("/api/cloud/api-keys/".length, -"/revoke".length)
-      .trim();
+    const keyId = decodeURIComponent(
+      path.slice("/api/cloud/api-keys/".length, -"/revoke".length).trim(),
+    );
+    if (await isProtectedInternalKeyId(env, user, keyId, fetchFn)) {
+      return errorResponse(
+        "INTERNAL_KEY_PROTECTED",
+        "Internal portal system keys cannot be revoked.",
+        403,
+      );
+    }
     const r = await orbitAdminFetch(
       env,
-      `/v1/auth/keys/${encodeURIComponent(keyId)}`,
+      `/v1/auth/keys/${encodeURIComponent(keyId)}?tenant_id=${encodeURIComponent(user.tenantId)}`,
       { method: "DELETE" },
       fetchFn,
     );
-    if (r.ok) {
+    if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
       await sendSecurityAlertEmail(env, fetchFn, {
         to: user.email,
         tenantId: user.tenantId,
@@ -863,6 +1803,262 @@ export async function handleCloudRequest(
       });
     }
     return jsonResponse(data, r.status);
+  }
+
+  // ── Approvals (OUTCOME_UNKNOWN, Plans, MCP Tool Pins) ───────────────────
+  if (path === "/api/cloud/approvals/pending" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/approvals/pending", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/effects/") &&
+    path.endsWith("/resolve") &&
+    req.method === "POST"
+  ) {
+    const effectId = decodeURIComponent(
+      path.slice("/api/cloud/effects/".length, -"/resolve".length),
+    ).trim();
+    const bodyText = await req.text();
+    try {
+      JSON.parse(bodyText);
+    } catch {
+      return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+    }
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/effects/${encodeURIComponent(effectId)}/resolve`,
+      { method: "POST", body: bodyText },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/plans/") &&
+    path.endsWith("/approve") &&
+    req.method === "POST"
+  ) {
+    const planId = decodeURIComponent(
+      path.slice("/api/cloud/plans/".length, -"/approve".length),
+    ).trim();
+    const bodyText = await req.text();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/plans/${encodeURIComponent(planId)}/approve`,
+      { method: "POST", body: bodyText || "{}" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/tools/") &&
+    path.endsWith("/approve-pin") &&
+    req.method === "POST"
+  ) {
+    const toolName = decodeURIComponent(
+      path.slice("/api/cloud/tools/".length, -"/approve-pin".length),
+    ).trim();
+    const bodyText = await req.text();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tools/${encodeURIComponent(toolName)}/approve-pin`,
+      { method: "POST", body: bodyText || "{}" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  // ── Live Runs, Execution Trace, Replay & Mid-Flight Steering ────────────
+  if (path === "/api/cloud/workflows" && req.method === "GET") {
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/workflows${url.search}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path.startsWith("/api/cloud/workflows/") && req.method === "GET") {
+    const workflowId = decodeURIComponent(path.slice("/api/cloud/workflows/".length)).trim();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/workflows/${encodeURIComponent(workflowId)}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/executions/") &&
+    path.endsWith("/events") &&
+    req.method === "GET"
+  ) {
+    const executionId = decodeURIComponent(
+      path.slice("/api/cloud/executions/".length, -"/events".length),
+    ).trim();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/executions/${encodeURIComponent(executionId)}/events${url.search}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/executions/") &&
+    path.endsWith("/replay") &&
+    req.method === "POST"
+  ) {
+    const executionId = decodeURIComponent(
+      path.slice("/api/cloud/executions/".length, -"/replay".length),
+    ).trim();
+    const bodyText = await req.text();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/executions/${encodeURIComponent(executionId)}/replay`,
+      { method: "POST", body: bodyText || "{}" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/tasks/") &&
+    path.endsWith("/steer") &&
+    req.method === "POST"
+  ) {
+    const taskId = decodeURIComponent(
+      path.slice("/api/cloud/tasks/".length, -"/steer".length),
+    ).trim();
+    const bodyText = await req.text();
+    try {
+      JSON.parse(bodyText);
+    } catch {
+      return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+    }
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tasks/${encodeURIComponent(taskId)}/steer`,
+      { method: "POST", body: bodyText },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (
+    path.startsWith("/api/cloud/tasks/") &&
+    path.endsWith("/cancel") &&
+    req.method === "POST"
+  ) {
+    const taskId = decodeURIComponent(
+      path.slice("/api/cloud/tasks/".length, -"/cancel".length),
+    ).trim();
+    const bodyText = await req.text();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tasks/${encodeURIComponent(taskId)}/cancel`,
+      { method: "POST", body: bodyText || "{}" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  // ── Authenticated Tenant SSE Stream ─────────────────────────────────────
+  if (path === "/api/cloud/events/stream" && req.method === "GET") {
+    const sseHeaders: Record<string, string> = {
+      accept: "text/event-stream",
+    };
+    const lastEventId = req.headers.get("last-event-id");
+    if (lastEventId) {
+      sseHeaders["last-event-id"] = lastEventId;
+    }
+    const upstreamRes = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/events/stream${url.search}`,
+      { method: "GET", headers: sseHeaders },
+      fetchFn,
+    );
+    if (!upstreamRes.ok || !upstreamRes.body) {
+      return jsonResponse(
+        await upstreamRes.json().catch(() => ({ error: "SSE_UPSTREAM_ERROR" })),
+        upstreamRes.status,
+      );
+    }
+    return new Response(upstreamRes.body, {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-store",
+        "x-accel-buffering": "no",
+        "x-robots-tag": "noindex, nofollow",
+      },
+    });
+  }
+
+  // ── Tamper-Evident Audit Log Export ─────────────────────────────────────
+  if (path === "/api/cloud/audit/export" && req.method === "GET") {
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/audit/export${url.search}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    const data = (await r.json().catch(() => ({}))) as {
+      tenant_id?: string;
+      exported_at?: string;
+      event_count?: number;
+      bundle_digest?: string;
+      sha256_digest?: string;
+      events?: unknown[];
+      events_jsonl?: string;
+    };
+    if (!r.ok) {
+      return jsonResponse(data, r.status);
+    }
+    const eventsJsonl =
+      typeof data.events_jsonl === "string"
+        ? data.events_jsonl
+        : Array.isArray(data.events)
+          ? data.events.map((ev) => JSON.stringify(ev)).join("\n")
+          : "";
+    return new Response(
+      JSON.stringify({
+        tenant_id: data.tenant_id ?? user.tenantId,
+        exported_at: data.exported_at ?? new Date().toISOString(),
+        event_count: data.event_count ?? (Array.isArray(data.events) ? data.events.length : 0),
+        sha256_digest: data.sha256_digest ?? data.bundle_digest ?? "",
+        events_jsonl: eventsJsonl,
+      }),
+      {
+        status: 200,
+        headers: {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "private, no-store",
+          "x-robots-tag": "noindex, nofollow",
+        },
+      },
+    );
+  }
+
+  if (path === "/api/cloud/flags" && req.method === "GET") {
+    const flags = await resolveFeatureFlags(env);
+    return jsonResponse({ env: detectOrbitEnv(env), flags });
   }
 
   if (path === "/api/cloud/test-call" && req.method === "POST") {

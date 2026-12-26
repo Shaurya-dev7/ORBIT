@@ -176,4 +176,5 @@ def run(ctx: TaskContext) -> dict[str, Any]:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=5)
         log_file.close()

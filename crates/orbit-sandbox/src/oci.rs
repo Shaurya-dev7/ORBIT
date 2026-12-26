@@ -7,6 +7,7 @@ use orbit_core::{
     validate_container_mount_path, validate_sandbox_policy, CoreError, IsolationTier,
     OciIsolationRuntime, SandboxExecutionMetrics, SandboxPolicy,
 };
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
@@ -40,9 +41,22 @@ pub fn build_oci_run_args(
             reason: "OciContainerExecutor requires IsolationTier::Tier2Container".to_string(),
         });
     }
-    if spec.image.trim().is_empty() {
+    let img_trimmed = spec.image.trim();
+    if img_trimmed.is_empty()
+        || img_trimmed.starts_with('-')
+        || img_trimmed
+            .chars()
+            .any(|c| c.is_ascii_whitespace() || c.is_ascii_control())
+    {
         return Err(CoreError::SandboxPolicyViolation {
-            reason: "OCI container image cannot be empty".to_string(),
+            reason: format!("invalid OCI container image '{}'", spec.image),
+        });
+    }
+
+    if policy.block_cloud_imds && policy.quota.allow_network {
+        return Err(CoreError::SandboxPolicyViolation {
+            reason: "block_cloud_imds forbids raw allow_network without an egress proxy"
+                .to_string(),
         });
     }
 
@@ -96,9 +110,36 @@ pub fn build_oci_run_args(
     for m in &spec.mounts {
         validate_container_mount_path(&m.host_path)?;
         validate_container_mount_path(&m.container_path)?;
-        let ro_flag = if m.read_only { ":ro" } else { ":rw" };
-        args.push("-v".to_string());
-        args.push(format!("{}:{}{ro_flag}", m.host_path, m.container_path));
+        if m.container_path.contains(':')
+            || m.container_path.contains(',')
+            || m.host_path.contains(',')
+            || m.host_path.chars().any(|c| c.is_ascii_control())
+            || m.container_path.chars().any(|c| c.is_ascii_control())
+        {
+            return Err(CoreError::SandboxPolicyViolation {
+                reason: "container mount path contains forbidden delimiter or control character"
+                    .to_string(),
+            });
+        }
+        // Reject ':' in host_path except a leading Windows drive prefix like `C:\...`
+        let host_colon_ok = match m.host_path.find(':') {
+            None => true,
+            Some(1) if m.host_path.as_bytes()[0].is_ascii_alphabetic() => {
+                !m.host_path[2..].contains(':')
+            }
+            Some(_) => false,
+        };
+        if !host_colon_ok {
+            return Err(CoreError::SandboxPolicyViolation {
+                reason: format!("invalid ':' in host mount path '{}'", m.host_path),
+            });
+        }
+        let ro_suffix = if m.read_only { ",readonly" } else { "" };
+        args.push("--mount".to_string());
+        args.push(format!(
+            "type=bind,source={},target={}{ro_suffix}",
+            m.host_path, m.container_path
+        ));
     }
 
     for allowed_key in &policy.allowed_env_keys {
@@ -108,7 +149,7 @@ pub fn build_oci_run_args(
         }
     }
 
-    args.push(spec.image.clone());
+    args.push(img_trimmed.to_string());
     args.extend(spec.command.iter().cloned());
     Ok(args)
 }
@@ -179,7 +220,11 @@ impl SandboxExecutor for OciContainerExecutor {
         let args = build_oci_run_args(&container_name, &spec, &effective_policy)?;
 
         let mut cmd = Command::new(&self.runtime_bin);
-        cmd.args(&args).env_clear();
+        cmd.args(&args)
+            .env_clear()
+            .kill_on_drop(true)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
         for key in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "DOCKER_HOST"] {
             if let Ok(v) = std::env::var(key) {
                 cmd.env(key, v);
@@ -188,16 +233,42 @@ impl SandboxExecutor for OciContainerExecutor {
 
         let started = Instant::now();
         let timeout = Duration::from_millis(request.policy.quota.max_wall_time_ms);
-        let output_res = tokio::time::timeout(timeout, cmd.output()).await;
+        let max_bytes = request.policy.quota.max_output_bytes;
+
+        let mut child = cmd.spawn().map_err(|e| CoreError::SandboxUnavailable {
+            reason: format!("failed to spawn OCI runtime '{}': {e}", self.runtime_bin),
+        })?;
+        let mut child_stdout = child.stdout.take();
+        let mut child_stderr = child.stderr.take();
+
+        let stdout_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut out) = child_stdout {
+                let _ = out.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(ref mut err) = child_stderr {
+                let _ = err.take(max_bytes as u64 + 1).read_to_end(&mut buf).await;
+            }
+            buf
+        });
+
+        let wait_res = tokio::time::timeout(timeout, child.wait()).await;
         let wall_time_ms = started.elapsed().as_millis() as u64;
 
-        match output_res {
+        match wait_res {
             Err(_) => {
-                // Force-remove timed out container cleanly.
-                let _ = Command::new(&self.runtime_bin)
-                    .args(["rm", "-f", &container_name])
-                    .output()
-                    .await;
+                let _ = child.kill().await;
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    Command::new(&self.runtime_bin)
+                        .args(["rm", "-f", &container_name])
+                        .output(),
+                )
+                .await;
                 Err(CoreError::SandboxQuotaExceeded {
                     reason: format!(
                         "OCI container exceeded wall_time_ms {}",
@@ -207,21 +278,22 @@ impl SandboxExecutor for OciContainerExecutor {
                 .into())
             }
             Ok(Err(e)) => Err(CoreError::SandboxUnavailable {
-                reason: format!("failed to spawn OCI runtime '{}': {e}", self.runtime_bin),
+                reason: format!("failed waiting on OCI runtime '{}': {e}", self.runtime_bin),
             }
             .into()),
-            Ok(Ok(out)) => {
-                let max_bytes = request.policy.quota.max_output_bytes;
-                let stdout = truncate_utf8(&out.stdout, max_bytes);
-                let stderr = truncate_utf8(&out.stderr, max_bytes);
-                let code = out.status.code().unwrap_or(-1);
+            Ok(Ok(status)) => {
+                let out_bytes = stdout_task.await.unwrap_or_default();
+                let err_bytes = stderr_task.await.unwrap_or_default();
+                let stdout = truncate_utf8(&out_bytes, max_bytes);
+                let stderr = truncate_utf8(&err_bytes, max_bytes);
+                let code = status.code().unwrap_or(-1);
                 if code == 137 {
                     return Err(CoreError::SandboxQuotaExceeded {
                         reason: "OCI container was OOM-killed (exit code 137)".to_string(),
                     }
                     .into());
                 }
-                if !out.status.success() {
+                if !status.success() {
                     return Err(CoreError::SandboxExecutionFailed {
                         reason: format!("OCI container exited with status {code}: {stderr}"),
                     }
@@ -287,5 +359,28 @@ mod tests {
         // Strict isolation rejects bare runc
         policy.oci_runtime = OciIsolationRuntime::StandardRunc;
         assert!(build_oci_run_args("orbit-u3-test", &spec, &policy).is_err());
+
+        // Reject CLI flag injection in image
+        policy.oci_runtime = OciIsolationRuntime::GVisor;
+        let bad_img = OciContainerSpec {
+            image: "--privileged alpine:3.20".to_string(),
+            command: vec![],
+            mounts: vec![],
+            env: BTreeMap::new(),
+        };
+        assert!(build_oci_run_args("orbit-u3-bad-img", &bad_img, &policy).is_err());
+
+        // Reject ':' injection in bind mount paths
+        let bad_mount = OciContainerSpec {
+            image: "alpine:3.20".to_string(),
+            command: vec![],
+            mounts: vec![OciMount {
+                host_path: "/tmp/work".to_string(),
+                container_path: "/app:rw".to_string(),
+                read_only: true,
+            }],
+            env: BTreeMap::new(),
+        };
+        assert!(build_oci_run_args("orbit-u3-bad-mnt", &bad_mount, &policy).is_err());
     }
 }

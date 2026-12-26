@@ -441,7 +441,12 @@ pub fn evaluate_license_policy_with_revoked(
         if ctx.now < expires_at {
             (false, None)
         } else {
-            let grace_deadline = expires_at + Duration::hours(i64::from(claims.grace_hours));
+            let grace_deadline = expires_at
+                .checked_add(Duration::hours(i64::from(claims.grace_hours)))
+                .ok_or_else(|| CoreError::LicenseInvalid {
+                    reason: "license expires_at + grace_hours overflows timestamp range"
+                        .to_string(),
+                })?;
             if claims.grace_hours > 0 && ctx.now < grace_deadline {
                 (true, Some("LICENSE_GRACE_PERIOD".to_string()))
             } else {

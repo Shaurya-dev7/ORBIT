@@ -767,6 +767,13 @@ async fn run() -> anyhow::Result<()> {
                         final_task.task_id, res.source_task_id, exec_mode, final_task.state
                     );
                 }
+                if final_task.state != TaskState::Completed {
+                    anyhow::bail!(
+                        "replay task {} finished with non-completed status {}",
+                        final_task.task_id,
+                        final_task.state
+                    );
+                }
             } else if cli.json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
@@ -796,7 +803,11 @@ async fn run() -> anyhow::Result<()> {
                             t.kind,
                             t.quarantined,
                             t.trust_level,
-                            &t.pinned_definition_digest.as_str()[..12]
+                            t.pinned_definition_digest
+                                .as_str()
+                                .chars()
+                                .take(12)
+                                .collect::<String>()
                         );
                     }
                 }
@@ -1361,7 +1372,11 @@ async fn run() -> anyhow::Result<()> {
                             b.target_task_id,
                             b.total_inline_bytes,
                             b.omitted_raw_history_bytes,
-                            &b.context_digest.as_str()[..16]
+                            b.context_digest
+                                .as_str()
+                                .chars()
+                                .take(16)
+                                .collect::<String>()
                         );
                     }
                 }
@@ -1428,21 +1443,22 @@ async fn run() -> anyhow::Result<()> {
                     expires_in,
                 } => {
                     let tid = TenantId::new(&tenant_id)?;
-                    let parsed_roles: Vec<Role> = roles
-                        .split(',')
-                        .filter_map(|r| match r.trim().to_ascii_lowercase().as_str() {
-                            "admin" => Some(Role::Admin),
-                            "operator" => Some(Role::Operator),
-                            "developer" => Some(Role::Developer),
-                            "viewer" => Some(Role::Viewer),
-                            "worker" => Some(Role::Worker),
-                            _ => None,
-                        })
-                        .collect();
+                    let mut parsed_roles = Vec::new();
+                    for raw_role in roles.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        match raw_role.to_ascii_lowercase().as_str() {
+                            "admin" => parsed_roles.push(Role::Admin),
+                            "operator" => parsed_roles.push(Role::Operator),
+                            "developer" => parsed_roles.push(Role::Developer),
+                            "viewer" => parsed_roles.push(Role::Viewer),
+                            "worker" => parsed_roles.push(Role::Worker),
+                            other => anyhow::bail!("unknown role '{other}'"),
+                        }
+                    }
                     let res = client
                         .create_api_key(&CreateApiKeyRequest {
                             tenant_id: tid,
                             name,
+                            project_id: None,
                             roles: if parsed_roles.is_empty() {
                                 vec![Role::Developer]
                             } else {

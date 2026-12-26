@@ -155,8 +155,6 @@ from orbit_sdk.models import (
     WorkflowSummaryResponse,
 )
 
-__version__ = "0.1.0"
-
 __all__ = [
     "AgentResponse",
     "AgentStatus",

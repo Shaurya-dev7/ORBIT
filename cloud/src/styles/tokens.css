@@ -1,0 +1,28 @@
+:root {
+  color-scheme: dark;
+  /* Dusk Horizon Obsidian & Titanium-Bronze (Matched to ORBIT Cloud Home) */
+  --bg-paper: #08090c;
+  --bg-alabaster: #11141c;
+  --bg-stone: #181c27;
+  --border-hairline: rgba(244, 234, 213, 0.13);
+  --border-strong: rgba(244, 234, 213, 0.28);
+  --bg-alpine-night: #0b0d13;
+  --bg-charcoal: #0b0d13;
+  --bg-charcoal-elevated: #151924;
+  --ink-ivory: #f5f6f8;
+  --ink-primary: #f5f6f8;
+  --ink-secondary: #b7becb;
+  --text-secondary: #b7becb;
+  --ink-muted: #8a93a4;
+  --accent-sunrise: #e5984b;
+  --accent-lavender: #f4ead5;
+  --accent-lavender-deep: #c67d48;
+  --status-ok: #4ade80;
+  --danger: #f87171;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 14px;
+  --font-display: "Impact", "Arial Narrow", "Segoe UI", sans-serif;
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

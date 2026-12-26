@@ -228,3 +228,47 @@ async fn hardened_oci_args_and_optional_live_container() {
         assert_eq!(res.output_json, serde_json::json!({ "ok": true }));
     }
 }
+
+#[tokio::test]
+async fn concurrent_wasm_executions_share_single_epoch_ticker_without_false_timeouts() {
+    let exec = WasmSandboxExecutor::new().unwrap();
+    let wasm_bytes = wat::parse_str(
+        r#"(module
+            (func (export "run") (param i64) (result i64)
+                local.get 0
+                i64.const 1
+                i64.add)
+        )"#,
+    )
+    .unwrap();
+
+    let mut policy = SandboxPolicy::default_wasm();
+    policy.quota = ComputeQuota {
+        max_wall_time_ms: 80,
+        ..ComputeQuota::default_wasm()
+    };
+
+    let mut handles = Vec::new();
+    for i in 0..8i64 {
+        let ex = exec.clone();
+        let p = policy.clone();
+        let bytes = wasm_bytes.clone();
+        handles.push(tokio::spawn(async move {
+            ex.execute(SandboxExecRequest {
+                policy: p,
+                active_caps: CapabilitySet::new(),
+                payload: SandboxPayload::Wasm {
+                    wasm_bytes: bytes,
+                    input_json: serde_json::json!(i),
+                },
+                now: now(),
+            })
+            .await
+        }));
+    }
+
+    for (i, h) in handles.into_iter().enumerate() {
+        let res = h.await.unwrap().expect("must not falsely timeout");
+        assert_eq!(res.output_json["result"], serde_json::json!(i as i64 + 1));
+    }
+}

@@ -49,6 +49,7 @@ def _bin(name: str) -> Path:
 
 
 AGENTS_MODULE = '''from __future__ import annotations
+from pathlib import Path
 from typing import Any
 from orbit_sdk import TaskContext
 
@@ -92,7 +93,11 @@ def slow_pin_agent(ctx: TaskContext) -> dict[str, Any]:
         hydrate_top_k=2,
         max_hydrated_bytes=512,
     )
-    time.sleep(0.8)
+    gate_file = ctx.input.get("gate_file")
+    if isinstance(gate_file, str) and gate_file:
+        gate_dl = time.monotonic() + 10.0
+        while not Path(gate_file).exists() and time.monotonic() < gate_dl:
+            time.sleep(0.02)
     return {
         "hydrated_count": sum(1 for h in res.hits if h.hydrated_value is not None),
         "total_hits": res.total_hits,
@@ -403,11 +408,16 @@ def test_python_context_builder_and_verification_cli_e2e(tmp_path: Path) -> None
         assert ver_xf.feedback_directive is not None
 
         # Persistent steering + clear_steering_directive + ctx.state_search(hydrate_top_k=2)
+        gate_file = tmp_path / "pin_gate.ok"
         t_pin = client.submit_task(
             agent_id=pin_agent,
             agent_version="1.0.0",
             workflow_id=wf_id,
-            input_data={"query": "alpha benchmark", "workflow_id": str(wf_id)},
+            input_data={
+                "query": "alpha benchmark",
+                "workflow_id": str(wf_id),
+                "gate_file": str(gate_file),
+            },
             requested_capabilities=state_caps,
             idempotency_key=f"pin-{uuid4()}",
         )
@@ -417,6 +427,7 @@ def test_python_context_builder_and_verification_cli_e2e(tmp_path: Path) -> None
         assert pinned.persistent is True
         cleared = client.clear_steering_directive(t_pin.task_id, pinned.directive_id)
         assert cleared.cleared is True
+        gate_file.write_text("go", encoding="utf-8")
         pin_deadline = time.monotonic() + 15.0
         while True:
             cur_pin = client.get_task(t_pin.task_id)
@@ -451,8 +462,10 @@ def test_python_context_builder_and_verification_cli_e2e(tmp_path: Path) -> None
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=5)
         log_file.close()
         llm_server.shutdown()
+        llm_server.server_close()
 
 
 def test_python_inventory_grounding_and_atomic_claims_surgical_repair(tmp_path: Path) -> None:
@@ -649,5 +662,7 @@ def test_python_inventory_grounding_and_atomic_claims_surgical_repair(tmp_path: 
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=5)
         log_file.close()
         llm_server.shutdown()
+        llm_server.server_close()

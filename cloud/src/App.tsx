@@ -1,26 +1,77 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   CreditCard,
   KeyRound,
-  Lock,
   Play,
   ShieldCheck,
   Terminal,
-  Trash2,
 } from "lucide-react";
+import { AccountLayout, type AccountNavKey } from "./components/AccountLayout";
+import type { PendingApprovalsData } from "./components/ApprovalsView";
 import { ConnectOrbitPanel } from "./components/ConnectOrbitPanel";
+import { SectionSkeleton } from "./components/SectionSkeleton";
+import { TwoFactorCard } from "./components/TwoFactorCard";
+import type { ExecutionEventItem, WorkflowItem } from "./components/LiveRunsView";
 import { OrbitAuthPage } from "./components/OrbitAuthPage";
-import { OrbitCloudDocs } from "./components/OrbitCloudDocs";
 import { OrbitCloudLanding } from "./components/OrbitCloudLanding";
-import { restoreNeonSessionJwt, signOutNeon } from "./lib/neonAuth";
+import { OrbitSolarPreloader } from "./components/OrbitSolarPreloader";
+import SpotlightCard from "./components/reactbits/SpotlightCard";
+
+const ApprovalsView = React.lazy(() =>
+  import("./components/ApprovalsView").then((m) => ({ default: m.ApprovalsView })),
+);
+const ConsoleView = React.lazy(() =>
+  import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })),
+);
+const DashboardView = React.lazy(() =>
+  import("./components/DashboardView").then((m) => ({ default: m.DashboardView })),
+);
+const LiveRunsView = React.lazy(() =>
+  import("./components/LiveRunsView").then((m) => ({ default: m.LiveRunsView })),
+);
+const OnboardingProfile = React.lazy(() =>
+  import("./components/OnboardingProfile").then((m) => ({ default: m.OnboardingProfile })),
+);
+const OrbitCloudDocs = React.lazy(() =>
+  import("./components/OrbitCloudDocs").then((m) => ({ default: m.OrbitCloudDocs })),
+);
+const ProfileSettingsView = React.lazy(() =>
+  import("./components/ProfileSettingsView").then((m) => ({ default: m.ProfileSettingsView })),
+);
+import {
+  createConsoleApi,
+  type ConsoleSummary,
+  type TenantDashboardData,
+} from "./lib/consoleApi";
+import { createCloudApi } from "./lib/cloudApi";
+import {
+  clearSwrSnapshot,
+  probeLocalServicesHealth,
+  readSwrSnapshot,
+  retryWithBackoff,
+  writeSwrSnapshot,
+  type LocalServicesHealth,
+} from "./lib/resilience";
+import { useActionLock } from "./lib/useActionLock";
+import { useUndoableAction } from "./lib/useUndoableAction";
+import { useToast } from "./components/ToastProvider";
+import { useCloudStream } from "./lib/useCloudStream";
+import type { NotificationPreferences } from "./lib/profileForm";
+import { type DisplayUnit, formatMoney } from "./lib/units";
+import {
+  bootstrapAuthSession,
+  fetchJwtFromTokenEndpoint,
+  signOutNeon,
+  type NeonSessionUser,
+} from "./lib/neonAuth";
 import {
   captureHandoffFromWindow,
   clearStoredHandoff,
   type CloudHandoffState,
 } from "./lib/handoff";
 
-type TabId = "onboarding" | "wallet" | "keys";
+type AuthState = "checking" | "unauthenticated" | "bootstrap_error" | "needs_onboarding" | "authenticated";
 type SdkTab = "python" | "typescript" | "curl";
 
 interface ActivationStatusDto {
@@ -108,9 +159,67 @@ function fmtMoney(minorUnits: number, currency: string): string {
   return currency === "INR" ? `₹${major}` : `$${major}`;
 }
 
+// Standalone deployments (when cloud/ is hosted separately from site/) should set VITE_SITE_URL.
 const SITE_BASE = (
-  (import.meta.env.VITE_SITE_URL as string | undefined) || "https://orbitkernel.dev"
+  (import.meta.env.VITE_SITE_URL as string | undefined) || ""
 ).replace(/\/+$/, "");
+
+const RETURN_TO_STORAGE_KEY = "orbit_cloud_return_to_v1";
+
+function stripAppBase(pathname: string): string {
+  if (pathname === "/app" || pathname === "/app/") return "/";
+  if (pathname.startsWith("/app/")) return pathname.slice(4);
+  return pathname;
+}
+
+function appRoute(subpath: string): string {
+  const clean = subpath.startsWith("/") ? subpath : `/${subpath}`;
+  return `/app${clean}`;
+}
+
+function resolveAccountNavFromPath(subPath: string): AccountNavKey {
+  if (subPath.startsWith("/dashboard")) return "dashboard";
+  if (subPath.startsWith("/console")) return "console";
+  if (subPath.startsWith("/runs")) return "runs";
+  if (subPath.startsWith("/approvals")) return "approvals";
+  if (subPath.startsWith("/api-keys") || subPath.startsWith("/keys")) return "api-keys";
+  if (subPath.startsWith("/provider-keys")) return "provider-keys";
+  if (subPath.startsWith("/projects")) return "projects";
+  if (subPath.startsWith("/mcp")) return "mcp";
+  if (subPath.startsWith("/guardrails")) return "guardrails";
+  if (subPath.startsWith("/credits") || subPath.startsWith("/recharge")) return "credits";
+  if (subPath.startsWith("/billing")) return "billing";
+  if (subPath.startsWith("/members")) return "members";
+  if (subPath.startsWith("/general")) return "general";
+  if (subPath.startsWith("/security")) return "security";
+  if (subPath.startsWith("/notifications")) return "notifications";
+  if (subPath.startsWith("/privacy")) return "privacy";
+  return "profile";
+}
+
+function isProtectedSubPath(subPath: string): boolean {
+  return (
+    subPath.startsWith("/profile") ||
+    subPath.startsWith("/dashboard") ||
+    subPath.startsWith("/console") ||
+    subPath.startsWith("/runs") ||
+    subPath.startsWith("/approvals") ||
+    subPath.startsWith("/api-keys") ||
+    subPath.startsWith("/keys") ||
+    subPath.startsWith("/provider-keys") ||
+    subPath.startsWith("/projects") ||
+    subPath.startsWith("/mcp") ||
+    subPath.startsWith("/guardrails") ||
+    subPath.startsWith("/credits") ||
+    subPath.startsWith("/recharge") ||
+    subPath.startsWith("/billing") ||
+    subPath.startsWith("/members") ||
+    subPath.startsWith("/general") ||
+    subPath.startsWith("/security") ||
+    subPath.startsWith("/notifications") ||
+    subPath.startsWith("/privacy")
+  );
+}
 
 interface ProviderKeyMeta {
   provider: string;
@@ -157,6 +266,9 @@ interface BootstrapPayload {
     tenant_id: string;
     account_type: "individual" | "organization";
     workspace_name: string;
+    display_name?: string;
+    avatar_url?: string;
+    notification_preferences?: NotificationPreferences;
     workspace_slug?: string;
     organization_name?: string;
     role_title?: string;
@@ -179,9 +291,6 @@ interface BootstrapPayload {
   } | null;
 }
 
-const GSTIN_REGEX = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
-const PERSONAL_EMAIL_DOMAINS = ["gmail.com", "yahoo.com", "outlook.com", "hotmail.com"];
-
 interface ApiKeyItem {
   key_id: string;
   name: string;
@@ -191,14 +300,12 @@ interface ApiKeyItem {
   created_at: string;
 }
 
-const PROVIDERS = ["openai", "anthropic", "gemini", "nvidia", "openrouter"];
-
 function formatUsd(nanoUsd: number | undefined): string {
   const val = (nanoUsd ?? 0) / 1_000_000_000;
   return `$${val.toFixed(4)}`;
 }
 
-export default function App() {
+function AppInner() {
   const neonAuthUrl = import.meta.env.VITE_NEON_AUTH_URL as string | undefined;
   const [devEmail, setDevEmail] = useState<string>(
     () => localStorage.getItem("orbit_cloud_dev_email") ?? "",
@@ -206,55 +313,190 @@ export default function App() {
   const [jwtToken, setJwtToken] = useState<string>(
     () => localStorage.getItem("orbit_cloud_jwt") ?? "",
   );
-  const [tab, setTab] = useState<TabId>("onboarding");
+  const [sessionUser, setSessionUser] = useState<NeonSessionUser | null>(null);
+  const [authState, setAuthState] = useState<AuthState>("checking");
+  const [authDiagnostic, setAuthDiagnostic] = useState<string | null>(null);
+  const [bootstrapErrorMsg, setBootstrapErrorMsg] = useState<string | null>(null);
+  const [advancedMode, setAdvancedMode] = useState(false);
+  const [unit, setUnit] = useState<DisplayUnit>("coins");
+  const [consoleSummary, setConsoleSummary] = useState<ConsoleSummary | null>(null);
+  const [consoleLoading, setConsoleLoading] = useState(false);
+  const [dashboardData, setDashboardData] = useState<TenantDashboardData | null>(null);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [dashRange, setDashRange] = useState<"today" | "7d" | "30d" | "custom">("7d");
+  const [dashProjectId, setDashProjectId] = useState<string>("all");
+  const [dashCustomFrom, setDashCustomFrom] = useState("");
+  const [dashCustomTo, setDashCustomTo] = useState("");
   const [sdkTab, setSdkTab] = useState<SdkTab>("python");
 
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [freshApiKey, setFreshApiKey] = useState<string | null>(null);
   const [showConnectStudio, setShowConnectStudio] = useState<boolean>(false);
-  const [selectedProvider, setSelectedProvider] = useState("openai");
-  const [providerSecretInput, setProviderSecretInput] = useState("");
   const [dailyCapUsd, setDailyCapUsd] = useState("25");
   const [loopHealing, setLoopHealing] = useState(true);
   const [testResult, setTestResult] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Stage 1-3 Progressive Onboarding & Billing Profile
   const [handoff] = useState<CloudHandoffState | null>(() => captureHandoffFromWindow());
-  const [showAuth, setShowAuth] = useState<boolean>(() => {
-    const p = new URLSearchParams(window.location.search).get("intent");
-    return p === "login" || p === "signup" || p === "credits";
+  const [currentSubPath, setCurrentSubPath] = useState<string>(() => {
+    const sub = stripAppBase(window.location.pathname);
+    const intent = new URLSearchParams(window.location.search).get("intent");
+    if ((sub === "/" || sub === "") && (intent === "login" || intent === "signup" || intent === "credits")) {
+      return "/login";
+    }
+    return sub;
   });
-  const [showDocs, setShowDocs] = useState<boolean>(() => {
-    return (
-      window.location.pathname.startsWith("/docs") ||
-      new URLSearchParams(window.location.search).get("view") === "docs"
-    );
-  });
-  const [signupConsent, setSignupConsent] = useState(false);
-  const [onboardAccountType, setOnboardAccountType] = useState<"individual" | "organization">(
-    () => (handoff?.workspace === "organization" ? "organization" : "individual"),
+  const [accountNav, setAccountNav] = useState<AccountNavKey>(() =>
+    resolveAccountNavFromPath(stripAppBase(window.location.pathname)),
   );
-  const [onboardWorkspaceName, setOnboardWorkspaceName] = useState("");
-  const [onboardOrgName, setOnboardOrgName] = useState("");
-  const [onboardSlug, setOnboardSlug] = useState("");
-  const [onboardRole, setOnboardRole] = useState("founder");
-  const [onboardTeamSize, setOnboardTeamSize] = useState("2-10");
-  const [onboardPreset, setOnboardPreset] = useState("dpdp");
-  const [onboardConsent, setOnboardConsent] = useState(false);
+  const [notifMsg, setNotifMsg] = useState<string | null>(null);
+  const [notifBusy, setNotifBusy] = useState(false);
+  const [optimisticNotifPrefs, setOptimisticNotifPrefs] = useState<NotificationPreferences | null>(null);
+  const [approvalsData, setApprovalsData] = useState<PendingApprovalsData | null>(null);
+  const [approvalsLoading, setApprovalsLoading] = useState(false);
+  const [approvalsError, setApprovalsError] = useState<string | null>(null);
+  const [workflowsData, setWorkflowsData] = useState<WorkflowItem[]>([]);
+  const [workflowsLoading, setWorkflowsLoading] = useState(false);
+  const [workflowsError, setWorkflowsError] = useState<string | null>(null);
+  const [auditRange, setAuditRange] = useState<"24h" | "7d" | "30d" | "all">("7d");
+  const [auditResult, setAuditResult] = useState<{
+    event_count: number;
+    exported_at: string;
+    sha256_digest: string;
+  } | null>(null);
+  const [auditBusy, setAuditBusy] = useState(false);
+  const [showRevokedApiKeys, setShowRevokedApiKeys] = useState(false);
+  const [auditErr, setAuditErr] = useState<string | null>(null);
+  const [copiedAuditDigest, setCopiedAuditDigest] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [notifIsErr, setNotifIsErr] = useState(false);
+  const [reconnectingState, setReconnectingState] = useState<{ retryInSecs: number } | null>(null);
+  const [localHealth, setLocalHealth] = useState<LocalServicesHealth | null>(null);
+  const [coldRetrySecs, setColdRetrySecs] = useState<number>(6);
+  const [profileDirty, setProfileDirty] = useState(false);
+  const [pendingNavTarget, setPendingNavTarget] = useState<string | null>(null);
+  const { runWithLock } = useActionLock();
+  const runUndoable = useUndoableAction();
+  const { pushToast } = useToast();
 
-  const [billAccountType, setBillAccountType] = useState<"individual" | "organization">("individual");
-  const [billOrgName, setBillOrgName] = useState("");
-  const [billCountry, setBillCountry] = useState("IN");
-  const [billState, setBillState] = useState("");
-  const [billLegalEntity, setBillLegalEntity] = useState("");
-  const [billGstin, setBillGstin] = useState("");
-  const [billEmail, setBillEmail] = useState("");
-  const [billAddress, setBillAddress] = useState("");
-  const [billPhone, setBillPhone] = useState("");
-  const [billSavedMsg, setBillSavedMsg] = useState<string | null>(null);
+  const portalAbortRef = useRef<AbortController | null>(null);
+  const portalSeqRef = useRef(0);
+  const summaryAbortRef = useRef<AbortController | null>(null);
+  const summarySeqRef = useRef(0);
+  const dashAbortRef = useRef<AbortController | null>(null);
+  const dashSeqRef = useRef(0);
+  const approvalsAbortRef = useRef<AbortController | null>(null);
+  const approvalsSeqRef = useRef(0);
+  const runsAbortRef = useRef<AbortController | null>(null);
+  const runsSeqRef = useRef(0);
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+
+  const navigateApp = useCallback((subpath: string, replace = false) => {
+    const clean = subpath.startsWith("/") ? subpath : `/${subpath}`;
+    const prev = stripAppBase(window.location.pathname);
+    scrollPositionsRef.current.set(prev, window.scrollY);
+    setCurrentSubPath(clean);
+    setAccountNav(resolveAccountNavFromPath(clean));
+    if (replace) {
+      window.history.replaceState(null, "", appRoute(clean));
+    } else {
+      window.history.pushState(null, "", appRoute(clean));
+      window.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, []);
+
+  const requestNavigateApp = useCallback(
+    (subpath: string, replace = false) => {
+      if (profileDirty && !replace) {
+        setPendingNavTarget(subpath);
+        return;
+      }
+      navigateApp(subpath, replace);
+    },
+    [profileDirty, navigateApp],
+  );
+
+  useEffect(() => {
+    if (!profileDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [profileDirty]);
+
+  useEffect(() => {
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      const hasAuth =
+        Boolean(localStorage.getItem("orbit_cloud_jwt")) ||
+        Boolean(localStorage.getItem("orbit_cloud_dev_email"));
+      if (!hasAuth) {
+        clearSwrSnapshot();
+        setJwtToken("");
+        setDevEmail("");
+        setBootstrap(null);
+        setConsoleSummary(null);
+        setDashboardData(null);
+        setAuthState("unauthenticated");
+        navigateApp("/", true);
+      }
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [navigateApp]);
+
+  useEffect(() => {
+    const onVitePreloadError = () => {
+      try {
+        if (!window.sessionStorage.getItem("orbit_chunk_reload_once")) {
+          window.sessionStorage.setItem("orbit_chunk_reload_once", "1");
+          window.location.reload();
+        }
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("vite:preloadError", onVitePreloadError);
+    return () => window.removeEventListener("vite:preloadError", onVitePreloadError);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      const p = stripAppBase(window.location.pathname);
+      setCurrentSubPath(p);
+      setAccountNav(resolveAccountNavFromPath(p));
+      const savedY = scrollPositionsRef.current.get(p);
+      if (typeof savedY === "number") {
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: savedY, behavior: "auto" });
+        });
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  useEffect(() => {
+    if (!jwtToken && !devEmail && authState === "unauthenticated") {
+      if (isProtectedSubPath(currentSubPath)) {
+        try {
+          window.sessionStorage.setItem(RETURN_TO_STORAGE_KEY, currentSubPath);
+        } catch {
+          // ignore
+        }
+        navigateApp("/login", true);
+      } else if (currentSubPath.startsWith("/onboarding")) {
+        navigateApp("/login", true);
+      }
+    }
+  }, [jwtToken, devEmail, authState, currentSubPath, navigateApp]);
+  const [signupConsent, setSignupConsent] = useState(false);
+
   const [checkoutTab, setCheckoutTab] = useState<"inr" | "usd">(
     () => (handoff?.currency === "USD" ? "usd" : "inr"),
   );
@@ -286,62 +528,369 @@ export default function App() {
     return h;
   }, [jwtToken, devEmail, activeWorkspace]);
 
-  const loadPortal = useCallback(async () => {
-    if (!jwtToken && !devEmail) return;
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch("/api/cloud/bootstrap", {
-        method: "POST",
-        headers: authHeaders(),
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(err.message ?? `Bootstrap failed (${res.status})`);
-      }
-      const data = (await res.json()) as BootstrapPayload;
-      setBootstrap(data);
-      if (data.onboarding_completed && handoff) {
-        if (handoff.intent === "credits") {
-          setTab("wallet");
-          if (handoff.currency === "USD") setCheckoutTab("usd");
-          else if (handoff.currency === "INR") setCheckoutTab("inr");
-        } else if (handoff.intent === "mcp") {
-          setTab("onboarding");
-          setShowConnectStudio(true);
+  const cloudFetch = useCallback(
+    async (
+      path: string,
+      init: RequestInit = {},
+      idempotencyKey?: string,
+    ): Promise<Response> => {
+      const buildHeaders = (tok: string): Record<string, string> => {
+        const h: Record<string, string> = {
+          "content-type": "application/json",
+          ...(init.headers as Record<string, string> | undefined),
+        };
+        if (idempotencyKey) {
+          h["idempotency-key"] = idempotencyKey;
         }
-        clearStoredHandoff();
+        if (tok) {
+          h["authorization"] = `Bearer ${tok}`;
+        } else if (devEmail) {
+          h["x-orbit-dev-user"] = devEmail;
+        }
+        if (activeWorkspace) {
+          h["x-orbit-workspace-tenant"] = activeWorkspace;
+        }
+        return h;
+      };
+      const res = await fetch(path, { ...init, headers: buildHeaders(jwtToken) });
+      if (res.status === 401 && !devEmail) {
+        const refreshed = await fetchJwtFromTokenEndpoint(neonAuthUrl || "/api/neon-auth");
+        if (refreshed) {
+          localStorage.setItem("orbit_cloud_jwt", refreshed);
+          setJwtToken(refreshed);
+          return fetch(path, { ...init, headers: buildHeaders(refreshed) });
+        }
       }
+      return res;
+    },
+    [jwtToken, devEmail, activeWorkspace, neonAuthUrl],
+  );
+
+  const cloudApi = React.useMemo(
+    () =>
+      createCloudApi({
+        getJwt: () => jwtToken,
+        setJwt: (next) => {
+          localStorage.setItem("orbit_cloud_jwt", next);
+          setJwtToken(next);
+        },
+        getDevEmail: () => devEmail,
+        getWorkspaceTenant: () => activeWorkspace,
+        neonAuthBaseUrl: neonAuthUrl || "/api/neon-auth",
+        onSessionExpired: () => {
+          localStorage.removeItem("orbit_cloud_jwt");
+          setJwtToken("");
+          setBootstrap(null);
+          setAuthState("unauthenticated");
+          setAuthDiagnostic("Your session expired. Please sign in again.");
+          navigateApp("/login", true);
+        },
+      }),
+    [jwtToken, devEmail, activeWorkspace, neonAuthUrl, navigateApp],
+  );
+
+  const consoleApi = React.useMemo(
+    () =>
+      createConsoleApi(authHeaders, {
+        refreshJwt: async () => {
+          if (devEmail) return null;
+          const refreshed = await fetchJwtFromTokenEndpoint(neonAuthUrl || "/api/neon-auth");
+          if (refreshed) {
+            localStorage.setItem("orbit_cloud_jwt", refreshed);
+            setJwtToken(refreshed);
+          }
+          return refreshed;
+        },
+      }),
+    [authHeaders, devEmail, neonAuthUrl],
+  );
+
+  const loadConsoleSummary = useCallback(async () => {
+    if (authState !== "authenticated") return;
+    summaryAbortRef.current?.abort();
+    const ac = new AbortController();
+    summaryAbortRef.current = ac;
+    const seq = ++summarySeqRef.current;
+    setConsoleLoading(true);
+    try {
+      const s = await consoleApi.getSummary(ac.signal);
+      if (seq !== summarySeqRef.current || ac.signal.aborted) return;
+      setConsoleSummary(s);
+    } catch (e) {
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      // Non-fatal: ConsoleView displays inline error if actions fail
+    } finally {
+      if (seq === summarySeqRef.current) setConsoleLoading(false);
+    }
+  }, [authState, consoleApi]);
+
+  const loadDashboard = useCallback(async () => {
+    if (authState !== "authenticated") return;
+    dashAbortRef.current?.abort();
+    const ac = new AbortController();
+    dashAbortRef.current = ac;
+    const seq = ++dashSeqRef.current;
+    setDashboardLoading(true);
+    setDashboardError(null);
+    try {
+      const d = await consoleApi.getDashboard(
+        {
+          range: dashRange,
+          from: dashRange === "custom" && dashCustomFrom ? `${dashCustomFrom}T00:00:00Z` : undefined,
+          to: dashRange === "custom" && dashCustomTo ? `${dashCustomTo}T23:59:59Z` : undefined,
+          project_id: dashProjectId,
+        },
+        ac.signal,
+      );
+      if (seq !== dashSeqRef.current || ac.signal.aborted) return;
+      setDashboardData(d);
+    } catch (e) {
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      setDashboardError(e instanceof Error ? e.message : "Failed to load dashboard");
+    } finally {
+      if (seq === dashSeqRef.current) setDashboardLoading(false);
+    }
+  }, [authState, consoleApi, dashRange, dashCustomFrom, dashCustomTo, dashProjectId]);
+
+  useEffect(() => {
+    if (authState === "authenticated") {
+      void loadConsoleSummary();
+    }
+  }, [authState, loadConsoleSummary]);
+
+  useEffect(() => {
+    if (authState === "authenticated" && accountNav === "dashboard") {
+      void loadDashboard();
+    }
+  }, [authState, accountNav, loadDashboard]);
+
+  const loadApprovals = useCallback(async () => {
+    if (authState !== "authenticated" || !bootstrap?.onboarding_completed) return;
+    approvalsAbortRef.current?.abort();
+    const ac = new AbortController();
+    approvalsAbortRef.current = ac;
+    const seq = ++approvalsSeqRef.current;
+    setApprovalsLoading(true);
+    setApprovalsError(null);
+    try {
+      const d = await cloudApi.getPendingApprovals<PendingApprovalsData>(ac.signal);
+      if (seq !== approvalsSeqRef.current || ac.signal.aborted) return;
+      setApprovalsData(d);
+    } catch (e) {
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      setApprovalsError(e instanceof Error ? e.message : "Failed to load pending approvals");
+    } finally {
+      if (seq === approvalsSeqRef.current) setApprovalsLoading(false);
+    }
+  }, [authState, bootstrap?.onboarding_completed, cloudApi]);
+
+  const loadWorkflows = useCallback(async () => {
+    if (authState !== "authenticated" || !bootstrap?.onboarding_completed) return;
+    runsAbortRef.current?.abort();
+    const ac = new AbortController();
+    runsAbortRef.current = ac;
+    const seq = ++runsSeqRef.current;
+    setWorkflowsLoading(true);
+    setWorkflowsError(null);
+    try {
+      const res = await cloudApi.listWorkflows<{ workflows?: WorkflowItem[] }>(undefined, ac.signal);
+      if (seq !== runsSeqRef.current || ac.signal.aborted) return;
+      setWorkflowsData(res.workflows ?? []);
+    } catch (e) {
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      setWorkflowsError(e instanceof Error ? e.message : "Failed to load workflows");
+    } finally {
+      if (seq === runsSeqRef.current) setWorkflowsLoading(false);
+    }
+  }, [authState, bootstrap?.onboarding_completed, cloudApi]);
+
+  const { status: cloudStreamStatus } = useCloudStream({
+    enabled:
+      authState === "authenticated" &&
+      Boolean(bootstrap?.onboarding_completed) &&
+      (accountNav === "runs" || accountNav === "approvals"),
+    getJwt: () => jwtToken,
+    setJwt: (next) => {
+      localStorage.setItem("orbit_cloud_jwt", next);
+      setJwtToken(next);
+    },
+    getDevEmail: () => devEmail,
+    workspaceTenant: activeWorkspace,
+    neonAuthBaseUrl: neonAuthUrl || "/api/neon-auth",
+    onResync: () => {
+      void loadApprovals();
+      void loadWorkflows();
+    },
+  });
+
+  useEffect(() => {
+    if (authState === "authenticated" && bootstrap?.onboarding_completed) {
+      void loadApprovals();
+      if (accountNav === "runs") {
+        void loadWorkflows();
+      }
+    }
+  }, [authState, bootstrap?.onboarding_completed, accountNav, loadApprovals, loadWorkflows]);
+
+  const bootstrapRef = useRef(bootstrap);
+  bootstrapRef.current = bootstrap;
+
+  const loadPortal = useCallback(
+    async (overrideToken?: string) => {
+      const activeJwt = overrideToken ?? jwtToken;
+      if (!activeJwt && !devEmail) return;
+      portalAbortRef.current?.abort();
+      const ac = new AbortController();
+      portalAbortRef.current = ac;
+      const seq = ++portalSeqRef.current;
+
+      setBusy(true);
+      setErrorMsg(null);
+      setBootstrapErrorMsg(null);
+      try {
+        const makeHeaders = (tok: string): Record<string, string> => {
+          const h: Record<string, string> = { "content-type": "application/json" };
+          if (tok) h["authorization"] = `Bearer ${tok}`;
+          else if (devEmail) h["x-orbit-dev-user"] = devEmail;
+          if (activeWorkspace) h["x-orbit-workspace-tenant"] = activeWorkspace;
+          return h;
+        };
+
+        let effectiveJwt = activeJwt;
+        const res = await retryWithBackoff<Response>(
+          async ({ signal }) => {
+            let attemptRes = await fetch("/api/cloud/bootstrap", {
+              method: "POST",
+              headers: makeHeaders(effectiveJwt),
+              signal,
+            });
+            if (attemptRes.status === 401 && !devEmail) {
+              const refreshed = await fetchJwtFromTokenEndpoint(neonAuthUrl || "/api/neon-auth");
+              if (refreshed) {
+                effectiveJwt = refreshed;
+                localStorage.setItem("orbit_cloud_jwt", refreshed);
+                setJwtToken(refreshed);
+                attemptRes = await fetch("/api/cloud/bootstrap", {
+                  method: "POST",
+                  headers: makeHeaders(refreshed),
+                  signal,
+                });
+              }
+            }
+            if (
+              attemptRes.status === 502 ||
+              attemptRes.status === 503 ||
+              attemptRes.status === 504 ||
+              attemptRes.status === 429
+            ) {
+              const body = (await attemptRes.clone().json().catch(() => ({}))) as {
+                code?: string;
+                error?: string;
+                message?: string;
+              };
+              const err = new Error(body.message || `Bootstrap failed (${attemptRes.status})`) as Error & {
+                status: number;
+                code?: string;
+                retryAfter: string | null;
+              };
+              err.status = attemptRes.status;
+              err.code = body.code || body.error;
+              err.retryAfter = attemptRes.headers?.get?.("retry-after") ?? null;
+              throw err;
+            }
+            return attemptRes;
+          },
+          { maxRetries: 4, timeoutMs: 12_000, signal: ac.signal },
+        );
+
+        if (seq !== portalSeqRef.current || ac.signal.aborted) return;
+
+        if (res.status === 401 && !devEmail) {
+          localStorage.removeItem("orbit_cloud_jwt");
+          setJwtToken("");
+          setBootstrap(null);
+          setAuthState("unauthenticated");
+          setAuthDiagnostic("Your session expired. Please sign in again.");
+          navigateApp("/login", true);
+          return;
+        }
+
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { message?: string; code?: string };
+          const fallbackMsg =
+            res.status === 500
+              ? "Cloud Worker BFF (127.0.0.1:8787) or orbitd (127.0.0.1:8080) is not running. Start the local stack with .\\scripts\\dev-stack.ps1 and click Retry Now."
+              : `Bootstrap failed (${res.status})`;
+          throw new Error(err.message ?? fallbackMsg);
+        }
+        const data = (await res.json()) as BootstrapPayload;
+        if (seq !== portalSeqRef.current || ac.signal.aborted) return;
+        setBootstrap(data);
+        setReconnectingState(null);
+        setLocalHealth(null);
+        setAuthState(data.onboarding_completed ? "authenticated" : "needs_onboarding");
+
+        const userSub = sessionUser?.id || sessionUser?.email || data.email || devEmail;
+        if (userSub) {
+          writeSwrSnapshot(userSub, {
+            onboarding_completed: data.onboarding_completed,
+            tenant_id: data.tenant_id,
+            email: data.email,
+            display_name: data.profile?.display_name ?? sessionUser?.name,
+            workspace_name: data.profile?.workspace_name,
+            account_type: data.profile?.account_type,
+            last_route: stripAppBase(window.location.pathname),
+          });
+        }
+        const subPath = stripAppBase(window.location.pathname);
+        if (data.onboarding_completed) {
+          if (handoff?.intent === "credits") {
+            if (handoff.currency === "USD") setCheckoutTab("usd");
+            else if (handoff.currency === "INR") setCheckoutTab("inr");
+            navigateApp("/credits", true);
+            clearStoredHandoff();
+          } else if (handoff?.intent === "mcp") {
+            setShowConnectStudio(true);
+            navigateApp("/mcp", true);
+            clearStoredHandoff();
+          } else if (subPath.startsWith("/onboarding")) {
+            clearStoredHandoff();
+            navigateApp("/profile", true);
+          } else if (subPath.startsWith("/login") || subPath.startsWith("/auth/callback")) {
+            let returnTo: string | null = null;
+            try {
+              returnTo = window.sessionStorage.getItem(RETURN_TO_STORAGE_KEY);
+              if (returnTo) window.sessionStorage.removeItem(RETURN_TO_STORAGE_KEY);
+            } catch {
+              // ignore
+            }
+            if (returnTo && isProtectedSubPath(returnTo)) {
+              navigateApp(returnTo, true);
+            } else {
+              navigateApp("/", true);
+            }
+          }
+        } else if (
+          subPath.startsWith("/login") ||
+          subPath.startsWith("/auth/callback") ||
+          isProtectedSubPath(subPath)
+        ) {
+          navigateApp("/onboarding", true);
+        }
       if (data.guardrails?.daily_spend_cap_nano_usd) {
         setDailyCapUsd(String(data.guardrails.daily_spend_cap_nano_usd / 1_000_000_000));
       }
       if (typeof data.guardrails?.enforce_loop_healing === "boolean") {
         setLoopHealing(data.guardrails.enforce_loop_healing);
       }
-      if (data.email && !onboardWorkspaceName) {
-        const prefix = data.email.split("@")[0] || "My";
-        setOnboardWorkspaceName(`${prefix}'s Workspace`);
-      }
-      if (data.profile) {
-        setBillAccountType(data.profile.account_type);
-        setBillOrgName(data.profile.organization_name ?? "");
-        setBillCountry(data.profile.billing?.country_code ?? "IN");
-        setBillState(data.profile.billing?.state_code ?? "");
-        setBillLegalEntity(data.profile.billing?.legal_entity_name ?? "");
-        setBillGstin(data.profile.billing?.gstin ?? "");
-        setBillEmail(data.profile.billing?.billing_email ?? data.email ?? "");
-        setBillAddress(data.profile.billing?.billing_address ?? "");
-        setBillPhone(data.profile.billing?.phone ?? "");
-      } else if (data.email) {
-        setBillEmail(data.email);
-      }
 
+      const postHeaders = makeHeaders(effectiveJwt);
       const [keysRes, invRes, actRes, teamRes, wsRes] = await Promise.all([
-        fetch("/api/cloud/api-keys", { headers: authHeaders() }),
-        fetch("/api/cloud/invoices", { headers: authHeaders() }),
-        fetch("/api/cloud/activation", { headers: authHeaders() }),
-        fetch("/api/cloud/team", { headers: authHeaders() }),
-        fetch("/api/cloud/workspaces", { headers: authHeaders() }),
+        fetch("/api/cloud/api-keys", { headers: postHeaders }),
+        fetch("/api/cloud/invoices", { headers: postHeaders }),
+        fetch("/api/cloud/activation", { headers: postHeaders }),
+        fetch("/api/cloud/team", { headers: postHeaders }),
+        fetch("/api/cloud/workspaces", { headers: postHeaders }),
       ]);
       if (keysRes.ok) {
         const kd = (await keysRes.json()) as { keys?: ApiKeyItem[] };
@@ -368,7 +917,7 @@ export default function App() {
       if (inviteToken) {
         const accRes = await fetch("/api/cloud/team/invites/accept", {
           method: "POST",
-          headers: authHeaders(),
+          headers: postHeaders,
           body: JSON.stringify({ invite_token: inviteToken }),
         });
         if (accRes.ok) {
@@ -379,31 +928,111 @@ export default function App() {
         }
       }
     } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : "Failed to load portal");
+      if (ac.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
+      const msg = e instanceof Error ? e.message : "Failed to load portal";
+      setErrorMsg(msg);
+      setBootstrapErrorMsg(msg);
+      void probeLocalServicesHealth().then((h) => {
+        if (seq === portalSeqRef.current) setLocalHealth(h);
+      });
+      const userSub = sessionUser?.id || sessionUser?.email || devEmail || "";
+      const hasWarmCache = Boolean(bootstrapRef.current) || Boolean(userSub && readSwrSnapshot(userSub));
+      if (hasWarmCache && bootstrapRef.current) {
+        setReconnectingState({ retryInSecs: 6 });
+      } else {
+        setColdRetrySecs(6);
+        setAuthState("bootstrap_error");
+      }
     } finally {
-      setBusy(false);
+      if (seq === portalSeqRef.current) setBusy(false);
     }
-  }, [authHeaders, jwtToken, devEmail]);
+  }, [jwtToken, devEmail, neonAuthUrl, activeWorkspace, handoff, sessionUser, navigateApp]);
 
   useEffect(() => {
-    void loadPortal();
-  }, [loadPortal]);
+    if (jwtToken || devEmail) {
+      void loadPortal();
+    }
+  }, [jwtToken, devEmail, loadPortal]);
 
   useEffect(() => {
-    if (jwtToken || devEmail || !neonAuthUrl) return;
+    if (!reconnectingState && authState !== "bootstrap_error") return;
+    const onHeal = () => {
+      if (document.visibilityState === "hidden") return;
+      cloudApi.circuitBreaker.reset();
+      void loadPortal();
+    };
+    window.addEventListener("online", onHeal);
+    document.addEventListener("visibilitychange", onHeal);
+    const timer = window.setInterval(() => {
+      if (reconnectingState) {
+        setReconnectingState((prev) => {
+          if (!prev) return null;
+          if (prev.retryInSecs <= 1) {
+            cloudApi.circuitBreaker.reset();
+            void loadPortal();
+            return { retryInSecs: 8 };
+          }
+          return { retryInSecs: prev.retryInSecs - 1 };
+        });
+      } else if (authState === "bootstrap_error") {
+        setColdRetrySecs((prev) => {
+          if (prev <= 1) {
+            cloudApi.circuitBreaker.reset();
+            void loadPortal();
+            return 8;
+          }
+          return prev - 1;
+        });
+      }
+    }, 1000);
+    return () => {
+      window.removeEventListener("online", onHeal);
+      document.removeEventListener("visibilitychange", onHeal);
+      window.clearInterval(timer);
+    };
+  }, [reconnectingState, authState, cloudApi, loadPortal]);
+
+  useEffect(() => {
     let cancelled = false;
-    void restoreNeonSessionJwt(neonAuthUrl).then((res) => {
-      if (cancelled || !res?.token) return;
-      localStorage.setItem("orbit_cloud_jwt", res.token);
-      setJwtToken(res.token);
+    if (devEmail) {
+      return;
+    }
+    void bootstrapAuthSession(neonAuthUrl).then((outcome) => {
+      if (cancelled) return;
+      if (outcome.status === "authenticated" && outcome.result?.token) {
+        localStorage.setItem("orbit_cloud_jwt", outcome.result.token);
+        if (outcome.result.user) {
+          setSessionUser(outcome.result.user);
+          if (outcome.result.user.name) {
+            localStorage.setItem("orbit_cloud_full_name", outcome.result.user.name);
+          }
+        }
+        setAuthDiagnostic(null);
+        setJwtToken(outcome.result.token);
+        return;
+      }
+      if (outcome.status === "diagnostic_error") {
+        setAuthDiagnostic(outcome.diagnosticMessage ?? "OAuth callback failed.");
+        navigateApp("/login", true);
+        setAuthState("unauthenticated");
+        return;
+      }
+      if (!jwtToken) {
+        setAuthState("unauthenticated");
+      }
     });
     return () => {
       cancelled = true;
     };
-  }, [jwtToken, devEmail, neonAuthUrl]);
+  }, [neonAuthUrl, devEmail]);
 
-  const handleNeonAuthenticated = (token: string) => {
+  const handleNeonAuthenticated = (token: string, email?: string) => {
     localStorage.setItem("orbit_cloud_jwt", token);
+    if (email) {
+      setSessionUser((prev) => ({ ...(prev ?? { email }), email }));
+    }
+    setAuthDiagnostic(null);
+    setAuthState("checking");
     setJwtToken(token);
   };
 
@@ -411,225 +1040,283 @@ export default function App() {
     const cleaned = email.trim();
     if (!cleaned) return;
     localStorage.setItem("orbit_cloud_dev_email", cleaned);
+    setSessionUser({ email: cleaned, provider: "dev_bypass" });
+    setAuthDiagnostic(null);
+    setAuthState("checking");
     setDevEmail(cleaned);
   };
 
   const handleSignOut = () => {
+    portalAbortRef.current?.abort();
+    summaryAbortRef.current?.abort();
+    dashAbortRef.current?.abort();
+    approvalsAbortRef.current?.abort();
+    runsAbortRef.current?.abort();
     if (neonAuthUrl) {
       void signOutNeon(neonAuthUrl);
     }
     localStorage.removeItem("orbit_cloud_dev_email");
     localStorage.removeItem("orbit_cloud_jwt");
+    localStorage.removeItem("orbit_cloud_full_name");
+    clearSwrSnapshot();
+    try {
+      window.sessionStorage.removeItem(RETURN_TO_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+    clearStoredHandoff();
     setDevEmail("");
     setJwtToken("");
+    setSessionUser(null);
     setBootstrap(null);
-  };
-
-  const saveProviderKey = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!providerSecretInput.trim()) return;
-    setBusy(true);
+    setConsoleSummary(null);
+    setDashboardData(null);
+    setFreshApiKey(null);
+    setBootstrapErrorMsg(null);
     setErrorMsg(null);
-    try {
-      const res = await fetch(
-        `/api/cloud/provider-keys/${encodeURIComponent(selectedProvider)}`,
-        {
-          method: "PUT",
-          headers: authHeaders(),
-          body: JSON.stringify({ api_key: providerSecretInput.trim() }),
-        },
-      );
-      if (!res.ok) throw new Error(`Failed to save key (${res.status})`);
-      setProviderSecretInput("");
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Key save failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const deleteProviderKey = async (provider: string) => {
-    setBusy(true);
-    try {
-      await fetch(`/api/cloud/provider-keys/${encodeURIComponent(provider)}`, {
-        method: "DELETE",
-        headers: authHeaders(),
-      });
-      await loadPortal();
-    } finally {
-      setBusy(false);
-    }
+    setStatusMsg(null);
+    setReconnectingState(null);
+    setLocalHealth(null);
+    setProfileDirty(false);
+    setAuthDiagnostic(null);
+    setAuthState("unauthenticated");
+    navigateApp("/", true);
   };
 
   const applyGuardrailPreset = async (mode: string, preset: string) => {
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const capNum = Number.parseFloat(dailyCapUsd);
-      const capNano = Number.isFinite(capNum) && capNum > 0
-        ? Math.floor(capNum * 1_000_000_000)
-        : undefined;
-      const res = await fetch("/api/cloud/guardrails", {
-        method: "PUT",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          pii_mode: mode,
-          pii_preset: preset,
-          daily_spend_cap_nano_usd: capNano,
-          enforce_loop_healing: loopHealing,
-        }),
-      });
-      if (!res.ok) throw new Error(`Failed to update guardrails (${res.status})`);
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Guardrail update failed");
-    } finally {
-      setBusy(false);
+    const capNum = Number.parseFloat(dailyCapUsd);
+    if (dailyCapUsd.trim() !== "" && (!Number.isFinite(capNum) || capNum < 0)) {
+      setErrorMsg("Daily Cap (USD) must be a valid non-negative number.");
+      return;
     }
+    const prevPreset = bootstrap?.guardrails?.pii_preset ?? "dpdp";
+    const prevMode = bootstrap?.guardrails?.pii_mode ?? "enforce";
+    const prevCapNano = bootstrap?.guardrails?.daily_spend_cap_nano_usd;
+    const prevLoop = bootstrap?.guardrails?.enforce_loop_healing ?? true;
+    await runWithLock(`guardrails-${preset}`, async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const capNano = Number.isFinite(capNum) && capNum > 0
+          ? Math.floor(capNum * 1_000_000_000)
+          : undefined;
+        await runUndoable({
+          label: `Guardrails updated (${preset.toUpperCase()} · ${mode})`,
+          execute: async () => {
+            const res = await cloudFetch(
+              "/api/cloud/guardrails",
+              {
+                method: "PUT",
+                body: JSON.stringify({
+                  pii_mode: mode,
+                  pii_preset: preset,
+                  daily_spend_cap_nano_usd: capNano,
+                  enforce_loop_healing: loopHealing,
+                }),
+              },
+              idempotencyKey,
+            );
+            if (!res.ok) throw new Error(`Failed to update guardrails (${res.status})`);
+            setStatusMsg(`Guardrails updated (${preset.toUpperCase()} · ${mode}).`);
+            await loadPortal();
+          },
+          undo: async () => {
+            const r = await cloudFetch("/api/cloud/guardrails", {
+              method: "PUT",
+              body: JSON.stringify({
+                pii_mode: prevMode,
+                pii_preset: prevPreset,
+                daily_spend_cap_nano_usd: prevCapNano,
+                enforce_loop_healing: prevLoop,
+              }),
+            });
+            if (!r.ok) throw new Error(`Failed to restore guardrails (${r.status})`);
+            setStatusMsg(`Guardrails restored (${prevPreset.toUpperCase()} · ${prevMode}).`);
+            await loadPortal();
+          },
+          undoSuccessLabel: "Guardrail preset reverted.",
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Guardrail update failed";
+        setErrorMsg(msg);
+        pushToast({ title: msg, variant: "error" });
+      } finally {
+        setBusy(false);
+      }
+    });
   };
 
   const createApiKey = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch("/api/cloud/api-keys", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ name: "cloud-sdk-key", roles: ["operator"] }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        plaintext_key?: string;
-        raw_key?: string;
-        message?: string;
-      };
-      if (!res.ok) {
-        setErrorMsg(data.message ?? `Failed to generate API key (${res.status})`);
-        return;
+    await runWithLock("mint-orbit-api-key", async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch(
+          "/api/cloud/api-keys",
+          {
+            method: "POST",
+            body: JSON.stringify({ name: "orbit-api-key", roles: ["operator"] }),
+          },
+          idempotencyKey,
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          plaintext_key?: string;
+          raw_key?: string;
+          message?: string;
+        };
+        if (!res.ok) {
+          setErrorMsg(data.message ?? `Failed to generate API key (${res.status})`);
+          return;
+        }
+        const key = data.plaintext_key ?? data.raw_key ?? null;
+        if (key) {
+          setFreshApiKey(key);
+          setShowConnectStudio(true);
+        }
+        setStatusMsg("ORBIT API key minted.");
+        await Promise.all([loadPortal(), loadConsoleSummary()]);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to generate API key");
+      } finally {
+        setBusy(false);
       }
-      const key = data.plaintext_key ?? data.raw_key ?? null;
-      if (key) {
-        setFreshApiKey(key);
-        setShowConnectStudio(true);
-      }
-      await loadPortal();
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const revokeApiKey = async (keyId: string) => {
-    setBusy(true);
-    try {
-      await fetch(`/api/cloud/api-keys/${encodeURIComponent(keyId)}/revoke`, {
-        method: "POST",
-        headers: authHeaders(),
-      });
-      await loadPortal();
-    } finally {
-      setBusy(false);
-    }
+    await runWithLock(`revoke-api-key-${keyId}`, async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch(
+          `/api/cloud/api-keys/${encodeURIComponent(keyId)}/revoke`,
+          { method: "POST" },
+          idempotencyKey,
+        );
+        if (!res.ok) throw new Error(`Failed to revoke key (${res.status})`);
+        setStatusMsg("ORBIT API key revoked.");
+        await Promise.all([loadPortal(), loadConsoleSummary()]);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Failed to revoke API key");
+      } finally {
+        setBusy(false);
+      }
+    });
   };
 
   const runTestCall = async () => {
-    setBusy(true);
-    setTestResult(null);
-    try {
-      const res = await fetch("/api/cloud/test-call", {
-        method: "POST",
-        headers: authHeaders(),
-      });
-      const data = (await res.json()) as { ok?: boolean; latency_ms?: number };
-      setTestResult(
-        data.ok
-          ? `Governed check passed in ${data.latency_ms ?? 0}ms`
-          : `Check returned ${res.status}`,
-      );
-    } finally {
-      setBusy(false);
-    }
+    await runWithLock("run-governed-test-call", async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setTestResult(null);
+      try {
+        const res = await cloudFetch("/api/cloud/test-call", { method: "POST" }, idempotencyKey);
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean; latency_ms?: number; message?: string };
+        if (!res.ok || !data.ok) {
+          setErrorMsg(data.message ?? `Governed test call failed (HTTP ${res.status})`);
+          return;
+        }
+        setTestResult(`Governed check passed in ${data.latency_ms ?? 0}ms`);
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Governed test call failed");
+      } finally {
+        setBusy(false);
+      }
+    });
   };
 
   const startRazorpayCheckout = async (packId: "starter_2k" | "growth_8k" | "scale_40k") => {
-    setBusy(true);
-    setErrorMsg(null);
-    setCheckoutMsg(null);
-    try {
-      const orderRes = await fetch("/api/cloud/checkout/razorpay/order", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ pack_id: packId }),
-      });
-      const order = (await orderRes.json().catch(() => ({}))) as {
-        key_id?: string;
-        order_id?: string;
-        amount?: number;
-        currency?: string;
-        message?: string;
-      };
-      if (!orderRes.ok || !order.order_id || !order.key_id) {
-        throw new Error(order.message ?? `Order creation failed (${orderRes.status})`);
-      }
-      await loadRazorpayCheckoutScript();
-      if (!window.Razorpay) {
-        throw new Error("Razorpay Checkout unavailable");
-      }
-      const rzp = new window.Razorpay({
-        key: order.key_id,
-        amount: order.amount,
-        currency: order.currency ?? "INR",
-        name: "ORBIT Cloud",
-        description: `Prepaid Execution Credits (${packId})`,
-        order_id: order.order_id,
-        prefill: {
-          email: billEmail || bootstrap?.email || "",
-          contact: billPhone || undefined,
-        },
-        handler: async (resp: Record<string, string>) => {
-          const vRes = await fetch("/api/cloud/checkout/razorpay/verify", {
+    await runWithLock(`checkout-rzp-${packId}`, async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setCheckoutMsg(null);
+      try {
+        const orderRes = await cloudFetch(
+          "/api/cloud/checkout/razorpay/order",
+          {
             method: "POST",
-            headers: authHeaders(),
-            body: JSON.stringify(resp),
-          });
-          if (vRes.ok) {
-            setCheckoutMsg("Payment verified. Credits & Rule 46 invoice finalize via webhook.");
-            await loadPortal();
-          } else {
-            setErrorMsg("Signature verification failed. Contact support if debited.");
-          }
-        },
-      });
-      rzp.open();
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : "Razorpay checkout failed");
-    } finally {
-      setBusy(false);
-    }
+            body: JSON.stringify({ pack_id: packId }),
+          },
+          idempotencyKey,
+        );
+        const order = (await orderRes.json().catch(() => ({}))) as {
+          key_id?: string;
+          order_id?: string;
+          amount?: number;
+          currency?: string;
+          message?: string;
+        };
+        if (!orderRes.ok || !order.order_id || !order.key_id) {
+          throw new Error(order.message ?? `Order creation failed (${orderRes.status})`);
+        }
+        await loadRazorpayCheckoutScript();
+        if (!window.Razorpay) {
+          throw new Error("Razorpay Checkout unavailable");
+        }
+        const rzp = new window.Razorpay({
+          key: order.key_id,
+          amount: order.amount,
+          currency: order.currency ?? "INR",
+          name: "ORBIT Cloud",
+          description: `Prepaid Execution Credits (${packId})`,
+          order_id: order.order_id,
+          prefill: {
+            email: bootstrap?.profile?.billing?.billing_email || bootstrap?.email || "",
+            contact: bootstrap?.profile?.billing?.phone || undefined,
+          },
+          handler: async (resp: Record<string, string>) => {
+            const vRes = await cloudFetch("/api/cloud/checkout/razorpay/verify", {
+              method: "POST",
+              body: JSON.stringify(resp),
+            });
+            if (vRes.ok) {
+              setCheckoutMsg("Payment verified. Credits & Rule 46 invoice finalize via webhook.");
+              await loadPortal();
+            } else {
+              setErrorMsg("Signature verification failed. Contact support if debited.");
+            }
+          },
+        });
+        rzp.open();
+      } catch (e) {
+        setErrorMsg(e instanceof Error ? e.message : "Razorpay checkout failed");
+      } finally {
+        setBusy(false);
+      }
+    });
   };
 
   const startDodoCheckout = async (packId: "starter_25" | "growth_100" | "scale_500") => {
-    setBusy(true);
-    setErrorMsg(null);
-    setCheckoutMsg(null);
-    try {
-      const res = await fetch("/api/cloud/checkout/dodo/session", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ pack_id: packId }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        checkout_url?: string;
-        message?: string;
-      };
-      if (!res.ok || !data.checkout_url) {
-        throw new Error(data.message ?? `Dodo checkout failed (${res.status})`);
+    await runWithLock(`checkout-dodo-${packId}`, async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setCheckoutMsg(null);
+      try {
+        const res = await cloudFetch(
+          "/api/cloud/checkout/dodo/session",
+          {
+            method: "POST",
+            body: JSON.stringify({ pack_id: packId }),
+          },
+          idempotencyKey,
+        );
+        const data = (await res.json().catch(() => ({}))) as {
+          checkout_url?: string;
+          message?: string;
+        };
+        if (!res.ok || !data.checkout_url) {
+          throw new Error(data.message ?? `Dodo checkout failed (${res.status})`);
+        }
+        window.location.href = data.checkout_url;
+      } catch (e) {
+        setErrorMsg(e instanceof Error ? e.message : "Dodo checkout failed");
+      } finally {
+        setBusy(false);
       }
-      window.location.href = data.checkout_url;
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : "Dodo checkout failed");
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const openSampleKycInvoice = () => {
@@ -653,7 +1340,7 @@ export default function App() {
       credited_nano_usd: 23_529_411_764,
       sac_code: "998315",
       reverse_charge: false,
-      place_of_supply: billState || "21",
+      place_of_supply: bootstrap?.profile?.billing?.state_code || "21",
       supplier_snapshot_json: {
         legal_name: "ORBIT Systems",
         address: "Bhubaneswar, Odisha 751001, India",
@@ -662,446 +1349,339 @@ export default function App() {
         gst_registered: false,
       },
       buyer_snapshot_json: {
-        legal_name: billLegalEntity || billOrgName || bootstrap?.email || "Sample Customer",
-        billing_email: billEmail || bootstrap?.email || "customer@example.com",
-        country_code: billCountry || "IN",
-        state_code: billState || "21",
-        billing_address: billAddress || "India",
-        gstin: billGstin || null,
+        legal_name:
+          bootstrap?.profile?.billing?.legal_entity_name ||
+          bootstrap?.profile?.organization_name ||
+          bootstrap?.email ||
+          "Sample Customer",
+        billing_email:
+          bootstrap?.profile?.billing?.billing_email || bootstrap?.email || "customer@example.com",
+        country_code: bootstrap?.profile?.billing?.country_code || "IN",
+        state_code: bootstrap?.profile?.billing?.state_code || "21",
+        billing_address: bootstrap?.profile?.billing?.billing_address || "India",
+        gstin: bootstrap?.profile?.billing?.gstin || null,
       },
       line_description: "ORBIT Cloud Prepaid Execution Credits — Starter ₹2,000 Pack",
       issued_at: new Date().toISOString(),
     });
   };
 
-  const downloadPrivacyExport = async () => {
-    setBusy(true);
-    setErrorMsg(null);
-    setPrivacyMsg(null);
-    try {
-      const res = await fetch("/api/cloud/privacy/export", { headers: authHeaders() });
-      if (!res.ok) throw new Error(`Export failed (${res.status})`);
-      const data = (await res.json()) as { export_sha256?: string };
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `orbit-dpdp-export-${bootstrap?.tenant_id ?? "workspace"}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
-      setPrivacyMsg(`Downloaded DPDP export (SHA-256: ${data.export_sha256?.slice(0, 16) ?? ""}...)`);
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : "Export failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleWithdrawConsent = async () => {
-    if (!window.confirm("Withdraw DPDP consent? This suspends agent execution and revokes active API keys while keeping read/export access.")) {
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    setPrivacyMsg(null);
-    try {
-      const res = await fetch("/api/cloud/privacy/withdraw-consent", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ reason: "Self-serve DPDP consent withdrawal" }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { withdrawn_at?: string; message?: string };
-      if (!res.ok) throw new Error(data.message ?? `Withdrawal failed (${res.status})`);
-      setPrivacyMsg(`Consent withdrawn at ${data.withdrawn_at ?? "now"}. Execution suspended & API keys revoked.`);
-      await loadPortal();
-    } catch (e) {
-      setErrorMsg(e instanceof Error ? e.message : "Withdrawal failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleDeleteWorkspace = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg(null);
-    setPrivacyMsg(null);
-    try {
-      const res = await fetch("/api/cloud/privacy/delete-workspace", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          confirmation: deleteConfirmInput.trim(),
-          reason: "Self-serve DPDP workspace deletion",
-        }),
-      });
-      const data = (await res.json().catch(() => ({}))) as {
-        scheduled_purge_at?: string;
-        message?: string;
-      };
-      if (!res.ok) throw new Error(data.message ?? `Deletion failed (${res.status})`);
-      setPrivacyMsg(
-        `BYOK keys shredded, API keys revoked. Scheduled purge: ${data.scheduled_purge_at ?? "30 days"}.`,
-      );
-      setDeleteConfirmInput("");
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Deletion failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const sendTeamInvite = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBusy(true);
-    setErrorMsg(null);
-    setTeamMsg(null);
-    setLatestInviteUrl(null);
-    try {
-      const res = await fetch("/api/cloud/team/invites", {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
-      });
-      const data = (await res.json().catch(() => ({}))) as { invite_url?: string; message?: string };
-      if (!res.ok) throw new Error(data.message ?? `Invite failed (${res.status})`);
-      setLatestInviteUrl(data.invite_url ?? null);
-      setInviteEmail("");
-      setTeamMsg("Team invite created.");
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Invite failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const revokeInvite = async (inviteId: string) => {
-    setBusy(true);
-    try {
-      await fetch(`/api/cloud/team/invites/${encodeURIComponent(inviteId)}/revoke`, {
-        method: "POST",
-        headers: authHeaders(),
-      });
-      await loadPortal();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const removeMember = async (memberId: string) => {
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch(`/api/cloud/team/members/${encodeURIComponent(memberId)}`, {
-        method: "DELETE",
-        headers: authHeaders(),
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(err.message ?? `Remove failed (${res.status})`);
+  const downloadPrivacyExport = () =>
+    runWithLock("privacy-export", async () => {
+      setBusy(true);
+      setErrorMsg(null);
+      setPrivacyMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch("/api/cloud/privacy/export", { method: "GET" });
+        if (!res.ok) throw new Error(`Export failed (${res.status})`);
+        const data = (await res.json()) as { export_sha256?: string };
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `orbit-dpdp-export-${bootstrap?.tenant_id ?? "workspace"}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        const msg = `Downloaded DPDP export (SHA-256: ${data.export_sha256?.slice(0, 16) ?? ""}...)`;
+        setPrivacyMsg(msg);
+        setStatusMsg(msg);
+      } catch (e) {
+        setErrorMsg(e instanceof Error ? e.message : "Export failed");
+      } finally {
+        setBusy(false);
       }
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Remove failed");
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const completeOnboarding = async (e: React.FormEvent) => {
+  const handleWithdrawConsent = () =>
+    runWithLock("privacy-withdraw-consent", async ({ idempotencyKey }) => {
+      if (!window.confirm("Withdraw DPDP consent? This suspends agent execution and revokes active API keys while keeping read/export access.")) {
+        return;
+      }
+      setBusy(true);
+      setErrorMsg(null);
+      setPrivacyMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch("/api/cloud/privacy/withdraw-consent", {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body: JSON.stringify({ reason: "Self-serve DPDP consent withdrawal" }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { withdrawn_at?: string; message?: string };
+        if (!res.ok) throw new Error(data.message ?? `Withdrawal failed (${res.status})`);
+        const msg = `Consent withdrawn at ${data.withdrawn_at ?? "now"}. Execution suspended & API keys revoked.`;
+        setPrivacyMsg(msg);
+        setStatusMsg(msg);
+        await loadPortal();
+      } catch (e) {
+        setErrorMsg(e instanceof Error ? e.message : "Withdrawal failed");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+  const handleDeleteWorkspace = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!onboardConsent && !signupConsent) {
-      setErrorMsg("Please accept the DPDP Terms & Privacy consent checkbox to continue.");
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    try {
-      const res = await fetch("/api/cloud/profile", {
-        method: "PUT",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          account_type: onboardAccountType,
-          workspace_name: onboardWorkspaceName.trim() || "My Workspace",
-          workspace_slug:
-            onboardAccountType === "organization" && onboardSlug.trim()
-              ? onboardSlug.trim().toLowerCase()
-              : undefined,
-          organization_name:
-            onboardAccountType === "organization" ? onboardOrgName.trim() : undefined,
-          role_title: onboardAccountType === "organization" ? onboardRole : undefined,
-          team_size: onboardAccountType === "organization" ? onboardTeamSize : "solo",
-          compliance_preset: onboardPreset,
-          apply_compliance_preset: true,
-          onboarding_completed: true,
-          consent_accepted: true,
-          consent_version: "2026-12-v1",
-          notice_purposes: [
-            "account_authentication",
-            "agent_execution_telemetry",
-            "billing_and_security_audit",
-          ],
-        }),
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(err.message ?? `Onboarding failed (${res.status})`);
+    return runWithLock("privacy-delete-workspace", async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setPrivacyMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch("/api/cloud/privacy/delete-workspace", {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body: JSON.stringify({
+            confirmation: deleteConfirmInput.trim(),
+            reason: "Self-serve DPDP workspace deletion",
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          scheduled_purge_at?: string;
+          message?: string;
+        };
+        if (!res.ok) throw new Error(data.message ?? `Deletion failed (${res.status})`);
+        const msg = `BYOK keys shredded, API keys revoked. Scheduled purge: ${data.scheduled_purge_at ?? "30 days"}.`;
+        setPrivacyMsg(msg);
+        setStatusMsg(msg);
+        setDeleteConfirmInput("");
+        await loadPortal();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Deletion failed");
+      } finally {
+        setBusy(false);
       }
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Onboarding failed");
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  const saveBillingProfile = async (e: React.FormEvent) => {
+  const sendTeamInvite = (e: React.FormEvent) => {
     e.preventDefault();
-    const normGstin = billGstin.trim().toUpperCase();
-    if (normGstin && !GSTIN_REGEX.test(normGstin)) {
-      setErrorMsg("Invalid GSTIN format (must be 15 chars, e.g. 21ABCDE1234F1Z5).");
-      return;
-    }
-    setBusy(true);
-    setErrorMsg(null);
-    setBillSavedMsg(null);
-    try {
-      const res = await fetch("/api/cloud/profile", {
-        method: "PUT",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          account_type: billAccountType,
-          organization_name:
-            billAccountType === "organization" ? billOrgName.trim() : undefined,
-          billing: {
-            country_code: billCountry.trim().toUpperCase() || "IN",
-            state_code: billState.trim() || undefined,
-            legal_entity_name: billLegalEntity.trim() || undefined,
-            gstin: normGstin || undefined,
-            billing_email: billEmail.trim() || undefined,
-            billing_address: billAddress.trim() || undefined,
-            phone: billPhone.trim() || undefined,
-          },
-        }),
-      });
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { message?: string };
-        throw new Error(err.message ?? `Failed to save billing profile (${res.status})`);
+    return runWithLock("team-invite", async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setTeamMsg(null);
+      setStatusMsg(null);
+      setLatestInviteUrl(null);
+      try {
+        const res = await cloudFetch("/api/cloud/team/invites", {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body: JSON.stringify({ email: inviteEmail.trim(), role: inviteRole }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { invite_url?: string; message?: string };
+        if (!res.ok) throw new Error(data.message ?? `Invite failed (${res.status})`);
+        setLatestInviteUrl(data.invite_url ?? null);
+        setInviteEmail("");
+        setTeamMsg("Team invite created.");
+        setStatusMsg("Team invite created.");
+        await loadPortal();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Invite failed");
+      } finally {
+        setBusy(false);
       }
-      setBillSavedMsg("Billing & GST profile saved.");
-      await loadPortal();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Billing profile save failed");
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
-  if (!jwtToken && !devEmail) {
-    if (!showAuth) {
-      if (showDocs) {
-        return (
-          <OrbitCloudDocs
-            siteBaseUrl={SITE_BASE}
-            onBackHome={() => setShowDocs(false)}
-            onOpenAuth={() => {
-              setShowDocs(false);
-              setShowAuth(true);
-            }}
-          />
-        );
+  const revokeInvite = (inviteId: string) =>
+    runWithLock(`revoke-invite-${inviteId}`, async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch(`/api/cloud/team/invites/${encodeURIComponent(inviteId)}/revoke`, {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { message?: string };
+          throw new Error(err.message ?? `Revoke failed (${res.status})`);
+        }
+        setStatusMsg("Team invite revoked.");
+        await loadPortal();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Revoke failed");
+      } finally {
+        setBusy(false);
       }
-      return (
-        <OrbitCloudLanding
-          siteBaseUrl={SITE_BASE}
-          onOpenAuth={() => setShowAuth(true)}
-          onOpenDocs={() => setShowDocs(true)}
-        />
-      );
-    }
-    return (
-      <OrbitAuthPage
-        neonAuthUrl={neonAuthUrl}
-        siteBaseUrl={SITE_BASE}
-        signupConsent={signupConsent}
-        onConsentChange={setSignupConsent}
-        onAuthenticated={handleNeonAuthenticated}
-        onDevSignIn={handleDevSignIn}
-        onBack={() => setShowAuth(false)}
-      />
-    );
+    });
+
+  const removeMember = (memberId: string) =>
+    runWithLock(`remove-member-${memberId}`, async ({ idempotencyKey }) => {
+      setBusy(true);
+      setErrorMsg(null);
+      setStatusMsg(null);
+      try {
+        const res = await cloudFetch(`/api/cloud/team/members/${encodeURIComponent(memberId)}`, {
+          method: "DELETE",
+          headers: { "Idempotency-Key": idempotencyKey },
+        });
+        if (!res.ok) {
+          const err = (await res.json().catch(() => ({}))) as { message?: string };
+          throw new Error(err.message ?? `Remove failed (${res.status})`);
+        }
+        setStatusMsg("Team member removed.");
+        await loadPortal();
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Remove failed");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+  if (authState === "checking" && !bootstrap) {
+    return <OrbitSolarPreloader />;
   }
 
-  if (bootstrap && !bootstrap.onboarding_completed) {
-    const emailDomain = (bootstrap.email.split("@")[1] ?? "").toLowerCase();
-    const isPersonalEmail = PERSONAL_EMAIL_DOMAINS.includes(emailDomain);
+  if (authState === "bootstrap_error" && (jwtToken || devEmail) && !bootstrap) {
     return (
-      <div style={{ minHeight: "100svh", background: "var(--bg-paper)" }}>
-        <div className="alpine-login-mobile-strip" style={{ display: "flex", height: 76 }}>
-          <img src="/assets/alpine-login.jpg" alt="" />
-          <span>ORBIT CLOUD // STAGE 2 WORKSPACE ONBOARDING</span>
-        </div>
-        <div style={{ maxWidth: 620, margin: "0 auto", padding: "32px 20px" }}>
-          <div className="onboarding-stepper" aria-label="Onboarding progress">
-            <div className="onboarding-step is-done">01 Auth &#10003;</div>
-            <div className="onboarding-step is-active">02 Workspace</div>
-            <div className="onboarding-step">03 API Key</div>
-          </div>
-          <div className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
-              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700 }}>15-Second Workspace Setup</h1>
-              <button className="btn btn-sm" onClick={handleSignOut}>Sign out</button>
-            </div>
-            <p style={{ margin: "0 0 14px", fontSize: 13.5, color: "var(--text-secondary)" }}>
-              Choose how you&apos;re using ORBIT. You can upgrade Individual → Organization anytime without changing your tenant ID, keys, or credits.
-            </p>
-            {errorMsg ? (
-              <div className="card-white" style={{ borderColor: "var(--danger)", background: "#FEF2F2", color: "#991B1B", marginBottom: 12, fontSize: 13 }}>
-                {errorMsg}
-              </div>
-            ) : null}
-          <form onSubmit={completeOnboarding} style={{ display: "grid", gap: 12 }}>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-              <button
-                type="button"
-                className={`btn ${onboardAccountType === "individual" ? "btn-primary" : ""}`}
-                style={{ justifyContent: "center", padding: 12 }}
-                onClick={() => setOnboardAccountType("individual")}
-              >
-                Individual (Solo / Dev)
-              </button>
-              <button
-                type="button"
-                className={`btn ${onboardAccountType === "organization" ? "btn-primary" : ""}`}
-                style={{ justifyContent: "center", padding: 12 }}
-                onClick={() => setOnboardAccountType("organization")}
-              >
-                Organization (Startup / Team)
-              </button>
-            </div>
-
-            <div>
-              <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>Workspace Name</label>
-              <input
-                className="input"
-                required
-                value={onboardWorkspaceName}
-                onChange={(e) => setOnboardWorkspaceName(e.target.value)}
-                placeholder="My Workspace"
-              />
-            </div>
-
-            {onboardAccountType === "organization" ? (
-              <>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                  <div>
-                    <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>Organization / Company Name</label>
-                    <input
-                      className="input"
-                      required
-                      value={onboardOrgName}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setOnboardOrgName(v);
-                        setOnboardSlug(
-                          v
-                            .toLowerCase()
-                            .replace(/[^a-z0-9]+/g, "-")
-                            .replace(/^-|-$/g, "")
-                            .slice(0, 48),
-                        );
-                      }}
-                      placeholder="Acme FinTech Pvt Ltd"
-                    />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>Workspace Slug</label>
-                    <input
-                      className="input mono"
-                      value={onboardSlug}
-                      onChange={(e) => setOnboardSlug(e.target.value)}
-                      placeholder="acme-fintech"
-                    />
-                  </div>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-                  <select className="input" value={onboardRole} onChange={(e) => setOnboardRole(e.target.value)}>
-                    <option value="founder">Founder / CEO</option>
-                    <option value="cto">CTO / VP Engineering</option>
-                    <option value="engineer">Staff / AI Engineer</option>
-                    <option value="security">Security / Compliance</option>
-                  </select>
-                  <select className="input" value={onboardTeamSize} onChange={(e) => setOnboardTeamSize(e.target.value)}>
-                    <option value="2-10">2-10</option>
-                    <option value="11-50">11-50</option>
-                    <option value="51-200">51-200</option>
-                    <option value="200+">200+</option>
-                  </select>
-                </div>
-                {isPersonalEmail ? (
-                  <div style={{ fontSize: 12, color: "#92400E", background: "#FFFBEB", border: "1px solid #FDE68A", borderRadius: 6, padding: "6px 10px" }}>
-                    You can add a company billing email later for GST invoices.
-                  </div>
-                ) : null}
-              </>
-            ) : null}
-
-            <div>
-              <label style={{ fontSize: 12, color: "var(--text-secondary)" }}>Default Compliance Preset</label>
-              <select className="input" value={onboardPreset} onChange={(e) => setOnboardPreset(e.target.value)}>
-                <option value="dpdp">India DPDP</option>
-                <option value="gdpr">EU GDPR</option>
-                <option value="hipaa">US HIPAA</option>
-                <option value="standard">Standard</option>
-              </select>
-            </div>
-
-            {!signupConsent ? (
-              <label style={{ display: "flex", gap: 8, fontSize: 12, color: "var(--text-secondary)", cursor: "pointer" }}>
-                <input
-                  type="checkbox"
-                  checked={onboardConsent}
-                  onChange={(e) => setOnboardConsent(e.target.checked)}
-                />
-                <span>
-                  <strong>DPDP Notice (v2026-12-v1):</strong> Data collected: name, email,
-                  workspace profile &amp; execution telemetry. Purposes: authentication, governed
-                  agent execution, billing &amp; 1-year security audit. I agree to ORBIT&apos;s{" "}
-                  <a
-                    href={`${SITE_BASE}/terms/`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: "var(--accent-primary)", textDecoration: "underline" }}
-                  >
-                    Terms of Service
-                  </a>{" "}
-                  and{" "}
-                  <a
-                    href={`${SITE_BASE}/privacy/`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: "var(--accent-primary)", textDecoration: "underline" }}
-                  >
-                    Privacy Policy
-                  </a>
-                  .
-                </span>
-              </label>
-            ) : null}
-
-            <button className="btn btn-primary" type="submit" disabled={busy} style={{ justifyContent: "center" }}>
-              {busy ? "Saving..." : "Complete Setup & Enter Portal"}
+      <div style={{ minHeight: "100svh", background: "var(--bg-paper)", color: "var(--ink-primary)", padding: 24, display: "grid", placeItems: "center" }}>
+        <div style={{ maxWidth: 520, width: "100%", display: "grid", gap: 16 }} className="console-surface">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <strong style={{ fontSize: 13, color: "var(--ink-secondary)" }}>{sessionUser?.email || devEmail || "Signed-in User"}</strong>
+            <button type="button" className="btn btn-sm" onClick={handleSignOut}>
+              Sign Out
             </button>
-          </form>
+          </div>
+          <div>
+            <h1 style={{ margin: "0 0 6px", fontSize: 20, fontWeight: 700 }}>
+              Workspace Connection Issue
+            </h1>
+            <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-secondary)" }}>
+              You are signed in, but ORBIT Cloud could not reach your workspace backend. Retrying automatically in {coldRetrySecs}s…
+            </p>
+          </div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            <span className="pill pill-ok">
+              Auth Session: Connected ({sessionUser?.email || devEmail || "Verified"})
+            </span>
+            <span className={`pill ${localHealth?.bffReachable ? "pill-ok" : "pill-err"}`}>
+              Cloud BFF (8787): {localHealth ? (localHealth.bffReachable ? "Online" : "Unreachable") : "Checking..."}
+            </span>
+            <span className={`pill ${localHealth?.kernelReachable ? "pill-ok" : "pill-err"}`}>
+              ORBIT Kernel (8080): {localHealth ? (localHealth.kernelReachable ? "Online" : "Unreachable") : "Checking..."}
+            </span>
+          </div>
+          <div role="alert" className="console-banner-err">
+            {bootstrapErrorMsg || errorMsg || "Bootstrap request failed."}
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy}
+              onClick={() => {
+                cloudApi.circuitBreaker.reset();
+                setColdRetrySecs(6);
+                void loadPortal();
+              }}
+            >
+              {busy ? "Retrying..." : "Retry Now"}
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
-  const keys = bootstrap?.provider_keys?.keys ?? [];
+  if (!jwtToken && !devEmail) {
+    if (currentSubPath.startsWith("/docs")) {
+      return (
+        <OrbitCloudDocs
+          siteBaseUrl={SITE_BASE}
+          onBackHome={() => navigateApp("/")}
+          onOpenAuth={() => navigateApp("/login")}
+        />
+      );
+    }
+    if (
+      currentSubPath.startsWith("/login") ||
+      isProtectedSubPath(currentSubPath) ||
+      currentSubPath.startsWith("/onboarding")
+    ) {
+      return (
+        <OrbitAuthPage
+          neonAuthUrl={neonAuthUrl || "/api/neon-auth"}
+          siteBaseUrl={SITE_BASE}
+          signupConsent={signupConsent}
+          initialDiagnostic={authDiagnostic}
+          onConsentChange={setSignupConsent}
+          onAuthenticated={handleNeonAuthenticated}
+          onDevSignIn={handleDevSignIn}
+          onBack={() => navigateApp("/")}
+        />
+      );
+    }
+    return (
+      <OrbitCloudLanding
+        siteBaseUrl={SITE_BASE}
+        onOpenAuth={() => navigateApp("/login")}
+        onOpenDocs={() => navigateApp("/docs")}
+      />
+    );
+  }
+
+  const fullNameResolved =
+    bootstrap?.profile?.display_name ||
+    sessionUser?.name ||
+    localStorage.getItem("orbit_cloud_full_name") ||
+    bootstrap?.profile?.workspace_name ||
+    "";
+
+  if (currentSubPath === "/" || currentSubPath === "") {
+    return (
+      <OrbitCloudLanding
+        siteBaseUrl={SITE_BASE}
+        isAuthenticated={authState === "authenticated"}
+        needsOnboarding={authState === "needs_onboarding"}
+        userFullName={fullNameResolved}
+        userEmail={bootstrap?.email || sessionUser?.email || devEmail || ""}
+        userAvatarUrl={bootstrap?.profile?.avatar_url || sessionUser?.image || null}
+        onOpenAuth={() => navigateApp("/login")}
+        onOpenDashboard={() => navigateApp("/dashboard")}
+        onOpenProfile={() => navigateApp("/profile")}
+        onOpenOnboarding={() => navigateApp("/onboarding")}
+        onOpenDocs={() => navigateApp("/docs")}
+      />
+    );
+  }
+
+  if (currentSubPath.startsWith("/docs")) {
+    return (
+      <OrbitCloudDocs
+        siteBaseUrl={SITE_BASE}
+        isAuthenticated={authState === "authenticated"}
+        needsOnboarding={authState === "needs_onboarding"}
+        onBackHome={() => navigateApp("/")}
+        onOpenAuth={() =>
+          navigateApp(authState === "needs_onboarding" ? "/onboarding" : "/dashboard")
+        }
+      />
+    );
+  }
+
+  if (bootstrap && !bootstrap.onboarding_completed) {
+    return (
+      <OnboardingProfile
+        email={bootstrap.email}
+        initialFullName={
+          bootstrap.profile?.display_name ??
+          sessionUser?.name ??
+          localStorage.getItem("orbit_cloud_full_name") ??
+          ""
+        }
+        initialAccountType={handoff?.workspace === "organization" ? "organization" : "individual"}
+        siteBaseUrl={SITE_BASE}
+        upsertProfile={(p) => cloudApi.upsertProfile(p)}
+        onCompleted={() => {
+          void loadPortal();
+        }}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
   const apiUrl = `${bootstrap?.orbit_api_base_url ?? "https://api.orbit.dev"}/v1`;
   const sampleKey = freshApiKey ?? "orb_live_your_generated_key";
   const snippet =
@@ -1111,617 +1691,514 @@ export default function App() {
         ? `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${apiUrl}",\n  apiKey: "${sampleKey}",\n});`
         : `curl ${apiUrl}/chat/completions \\\n  -H "Authorization: Bearer ${sampleKey}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`;
 
+  const handleAccountNav = (key: AccountNavKey) => {
+    requestNavigateApp(`/${key}`);
+  };
+
+  const notifPrefs: NotificationPreferences = optimisticNotifPrefs ??
+    bootstrap?.profile?.notification_preferences ?? {
+      low_balance_alerts: true,
+      billing_receipts: true,
+      security_key_alerts: true,
+      weekly_usage_digest: false,
+    };
+
+  const toggleNotifPref = (field: keyof NotificationPreferences) =>
+    runWithLock(`notif-${field}`, async ({ idempotencyKey }) => {
+      const prev = { ...notifPrefs };
+      const next: NotificationPreferences = { ...notifPrefs, [field]: !notifPrefs[field] };
+      setOptimisticNotifPrefs(next);
+      setNotifBusy(true);
+      setNotifMsg(null);
+      setNotifIsErr(false);
+      try {
+        await runUndoable({
+          label: "Notification preferences saved",
+          execute: async () => {
+            await cloudApi.upsertProfile({ notification_preferences: next }, idempotencyKey);
+            setNotifIsErr(false);
+            setNotifMsg("Notification preferences saved.");
+            await loadPortal();
+            setOptimisticNotifPrefs(null);
+          },
+          undo: async () => {
+            setOptimisticNotifPrefs(prev);
+            await cloudApi.upsertProfile({ notification_preferences: prev });
+            setNotifIsErr(false);
+            setNotifMsg("Notification preference reverted.");
+            await loadPortal();
+            setOptimisticNotifPrefs(null);
+          },
+          undoSuccessLabel: "Notification preference reverted.",
+        });
+      } catch (err) {
+        setOptimisticNotifPrefs(prev);
+        const msg = err instanceof Error ? err.message : "Failed to save notification preference";
+        setNotifIsErr(true);
+        setNotifMsg(msg);
+        pushToast({ title: msg, variant: "error" });
+      } finally {
+        setNotifBusy(false);
+      }
+    });
+
   return (
-    <div className="cloud-portal-shell">
-      <aside className="cloud-sidebar" aria-label="Workspace navigation">
-        <div>
-          <div className="cloud-sidebar-brand">
-            <div className="mono" style={{ fontSize: 10, letterSpacing: "0.14em", color: "var(--ink-muted)" }}>
-              ORBIT CLOUD // V1.0.0
-            </div>
-            <div style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>Control Plane</div>
-            <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 4, overflowWrap: "anywhere" }}>
-              {bootstrap?.tenant_id ?? "..."}
-            </div>
-            <div className="mono" style={{ fontSize: 11, color: "var(--text-secondary)", overflowWrap: "anywhere" }}>
-              {bootstrap?.email ?? devEmail}
-            </div>
-            {workspaces.length > 1 ? (
-              <select
-                className="input mono"
-                style={{ padding: "4px 8px", fontSize: 11, marginTop: 8, minHeight: 36 }}
-                value={activeWorkspace || bootstrap?.tenant_id || ""}
-                onChange={(e) => setActiveWorkspace(e.target.value)}
-              >
-                {workspaces.map((w) => (
-                  <option key={w.tenant_id} value={w.tenant_id}>
-                    {w.is_personal ? `Personal (${w.tenant_id})` : `${w.tenant_id} (${w.role})`}
-                  </option>
-                ))}
-              </select>
-            ) : null}
+    <>
+      <AccountLayout
+        activeNav={accountNav}
+        onSelectNav={handleAccountNav}
+        onGoHome={() => requestNavigateApp("/")}
+        onSignOut={handleSignOut}
+        fullName={fullNameResolved}
+        email={bootstrap?.email ?? sessionUser?.email ?? devEmail ?? ""}
+        avatarUrl={bootstrap?.profile?.avatar_url || sessionUser?.image || null}
+        accountType={bootstrap?.profile?.account_type ?? "individual"}
+        workspaceName={bootstrap?.profile?.workspace_name ?? "My Workspace"}
+        organizationName={bootstrap?.profile?.organization_name}
+        tenantId={bootstrap?.tenant_id ?? ""}
+        memberCount={Math.max(1, members.length)}
+        pendingApprovalsCount={
+          (approvalsData?.outcome_unknown_effects?.length ?? 0) +
+          (approvalsData?.pending_plans?.length ?? 0) +
+          (approvalsData?.quarantined_tools?.length ?? 0)
+        }
+        streamConnected={cloudStreamStatus === "connected"}
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspace || bootstrap?.tenant_id || ""}
+        onSwitchWorkspace={(tid) => setActiveWorkspace(tid)}
+        balanceLabel={formatMoney(bootstrap?.credits?.balance_nano_usd ?? 0, unit, 92.83)}
+        advancedMode={advancedMode}
+        onToggleAdvancedMode={() => setAdvancedMode((v) => !v)}
+        reconnectingBanner={
+          reconnectingState
+            ? {
+                retryInSecs: reconnectingState.retryInSecs,
+                onRetryNow: () => {
+                  cloudApi.circuitBreaker.reset();
+                  void loadPortal();
+                },
+              }
+            : null
+        }
+      >
+        {errorMsg ? (
+          <div role="alert" className="console-banner-err" style={{ marginBottom: 16 }}>
+            {errorMsg}
           </div>
-
-          <nav className="cloud-sidebar-nav" aria-label="Primary portal sections">
-            <button type="button" className={`cloud-nav-btn ${tab === "onboarding" ? "is-active" : ""}`} onClick={() => setTab("onboarding")}>
-              <Terminal size={15} strokeWidth={1.5} /> 60s Setup &amp; MCP
-            </button>
-            <button type="button" className={`cloud-nav-btn ${tab === "wallet" ? "is-active" : ""}`} onClick={() => setTab("wallet")}>
-              <CreditCard size={15} strokeWidth={1.5} /> Credits ({formatUsd(bootstrap?.credits?.balance_nano_usd)})
-            </button>
-            <button type="button" className={`cloud-nav-btn ${tab === "keys" ? "is-active" : ""}`} onClick={() => setTab("keys")}>
-              <KeyRound size={15} strokeWidth={1.5} /> API Keys &amp; Privacy
-            </button>
-          </nav>
-        </div>
-
-        <div style={{ display: "grid", gap: 6 }}>
-          <a href={`${SITE_BASE}/docs/`} target="_blank" rel="noopener noreferrer" className="btn btn-sm" style={{ justifyContent: "flex-start" }}>
-            Docs &amp; Quickstart
-          </a>
-          <a href={`${SITE_BASE}/docs/errors/`} target="_blank" rel="noopener noreferrer" className="btn btn-sm" style={{ justifyContent: "flex-start" }}>
-            Error Guide
-          </a>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", padding: "4px 6px", fontSize: 11, color: "var(--ink-muted)" }}>
-            <a href={`${SITE_BASE}/pricing/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Pricing</a>
-            <a href={`${SITE_BASE}/status/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Status</a>
-            <a href={`${SITE_BASE}/terms/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Terms</a>
-            <a href={`${SITE_BASE}/privacy/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Privacy</a>
-            <a href={`${SITE_BASE}/refund-policy/`} target="_blank" rel="noopener noreferrer" style={{ color: "inherit" }}>Refunds</a>
+        ) : null}
+        {statusMsg ? (
+          <div aria-live="polite" className="console-banner-ok" style={{ marginBottom: 16 }}>
+            {statusMsg}
           </div>
-          <button type="button" className="btn btn-sm" style={{ justifyContent: "flex-start" }} onClick={handleSignOut}>
-            Sign out
-          </button>
-        </div>
-      </aside>
+        ) : null}
+        <Suspense fallback={<SectionSkeleton />}>
+        {(accountNav === "profile" || accountNav === "general") && bootstrap && (
+          <ProfileSettingsView
+            onDirtyChange={setProfileDirty}
+            initial={{
+              tenant_id: bootstrap.tenant_id,
+              email: bootstrap.email,
+              auth_provider: sessionUser?.provider,
+              avatar_url: bootstrap.profile?.avatar_url || sessionUser?.image || null,
+              member_count: Math.max(1, members.length),
+              full_name: fullNameResolved,
+              account_type: bootstrap.profile?.account_type ?? "individual",
+              workspace_name: bootstrap.profile?.workspace_name ?? "",
+              workspace_slug: bootstrap.profile?.workspace_slug ?? "",
+              organization_name: bootstrap.profile?.organization_name ?? "",
+              role_title: bootstrap.profile?.role_title ?? "founder",
+              team_size: bootstrap.profile?.team_size ?? "2-10",
+              compliance_preset: bootstrap.profile?.compliance_preset ?? "dpdp",
+              country_code: bootstrap.profile?.billing?.country_code ?? "IN",
+              state_code: bootstrap.profile?.billing?.state_code ?? "",
+              legal_entity_name: bootstrap.profile?.billing?.legal_entity_name ?? "",
+              gstin: bootstrap.profile?.billing?.gstin ?? "",
+              billing_email: bootstrap.profile?.billing?.billing_email ?? bootstrap.email,
+              phone: bootstrap.profile?.billing?.phone ?? "",
+              billing_address: bootstrap.profile?.billing?.billing_address ?? "",
+              consent_version: bootstrap.profile?.consent?.consent_version,
+              consented_at: bootstrap.profile?.consent?.consented_at,
+            }}
+            piiShieldEnabled={(bootstrap.guardrails?.pii_mode ?? "off") !== "off"}
+            upsertProfile={(p) => cloudApi.upsertProfile(p)}
+            onSaved={() => {
+              void loadPortal();
+            }}
+            onSignOut={handleSignOut}
+            onOpenPrivacy={() => handleAccountNav("privacy")}
+          />
+        )}
 
-      <div style={{ minWidth: 0 }}>
-        <header className="cloud-mobile-topbar">
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontSize: 15, fontWeight: 700 }}>ORBIT Cloud</div>
-            <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {bootstrap?.tenant_id ?? "..."}
+        {accountNav === "security" && bootstrap && (
+          <div style={{ display: "grid", gap: 20 }}>
+            <div>
+              <div className="acct-eyebrow">YOUR ACCOUNT</div>
+              <h1 className="acct-display-title">SECURITY</h1>
+              <p className="acct-subtitle">
+                Authentication provider, active tenant boundary, and API key access.
+              </p>
             </div>
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-            <span className="badge">{formatUsd(bootstrap?.credits?.balance_nano_usd)}</span>
-            <button type="button" className="btn btn-sm" onClick={handleSignOut}>Sign out</button>
-          </div>
-        </header>
-
-        <main className="cloud-main-content">
-          {errorMsg ? (
-            <div className="card-white" style={{ borderColor: "var(--danger)", background: "#FEF2F2", color: "#991B1B", marginBottom: 16, fontSize: 13 }}>
-              {errorMsg}
-            </div>
-          ) : null}
-
-      {tab === "onboarding" ? (
-        <div style={{ display: "grid", gap: 16 }}>
-          {activation ? (
-            <section className="card" style={{ display: "grid", gap: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                <div style={{ fontSize: 14, fontWeight: 600 }}>
-                  Workspace Activation Checklist ({activation.completed_steps}/{activation.total_steps})
-                </div>
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  {activation.first_governed_request_received ? (
-                    <span className="mono" style={{ fontSize: 11, color: "var(--status-ok)", fontWeight: 600 }}>
-                      First governed request verified
-                    </span>
-                  ) : (
-                    <button type="button" className="btn btn-primary" onClick={() => void runTestCall()} disabled={busy}>
-                      <Play size={13} /> Run Test Call
-                    </button>
-                  )}
-                </div>
+            <section className="acct-card">
+              <div className="acct-card-header">
+                <h2 className="acct-card-title">SESSION &amp; AUTHENTICATION</h2>
+                <button type="button" className="acct-hairline-btn" onClick={handleSignOut}>
+                  SIGN OUT
+                </button>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 8, fontSize: 12 }}>
-                {[
-                  { label: "1. Workspace Setup", ok: activation.onboarding_completed },
-                  { label: "2. BYOK Provider Key", ok: activation.byok_configured },
-                  { label: "3. Guardrails Policy", ok: activation.guardrails_configured },
-                  { label: "4. Mint orb_... API Key", ok: activation.api_key_minted },
-                  { label: "5. First Governed Call", ok: activation.first_governed_request_received },
-                ].map((step) => (
-                  <div
-                    key={step.label}
-                    style={{
-                      padding: "8px 10px",
-                      borderRadius: 6,
-                      border: `1px solid ${step.ok ? "#A7F3D0" : "var(--border-hairline)"}`,
-                      background: step.ok ? "#ECFDF5" : "var(--bg-paper)",
-                      color: step.ok ? "var(--status-ok)" : "var(--text-secondary)",
-                    }}
-                  >
-                    {step.ok ? "✓ " : "○ "}
-                    {step.label}
+              <div className="acct-kv-list">
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">IDENTITY</div>
+                  <div className="acct-kv-value">{bootstrap.email}</div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">AUTH PROVIDER</div>
+                  <div className="acct-kv-value">{sessionUser?.provider || "Neon Auth (Ed25519 JWT)"}</div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">TENANT BOUNDARY</div>
+                  <div className="acct-kv-value mono">{bootstrap.tenant_id}</div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">ACTIVE API KEYS</div>
+                  <div className="acct-kv-value">
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <span className="mono">{apiKeys.filter((k) => !k.revoked_at).length} active orb_... key(s)</span>
+                      <button
+                        type="button"
+                        className="acct-hairline-btn"
+                        onClick={() => handleAccountNav("api-keys")}
+                      >
+                        MANAGE ORBIT API KEYS
+                      </button>
+                    </div>
                   </div>
-                ))}
-              </div>
-              {apiKeys.filter((k) => !k.revoked_at).length === 0 ? (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
-                  <button type="button" className="btn btn-primary" onClick={() => void createApiKey()} disabled={busy}>
-                    <KeyRound size={14} /> Generate My Unique ORBIT API Key
-                  </button>
-                  <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                    Mints your scoped <code>orb_...</code> key and opens the AI / MCP Setup Studio.
-                  </span>
                 </div>
-              ) : (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", paddingTop: 4 }}>
-                  <button type="button" className="btn" onClick={() => setShowConnectStudio((v) => !v)}>
-                    <Terminal size={13} /> {showConnectStudio ? "Hide AI / MCP Setup Studio" : "Open AI / MCP Setup Studio"}
-                  </button>
-                </div>
-              )}
-            </section>
-          ) : null}
-          {showConnectStudio ? (
-            <ConnectOrbitPanel
-              apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
-              portalOrigin={window.location.origin}
-              siteBaseUrl={SITE_BASE}
-              freshApiKey={freshApiKey}
-              onDismissKey={() => setFreshApiKey(null)}
-              onClose={() => setShowConnectStudio(false)}
-            />
-          ) : null}
-          <section className="card">
-            <h2 style={{ margin: "0 0 8px", fontSize: 15 }}>1. Connect BYOK Provider Key (AES-256-GCM)</h2>
-            <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--text-secondary)" }}>
-              Keys are encrypted with per-tenant AAD and never echoed back.
-            </p>
-            <form onSubmit={saveProviderKey} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <select
-                className="input"
-                style={{ width: 160 }}
-                value={selectedProvider}
-                onChange={(e) => setSelectedProvider(e.target.value)}
-              >
-                {PROVIDERS.map((p) => (
-                  <option key={p} value={p}>{p}</option>
-                ))}
-              </select>
-              <input
-                className="input"
-                style={{ flex: 1, minWidth: 240 }}
-                type="password"
-                placeholder="sk-... / nvapi-... / sk-ant-..."
-                value={providerSecretInput}
-                onChange={(e) => setProviderSecretInput(e.target.value)}
-              />
-              <button className="btn btn-primary" type="submit" disabled={busy}>Save Encrypted Key</button>
-            </form>
-            {keys.length > 0 ? (
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-                {keys.map((k) => (
-                  <div
-                    key={k.provider}
-                    className="mono"
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: 8,
-                      background: "var(--bg-canvas)",
-                      border: "1px solid var(--border-hairline)",
-                      borderRadius: 6,
-                      padding: "4px 10px",
-                      fontSize: 12,
-                    }}
-                  >
-                    <span>{k.provider}: {k.key_hint}</span>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">AUDIT TRAIL</div>
+                  <div className="acct-kv-value">
                     <button
-                      onClick={() => deleteProviderKey(k.provider)}
-                      style={{ background: "none", border: "none", color: "var(--ink-muted)", cursor: "pointer", padding: 0 }}
-                      aria-label={`Delete ${k.provider}`}
+                      type="button"
+                      className="acct-hairline-btn"
+                      style={{ width: "fit-content" }}
+                      onClick={() => handleAccountNav("privacy")}
                     >
-                      <Trash2 size={12} />
+                      EXPORT TAMPER-EVIDENT JSONL IN PRIVACY &amp; DPDP
                     </button>
                   </div>
-                ))}
+                </div>
               </div>
-            ) : null}
-          </section>
+            </section>
+            <TwoFactorCard
+              twoFactorEnabled={Boolean((sessionUser as { twoFactorEnabled?: boolean } | null)?.twoFactorEnabled)}
+              onRefreshSession={() => loadPortal()}
+            />
+          </div>
+        )}
 
-          <section className="card">
-            <h2 style={{ margin: "0 0 8px", fontSize: 15 }}>2. Activate Dynamic PII &amp; Spend Guardrails</h2>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-              <button className="btn" onClick={() => applyGuardrailPreset("mask", "dpdp")} disabled={busy}>
-                <ShieldCheck size={14} /> India DPDP
-              </button>
-              <button className="btn" onClick={() => applyGuardrailPreset("mask", "gdpr")} disabled={busy}>
-                <ShieldCheck size={14} /> EU GDPR
-              </button>
-              <button className="btn" onClick={() => applyGuardrailPreset("mask", "hipaa")} disabled={busy}>
-                <ShieldCheck size={14} /> US HIPAA
-              </button>
-              <button className="btn" onClick={() => applyGuardrailPreset("mask", "all")} disabled={busy}>
-                <ShieldCheck size={14} /> Strict All
-              </button>
-            </div>
-            <div style={{ display: "flex", gap: 16, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
-              <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                Daily Cap (USD):
-                <input
-                  className="input mono"
-                  style={{ width: 96 }}
-                  value={dailyCapUsd}
-                  onChange={(e) => setDailyCapUsd(e.target.value)}
-                />
-              </label>
-              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={loopHealing}
-                  onChange={(e) => setLoopHealing(e.target.checked)}
-                />
-                Enforce 4-Tier Loop Self-Healing
-              </label>
-              <span className="mono" style={{ color: "var(--text-secondary)" }}>
-                active: {bootstrap?.guardrails?.pii_mode ?? "off"} / {bootstrap?.guardrails?.pii_preset ?? "default"}
-              </span>
-            </div>
-          </section>
+        {accountNav === "runs" && (
+          <LiveRunsView
+            workflows={workflowsData}
+            loading={workflowsLoading}
+            error={workflowsError}
+            streamStatus={cloudStreamStatus}
+            onRefresh={() => void loadWorkflows()}
+            onLoadEvents={async (executionId) => {
+              const res = await cloudApi.getExecutionEvents<{ events?: ExecutionEventItem[] }>(
+                executionId,
+              );
+              return res.events ?? [];
+            }}
+            onSteerTask={async (taskId, message) => {
+              await cloudApi.steerTask(taskId, { message, persistent: true });
+              await loadWorkflows();
+            }}
+            onReplayExecution={async (executionId) => {
+              await cloudApi.replayExecution(executionId);
+              await loadWorkflows();
+            }}
+            onCancelTask={async (taskId) => {
+              await cloudApi.cancelTask(taskId);
+              await loadWorkflows();
+            }}
+            onOpenConnect={() => handleAccountNav("mcp")}
+          />
+        )}
 
-          <section className="card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <h2 style={{ margin: 0, fontSize: 15 }}>3. Swap 2 Lines &amp; Verify</h2>
-              <div style={{ display: "flex", gap: 6 }}>
-                {(["python", "typescript", "curl"] as SdkTab[]).map((t) => (
-                  <button key={t} className={`btn ${sdkTab === t ? "btn-primary" : ""}`} onClick={() => setSdkTab(t)}>
-                    {t}
-                  </button>
-                ))}
-              </div>
+        {accountNav === "approvals" && (
+          <ApprovalsView
+            data={approvalsData}
+            loading={approvalsLoading}
+            error={approvalsError}
+            onRefresh={() => void loadApprovals()}
+            onResolveEffect={async (effectId, resolvedStatus) => {
+              await cloudApi.resolveEffect(effectId, {
+                source: "human_operator",
+                resolved_status: resolvedStatus,
+              });
+              await loadApprovals();
+            }}
+            onApprovePlan={async (planId, approved) => {
+              await cloudApi.approvePlan(planId, { approved });
+              await loadApprovals();
+            }}
+            onApproveToolPin={async (toolName) => {
+              await cloudApi.approveToolPin(toolName, {});
+              await loadApprovals();
+            }}
+            onOpenRuns={() => handleAccountNav("runs")}
+            onOpenGuardrails={() => handleAccountNav("guardrails")}
+          />
+        )}
+
+        {accountNav === "notifications" && bootstrap && (
+          <div style={{ display: "grid", gap: 20 }}>
+            <div>
+              <div className="acct-eyebrow">YOUR ACCOUNT</div>
+              <h1 className="acct-display-title">NOTIFICATIONS</h1>
+              <p className="acct-subtitle">
+                Delivered to {bootstrap.profile?.billing?.billing_email || bootstrap.email}.
+              </p>
             </div>
-            <pre
-              className="mono"
-              style={{
-                background: "var(--bg-alpine-night)",
-                color: "var(--ink-ivory)",
-                border: "1px solid #1E2430",
-                borderRadius: 8,
-                padding: 14,
-                fontSize: 12,
-                overflowX: "auto",
-              }}
-            >
-              {snippet}
-            </pre>
-            <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10 }}>
-              <button className="btn btn-primary" onClick={runTestCall} disabled={busy}>
-                <Play size={14} /> Run Governed Test Call
-              </button>
-              {testResult ? (
-                <span className="mono" style={{ color: "var(--status-ok)", fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                  <CheckCircle2 size={14} /> {testResult}
-                </span>
+            <div aria-live="polite">
+              {notifMsg ? (
+                <div
+                  role={notifIsErr ? "alert" : undefined}
+                  className={notifIsErr ? "console-banner-err" : "console-banner-ok"}
+                >
+                  {notifMsg}
+                </div>
               ) : null}
             </div>
-          </section>
-        </div>
-      ) : null}
+            <section className="acct-card">
+              <div className="acct-card-header">
+                <h2 className="acct-card-title">EMAIL &amp; SECURITY ALERTS</h2>
+                <button
+                  type="button"
+                  className="acct-hairline-btn"
+                  onClick={() => handleAccountNav("profile")}
+                >
+                  EDIT BILLING EMAIL
+                </button>
+              </div>
+              <div className="acct-kv-list">
+                {(
+                  [
+                    ["low_balance_alerts", "Low-balance alerts", "Warn when prepaid balance drops below $5.00 USD."],
+                    ["billing_receipts", "Payment & GST receipts", "Send tax invoices and top-up confirmations."],
+                    ["security_key_alerts", "API key & BYOK security alerts", "Notify on new orb_... minting or BYOK key updates."],
+                    ["weekly_usage_digest", "Weekly usage digest", "Summary of ORBIT Coins, provider spend, and recoveries."],
+                  ] as const
+                ).map(([field, title, desc]) => {
+                  const checked = notifPrefs[field];
+                  return (
+                    <div
+                      key={field}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 16,
+                        padding: "16px 22px",
+                        borderBottom: "1px solid rgba(244, 234, 213, 0.07)",
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 14, fontWeight: 600, color: "#F4EAD5" }}>{title}</div>
+                        <div style={{ fontSize: 13, color: "#8B95A5", marginTop: 2 }}>{desc}</div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        aria-label={title}
+                        disabled={notifBusy}
+                        onClick={() => void toggleNotifPref(field)}
+                        style={{
+                          position: "relative",
+                          width: 44,
+                          height: 24,
+                          borderRadius: 999,
+                          border: checked ? "1px solid #F4EAD5" : "1px solid rgba(244, 234, 213, 0.24)",
+                          background: checked ? "#F4EAD5" : "#141821",
+                          cursor: notifBusy ? "wait" : "pointer",
+                          padding: 0,
+                          flexShrink: 0,
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{
+                            position: "absolute",
+                            top: 3,
+                            left: checked ? 23 : 3,
+                            width: 16,
+                            height: 16,
+                            borderRadius: "50%",
+                            background: checked ? "#08090C" : "#8B95A5",
+                            transition: "left 160ms ease",
+                          }}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        )}
 
-      {tab === "wallet" ? (
-        <div style={{ display: "grid", gap: 16 }}>
-          <section className="card" style={{ display: "grid", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
-              <div>
-                <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>PREPAID CREDIT BALANCE</div>
-                <div className="mono" style={{ fontSize: 28, fontWeight: 600 }}>
-                  {formatUsd(bootstrap?.credits?.balance_nano_usd)}
-                </div>
-                <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 4 }}>
-                  Hard stop at $0.00 (`402 TENANT_CREDITS_EXHAUSTED`) · Zero hidden markup
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <button
-                  type="button"
-                  className={`btn ${checkoutTab === "inr" ? "btn-primary" : ""}`}
-                  onClick={() => setCheckoutTab("inr")}
-                >
-                  India (INR · Razorpay)
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${checkoutTab === "usd" ? "btn-primary" : ""}`}
-                  onClick={() => setCheckoutTab("usd")}
-                >
-                  Global (USD · Dodo MoR)
-                </button>
-              </div>
+        {accountNav === "privacy" && bootstrap && (
+          <div style={{ display: "grid", gap: 20 }}>
+            <div>
+              <div className="acct-eyebrow">YOUR ACCOUNT</div>
+              <h1 className="acct-display-title">PRIVACY &amp; DPDP</h1>
+              <p className="acct-subtitle">
+                Export your workspace data, withdraw processing consent, or permanently delete your tenant.
+              </p>
             </div>
-
-            {checkoutMsg ? (
-              <div style={{ padding: 10, borderRadius: 8, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "var(--status-ok)", fontSize: 12.5 }}>
-                {checkoutMsg}
+            {privacyMsg ? <div className="console-banner-ok">{privacyMsg}</div> : null}
+            <section className="acct-card">
+              <div className="acct-card-header">
+                <h2 className="acct-card-title">DATA RIGHTS &amp; EXPORT</h2>
               </div>
-            ) : null}
+              <div style={{ padding: "18px 22px", display: "flex", gap: 10, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="acct-hairline-btn"
+                  onClick={() => void downloadPrivacyExport()}
+                  disabled={busy}
+                >
+                  DOWNLOAD MY DATA (JSON)
+                </button>
+                <button
+                  type="button"
+                  className="acct-hairline-btn"
+                  onClick={() => void handleWithdrawConsent()}
+                  disabled={busy}
+                >
+                  WITHDRAW DPDP CONSENT
+                </button>
+              </div>
+            </section>
 
-            {checkoutTab === "inr" ? (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10 }}>
-                {[
-                  { id: "starter_2k" as const, label: "Starter ₹2,000", desc: "UPI / Cards / Netbanking" },
-                  { id: "growth_8k" as const, label: "Growth ₹8,000", desc: "Production workloads" },
-                  { id: "scale_40k" as const, label: "Scale ₹40,000", desc: "High-volume swarms" },
-                ].map((pack) => (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    disabled={busy}
-                    className="btn btn-primary"
-                    style={{ justifyContent: "space-between", padding: "12px 14px", textAlign: "left" }}
-                    onClick={() => void startRazorpayCheckout(pack.id)}
+            <section className="acct-card" aria-label="Tamper-Evident Audit Log">
+              <div className="acct-card-header">
+                <h2 className="acct-card-title">TAMPER-EVIDENT AUDIT LOG</h2>
+              </div>
+              <div style={{ padding: "18px 22px", display: "grid", gap: 14 }}>
+                <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                  <select
+                    aria-label="Audit log time range"
+                    className="acct-input"
+                    style={{ maxWidth: 240 }}
+                    value={auditRange}
+                    onChange={(e) => setAuditRange(e.target.value as "24h" | "7d" | "30d" | "all")}
                   >
-                    <span>
-                      <div style={{ fontWeight: 600 }}>{pack.label}</div>
-                      <div style={{ fontSize: 11, opacity: 0.85 }}>{pack.desc}</div>
-                    </span>
-                    <CreditCard size={15} />
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 10 }}>
-                {[
-                  { id: "starter_25" as const, label: "Starter $25", desc: "25.00 USD Credits · MoR VAT" },
-                  { id: "growth_100" as const, label: "Growth $100", desc: "100.00 USD Credits · MoR VAT" },
-                  { id: "scale_500" as const, label: "Scale $500", desc: "500.00 USD Credits · MoR VAT" },
-                ].map((pack) => (
-                  <button
-                    key={pack.id}
-                    type="button"
-                    disabled={busy}
-                    className="btn btn-primary"
-                    style={{ justifyContent: "space-between", padding: "12px 14px", textAlign: "left" }}
-                    onClick={() => void startDodoCheckout(pack.id)}
-                  >
-                    <span>
-                      <div style={{ fontWeight: 600 }}>{pack.label}</div>
-                      <div style={{ fontSize: 11, opacity: 0.85 }}>{pack.desc}</div>
-                    </span>
-                    <CreditCard size={15} />
-                  </button>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="card" style={{ display: "grid", gap: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <h3 style={{ margin: 0, fontSize: 14 }}>Invoices &amp; CGST Rule 46 Tax Receipts ({invoices.length})</h3>
-              <button type="button" className="btn" onClick={openSampleKycInvoice}>
-                Preview Sample Invoice (KYC)
-              </button>
-            </div>
-            {invoices.length === 0 ? (
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                No finalized invoices yet. Sequential Rule 46 invoices (`ORB/26-27/XXXX`) appear here immediately after payment webhook settlement.
-              </div>
-            ) : (
-              <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                  <thead>
-                    <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
-                      <th style={{ padding: "6px 8px" }}>Invoice #</th>
-                      <th style={{ padding: "6px 8px" }}>Kind</th>
-                      <th style={{ padding: "6px 8px" }}>Total</th>
-                      <th style={{ padding: "6px 8px" }}>Credits</th>
-                      <th style={{ padding: "6px 8px" }}>Issued</th>
-                      <th style={{ padding: "6px 8px" }}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invoices.map((inv) => (
-                      <tr key={inv.invoice_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-                        <td className="mono" style={{ padding: "6px 8px" }}>{inv.invoice_number}</td>
-                        <td className="mono" style={{ padding: "6px 8px" }}>{inv.document_kind}</td>
-                        <td className="mono" style={{ padding: "6px 8px" }}>{fmtMoney(inv.total_minor_units, inv.currency)}</td>
-                        <td className="mono" style={{ padding: "6px 8px" }}>{formatUsd(inv.credited_nano_usd)}</td>
-                        <td className="mono" style={{ padding: "6px 8px" }}>{inv.issued_at.slice(0, 10)}</td>
-                        <td style={{ padding: "6px 8px" }}>
-                          <button type="button" className="btn" onClick={() => setSelectedInvoice(inv)}>
-                            View / Print
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <section className="card">
-            <h3 style={{ margin: "0 0 10px", fontSize: 14 }}>Transparent Loss-Proof Rate Card</h3>
-            <div className="mono" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 10, fontSize: 12 }}>
-              <div>Gateway Call: $0.50 / 1,000</div>
-              <div>Durable Step: $1.50 / 1,000</div>
-              <div>Security / PII Check: $2.50 / 1,000</div>
-              <div>Sandbox Exec: $0.001 + $0.00005 / vCPU-s</div>
-              <div>Artifact / DB Storage: $0.15 / GB-mo</div>
-            </div>
-          </section>
-
-          <section className="card" style={{ borderColor: "var(--border-strong)" }}>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>Need Air-Gapped Self-Hosted VPC?</div>
-            <div style={{ fontSize: 13, color: "var(--text-secondary)", marginTop: 4 }}>
-              Run ORBIT inside your own AWS/GCP/on-prem VPC with offline Ed25519 commercial licensing (`orbitd --features commercial`).
-            </div>
-          </section>
-
-          <section className="card">
-            <h3 style={{ margin: "0 0 8px", fontSize: 14 }}>Billing &amp; GST Profile</h3>
-            {billAccountType === "individual" ? (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, padding: 10, borderRadius: 8, background: "var(--bg-paper)", border: "1px solid var(--border-hairline)", fontSize: 12, gap: 8, flexWrap: "wrap" }}>
-                <span>Individual workspace — upgrade to Organization anytime; tenant ID, BYOK keys, API keys &amp; credits stay untouched.</span>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setBillAccountType("organization")}
-                >
-                  Upgrade to Organization
-                </button>
-              </div>
-            ) : null}
-            <form onSubmit={saveBillingProfile} style={{ display: "grid", gap: 10 }}>
-              {billAccountType === "organization" ? (
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Organization Name</label>
-                  <input className="input" required value={billOrgName} onChange={(e) => setBillOrgName(e.target.value)} placeholder="Acme FinTech Pvt Ltd" />
-                </div>
-              ) : null}
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Country (ISO-2)</label>
-                  <input className="input mono" value={billCountry} onChange={(e) => setBillCountry(e.target.value)} placeholder="IN" />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>State / Place of Supply</label>
-                  <input className="input" value={billState} onChange={(e) => setBillState(e.target.value)} placeholder="Odisha / 21" />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Legal Entity Name</label>
-                  <input className="input" value={billLegalEntity} onChange={(e) => setBillLegalEntity(e.target.value)} placeholder="Acme FinTech Pvt Ltd" />
-                </div>
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                    15-Char GSTIN (Optional for unregistered startups; required for GST Input Tax Credit)
-                  </label>
-                  <input className="input mono" value={billGstin} onChange={(e) => setBillGstin(e.target.value)} placeholder="21ABCDE1234F1Z5" />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Billing Email</label>
-                  <input className="input" type="email" value={billEmail} onChange={(e) => setBillEmail(e.target.value)} placeholder="billing@company.com" />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Phone (Razorpay prefill)</label>
-                  <input className="input mono" value={billPhone} onChange={(e) => setBillPhone(e.target.value)} placeholder="+91..." />
-                </div>
-              </div>
-              <div>
-                <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Billing Address</label>
-                <input className="input" value={billAddress} onChange={(e) => setBillAddress(e.target.value)} placeholder="Street, City, PIN" />
-              </div>
-              <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                <button className="btn btn-primary" type="submit" disabled={busy}>Save Billing &amp; GST Profile</button>
-                {billSavedMsg ? <span style={{ fontSize: 12, color: "var(--status-ok)", fontWeight: 600 }}>{billSavedMsg}</span> : null}
-              </div>
-            </form>
-          </section>
-
-          <section className="card" style={{ display: "grid", gap: 12 }}>
-            <h3 style={{ margin: 0, fontSize: 14 }}>Team &amp; Organization RBAC Invites</h3>
-            {teamMsg ? (
-              <div style={{ padding: 8, borderRadius: 6, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "var(--status-ok)", fontSize: 12.5 }}>
-                {teamMsg}
-              </div>
-            ) : null}
-            {bootstrap?.profile?.account_type !== "organization" ? (
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 12, color: "var(--text-secondary)", flexWrap: "wrap", gap: 8 }}>
-                <span>Upgrade to Organization to invite teammates with scoped RBAC roles (`Admin`, `Operator`, `Developer`, `Viewer`).</span>
-                <button type="button" className="btn" onClick={() => setBillAccountType("organization")}>
-                  Upgrade to Organization
-                </button>
-              </div>
-            ) : (
-              <div style={{ display: "grid", gap: 10 }}>
-                <form onSubmit={sendTeamInvite} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <input
-                    className="input"
-                    type="email"
-                    required
-                    style={{ flex: 1, minWidth: 200 }}
-                    placeholder="teammate@company.com"
-                    value={inviteEmail}
-                    onChange={(e) => setInviteEmail(e.target.value)}
-                  />
-                  <select className="input" style={{ width: 140 }} value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
-                    <option value="developer">Developer</option>
-                    <option value="operator">Operator</option>
-                    <option value="viewer">Viewer</option>
-                    <option value="admin">Admin</option>
+                    <option value="24h">Last 24 hours</option>
+                    <option value="7d">Last 7 days</option>
+                    <option value="30d">Last 30 days</option>
+                    <option value="all">All (up to 500 events)</option>
                   </select>
-                  <button className="btn btn-primary" type="submit" disabled={busy}>Send Invite</button>
-                </form>
-                {latestInviteUrl ? (
-                  <div className="mono" style={{ padding: 10, borderRadius: 6, background: "var(--bg-alpine-night)", color: "var(--ink-ivory)", border: "1px solid #1E2430", fontSize: 11.5, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                    <span style={{ overflowWrap: "anywhere" }}>One-time invite link: {latestInviteUrl}</span>
-                    <button type="button" className="btn" onClick={() => void navigator.clipboard?.writeText(latestInviteUrl)}>
-                      Copy
-                    </button>
-                  </div>
-                ) : null}
-                {members.length > 0 ? (
-                  <div style={{ fontSize: 12 }}>
-                    <strong>Active Members ({members.length})</strong>
-                    <div style={{ display: "grid", gap: 4, marginTop: 4 }}>
-                      {members.map((m) => (
-                        <div key={m.member_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", borderBottom: "1px solid var(--border-hairline)" }}>
-                          <span className="mono">{m.email} · {m.role}</span>
-                          <button type="button" className="btn" onClick={() => void removeMember(m.member_id)} disabled={busy}>Remove</button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-                {invites.length > 0 ? (
-                  <div style={{ fontSize: 12 }}>
-                    <strong>Invites ({invites.length})</strong>
-                    <div style={{ display: "grid", gap: 4, marginTop: 4 }}>
-                      {invites.map((iv) => (
-                        <div key={iv.invite_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "4px 0", borderBottom: "1px solid var(--border-hairline)" }}>
-                          <span className="mono">{iv.email} · {iv.role} · {iv.status}</span>
-                          {iv.status === "pending" ? (
-                            <button type="button" className="btn" onClick={() => void revokeInvite(iv.invite_id)} disabled={busy}>Revoke</button>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </section>
+                  <button
+                    type="button"
+                    className="acct-solid-btn"
+                    disabled={auditBusy}
+                    onClick={async () => {
+                      setAuditBusy(true);
+                      setAuditErr(null);
+                      try {
+                        const nowMs = Date.now();
+                        const sinceMap: Record<"24h" | "7d" | "30d" | "all", string | undefined> = {
+                          "24h": new Date(nowMs - 86_400_000).toISOString(),
+                          "7d": new Date(nowMs - 7 * 86_400_000).toISOString(),
+                          "30d": new Date(nowMs - 30 * 86_400_000).toISOString(),
+                          all: undefined,
+                        };
+                        const out = await cloudApi.exportAuditLog({
+                          since: sinceMap[auditRange],
+                          limit: 500,
+                        });
+                        setAuditResult({
+                          event_count: out.event_count,
+                          exported_at: out.exported_at,
+                          sha256_digest: out.sha256_digest,
+                        });
+                        const blob = new Blob([out.events_jsonl], {
+                          type: "application/x-ndjson;charset=utf-8",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `orbit-audit-${bootstrap.tenant_id}-${new Date().toISOString().slice(0, 10)}.jsonl`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      } catch (e) {
+                        setAuditErr(e instanceof Error ? e.message : "Audit export failed");
+                      } finally {
+                        setAuditBusy(false);
+                      }
+                    }}
+                  >
+                    {auditBusy ? "EXPORTING..." : "EXPORT AUDIT JSONL"}
+                  </button>
+                </div>
 
-          <section className="card" style={{ display: "grid", gap: 12 }}>
-            <h3 style={{ margin: 0, fontSize: 14 }}>Privacy &amp; Data Rights (DPDP Act / GDPR)</h3>
-            {privacyMsg ? (
-              <div style={{ padding: 10, borderRadius: 8, background: "#ECFDF5", border: "1px solid #A7F3D0", color: "var(--status-ok)", fontSize: 12.5 }}>
-                {privacyMsg}
+                {auditErr && (
+                  <div role="alert" className="console-banner-err">
+                    {auditErr}
+                  </div>
+                )}
+
+                {auditResult && (
+                  <div
+                    style={{
+                      padding: "12px 14px",
+                      borderRadius: 8,
+                      background: "#08090C",
+                      border: "1px solid rgba(244, 234, 213, 0.12)",
+                      display: "grid",
+                      gap: 6,
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <div className="mono" style={{ color: "#F4EAD5" }}>
+                      Events: {auditResult.event_count} · Exported: {auditResult.exported_at}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <code className="mono" style={{ color: "#8B95A5", overflowWrap: "anywhere" }}>
+                        SHA-256: {auditResult.sha256_digest || "—"}
+                      </code>
+                      {auditResult.sha256_digest && (
+                        <button
+                          type="button"
+                          className="acct-hairline-btn"
+                          style={{ minHeight: 28, padding: "0 8px", fontSize: 10.5 }}
+                          onClick={() => {
+                            navigator.clipboard?.writeText(auditResult.sha256_digest);
+                            setCopiedAuditDigest(true);
+                            window.setTimeout(() => setCopiedAuditDigest(false), 1500);
+                          }}
+                        >
+                          {copiedAuditDigest ? "COPIED" : "COPY DIGEST"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            ) : null}
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-              <button type="button" className="btn" onClick={() => void downloadPrivacyExport()} disabled={busy}>
-                Download My Data (JSON)
-              </button>
-              <button type="button" className="btn" onClick={() => void handleWithdrawConsent()} disabled={busy}>
-                Withdraw DPDP Consent
-              </button>
-            </div>
-            <form
-              onSubmit={handleDeleteWorkspace}
-              style={{
-                borderTop: "1px solid #FECACA",
-                paddingTop: 12,
-                display: "grid",
-                gap: 8,
-              }}
-            >
-              <div style={{ fontSize: 12, color: "#991B1B", fontWeight: 600 }}>
-                Danger Zone — Delete Workspace (Immediate BYOK Shredding + 30-Day Purge)
+            </section>
+
+            <form onSubmit={handleDeleteWorkspace} className="console-danger-zone">
+              <div style={{ fontSize: 13, color: "#fca5a5", fontWeight: 600 }}>
+                Danger Zone — Delete Workspace
               </div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                Cancels active tasks, revokes all <span className="mono">orb_...</span> keys, shreds encrypted BYOK keys immediately, and retains statutory tax invoices for 8 years. Type{" "}
+              <div style={{ fontSize: 12.5, color: "#8B95A5" }}>
+                Cancels active tasks, revokes all <code>orb_...</code> keys, shreds encrypted BYOK keys immediately, and retains statutory tax invoices for 8 years. Type{" "}
                 <span className="mono">{bootstrap?.profile?.workspace_slug || bootstrap?.tenant_id}</span> to confirm:
               </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <input
-                  className="input mono"
+                  className="acct-input mono"
                   style={{ flex: 1, minWidth: 220 }}
                   value={deleteConfirmInput}
                   onChange={(e) => setDeleteConfirmInput(e.target.value)}
@@ -1736,55 +2213,567 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        )}
+        {accountNav === "dashboard" && (
+        <DashboardView
+          data={dashboardData}
+          loading={dashboardLoading}
+          error={dashboardError}
+          advancedMode={advancedMode}
+          unit={unit}
+          onUnitChange={setUnit}
+          inrPerUsd={92.83}
+          range={dashRange}
+          onRangeChange={setDashRange}
+          customFrom={dashCustomFrom}
+          customTo={dashCustomTo}
+          onCustomDatesChange={(f, t) => {
+            setDashCustomFrom(f);
+            setDashCustomTo(t);
+          }}
+          projectId={dashProjectId}
+          onProjectChange={setDashProjectId}
+          onRefresh={() => void loadDashboard()}
+          onOpenRecharge={() => handleAccountNav("credits")}
+          onVerifyKey={async (kid) => {
+            await consoleApi.verifyProviderKey(kid);
+            await loadDashboard();
+          }}
+          onRenameKey={async (kid, name) => {
+            await consoleApi.renameProviderKey(kid, name);
+            await loadDashboard();
+          }}
+          onRenameOrbitKey={async (kid, name) => {
+            await consoleApi.renameOrbitApiKey(kid, name);
+            await loadDashboard();
+          }}
+          onRevokeOrbitKey={async (kid) => {
+            await consoleApi.revokeOrbitApiKey(kid);
+            await loadDashboard();
+          }}
+          onExportCsv={async () => {
+            try {
+              setErrorMsg(null);
+              const csv = await consoleApi.downloadLedgerCsv({
+                range: dashRange,
+                project_id: dashProjectId,
+              });
+              const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "orbit-ledger.csv";
+              a.click();
+              URL.revokeObjectURL(url);
+              setStatusMsg("Downloaded ledger CSV.");
+            } catch (err) {
+              setErrorMsg(err instanceof Error ? err.message : "Failed to export ledger CSV");
+            }
+          }}
+        />
+        )}
+
+      {(accountNav === "console" || accountNav === "projects" || accountNav === "provider-keys") && (
+        <div style={{ display: "grid", gap: 20 }}>
+          <ConsoleView
+            summary={consoleSummary}
+            loading={consoleLoading}
+            advancedMode={advancedMode}
+            unit={unit}
+            inrPerUsd={92.83}
+            onAddProviderKey={async (input) => {
+              const created = await consoleApi.addProviderKey(input);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              return created;
+            }}
+            onRenameProviderKey={async (kid, name) => {
+              await consoleApi.renameProviderKey(kid, name);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onToggleProviderKey={async (kid, enabled) => {
+              await consoleApi.toggleProviderKey(kid, enabled);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onDeleteProviderKey={async (kid) => {
+              await consoleApi.deleteProviderKey(kid);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onVerifyProviderKey={async (kid) => {
+              const verified = await consoleApi.verifyProviderKey(kid);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              return verified;
+            }}
+            onReorderProviderKeys={async (ids) => {
+              await consoleApi.reorderProviderKeys(ids);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onCreateProject={async (input) => {
+              await consoleApi.createProject(input);
+              await loadConsoleSummary();
+            }}
+            onUpdateProject={async (pid, patch) => {
+              await consoleApi.updateProject(pid, patch);
+              await loadConsoleSummary();
+            }}
+            onDeleteProject={async (pid) => {
+              await consoleApi.deleteProject(pid);
+              await loadConsoleSummary();
+            }}
+            onCreateOrbitKey={async (input) => {
+              const res = await consoleApi.createOrbitApiKey(input);
+              if (res.plaintext_key) setFreshApiKey(res.plaintext_key);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              return res;
+            }}
+            onRenameOrbitKey={async (kid, name) => {
+              await consoleApi.renameOrbitApiKey(kid, name);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onRevokeOrbitKey={async (kid) => {
+              await consoleApi.revokeOrbitApiKey(kid);
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onLoadConnectKit={(pid) => consoleApi.getConnectKit(pid)}
+            onLoadProjectMemory={(pid) => consoleApi.listProjectMemory(pid)}
+            onClearProjectMemory={(pid) => consoleApi.clearProjectMemory(pid)}
+            onOpenRecharge={() => handleAccountNav("credits")}
+          />
+          {activation ? (
+            <SpotlightCard
+              className="console-surface"
+              spotlightColor="rgba(229, 152, 75, 0.14)"
+            >
+              <div style={{ display: "grid", gap: 16 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+                  <div>
+                    <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink-primary)" }}>
+                      Workspace Activation ({activation.completed_steps} of {activation.total_steps} complete)
+                    </div>
+                    <div style={{ fontSize: 13, color: "var(--ink-secondary)", marginTop: 2 }}>
+                      {activation.first_governed_request_received
+                        ? "Your workspace is live and verified for governed inference."
+                        : "Complete the steps below to send your first zero-trust governed request."}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    {apiKeys.filter((k) => !k.revoked_at).length === 0 ? (
+                      <button type="button" className="btn btn-primary" onClick={() => void createApiKey()} disabled={busy}>
+                        <KeyRound size={14} /> Generate API Key
+                      </button>
+                    ) : (
+                      <button type="button" className="btn" onClick={() => setShowConnectStudio((v) => !v)}>
+                        <Terminal size={14} /> {showConnectStudio ? "Hide MCP Studio" : "Open AI / MCP Studio"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="console-step-rail">
+                  {[
+                    { label: "Workspace Setup", ok: activation.onboarding_completed },
+                    { label: "BYOK Provider Key", ok: activation.byok_configured },
+                    { label: "Guardrails Policy", ok: activation.guardrails_configured },
+                    { label: "Mint API Key", ok: activation.api_key_minted },
+                    { label: "First Governed Call", ok: activation.first_governed_request_received },
+                  ].map((step) => (
+                    <div
+                      key={step.label}
+                      className={`console-step-pill ${step.ok ? "is-done" : ""}`}
+                    >
+                      <span aria-hidden="true">{step.ok ? "✓" : "○"}</span>
+                      <span>{step.label}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </SpotlightCard>
+          ) : null}
+
+          {showConnectStudio ? (
+            <ConnectOrbitPanel
+              apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
+              portalOrigin={window.location.origin}
+              siteBaseUrl={SITE_BASE}
+              freshApiKey={freshApiKey}
+              onDismissKey={() => setFreshApiKey(null)}
+              onClose={() => setShowConnectStudio(false)}
+            />
+          ) : null}
+
+          <section className="console-surface" style={{ display: "grid", gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>PII &amp; Spend Guardrails</h2>
+                <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
+                  Enforce compliance redaction and hard daily spend limits before inference leaves the kernel.
+                </p>
+              </div>
+              <span className="badge" style={{ cursor: "default" }}>
+                {bootstrap?.guardrails?.pii_mode ?? "off"} · {bootstrap?.guardrails?.pii_preset ?? "default"}
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "dpdp")} disabled={busy}>
+                <ShieldCheck size={14} /> India DPDP
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "gdpr")} disabled={busy}>
+                <ShieldCheck size={14} /> EU GDPR
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "hipaa")} disabled={busy}>
+                <ShieldCheck size={14} /> US HIPAA
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "all")} disabled={busy}>
+                <ShieldCheck size={14} /> Strict All
+              </button>
+            </div>
+            <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-secondary)" }}>
+                Daily Cap (USD)
+                <input
+                  className="input mono"
+                  style={{ width: 96, minHeight: 38 }}
+                  value={dailyCapUsd}
+                  onChange={(e) => setDailyCapUsd(e.target.value)}
+                />
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-secondary)", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={loopHealing}
+                  onChange={(e) => setLoopHealing(e.target.checked)}
+                />
+                Enforce 4-Tier Loop Self-Healing
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busy}
+                onClick={() =>
+                  void applyGuardrailPreset(
+                    bootstrap?.guardrails?.pii_mode ?? "mask",
+                    bootstrap?.guardrails?.pii_preset ?? "dpdp",
+                  )
+                }
+              >
+                Save Guardrails
+              </button>
+            </div>
           </section>
 
-          <section className="card">
-            <h3 style={{ margin: "0 0 10px", fontSize: 14 }}>Immutable Credit Ledger</h3>
-            <div className="table-wrap">
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-                <thead>
-                  <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
-                    <th style={{ padding: "8px 4px" }}>Kind</th>
-                    <th style={{ padding: "8px 4px" }}>Amount</th>
-                    <th style={{ padding: "8px 4px" }}>Balance After</th>
-                    <th style={{ padding: "8px 4px" }}>Description</th>
-                    <th style={{ padding: "8px 4px" }}>Created</th>
-                  </tr>
-                </thead>
-                <tbody className="mono">
-                  {(bootstrap?.credits?.ledger ?? []).map((row) => (
-                    <tr key={row.entry_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-                      <td style={{ padding: "8px 4px" }}>{row.kind}</td>
-                      <td style={{ padding: "8px 4px", color: row.amount_nano_usd >= 0 ? "var(--status-ok)" : "var(--accent-sunrise)", fontWeight: 600 }}>
-                        {formatUsd(row.amount_nano_usd)}
-                      </td>
-                      <td style={{ padding: "8px 4px" }}>{formatUsd(row.balance_after_nano_usd)}</td>
-                      <td style={{ padding: "8px 4px", fontFamily: "var(--font-sans)" }}>{row.description}</td>
-                      <td style={{ padding: "8px 4px", color: "var(--text-secondary)" }}>{row.created_at}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          <section className="console-surface" style={{ display: "grid", gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Quickstart &amp; Verification</h2>
+                <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
+                  Point any OpenAI-compatible SDK to ORBIT and run a governed test call.
+                </p>
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                {(["python", "typescript", "curl"] as SdkTab[]).map((t) => (
+                  <button key={t} type="button" className={`btn btn-sm ${sdkTab === t ? "btn-primary" : ""}`} onClick={() => setSdkTab(t)}>
+                    {t}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <pre className="console-code-pre mono">{snippet}</pre>
+            <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+              <button type="button" className="btn btn-primary" onClick={runTestCall} disabled={busy}>
+                <Play size={14} /> Run Governed Test Call
+              </button>
+              {testResult ? (
+                <span className="console-banner-ok mono" style={{ display: "inline-flex", alignItems: "center", gap: 6, padding: "7px 12px" }}>
+                  <CheckCircle2 size={14} /> {testResult}
+                </span>
+              ) : null}
             </div>
           </section>
         </div>
-      ) : null}
+      )}
 
-      {tab === "keys" ? (
-        <section className="card">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
-            <h2 style={{ margin: 0, fontSize: 15 }}>Tenant API Keys (`orb_...`)</h2>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <button type="button" className="btn" onClick={() => setShowConnectStudio((v) => !v)}>
-                <Terminal size={13} /> AI / MCP Setup Studio
-              </button>
-              <button className="btn btn-primary" onClick={createApiKey} disabled={busy}>
-                + Generate API Key
+      {accountNav === "mcp" && (
+        <div style={{ display: "grid", gap: 20 }}>
+          <div>
+            <div className="acct-eyebrow">DEVELOPER &amp; KEYS</div>
+            <h1 className="acct-display-title">MCP CONNECT</h1>
+            <p className="acct-subtitle">
+              Connect Claude Code, Cursor, Windsurf, or any OpenAI-compatible SDK to ORBIT&apos;s governed gateway.
+            </p>
+          </div>
+          <ConnectOrbitPanel
+            apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
+            portalOrigin={window.location.origin}
+            siteBaseUrl={SITE_BASE}
+            freshApiKey={freshApiKey}
+            onDismissKey={() => setFreshApiKey(null)}
+            onClose={() => handleAccountNav("console")}
+          />
+        </div>
+      )}
+
+      {accountNav === "guardrails" && (
+        <section className="console-surface" style={{ display: "grid", gap: 14 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>PII &amp; Spend Guardrails</h2>
+              <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
+                Enforce compliance redaction and hard daily spend limits before inference leaves the kernel.
+              </p>
+            </div>
+            <span className="badge" style={{ cursor: "default" }}>
+              {bootstrap?.guardrails?.pii_mode ?? "off"} · {bootstrap?.guardrails?.pii_preset ?? "default"}
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "dpdp")} disabled={busy}>
+              <ShieldCheck size={14} /> India DPDP
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "gdpr")} disabled={busy}>
+              <ShieldCheck size={14} /> EU GDPR
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "hipaa")} disabled={busy}>
+              <ShieldCheck size={14} /> US HIPAA
+            </button>
+            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "all")} disabled={busy}>
+              <ShieldCheck size={14} /> Strict All
+            </button>
+          </div>
+          <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-secondary)" }}>
+              Daily Cap (USD)
+              <input
+                className="input mono"
+                style={{ width: 96, minHeight: 38 }}
+                value={dailyCapUsd}
+                onChange={(e) => setDailyCapUsd(e.target.value)}
+              />
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-secondary)", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={loopHealing}
+                onChange={(e) => setLoopHealing(e.target.checked)}
+              />
+              Enforce 4-Tier Loop Self-Healing
+            </label>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busy}
+              onClick={() =>
+                void applyGuardrailPreset(
+                  bootstrap?.guardrails?.pii_mode ?? "mask",
+                  bootstrap?.guardrails?.pii_preset ?? "dpdp",
+                )
+              }
+            >
+              Save Guardrails
+            </button>
+          </div>
+        </section>
+      )}
+
+      {(accountNav === "credits" || accountNav === "billing") && (
+        <div style={{ display: "grid", gap: 20 }}>
+          <SpotlightCard className="console-surface" spotlightColor="rgba(229, 152, 75, 0.14)">
+            <div style={{ display: "grid", gap: 16 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 14, alignItems: "flex-start" }}>
+                <div>
+                  <div style={{ fontSize: 12, color: "var(--ink-muted)", fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                    Prepaid Credit Balance
+                  </div>
+                  <div className="mono" style={{ fontSize: 34, fontWeight: 700, marginTop: 4, color: "var(--ink-primary)" }}>
+                    {formatUsd(bootstrap?.credits?.balance_nano_usd)}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 4 }}>
+                    Hard stop at $0.00 (<code>402 TENANT_CREDITS_EXHAUSTED</code>) · Zero hidden markup
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${checkoutTab === "inr" ? "btn-primary" : ""}`}
+                    onClick={() => setCheckoutTab("inr")}
+                  >
+                    India (INR · UPI / Razorpay)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${checkoutTab === "usd" ? "btn-primary" : ""}`}
+                    onClick={() => setCheckoutTab("usd")}
+                  >
+                    Global (USD · Dodo MoR)
+                  </button>
+                </div>
+              </div>
+
+              {checkoutMsg ? (
+                <div className="console-banner-ok">{checkoutMsg}</div>
+              ) : null}
+
+              {checkoutTab === "inr" ? (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
+                  {[
+                    { id: "starter_2k" as const, label: "Starter ₹2,000", desc: "UPI / Cards / Netbanking" },
+                    { id: "growth_8k" as const, label: "Growth ₹8,000", desc: "Production workloads" },
+                    { id: "scale_40k" as const, label: "Scale ₹40,000", desc: "High-volume swarms" },
+                  ].map((pack) => (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      disabled={busy}
+                      className="console-pack-card"
+                      onClick={() => void startRazorpayCheckout(pack.id)}
+                    >
+                      <span>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>{pack.label}</div>
+                        <div style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 2 }}>{pack.desc}</div>
+                      </span>
+                      <CreditCard size={16} style={{ color: "var(--accent-sunrise)", flexShrink: 0 }} />
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
+                  {[
+                    { id: "starter_25" as const, label: "Starter $25", desc: "25.00 USD Credits · MoR VAT" },
+                    { id: "growth_100" as const, label: "Growth $100", desc: "100.00 USD Credits · MoR VAT" },
+                    { id: "scale_500" as const, label: "Scale $500", desc: "500.00 USD Credits · MoR VAT" },
+                  ].map((pack) => (
+                    <button
+                      key={pack.id}
+                      type="button"
+                      disabled={busy}
+                      className="console-pack-card"
+                      onClick={() => void startDodoCheckout(pack.id)}
+                    >
+                      <span>
+                        <div style={{ fontWeight: 600, fontSize: 14 }}>{pack.label}</div>
+                        <div style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 2 }}>{pack.desc}</div>
+                      </span>
+                      <CreditCard size={16} style={{ color: "var(--accent-sunrise)", flexShrink: 0 }} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </SpotlightCard>
+
+          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Invoices &amp; Tax Receipts ({invoices.length})</h2>
+              <button type="button" className="btn btn-sm" onClick={openSampleKycInvoice}>
+                Preview Sample Invoice
               </button>
             </div>
-          </div>
-          {showConnectStudio ? (
-            <div style={{ marginBottom: 14 }}>
+            {invoices.length === 0 ? (
+              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+                No finalized invoices yet. Sequential CGST Rule 46 invoices appear here immediately after payment settlement.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Invoice #</th>
+                      <th>Kind</th>
+                      <th>Total</th>
+                      <th>Credits</th>
+                      <th>Issued</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {invoices.map((inv) => (
+                      <tr key={inv.invoice_id}>
+                        <td className="mono">{inv.invoice_number}</td>
+                        <td className="mono">{inv.document_kind}</td>
+                        <td className="mono">{fmtMoney(inv.total_minor_units, inv.currency)}</td>
+                        <td className="mono">{formatUsd(inv.credited_nano_usd)}</td>
+                        <td className="mono">{inv.issued_at.slice(0, 10)}</td>
+                        <td>
+                          <button type="button" className="btn btn-sm" onClick={() => setSelectedInvoice(inv)}>
+                            View / Print
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Credit Ledger</h2>
+            {(bootstrap?.credits?.ledger ?? []).length === 0 ? (
+              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+                No ledger entries recorded yet.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Kind</th>
+                      <th>Amount</th>
+                      <th>Balance After</th>
+                      <th>Description</th>
+                      <th>Created</th>
+                    </tr>
+                  </thead>
+                  <tbody className="mono">
+                    {(bootstrap?.credits?.ledger ?? []).map((row) => (
+                      <tr key={row.entry_id}>
+                        <td>{row.kind}</td>
+                        <td style={{ color: row.amount_nano_usd >= 0 ? "var(--status-ok)" : "var(--accent-sunrise)", fontWeight: 600 }}>
+                          {formatUsd(row.amount_nano_usd)}
+                        </td>
+                        <td>{formatUsd(row.balance_after_nano_usd)}</td>
+                        <td style={{ fontFamily: "var(--font-sans)" }}>{row.description}</td>
+                        <td style={{ color: "var(--ink-secondary)" }}>{row.created_at}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          <section className="console-surface" style={{ display: "grid", gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Metered Rate Card</h2>
+            <div className="mono" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 10, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+              <div>Gateway Call: $0.50 / 1,000</div>
+              <div>Durable Step: $1.50 / 1,000</div>
+              <div>Security / PII Check: $2.50 / 1,000</div>
+              <div>Sandbox Exec: $0.001 + $0.00005 / vCPU-s</div>
+              <div>Artifact / DB Storage: $0.15 / GB-mo</div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {(accountNav === "api-keys" || accountNav === "members") && (
+        <div style={{ display: "grid", gap: 20 }}>
+          <section className="console-surface" style={{ display: "grid", gap: 14 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Tenant API Keys (<code>orb_...</code>)</h2>
+                <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
+                  Scoped bearer tokens for OpenAI-compatible inference and Streamable HTTP MCP.
+                </p>
+              </div>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button type="button" className="btn btn-sm" onClick={() => setShowConnectStudio((v) => !v)}>
+                  <Terminal size={13} /> {showConnectStudio ? "Hide MCP Studio" : "AI / MCP Setup Studio"}
+                </button>
+                <button type="button" className="btn btn-primary btn-sm" onClick={createApiKey} disabled={busy}>
+                  + Generate API Key
+                </button>
+              </div>
+            </div>
+            {showConnectStudio ? (
               <ConnectOrbitPanel
                 apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
                 portalOrigin={window.location.origin}
@@ -1793,67 +2782,229 @@ export default function App() {
                 onDismissKey={() => setFreshApiKey(null)}
                 onClose={() => setShowConnectStudio(false)}
               />
-            </div>
-          ) : null}
-          {freshApiKey ? (
-            <div className="mono" style={{ background: "var(--bg-alpine-night)", color: "var(--ink-ivory)", border: "1px solid #1E2430", borderRadius: 8, padding: 12, marginBottom: 12, fontSize: 12, overflowWrap: "anywhere" }}>
-              Copy now (shown once): {freshApiKey}
-            </div>
-          ) : null}
-          <div className="table-wrap">
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
-              <thead>
-                <tr style={{ textAlign: "left", color: "var(--text-secondary)", borderBottom: "1px solid var(--border-hairline)" }}>
-                  <th style={{ padding: "8px 4px" }}>Name</th>
-                  <th style={{ padding: "8px 4px" }}>Prefix</th>
-                  <th style={{ padding: "8px 4px" }}>Roles</th>
-                  <th style={{ padding: "8px 4px" }}>Status</th>
-                  <th style={{ padding: "8px 4px" }}>Action</th>
-                </tr>
-              </thead>
-              <tbody className="mono">
-                {apiKeys.map((k) => (
-                  <tr key={k.key_id} style={{ borderBottom: "1px solid var(--border-hairline)" }}>
-                    <td style={{ padding: "8px 4px" }}>{k.name}</td>
-                    <td style={{ padding: "8px 4px" }}>{k.key_prefix}...</td>
-                    <td style={{ padding: "8px 4px" }}>{k.roles.join(", ")}</td>
-                    <td style={{ padding: "8px 4px" }}>{k.revoked_at ? "revoked" : "active"}</td>
-                    <td style={{ padding: "8px 4px" }}>
-                      {!k.revoked_at ? (
-                        <button className="btn btn-sm" onClick={() => revokeApiKey(k.key_id)} disabled={busy}>Revoke</button>
-                      ) : null}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
-      ) : null}
-        </main>
+            ) : null}
+            {freshApiKey ? (
+              <div className="console-banner-ok mono" style={{ overflowWrap: "anywhere" }}>
+                Copy now (shown once): {freshApiKey}
+              </div>
+            ) : null}
+            {(() => {
+              const activeList = apiKeys.filter((k) => !k.revoked_at);
+              const revokedList = apiKeys.filter((k) => Boolean(k.revoked_at));
+              return (
+                <>
+                  {activeList.length === 0 ? (
+                    <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: "8px 0" }}>
+                      No ORBIT access keys minted yet. Click <strong>+ Generate API Key</strong> above to create one.
+                    </div>
+                  ) : (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Name</th>
+                            <th>Prefix</th>
+                            <th>Roles</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                          </tr>
+                        </thead>
+                        <tbody className="mono">
+                          {activeList.map((k) => (
+                            <tr key={k.key_id}>
+                              <td>{k.name}</td>
+                              <td>{k.key_prefix}...</td>
+                              <td>{(k.roles ?? []).join(", ")}</td>
+                              <td>active</td>
+                              <td>
+                                <button type="button" className="btn btn-sm" onClick={() => revokeApiKey(k.key_id)} disabled={busy}>Revoke</button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                  {revokedList.length > 0 && (
+                    <div>
+                      <button
+                        type="button"
+                        className="mono"
+                        onClick={() => setShowRevokedApiKeys((v) => !v)}
+                        style={{
+                          background: "transparent",
+                          border: 0,
+                          padding: 0,
+                          color: "var(--ink-muted)",
+                          fontSize: 12,
+                          cursor: "pointer",
+                          textDecoration: "underline",
+                        }}
+                      >
+                        {showRevokedApiKeys
+                          ? `Hide revoked keys (${revokedList.length})`
+                          : `Show revoked keys (${revokedList.length})`}
+                      </button>
+                      {showRevokedApiKeys && (
+                        <div className="table-wrap" style={{ marginTop: 8, opacity: 0.7 }}>
+                          <table>
+                            <tbody className="mono">
+                              {revokedList.map((k) => (
+                                <tr key={k.key_id}>
+                                  <td>{k.name}</td>
+                                  <td>{k.key_prefix}...</td>
+                                  <td>{(k.roles ?? []).join(", ")}</td>
+                                  <td>revoked</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+          </section>
 
-        <nav className="cloud-mobile-bottom-nav" aria-label="Mobile portal navigation">
-          <button type="button" className={`cloud-mobile-nav-item ${tab === "onboarding" ? "is-active" : ""}`} onClick={() => setTab("onboarding")}>
-            <Terminal size={16} strokeWidth={1.5} />
-            <span>Setup</span>
-          </button>
-          <button type="button" className={`cloud-mobile-nav-item ${tab === "wallet" ? "is-active" : ""}`} onClick={() => setTab("wallet")}>
-            <CreditCard size={16} strokeWidth={1.5} />
-            <span>Credits</span>
-          </button>
-          <button type="button" className={`cloud-mobile-nav-item ${tab === "keys" ? "is-active" : ""}`} onClick={() => setTab("keys")}>
-            <KeyRound size={16} strokeWidth={1.5} />
-            <span>Keys</span>
-          </button>
-          <button type="button" className="cloud-mobile-nav-item" onClick={handleSignOut}>
-            <Lock size={16} strokeWidth={1.5} />
-            <span>Sign out</span>
-          </button>
-        </nav>
-      </div>
+          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
+            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Team &amp; Organization Access</h2>
+            {teamMsg ? (
+              <div className="console-banner-ok">{teamMsg}</div>
+            ) : null}
+            {bootstrap?.profile?.account_type !== "organization" ? (
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, color: "var(--ink-secondary)", flexWrap: "wrap", gap: 10 }}>
+                <span>Upgrade to an Organization workspace in Profile &amp; Privacy to invite teammates with scoped RBAC roles.</span>
+                <button type="button" className="btn btn-sm" onClick={() => handleAccountNav("profile")}>
+                  Go to Profile &amp; Privacy
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: 12 }}>
+                <form onSubmit={sendTeamInvite} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input
+                    className="input"
+                    type="email"
+                    required
+                    style={{ flex: 1, minWidth: 200 }}
+                    placeholder="teammate@company.com"
+                    value={inviteEmail}
+                    onChange={(e) => setInviteEmail(e.target.value)}
+                  />
+                  <select className="input" style={{ width: 150 }} value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
+                    <option value="developer">Developer</option>
+                    <option value="operator">Operator</option>
+                    <option value="viewer">Viewer</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                  <button className="btn btn-primary" type="submit" disabled={busy}>Send Invite</button>
+                </form>
+                {latestInviteUrl ? (
+                  <div className="console-code-pre mono" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                    <span style={{ overflowWrap: "anywhere" }}>One-time invite link: {latestInviteUrl}</span>
+                    <button type="button" className="btn btn-sm" onClick={() => void navigator.clipboard?.writeText(latestInviteUrl).catch(() => undefined)}>
+                      Copy
+                    </button>
+                  </div>
+                ) : null}
+                {members.length > 0 ? (
+                  <div style={{ fontSize: 13 }}>
+                    <strong style={{ display: "block", marginBottom: 6 }}>Active Members ({members.length})</strong>
+                    <div style={{ display: "grid", gap: 6 }}>
+                      {members.map((m) => (
+                        <div key={m.member_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid var(--border-hairline)" }}>
+                          <span className="mono">{m.email} · {m.role}</span>
+                          <button type="button" className="btn btn-sm" onClick={() => void removeMember(m.member_id)} disabled={busy}>Remove</button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {invites.length > 0 ? (
+                  <div style={{ fontSize: 13 }}>
+                    <strong style={{ display: "block", marginBottom: 6 }}>Invites ({invites.length})</strong>
+                    <div style={{ display: "grid", gap: 6 }}>
+                      {invites.map((iv) => (
+                        <div key={iv.invite_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", borderBottom: "1px solid var(--border-hairline)" }}>
+                          <span className="mono">{iv.email} · {iv.role} · {iv.status}</span>
+                          {iv.status === "pending" ? (
+                            <button type="button" className="btn btn-sm" onClick={() => void revokeInvite(iv.invite_id)} disabled={busy}>Revoke</button>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+        </Suspense>
+      </AccountLayout>
+
+      {pendingNavTarget !== null ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unsaved-nav-title"
+          onClick={() => setPendingNavTarget(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.72)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 60,
+          }}
+        >
+          <div
+            className="acct-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ maxWidth: 420, width: "100%", padding: 22, display: "grid", gap: 14 }}
+          >
+            <h2 id="unsaved-nav-title" style={{ margin: 0, fontSize: 16, fontWeight: 700, color: "#F4EAD5" }}>
+              Unsaved Profile Changes
+            </h2>
+            <p style={{ margin: 0, fontSize: 13.5, color: "#8B95A5" }}>
+              You have unsaved edits in your profile. Discard them and continue navigating?
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
+              <button
+                type="button"
+                className="acct-hairline-btn"
+                onClick={() => setPendingNavTarget(null)}
+              >
+                Keep Editing
+              </button>
+              <button
+                type="button"
+                className="acct-ivory-btn"
+                onClick={() => {
+                  const target = pendingNavTarget;
+                  setProfileDirty(false);
+                  setPendingNavTarget(null);
+                  navigateApp(target);
+                }}
+              >
+                Discard Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {selectedInvoice ? (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="invoice-modal-title"
+          onClick={() => setSelectedInvoice(null)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setSelectedInvoice(null);
+          }}
           style={{
             position: "fixed",
             inset: 0,
@@ -1866,6 +3017,7 @@ export default function App() {
         >
           <div
             className="printable-invoice"
+            onClick={(e) => e.stopPropagation()}
             style={{
               background: "#ffffff",
               color: "#111827",
@@ -1879,7 +3031,7 @@ export default function App() {
               overflowY: "auto",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid #e5e7eb", paddingBottom: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid #e5e7eb", paddingBottom: 12, gap: 12 }}>
               <div>
                 <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 1, color: "#6b7280" }}>
                   {selectedInvoice.document_kind === "tax_invoice"
@@ -1888,18 +3040,38 @@ export default function App() {
                       ? "EXPORT PAYMENT RECEIPT (DODO MOR)"
                       : "BILL OF SUPPLY"}
                 </div>
-                <h2 style={{ margin: "4px 0 0", fontSize: 20 }}>
+                <h2 id="invoice-modal-title" style={{ margin: "4px 0 0", fontSize: 20 }}>
                   {selectedInvoice.invoice_number}
                 </h2>
               </div>
-              <div style={{ textAlign: "right", fontSize: 12 }}>
-                <div><strong>Issued:</strong> {selectedInvoice.issued_at.slice(0, 10)}</div>
-                <div><strong>FY:</strong> {selectedInvoice.fy_code}</div>
-                <div><strong>Payment Ref:</strong> {selectedInvoice.external_payment_id}</div>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 14 }}>
+                <div style={{ textAlign: "right", fontSize: 12 }}>
+                  <div><strong>Issued:</strong> {selectedInvoice.issued_at.slice(0, 10)}</div>
+                  <div><strong>FY:</strong> {selectedInvoice.fy_code}</div>
+                  <div><strong>Payment Ref:</strong> {selectedInvoice.external_payment_id}</div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close invoice modal"
+                  onClick={() => setSelectedInvoice(null)}
+                  style={{
+                    background: "#ffffff",
+                    color: "#111827",
+                    border: "1px solid #d1d5db",
+                    borderRadius: 6,
+                    width: 32,
+                    height: 32,
+                    fontSize: 18,
+                    lineHeight: 1,
+                    cursor: "pointer",
+                  }}
+                >
+                  ×
+                </button>
               </div>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, fontSize: 12 }}>
+            <div className="invoice-parties-grid" style={{ fontSize: 12 }}>
               <div>
                 <div style={{ fontWeight: 700, marginBottom: 4 }}>Supplier</div>
                 <div>{String(selectedInvoice.supplier_snapshot_json?.legal_name ?? "ORBIT Systems")}</div>
@@ -1921,30 +3093,32 @@ export default function App() {
               </div>
             </div>
 
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, borderTop: "1px solid #e5e7eb", borderBottom: "1px solid #e5e7eb" }}>
-              <thead>
-                <tr style={{ textAlign: "left", background: "#f9fafb" }}>
-                  <th style={{ padding: "8px 6px" }}>Description</th>
-                  <th style={{ padding: "8px 6px" }}>SAC</th>
-                  <th style={{ padding: "8px 6px", textAlign: "right" }}>Taxable</th>
-                  <th style={{ padding: "8px 6px", textAlign: "right" }}>CGST</th>
-                  <th style={{ padding: "8px 6px", textAlign: "right" }}>SGST</th>
-                  <th style={{ padding: "8px 6px", textAlign: "right" }}>IGST</th>
-                  <th style={{ padding: "8px 6px", textAlign: "right" }}>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td style={{ padding: "8px 6px" }}>{selectedInvoice.line_description}</td>
-                  <td style={{ padding: "8px 6px" }}>{selectedInvoice.sac_code}</td>
-                  <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.taxable_minor_units, selectedInvoice.currency)}</td>
-                  <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.cgst_minor_units, selectedInvoice.currency)}</td>
-                  <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.sgst_minor_units, selectedInvoice.currency)}</td>
-                  <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.igst_minor_units, selectedInvoice.currency)}</td>
-                  <td style={{ padding: "8px 6px", textAlign: "right", fontWeight: 700 }}>{fmtMoney(selectedInvoice.total_minor_units, selectedInvoice.currency)}</td>
-                </tr>
-              </tbody>
-            </table>
+            <div className="table-wrap">
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, borderTop: "1px solid #e5e7eb", borderBottom: "1px solid #e5e7eb" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", background: "#f9fafb" }}>
+                    <th style={{ padding: "8px 6px" }}>Description</th>
+                    <th style={{ padding: "8px 6px" }}>SAC</th>
+                    <th style={{ padding: "8px 6px", textAlign: "right" }}>Taxable</th>
+                    <th style={{ padding: "8px 6px", textAlign: "right" }}>CGST</th>
+                    <th style={{ padding: "8px 6px", textAlign: "right" }}>SGST</th>
+                    <th style={{ padding: "8px 6px", textAlign: "right" }}>IGST</th>
+                    <th style={{ padding: "8px 6px", textAlign: "right" }}>Total</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td style={{ padding: "8px 6px" }}>{selectedInvoice.line_description}</td>
+                    <td style={{ padding: "8px 6px" }}>{selectedInvoice.sac_code}</td>
+                    <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.taxable_minor_units, selectedInvoice.currency)}</td>
+                    <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.cgst_minor_units, selectedInvoice.currency)}</td>
+                    <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.sgst_minor_units, selectedInvoice.currency)}</td>
+                    <td style={{ padding: "8px 6px", textAlign: "right" }}>{fmtMoney(selectedInvoice.igst_minor_units, selectedInvoice.currency)}</td>
+                    <td style={{ padding: "8px 6px", textAlign: "right", fontWeight: 700 }}>{fmtMoney(selectedInvoice.total_minor_units, selectedInvoice.currency)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
 
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#4b5563" }}>
               <span>Reverse Charge: {selectedInvoice.reverse_charge ? "Yes" : "No"}</span>
@@ -1952,7 +3126,12 @@ export default function App() {
             </div>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="btn" style={{ color: "#111827", borderColor: "#d1d5db" }} onClick={() => setSelectedInvoice(null)}>
+              <button
+                type="button"
+                className="btn"
+                style={{ background: "#ffffff", color: "#111827", border: "1px solid #d1d5db" }}
+                onClick={() => setSelectedInvoice(null)}
+              >
                 Close
               </button>
               <button type="button" className="btn btn-primary" onClick={() => window.print()}>
@@ -1962,6 +3141,10 @@ export default function App() {
           </div>
         </div>
       ) : null}
-    </div>
+    </>
   );
+}
+
+export default function App() {
+  return <AppInner />;
 }

@@ -69,6 +69,12 @@ pub async fn prometheus_metrics(State(state): State<AppState>, headers: HeaderMa
             .rate_limiter
             .rate_limited_total
             .load(std::sync::atomic::Ordering::Relaxed),
+        http_latency: state
+            .ops
+            .http_latency
+            .lock()
+            .map(|g| g.snapshot())
+            .unwrap_or_default(),
     };
 
     let body = crate::metrics_prom::render_prometheus_metrics(&snapshot, &counts, &providers, &ops);
@@ -171,6 +177,7 @@ pub(super) fn stored_api_key_to_dto(k: StoredApiKey) -> ApiKeyDto {
         key_id: k.key_id,
         tenant_id: k.tenant_id,
         name: k.name,
+        project_id: k.project_id,
         key_prefix: k.key_prefix,
         roles: k.roles,
         expires_at: k.expires_at,
@@ -341,6 +348,28 @@ pub async fn create_api_key(
             )
         })?;
 
+    let clean_name = orbit_core::validate_key_display_name(&req.name)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let resolved_project_id = if let Some(ref pref) = req.project_id {
+        let proj = state
+            .store
+            .get_tenant_project(&req.tenant_id, pref)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::ProjectNotFound {
+                        project_ref: pref.clone(),
+                    }),
+                    rid,
+                )
+            })?;
+        Some(proj.project_id)
+    } else {
+        None
+    };
+
     let now = OffsetDateTime::now_utc();
     let expires_at = req
         .expires_in_seconds
@@ -352,7 +381,8 @@ pub async fn create_api_key(
         .create_api_key(CreateApiKeyParams {
             key_id,
             tenant_id: req.tenant_id.clone(),
-            name: req.name,
+            name: clean_name,
+            project_id: resolved_project_id,
             key_prefix,
             key_hash_sha256,
             roles: req.roles,
@@ -570,24 +600,13 @@ pub async fn dashboard_summary(
         .filter(|t| t.quarantined)
         .count() as u64;
     let pending_plans_count = if let Some(planner) = &state.planner {
-        let plans = planner
-            .list_plans()
+        planner
+            .list_plans_for_tenant(&principal.tenant_id)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
-        let mut count = 0u64;
-        for p in plans {
-            if p.status == orbit_core::PlanStatus::PausedForApproval {
-                let owner = state
-                    .store
-                    .get_plan_tenant(p.plan_id)
-                    .await
-                    .map_err(|e| ApiError::from_state(e, rid))?;
-                if owner.as_ref() == Some(&principal.tenant_id) {
-                    count += 1;
-                }
-            }
-        }
-        count
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .into_iter()
+            .filter(|p| p.status == orbit_core::PlanStatus::PausedForApproval)
+            .count() as u64
     } else {
         0
     };
@@ -660,24 +679,13 @@ pub async fn pending_approvals(
         .collect();
 
     let pending_plans = if let Some(planner) = &state.planner {
-        let plans = planner
-            .list_plans()
+        planner
+            .list_plans_for_tenant(&principal.tenant_id)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
-        let mut filtered = Vec::new();
-        for p in plans {
-            if p.status == orbit_core::PlanStatus::PausedForApproval {
-                let owner = state
-                    .store
-                    .get_plan_tenant(p.plan_id)
-                    .await
-                    .map_err(|e| ApiError::from_state(e, rid))?;
-                if owner.as_ref() == Some(&principal.tenant_id) {
-                    filtered.push(p);
-                }
-            }
-        }
-        filtered
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .into_iter()
+            .filter(|p| p.status == orbit_core::PlanStatus::PausedForApproval)
+            .collect()
     } else {
         Vec::new()
     };
@@ -742,7 +750,6 @@ pub async fn stream_events(
     let tenant_id = principal.tenant_id.clone();
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
-    let (_bcast_tx, mut bcast_rx) = tokio::sync::broadcast::channel::<()>(64);
     tokio::spawn(async move {
         loop {
             if tx.is_closed() {
@@ -776,13 +783,6 @@ pub async fn stream_events(
             }
             tokio::select! {
                 _ = tx.closed() => break,
-                res = bcast_rx.recv() => {
-                    if let Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) = res {
-                        if tx.send(Ok(sse_resync_event(skipped))).await.is_err() {
-                            break;
-                        }
-                    }
-                }
                 _ = tokio::time::sleep(poll_dur) => {}
             }
         }
@@ -811,7 +811,7 @@ pub async fn list_workflows(
         orbit_core::AuthAction::ReadState,
     )
     .map_err(|e| ApiError::from_state(e.into(), rid))?;
-    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let rows = state
         .store
         .list_workflow_progress(&principal.tenant_id, limit)

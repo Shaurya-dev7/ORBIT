@@ -1,5 +1,5 @@
 import type { APIRoute } from "astro";
-import { getCollection } from "astro:content";
+import { BLOG_POSTS } from "../data/blogs";
 import { SITE_URL } from "../config/site";
 
 export const prerender = true;
@@ -15,20 +15,20 @@ function escXml(raw: string): string {
 
 export const GET: APIRoute = async () => {
   const origin = SITE_URL.replace(/\/+$/, "");
-  const posts = (await getCollection("blog")).sort((a, b) =>
-    b.data.pubDate.localeCompare(a.data.pubDate),
+  const posts = [...BLOG_POSTS].sort((a, b) =>
+    b.pubDate.localeCompare(a.pubDate),
   );
 
   const items = posts
     .map((p) => {
-      const link = `${origin}/blog/${p.id}/`;
-      const pub = new Date(`${p.data.pubDate}T00:00:00Z`).toUTCString();
+      const link = `${origin}/blogs/${p.slug}/`;
+      const pub = new Date(`${p.pubDate}T00:00:00Z`).toUTCString();
       return `    <item>
-      <title>${escXml(p.data.title)}</title>
+      <title>${escXml(p.title)}</title>
       <link>${escXml(link)}</link>
       <guid isPermaLink="true">${escXml(link)}</guid>
       <pubDate>${escXml(pub)}</pubDate>
-      <description>${escXml(p.data.description)}</description>
+      <description>${escXml(p.description)}</description>
     </item>`;
     })
     .join("\n");
@@ -37,7 +37,7 @@ export const GET: APIRoute = async () => {
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>ORBIT Engineering Blog</title>
-    <link>${escXml(origin)}/blog/</link>
+    <link>${escXml(origin)}/blogs/</link>
     <atom:link href="${escXml(origin)}/rss.xml" rel="self" type="application/rss+xml" />
     <description>Deterministic Rust execution kernel, crash recovery, and zero-trust AI infrastructure notes.</description>
     <language>en-us</language>

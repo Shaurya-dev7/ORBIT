@@ -361,6 +361,7 @@ async fn main() -> anyhow::Result<()> {
             vault,
             ToolGatewayConfig::default(),
         )?
+        .with_shared_budget(gateway.shared_budget())
         .with_watchdog(Arc::clone(&watchdog)),
     );
 
@@ -487,6 +488,7 @@ async fn main() -> anyhow::Result<()> {
                     key_id: Uuid::new_v4(),
                     tenant_id: TenantId::default_tenant(),
                     name: "bootstrap-admin".to_string(),
+                    project_id: None,
                     key_prefix: prefix,
                     key_hash_sha256: key_hash,
                     roles: vec![Role::Admin],

@@ -35,38 +35,6 @@ pub struct SchedulerSnapshot {
     pub per_priority_queued: PriorityCounts,
 }
 
-/// Compatibility helper wrapping [`DrrScheduler`] for callers/tests without persistent DRR cursor.
-pub async fn select_dispatchable_tasks<S: StateStore + ?Sized>(
-    store: &S,
-    config: SchedulerConfig,
-) -> Result<(Vec<StoredTask>, SchedulerSnapshot), StateError> {
-    let mut drr = DrrScheduler::new();
-    let fairness = FairnessConfig {
-        max_global_concurrency: config.max_global_concurrency,
-        max_per_workflow_concurrency: config.max_global_concurrency,
-        max_per_agent_concurrency: config.max_per_agent_concurrency,
-        ..Default::default()
-    };
-    let mut workers = Vec::new();
-    let (dispatches, snapshot, by_id) = select_fair_dispatches(
-        store,
-        &mut drr,
-        &fairness,
-        &mut workers,
-        true,
-        OffsetDateTime::now_utc(),
-    )
-    .await?;
-
-    let mut tasks = Vec::with_capacity(dispatches.len());
-    for d in dispatches {
-        if let Some(st) = by_id.get(&d.task_id) {
-            tasks.push(st.clone());
-        }
-    }
-    Ok((tasks, snapshot))
-}
-
 /// Selects eligible `Queued` tasks using [`DrrScheduler`] (strict priority + deadline boost +
 /// DRR fair share + per-workflow/agent/global caps + placement tags).
 pub async fn select_fair_dispatches<S: StateStore + ?Sized>(

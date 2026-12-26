@@ -143,6 +143,9 @@ fn gstin_validation_and_progressive_tenant_profile_rules() {
         tenant_id: tid,
         account_type: AccountType::Individual,
         workspace_name: "Asha Workspace".to_string(),
+        display_name: None,
+        avatar_url: None,
+        notification_preferences: Default::default(),
         workspace_slug: Some("asha-ws".to_string()),
         organization_name: None,
         role_title: Some("founder".to_string()),
@@ -219,6 +222,9 @@ fn dpdp_privacy_redaction_confirmation_and_low_balance_alert_rules() {
         tenant_id: tid,
         account_type: AccountType::Organization,
         workspace_name: "Acme Workspace".to_string(),
+        display_name: None,
+        avatar_url: None,
+        notification_preferences: Default::default(),
         workspace_slug: Some("acme-ws".to_string()),
         organization_name: Some("Acme FinTech Pvt Ltd".to_string()),
         role_title: Some("founder".to_string()),
@@ -326,4 +332,52 @@ fn team_invite_validation_hashing_and_activation_checklist() {
     assert_eq!(act.completed_steps, 4);
     assert_eq!(act.total_steps, 5);
     assert!(act.first_governed_request_received);
+}
+
+#[test]
+fn profile_avatar_display_name_and_legacy_serde_defaults() {
+    assert!(orbit_core::validate_avatar_url("https://cdn.example.com/avatar.png").is_ok());
+    assert!(orbit_core::validate_avatar_url("data:image/webp;base64,UklGRh4AAABXRUJQVlA4").is_ok());
+    assert!(orbit_core::validate_avatar_url("data:image/png;base64,iVBORw0KGgo=").is_ok());
+    assert!(orbit_core::validate_avatar_url("data:image/jpeg;base64,/9j/4AAQSkZJRg==").is_ok());
+    // Spoofed MIME headers (e.g., <svg> or plain text disguised as PNG/JPEG/WebP) MUST be rejected
+    assert!(orbit_core::validate_avatar_url("data:image/png;base64,PHN2Zz4=").is_err());
+    assert!(orbit_core::validate_avatar_url("data:image/jpeg;base64,PHNjcmlwdD4=").is_err());
+    assert!(orbit_core::validate_avatar_url("data:image/webp;base64,iVBORw0KGgo=").is_err());
+    assert!(orbit_core::validate_avatar_url("data:image/svg+xml;base64,PHN2Zz4=").is_err());
+    assert!(orbit_core::validate_avatar_url("javascript:alert(1)").is_err());
+    assert!(orbit_core::validate_avatar_url("http://insecure.example.com/a.png").is_err());
+    let oversized = format!("data:image/png;base64,{}", "A".repeat(180_010));
+    assert!(orbit_core::validate_avatar_url(&oversized).is_err());
+
+    let legacy_json = r#"{
+        "tenant_id": "u_legacy_1",
+        "account_type": "individual",
+        "workspace_name": "Legacy WS",
+        "onboarding_completed": true,
+        "consent": {
+            "consent_version": "2026-12-v1",
+            "notice_purposes": ["account_authentication"],
+            "consented_at": "2025-10-17T00:00:00Z"
+        },
+        "billing": {},
+        "updated_at": "2025-10-17T00:00:00Z"
+    }"#;
+    let parsed: TenantProfile =
+        serde_json::from_str(legacy_json).expect("legacy profile deserializes");
+    assert_eq!(parsed.display_name, None);
+    assert_eq!(parsed.avatar_url, None);
+    assert!(parsed.notification_preferences.low_balance_alerts);
+    assert!(parsed.notification_preferences.billing_receipts);
+    assert!(parsed.notification_preferences.security_key_alerts);
+    assert!(!parsed.notification_preferences.weekly_usage_digest);
+
+    let mut invalid_dn = parsed.clone();
+    invalid_dn.display_name = Some("<script>alert(1)</script>".to_string());
+    assert!(invalid_dn.validate().is_err());
+
+    let mut valid_dn = parsed;
+    valid_dn.display_name = Some("Shaurya Verma".to_string());
+    valid_dn.avatar_url = Some("https://cdn.example.com/shaurya.webp".to_string());
+    assert!(valid_dn.validate().is_ok());
 }

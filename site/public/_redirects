@@ -1,0 +1,6 @@
+/blog /blogs/ 301
+/blog/ /blogs/ 301
+/blog/outcome-unknown-crash-recovery /blogs/crash-safe-agents-outcome-unknown/ 301
+/blog/outcome-unknown-crash-recovery/ /blogs/crash-safe-agents-outcome-unknown/ 301
+/blog/126-agents-in-39mb-rust-kernel /blogs/126-agents-in-39mb-rust-kernel/ 301
+/blog/126-agents-in-39mb-rust-kernel/ /blogs/126-agents-in-39mb-rust-kernel/ 301

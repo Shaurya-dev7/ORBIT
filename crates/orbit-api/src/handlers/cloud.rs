@@ -1,17 +1,29 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use orbit_core::{
-    authorize_action, encrypt_tenant_secret, mask_secret_hint, validate_provider_id, AuthAction,
-    AuthPrincipal, CoreError, CreditLedgerKind, EventKind, ExecutionMode, TenantGuardrailPolicy,
-    TenantId, DEFAULT_TENANT_ID,
+    authorize_action, decrypt_tenant_secret, decrypt_tenant_secret_v2, encrypt_tenant_secret,
+    encrypt_tenant_secret_v2, mask_secret_hint, validate_key_display_name, validate_project_slug,
+    validate_provider_id, AuthAction, AuthPrincipal, CoreError, CreditLedgerKind, EventKind,
+    ProjectRecord, ProjectRoutingMode, ProjectStatus, Role, TenantGuardrailPolicy, TenantId,
+    DEFAULT_TENANT_ID,
 };
 use orbit_protocol::{
-    CreditLedgerEntryDto, DeleteTenantProviderKeyResponse, ListTenantProviderKeysResponse,
-    MeterStorageRequest, MeterStorageResponse, TenantCreditsResponse, TenantGuardrailsResponse,
-    TenantProviderKeyMetaDto, TopupTenantCreditsRequest, TopupTenantCreditsResponse,
-    UpdateTenantGuardrailsRequest, UpsertTenantProviderKeyRequest,
+    ApiKeyDto, ClearProjectMemoryResponse, CreateNamedProviderKeyRequest, CreateProjectRequest,
+    CreditLedgerEntryDto, DashboardIncidentDto, DashboardKpisDto, DashboardLedgerRowDto,
+    DashboardProjectSummaryDto, DashboardTimeseriesBucketDto, DeleteNamedProviderKeyResponse,
+    DeleteProjectResponse, DeleteTenantProviderKeyResponse, ListProjectsResponse,
+    ListTenantProviderKeysResponse, MeterStorageRequest, MeterStorageResponse,
+    ModelBillBreakdownDto, OrbitApiKeyStatDto, OrbitDeductionBreakdownDto, ProjectDto,
+    ProjectMemoryEntryDto, ProjectMemoryListResponse, ProviderKeyStatDto, RenameApiKeyRequest,
+    ReorderProviderKeysRequest, TenantCreditsResponse, TenantDashboardResponse,
+    TenantGuardrailsResponse, TenantProviderKeyMetaDto, TopupTenantCreditsRequest,
+    TopupTenantCreditsResponse, UpdateNamedProviderKeyRequest, UpdateProjectRequest,
+    UpdateTenantGuardrailsRequest, UpsertTenantProviderKeyRequest, VerifyProviderKeyResponse,
 };
-use orbit_state::{CreditLedgerEntry, StateError, StoredProviderKeyMeta};
+use orbit_state::{
+    CreateNamedProviderKeyParams, CreateProjectParams, CreditLedgerEntry, StateError,
+    StoredProviderKeyMeta, UpdateNamedProviderKeyParams, UpdateProjectParams,
+};
 use time::Duration;
 use uuid::Uuid;
 
@@ -24,11 +36,78 @@ fn fmt_ts(ts: time::OffsetDateTime) -> String {
 
 fn provider_meta_to_dto(m: StoredProviderKeyMeta) -> TenantProviderKeyMetaDto {
     TenantProviderKeyMetaDto {
+        key_id: m.key_id,
+        name: m.name,
         provider: m.provider,
         key_hint: m.key_hint,
         key_version: m.key_version,
+        priority_rank: m.priority_rank,
+        enabled: m.enabled,
+        role_tags: m.role_tags,
+        starting_balance_nano_usd: m.starting_balance_nano_usd,
+        provider_reported_remaining_nano_usd: m.provider_reported_remaining_nano_usd,
+        last_health_status: m.last_health_status,
+        last_health_http_status: m.last_health_http_status,
+        last_health_message: m.last_health_message,
+        last_health_checked_at: m.last_health_checked_at.map(fmt_ts),
+        created_at: fmt_ts(m.created_at),
         updated_at: fmt_ts(m.updated_at),
     }
+}
+
+fn usd_opt_to_nano(val: Option<f64>, rid: Option<Uuid>) -> Result<Option<i64>, ApiError> {
+    match val {
+        None => Ok(None),
+        Some(v) => {
+            if !v.is_finite() || v < 0.0 || v > 1_000_000.0 {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::InvalidInput {
+                        reason: "starting_balance_usd must be between 0 and 1,000,000".to_string(),
+                    }),
+                    rid,
+                ));
+            }
+            Ok(Some((v * 1_000_000_000.0).round() as i64))
+        }
+    }
+}
+
+fn project_to_dto(p: ProjectRecord) -> ProjectDto {
+    ProjectDto {
+        project_id: p.project_id,
+        tenant_id: p.tenant_id.to_string(),
+        slug: p.slug,
+        name: p.name,
+        description: p.description,
+        daily_budget_nano_usd: p.daily_budget_nano_usd,
+        daily_spent_nano_usd: p.daily_spent_nano_usd,
+        budget_day_utc: p.budget_day_utc,
+        protection_enabled: p.protection_enabled,
+        pii_preset_override: p.pii_preset_override,
+        routing_mode: p.routing_mode.as_str().to_string(),
+        pinned_provider_key_ids: p.pinned_provider_key_ids,
+        default_model: p.default_model,
+        routing_config_json: p.routing_config_json,
+        status: p.status.as_str().to_string(),
+        created_at: fmt_ts(p.created_at),
+        updated_at: fmt_ts(p.updated_at),
+    }
+}
+
+fn authorize_tenant_scope(
+    principal: &AuthPrincipal,
+    raw_tenant_id: &str,
+    action: AuthAction,
+    rid: Option<Uuid>,
+) -> Result<TenantId, ApiError> {
+    let target =
+        TenantId::new(raw_tenant_id).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if principal.tenant_id.as_str() == DEFAULT_TENANT_ID && principal.roles.contains(&Role::Admin) {
+        return Ok(target);
+    }
+    authorize_action(principal, &target, action)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    Ok(target)
 }
 
 fn ledger_entry_to_dto(e: CreditLedgerEntry) -> CreditLedgerEntryDto {
@@ -124,8 +203,9 @@ pub async fn upsert_tenant_provider_key(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    record_system_tenant_event(
+    super::record_system_tenant_event(
         &state,
+        &principal.tenant_id,
         EventKind::TenantProviderKeyUpserted,
         serde_json::json!({
             "tenant_id": principal.tenant_id.as_str(),
@@ -182,8 +262,9 @@ pub async fn delete_tenant_provider_key(
         .map_err(|e| ApiError::from_state(e, rid))?;
 
     if deleted {
-        record_system_tenant_event(
+        super::record_system_tenant_event(
             &state,
+            &principal.tenant_id,
             EventKind::TenantProviderKeyDeleted,
             serde_json::json!({
                 "tenant_id": principal.tenant_id.as_str(),
@@ -306,8 +387,9 @@ pub async fn topup_tenant_credits(
         .map_err(|e| ApiError::from_state(e, rid))?;
 
     if !res.idempotent_replay {
-        record_system_tenant_event(
+        super::record_system_tenant_event(
             &state,
+            &target_tenant,
             EventKind::TenantCreditsCredited,
             serde_json::json!({
                 "tenant_id": target_tenant.as_str(),
@@ -457,8 +539,9 @@ pub async fn update_tenant_guardrails(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    record_system_tenant_event(
+    super::record_system_tenant_event(
         &state,
+        &principal.tenant_id,
         EventKind::TenantGuardrailsUpdated,
         serde_json::json!({
             "tenant_id": principal.tenant_id.as_str(),
@@ -480,6 +563,14 @@ pub(crate) fn tenant_profile_to_dto(
         tenant_id: p.tenant_id.to_string(),
         account_type: p.account_type.as_str().to_string(),
         workspace_name: p.workspace_name,
+        display_name: p.display_name,
+        avatar_url: p.avatar_url,
+        notification_preferences: orbit_protocol::TenantNotificationPreferencesDto {
+            low_balance_alerts: p.notification_preferences.low_balance_alerts,
+            billing_receipts: p.notification_preferences.billing_receipts,
+            security_key_alerts: p.notification_preferences.security_key_alerts,
+            weekly_usage_digest: p.notification_preferences.weekly_usage_digest,
+        },
         workspace_slug: p.workspace_slug,
         organization_name: p.organization_name,
         role_title: p.role_title,
@@ -627,13 +718,20 @@ pub async fn upsert_tenant_profile(
         .unwrap_or_default();
     let billing = match req.billing {
         Some(b) => {
-            let clean = |v: Option<String>| {
-                v.as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToString::to_string)
+            let merge_opt = |incoming: Option<String>, prev: Option<String>| -> Option<String> {
+                match incoming {
+                    None => prev,
+                    Some(raw) => {
+                        let t = raw.trim();
+                        if t.is_empty() {
+                            None
+                        } else {
+                            Some(t.to_string())
+                        }
+                    }
+                }
             };
-            let gstin = match clean(b.gstin) {
+            let gstin = match merge_opt(b.gstin, prev_billing.gstin) {
                 Some(raw) => Some(
                     orbit_core::validate_and_normalize_gstin(&raw)
                         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?,
@@ -641,12 +739,13 @@ pub async fn upsert_tenant_profile(
                 None => None,
             };
             orbit_core::TenantBillingProfile {
-                legal_entity_name: clean(b.legal_entity_name),
-                billing_email: clean(b.billing_email),
-                country_code: clean(b.country_code).map(|s| s.to_ascii_uppercase()),
-                state_code: clean(b.state_code),
-                billing_address: clean(b.billing_address),
-                phone: clean(b.phone),
+                legal_entity_name: merge_opt(b.legal_entity_name, prev_billing.legal_entity_name),
+                billing_email: merge_opt(b.billing_email, prev_billing.billing_email),
+                country_code: merge_opt(b.country_code, prev_billing.country_code)
+                    .map(|s| s.to_ascii_uppercase()),
+                state_code: merge_opt(b.state_code, prev_billing.state_code),
+                billing_address: merge_opt(b.billing_address, prev_billing.billing_address),
+                phone: merge_opt(b.phone, prev_billing.phone),
                 gstin,
             }
         }
@@ -660,10 +759,47 @@ pub async fn upsert_tenant_profile(
         .onboarding_completed
         .unwrap_or_else(|| existing.as_ref().is_some_and(|p| p.onboarding_completed));
 
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| existing.as_ref().and_then(|p| p.display_name.clone()));
+
+    let avatar_url = if req.clear_avatar == Some(true) {
+        None
+    } else {
+        req.avatar_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| existing.as_ref().and_then(|p| p.avatar_url.clone()))
+    };
+
+    let notification_preferences = req
+        .notification_preferences
+        .map(|np| orbit_core::TenantNotificationPreferences {
+            low_balance_alerts: np.low_balance_alerts,
+            billing_receipts: np.billing_receipts,
+            security_key_alerts: np.security_key_alerts,
+            weekly_usage_digest: np.weekly_usage_digest,
+        })
+        .unwrap_or_else(|| {
+            existing
+                .as_ref()
+                .map(|p| p.notification_preferences.clone())
+                .unwrap_or_default()
+        });
+
     let profile = orbit_core::TenantProfile {
         tenant_id: principal.tenant_id.clone(),
         account_type,
         workspace_name,
+        display_name,
+        avatar_url,
+        notification_preferences,
         workspace_slug: req
             .workspace_slug
             .or_else(|| existing.as_ref().and_then(|p| p.workspace_slug.clone())),
@@ -719,7 +855,7 @@ pub async fn upsert_tenant_profile(
 
     if req.apply_compliance_preset == Some(true) {
         if let Some(preset) = compliance_preset.as_deref() {
-            if matches!(preset, "dpdp" | "gdpr" | "hipaa" | "ccpa") {
+            if matches!(preset, "dpdp" | "gdpr" | "hipaa" | "ccpa" | "standard") {
                 let mut policy = state
                     .store
                     .get_tenant_guardrails(&principal.tenant_id)
@@ -728,8 +864,12 @@ pub async fn upsert_tenant_profile(
                     .unwrap_or_else(|| {
                         TenantGuardrailPolicy::default_for(principal.tenant_id.clone(), now)
                     });
-                policy.pii_mode = Some("mask".to_string());
-                policy.pii_preset = Some(preset.to_string());
+                if preset == "standard" {
+                    policy.pii_mode = Some("off".to_string());
+                } else {
+                    policy.pii_mode = Some("mask".to_string());
+                    policy.pii_preset = Some(preset.to_string());
+                }
                 policy.updated_at = now;
                 let _ = state
                     .store
@@ -874,9 +1014,21 @@ pub async fn export_tenant_privacy_data(
         .map_err(|e| ApiError::from_state(e, rid))?
         .into_iter()
         .map(|k| orbit_protocol::TenantProviderKeyMetaDto {
+            key_id: k.key_id,
+            name: k.name,
             provider: k.provider,
             key_hint: k.key_hint,
             key_version: k.key_version,
+            priority_rank: k.priority_rank,
+            enabled: k.enabled,
+            role_tags: k.role_tags,
+            starting_balance_nano_usd: k.starting_balance_nano_usd,
+            provider_reported_remaining_nano_usd: k.provider_reported_remaining_nano_usd,
+            last_health_status: k.last_health_status,
+            last_health_http_status: k.last_health_http_status,
+            last_health_message: k.last_health_message,
+            last_health_checked_at: k.last_health_checked_at.map(fmt_ts),
+            created_at: fmt_ts(k.created_at),
             updated_at: fmt_ts(k.updated_at),
         })
         .collect::<Vec<_>>();
@@ -1028,8 +1180,9 @@ pub async fn withdraw_tenant_consent(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    let _ = record_system_tenant_event(
+    super::record_system_tenant_event(
         &state,
+        tid,
         EventKind::TenantUpdated,
         serde_json::json!({
             "tenant_id": tid.as_str(),
@@ -1110,8 +1263,9 @@ pub async fn delete_tenant_workspace(
             .map_err(|e| ApiError::from_state(e, rid))?;
     }
 
-    let _ = record_system_tenant_event(
+    super::record_system_tenant_event(
         &state,
+        tid,
         EventKind::TenantUpdated,
         serde_json::json!({
             "tenant_id": tid.as_str(),
@@ -1361,22 +1515,1258 @@ pub async fn remove_tenant_member(
     ))
 }
 
-async fn record_system_tenant_event(
-    state: &AppState,
-    kind: EventKind,
-    detail: serde_json::Value,
-    now: time::OffsetDateTime,
-) {
-    let _ = state
+/// `GET /v1/tenants/{tenant_id}/provider-keys`
+pub async fn list_tenant_provider_keys_by_tenant(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ListTenantProviderKeysResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ReadState, rid)?;
+    let keys = state
         .store
-        .record_event(orbit_state::RecordEventParams {
-            workflow_id: orbit_core::WorkflowId::from_uuid(Uuid::nil()),
-            task_id: None,
-            attempt_epoch: None,
-            execution_mode: ExecutionMode::Live,
-            kind,
-            detail,
-            ts: now,
+        .list_tenant_provider_keys(&tid)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(ListTenantProviderKeysResponse {
+        keys: keys.into_iter().map(provider_meta_to_dto).collect(),
+    }))
+}
+
+/// `POST /v1/tenants/{tenant_id}/provider-keys` (`+ Add Key` 1-to-N named keys)
+pub async fn create_tenant_provider_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<CreateNamedProviderKeyRequest>,
+) -> Result<(StatusCode, Json<TenantProviderKeyMetaDto>), ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let clean_name = validate_key_display_name(&req.name)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let provider_norm = req.provider.trim().to_ascii_lowercase();
+    validate_provider_id(&provider_norm)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if req.api_key.trim().is_empty() {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: "api_key must not be empty".to_string(),
+            }),
+            rid,
+        ));
+    }
+
+    let master_key = state
+        .ops
+        .vault_master_key
+        .read()
+        .expect("vault_master_key lock poisoned")
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::Core(CoreError::VaultMasterKeyMissing), rid)
+        })?;
+
+    let key_id = format!("pvk_{}", Uuid::new_v4().simple());
+    let mut nonce = [0u8; 12];
+    getrandom::fill(&mut nonce).map_err(|e| {
+        ApiError::from_state(
+            StateError::InvalidState(format!("CSPRNG nonce failure: {e}")),
+            rid,
+        )
+    })?;
+    let ciphertext = encrypt_tenant_secret_v2(
+        &master_key,
+        &nonce,
+        &tid,
+        &key_id,
+        &provider_norm,
+        req.api_key.trim(),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let hint = mask_secret_hint(req.api_key.trim());
+    let nonce_b64 = URL_SAFE_NO_PAD.encode(nonce);
+    let ct_b64 = URL_SAFE_NO_PAD.encode(&ciphertext);
+    let now = state.ops.clock.now();
+
+    let starting_balance_nano_usd = usd_opt_to_nano(req.starting_balance_usd, rid)?;
+    let saved = state
+        .store
+        .create_tenant_provider_key(CreateNamedProviderKeyParams {
+            key_id: key_id.clone(),
+            tenant_id: tid.clone(),
+            name: clean_name,
+            provider: provider_norm.clone(),
+            key_hint: hint,
+            nonce_b64,
+            ciphertext_b64: ct_b64,
+            key_version: 2,
+            enabled: req.enabled,
+            role_tags: req.role_tags,
+            starting_balance_nano_usd,
+            now,
         })
-        .await;
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    if req.verify {
+        let (updated, _) =
+            run_live_provider_key_probe(&state, &tid, &key_id, &provider_norm, req.api_key.trim())
+                .await?;
+        return Ok((StatusCode::CREATED, Json(provider_meta_to_dto(updated))));
+    }
+
+    Ok((StatusCode::CREATED, Json(provider_meta_to_dto(saved))))
+}
+
+async fn run_live_provider_key_probe(
+    state: &AppState,
+    tid: &TenantId,
+    key_id: &str,
+    provider: &str,
+    plaintext_key: &str,
+) -> Result<(StoredProviderKeyMeta, VerifyProviderKeyResponse), ApiError> {
+    let providers = if let Some(ref gw) = state.gateway {
+        gw.effective_providers().await
+    } else {
+        orbit_core::builtin_provider_presets()
+            .into_iter()
+            .map(orbit_gateway::proxy::resolve_provider_env)
+            .collect()
+    };
+    let spec = providers.into_iter().find(|p| p.provider_id == provider);
+    let probe =
+        orbit_gateway::proxy::probe_provider_key_live(spec.as_ref(), provider, plaintext_key).await;
+
+    let mut openrouter_remaining: Option<Option<i64>> = None;
+    if provider == "openrouter" && probe.ok {
+        let is_live_openrouter = spec
+            .as_ref()
+            .is_none_or(|s| s.base_url.starts_with("https://openrouter.ai"));
+        if is_live_openrouter {
+            if let Some(rem) =
+                orbit_gateway::proxy::fetch_openrouter_remaining_nano_usd(plaintext_key).await
+            {
+                openrouter_remaining = Some(Some(rem));
+            }
+        }
+    }
+
+    let safe_message = if let Some(ref gw) = state.gateway {
+        gw.vault().redact(&probe.message)
+    } else {
+        probe.message.clone()
+    }
+    .replace(plaintext_key.trim(), "[REDACTED_SECRET]");
+    let now = state.ops.clock.now();
+    let updated = state
+        .store
+        .update_tenant_provider_key(UpdateNamedProviderKeyParams {
+            tenant_id: tid.clone(),
+            key_id: key_id.to_string(),
+            name: None,
+            rotated_secret: None,
+            enabled: None,
+            role_tags: None,
+            priority_rank: None,
+            starting_balance_nano_usd: None,
+            provider_reported_remaining_nano_usd: openrouter_remaining,
+            last_health_status: Some(probe.status.clone()),
+            last_health_http_status: Some(probe.http_status),
+            last_health_message: Some(Some(safe_message.clone())),
+            last_health_checked_at: Some(now),
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, None))?;
+
+    let resp = VerifyProviderKeyResponse {
+        key_id: updated.key_id.clone(),
+        provider: updated.provider.clone(),
+        ok: probe.ok,
+        status: probe.status,
+        http_status: probe.http_status,
+        latency_ms: probe.latency_ms,
+        message: safe_message,
+        checked_at: fmt_ts(now),
+        provider_reported_remaining_nano_usd: updated.provider_reported_remaining_nano_usd,
+    };
+    Ok((updated, resp))
+}
+
+/// `PATCH /v1/tenants/{tenant_id}/provider-keys/{key_id}`
+pub async fn update_tenant_provider_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, key_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateNamedProviderKeyRequest>,
+) -> Result<Json<TenantProviderKeyMetaDto>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let clean_name = req
+        .name
+        .as_deref()
+        .map(validate_key_display_name)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let rotated_secret = if let Some(ref raw_secret) = req.api_key {
+        if raw_secret.trim().is_empty() {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: "api_key must not be empty".to_string(),
+                }),
+                rid,
+            ));
+        }
+        let existing = state
+            .store
+            .get_tenant_provider_key_encrypted_by_id(&tid, &key_id)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::ProviderKeyNotFound {
+                        key_id: key_id.clone(),
+                    }),
+                    rid,
+                )
+            })?;
+        let master_key = state
+            .ops
+            .vault_master_key
+            .read()
+            .expect("vault_master_key lock poisoned")
+            .ok_or_else(|| {
+                ApiError::from_state(StateError::Core(CoreError::VaultMasterKeyMissing), rid)
+            })?;
+        let mut nonce = [0u8; 12];
+        getrandom::fill(&mut nonce).map_err(|e| {
+            ApiError::from_state(
+                StateError::InvalidState(format!("CSPRNG nonce failure: {e}")),
+                rid,
+            )
+        })?;
+        let ct = encrypt_tenant_secret_v2(
+            &master_key,
+            &nonce,
+            &tid,
+            &key_id,
+            &existing.provider,
+            raw_secret.trim(),
+        )
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+        Some((
+            mask_secret_hint(raw_secret.trim()),
+            URL_SAFE_NO_PAD.encode(nonce),
+            URL_SAFE_NO_PAD.encode(&ct),
+            2,
+        ))
+    } else {
+        None
+    };
+
+    let starting_balance_nano_usd = match req.starting_balance_usd {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(v)) => Some(usd_opt_to_nano(Some(v), rid)?),
+    };
+    let updated = state
+        .store
+        .update_tenant_provider_key(UpdateNamedProviderKeyParams {
+            tenant_id: tid,
+            key_id,
+            name: clean_name,
+            rotated_secret,
+            enabled: req.enabled,
+            role_tags: req.role_tags,
+            priority_rank: req.priority_rank,
+            starting_balance_nano_usd,
+            provider_reported_remaining_nano_usd: None,
+            last_health_status: None,
+            last_health_http_status: None,
+            last_health_message: None,
+            last_health_checked_at: None,
+            now: state.ops.clock.now(),
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(provider_meta_to_dto(updated)))
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/provider-keys/{key_id}`
+pub async fn delete_tenant_provider_key_by_id_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, key_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<DeleteNamedProviderKeyResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let deleted = state
+        .store
+        .delete_tenant_provider_key_by_id(&tid, &key_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    if !deleted {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::ProviderKeyNotFound { key_id }),
+            rid,
+        ));
+    }
+    Ok(Json(DeleteNamedProviderKeyResponse { key_id, deleted }))
+}
+
+/// `PUT /v1/tenants/{tenant_id}/provider-keys/order`
+pub async fn reorder_tenant_provider_keys_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<ReorderProviderKeysRequest>,
+) -> Result<Json<ListTenantProviderKeysResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let reordered = state
+        .store
+        .reorder_tenant_provider_keys(&tid, &req.key_ids, state.ops.clock.now())
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(ListTenantProviderKeysResponse {
+        keys: reordered.into_iter().map(provider_meta_to_dto).collect(),
+    }))
+}
+
+/// `POST /v1/tenants/{tenant_id}/provider-keys/{key_id}/verify`
+pub async fn verify_tenant_provider_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, key_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<VerifyProviderKeyResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ReadState, rid)?;
+    let enc = state
+        .store
+        .get_tenant_provider_key_encrypted_by_id(&tid, &key_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProviderKeyNotFound {
+                    key_id: key_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+    let master_key = state
+        .ops
+        .vault_master_key
+        .read()
+        .expect("vault_master_key lock poisoned")
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::Core(CoreError::VaultMasterKeyMissing), rid)
+        })?;
+    let nonce_bytes = URL_SAFE_NO_PAD.decode(&enc.nonce_b64).map_err(|e| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: format!("invalid BYOK nonce: {e}"),
+            }),
+            rid,
+        )
+    })?;
+    let nonce: [u8; 12] = nonce_bytes.try_into().map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: "invalid BYOK nonce length".to_string(),
+            }),
+            rid,
+        )
+    })?;
+    let ct = URL_SAFE_NO_PAD.decode(&enc.ciphertext_b64).map_err(|e| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: format!("invalid BYOK ciphertext: {e}"),
+            }),
+            rid,
+        )
+    })?;
+    let pt = if enc.key_version >= 2 {
+        decrypt_tenant_secret_v2(&master_key, &nonce, &tid, &enc.key_id, &enc.provider, &ct)
+    } else {
+        decrypt_tenant_secret(&master_key, &nonce, &tid, &enc.provider, &ct)
+    }
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let (_, resp) = run_live_provider_key_probe(&state, &tid, &key_id, &enc.provider, &pt).await?;
+
+    Ok(Json(resp))
+}
+
+/// `PATCH /v1/tenants/{tenant_id}/api-keys/{key_id}`
+pub async fn rename_tenant_api_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, key_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    Json(req): Json<RenameApiKeyRequest>,
+) -> Result<Json<ApiKeyDto>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ManageTenant, rid)?;
+    let clean_name = validate_key_display_name(&req.name)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let renamed = state
+        .store
+        .rename_api_key(&tid, key_id, &clean_name)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(ops::stored_api_key_to_dto(renamed)))
+}
+
+/// `GET /v1/tenants/{tenant_id}/projects`
+pub async fn list_tenant_projects_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ListProjectsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ReadState, rid)?;
+    let projects = state
+        .store
+        .list_tenant_projects(&tid)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(ListProjectsResponse {
+        projects: projects.into_iter().map(project_to_dto).collect(),
+    }))
+}
+
+/// `POST /v1/tenants/{tenant_id}/projects`
+pub async fn create_tenant_project_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<CreateProjectRequest>,
+) -> Result<(StatusCode, Json<ProjectDto>), ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let slug = validate_project_slug(&req.slug)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let name = validate_key_display_name(&req.name)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(budget) = req.daily_budget_nano_usd {
+        if budget < 0 {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidBudgetConfig {
+                    reason: "daily_budget_nano_usd must be non-negative".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
+    let routing_mode = req
+        .routing_mode
+        .as_deref()
+        .map(ProjectRoutingMode::parse)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?
+        .unwrap_or_default();
+
+    let project = state
+        .store
+        .create_tenant_project(CreateProjectParams {
+            project_id: format!("prj_{}", Uuid::new_v4().simple()),
+            tenant_id: tid,
+            slug,
+            name,
+            description: req.description,
+            daily_budget_nano_usd: req.daily_budget_nano_usd,
+            protection_enabled: req.protection_enabled,
+            pii_preset_override: req.pii_preset_override,
+            routing_mode,
+            pinned_provider_key_ids: req.pinned_provider_key_ids,
+            default_model: req.default_model.and_then(|s| {
+                let t = s.trim().to_string();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t)
+                }
+            }),
+            routing_config_json: req.routing_config_json,
+            now: state.ops.clock.now(),
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok((StatusCode::CREATED, Json(project_to_dto(project))))
+}
+
+/// `PATCH /v1/tenants/{tenant_id}/projects/{project_id}`
+pub async fn update_tenant_project_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateProjectRequest>,
+) -> Result<Json<ProjectDto>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let name = req
+        .name
+        .as_deref()
+        .map(validate_key_display_name)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(Some(budget)) = req.daily_budget_nano_usd {
+        if budget < 0 {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidBudgetConfig {
+                    reason: "daily_budget_nano_usd must be non-negative".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
+    let routing_mode = req
+        .routing_mode
+        .as_deref()
+        .map(ProjectRoutingMode::parse)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let status = req
+        .status
+        .as_deref()
+        .map(ProjectStatus::parse)
+        .transpose()
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let updated = state
+        .store
+        .update_tenant_project(UpdateProjectParams {
+            tenant_id: tid,
+            project_id,
+            name,
+            description: req.description,
+            daily_budget_nano_usd: req.daily_budget_nano_usd,
+            protection_enabled: req.protection_enabled,
+            pii_preset_override: req.pii_preset_override,
+            routing_mode,
+            pinned_provider_key_ids: req.pinned_provider_key_ids,
+            default_model: req.default_model.map(|opt| {
+                opt.and_then(|s| {
+                    let t = s.trim().to_string();
+                    if t.is_empty() {
+                        None
+                    } else {
+                        Some(t)
+                    }
+                })
+            }),
+            routing_config_json: req.routing_config_json,
+            status,
+            now: state.ops.clock.now(),
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(project_to_dto(updated)))
+}
+
+/// `GET /v1/tenants/{tenant_id}/projects/{project_id}/memory`
+pub async fn list_tenant_project_memory_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<ProjectMemoryListResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ReadState, rid)?;
+    let proj = state
+        .store
+        .get_tenant_project(&tid, &project_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+
+    let prefix = format!("proj:{}:", proj.slug);
+    let now = state.ops.clock.now();
+    let rows = state
+        .store
+        .list_shared_state(None, None, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    let entries: Vec<ProjectMemoryEntryDto> = rows
+        .into_iter()
+        .filter_map(|r| {
+            let visible_key = r.key.strip_prefix(&prefix)?.to_string();
+            Some(ProjectMemoryEntryDto {
+                scope: r.scope.as_str().to_string(),
+                scope_id: r.scope_id,
+                key: visible_key,
+                summary: r.summary,
+                tags: r.tags,
+                updated_at: fmt_ts(r.updated_at),
+            })
+        })
+        .collect();
+    let total_count = entries.len();
+
+    Ok(Json(ProjectMemoryListResponse {
+        project_id: proj.project_id,
+        slug: proj.slug,
+        entries,
+        total_count,
+    }))
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}/memory`
+pub async fn clear_tenant_project_memory_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<ClearProjectMemoryResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let proj = state
+        .store
+        .get_tenant_project(&tid, &project_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+
+    let prefix = format!("proj:{}:", proj.slug);
+    let now = state.ops.clock.now();
+    let rows = state
+        .store
+        .list_shared_state(None, None, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    let mut deleted_count = 0usize;
+    let caller = orbit_state::StateCallerContext {
+        task_id: None,
+        attempt_epoch: None,
+        principals: vec!["operator".to_string(), principal.subject.clone()],
+    };
+    for r in rows {
+        if !r.key.starts_with(&prefix) {
+            continue;
+        }
+        if state
+            .store
+            .delete_shared_state(orbit_state::DeleteStateParams {
+                scope: r.scope,
+                scope_id: r.scope_id,
+                key: r.key,
+                expected_version: None,
+                caller: caller.clone(),
+                now,
+            })
+            .await
+            .is_ok()
+        {
+            deleted_count += 1;
+        }
+    }
+
+    Ok(Json(ClearProjectMemoryResponse {
+        project_id: proj.project_id,
+        slug: proj.slug,
+        deleted_count,
+    }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct DeleteProjectQuery {
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}`
+pub async fn delete_tenant_project_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_id)): Path<(String, String)>,
+    Query(query): Query<DeleteProjectQuery>,
+    headers: HeaderMap,
+) -> Result<Json<DeleteProjectResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let deleted = state
+        .store
+        .delete_tenant_project(&tid, &project_id, query.force)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    if !deleted {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::ProjectNotFound {
+                project_ref: project_id,
+            }),
+            rid,
+        ));
+    }
+    Ok(Json(DeleteProjectResponse {
+        project_id,
+        deleted,
+    }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct TenantDashboardQuery {
+    #[serde(default)]
+    pub range: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+/// `GET /v1/tenants/{tenant_id}/dashboard` — Unified usage, keys, crashes & billing analytics.
+pub async fn get_tenant_dashboard_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id): Path<String>,
+    Query(query): Query<TenantDashboardQuery>,
+    headers: HeaderMap,
+) -> Result<Json<TenantDashboardResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ReadState, rid)?;
+    let now = state.ops.clock.now();
+    let range_norm = query
+        .range
+        .as_deref()
+        .unwrap_or("7d")
+        .trim()
+        .to_ascii_lowercase();
+
+    let (from_ts, to_ts) = match range_norm.as_str() {
+        "today" | "1d" | "24h" => (now - time::Duration::hours(24), now),
+        "30d" => (now - time::Duration::days(30), now),
+        "custom" => {
+            let f = query
+                .from
+                .as_deref()
+                .and_then(|s| {
+                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                        .ok()
+                })
+                .unwrap_or(now - time::Duration::days(7));
+            let t = query
+                .to
+                .as_deref()
+                .and_then(|s| {
+                    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                        .ok()
+                })
+                .unwrap_or(now);
+            (f, t)
+        }
+        _ => (now - time::Duration::days(7), now),
+    };
+
+    let projects = state
+        .store
+        .list_tenant_projects(&tid)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let project_filter_id = if let Some(ref raw_p) = query.project_id {
+        let trimmed = raw_p.trim();
+        if trimmed.is_empty() || trimmed == "all" {
+            None
+        } else {
+            let matched = projects
+                .iter()
+                .find(|p| p.project_id == trimmed || p.slug == trimmed)
+                .map(|p| p.project_id.clone());
+            Some(matched.unwrap_or_else(|| trimmed.to_string()))
+        }
+    } else {
+        None
+    };
+
+    let events = state
+        .store
+        .list_gateway_usage_events(&tid, from_ts, to_ts, project_filter_id.as_deref())
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let provider_keys = state
+        .store
+        .list_tenant_provider_keys(&tid)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let api_keys = state
+        .store
+        .list_api_keys(&tid)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let credit_acct = state
+        .store
+        .get_or_create_credit_account(
+            &tid,
+            state
+                .ops
+                .cloud_credits_enabled
+                .load(std::sync::atomic::Ordering::Relaxed),
+            now,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let ledger_entries = state
+        .store
+        .list_credit_ledger(&tid, 200)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let shield_report = state
+        .store
+        .list_admin_security_shield_events(&orbit_state::AdminSecurityShieldFilter {
+            tenant_id: Some(tid.as_str().to_string()),
+            kind: None,
+            limit: 100,
+        })
+        .await
+        .ok();
+
+    let proj_name_map: std::collections::HashMap<String, String> = projects
+        .iter()
+        .map(|p| (p.project_id.clone(), p.name.clone()))
+        .collect();
+
+    let total_requests = events.len() as i64;
+    let mut succeeded_count = 0i64;
+    let mut failovers_recovered = 0i64;
+    let mut loops_stopped = 0i64;
+    let mut pii_masked_count = 0i64;
+    let mut approx_provider_bill = 0i64;
+    let mut tokens_in = 0i64;
+    let mut tokens_out = 0i64;
+    let mut tokens_cached = 0i64;
+    let mut exact_count = 0i64;
+    let mut estimated_saved = 0i64;
+    let mut latencies: Vec<i64> = Vec::with_capacity(events.len());
+    let mut run_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for ev in &events {
+        if ev.status_code >= 200 && ev.status_code < 300 {
+            succeeded_count += 1;
+        }
+        if ev.failover_attempts > 0 || ev.outcome == "failover_recovered" {
+            failovers_recovered += 1;
+        }
+        if ev.outcome == "blocked_loop" {
+            loops_stopped += 1;
+        }
+        if ev.outcome == "blocked_pii" {
+            pii_masked_count += 1;
+        }
+        approx_provider_bill += ev.estimated_provider_cost_nano_usd;
+        tokens_in += ev.input_tokens;
+        tokens_out += ev.output_tokens;
+        tokens_cached += ev.cached_tokens;
+        if ev.tokens_exact {
+            exact_count += 1;
+        }
+        estimated_saved += ev.saved_nano_usd;
+        latencies.push(ev.latency_ms);
+        if let Some(ref tid_str) = ev.task_id {
+            run_ids.insert(tid_str.clone());
+        }
+    }
+    latencies.sort_unstable();
+    let p50_latency_ms = if latencies.is_empty() {
+        0
+    } else {
+        latencies[latencies.len() / 2]
+    };
+
+    let crashes_recovered: i64 = shield_report
+        .as_ref()
+        .map(|s| {
+            s.totals_by_kind
+                .iter()
+                .filter(|k| k.event_kind.contains("crash") || k.event_kind.contains("recover"))
+                .map(|k| k.count as i64)
+                .sum()
+        })
+        .unwrap_or(0);
+    let duplicates_prevented: i64 = shield_report
+        .as_ref()
+        .map(|s| {
+            s.totals_by_kind
+                .iter()
+                .filter(|k| {
+                    k.event_kind.contains("crash")
+                        || k.event_kind.contains("recover")
+                        || k.event_kind.contains("outcome_unknown")
+                })
+                .map(|k| k.count as i64)
+                .sum()
+        })
+        .unwrap_or(0);
+
+    // Build hourly/daily buckets
+    let use_hourly = range_norm == "today" || range_norm == "1d" || range_norm == "24h";
+    let mut bucket_map: std::collections::BTreeMap<String, DashboardTimeseriesBucketDto> =
+        std::collections::BTreeMap::new();
+    for ev in &events {
+        let ts_s = fmt_ts(ev.created_at);
+        let key = if use_hourly {
+            ts_s.get(0..13).unwrap_or(&ts_s).to_string() + ":00:00Z"
+        } else {
+            ts_s.get(0..10).unwrap_or(&ts_s).to_string() + "T00:00:00Z"
+        };
+        let b = bucket_map
+            .entry(key.clone())
+            .or_insert_with(|| DashboardTimeseriesBucketDto {
+                bucket_ts: key,
+                ..Default::default()
+            });
+        b.requests += 1;
+        b.tokens_in += ev.input_tokens;
+        b.tokens_out += ev.output_tokens;
+        b.tokens_cached += ev.cached_tokens;
+        b.approx_provider_bill_nano_usd += ev.estimated_provider_cost_nano_usd;
+        b.orbit_deducted_nano_usd += ev.orbit_fee_nano_usd;
+        if ev.failover_attempts > 0 || ev.outcome == "failover_recovered" {
+            b.failovers += 1;
+        }
+        if ev.outcome == "blocked_loop" {
+            b.loops_stopped += 1;
+        }
+        if ev.outcome == "blocked_pii" {
+            b.pii_masked += 1;
+        }
+    }
+
+    // Exact ORBIT deduction breakdown from tenant_credit_ledger
+    let mut breakdown = OrbitDeductionBreakdownDto::default();
+    let mut ledger_dtos = Vec::with_capacity(ledger_entries.len());
+    for le in &ledger_entries {
+        if le.created_at < from_ts || le.created_at > to_ts {
+            continue;
+        }
+        let desc_low = le.description.to_ascii_lowercase();
+        let abs_amt = (-le.amount_nano_usd).max(0);
+        if le.amount_nano_usd < 0 {
+            if desc_low.contains("step") {
+                breakdown.durable_steps += abs_amt;
+            } else if desc_low.contains("security")
+                || desc_low.contains("verif")
+                || desc_low.contains("pii")
+            {
+                breakdown.security_checks += abs_amt;
+            } else if desc_low.contains("sandbox") || desc_low.contains("wasm") {
+                breakdown.sandbox_compute += abs_amt;
+            } else if desc_low.contains("storage") {
+                breakdown.storage_gb_day += abs_amt;
+            } else {
+                breakdown.gateway_calls += abs_amt;
+            }
+        }
+        let entry_type = if le.amount_nano_usd >= 0 {
+            "recharge".to_string()
+        } else {
+            "deduction".to_string()
+        };
+        ledger_dtos.push(DashboardLedgerRowDto {
+            entry_id: le.entry_id.to_string(),
+            ts: fmt_ts(le.created_at),
+            entry_type,
+            operation: le.kind.as_str().to_string(),
+            project_name: None,
+            task_or_ref: le.external_ref.clone(),
+            quantity: 1,
+            unit_rate_label: le.description.clone(),
+            delta_nano_usd: le.amount_nano_usd,
+            balance_after_nano_usd: le.balance_after_nano_usd,
+        });
+    }
+
+    // Provider key stats
+    let mut provider_key_stats = Vec::with_capacity(provider_keys.len());
+    for pk in &provider_keys {
+        let mut reqs = 0i64;
+        let mut ok_c = 0i64;
+        let mut rl_c = 0i64;
+        let mut err5_c = 0i64;
+        let mut auth_c = 0i64;
+        let mut fail_away = 0i64;
+        let mut t_in = 0i64;
+        let mut t_out = 0i64;
+        let mut t_cached = 0i64;
+        let mut cost = 0i64;
+        let mut lats = Vec::new();
+        let mut last_act: Option<String> = None;
+        for ev in &events {
+            if ev.provider_key_id.as_deref() == Some(&pk.key_id) {
+                reqs += 1;
+                if ev.status_code >= 200 && ev.status_code < 300 {
+                    ok_c += 1;
+                } else if ev.status_code == 429 {
+                    rl_c += 1;
+                } else if ev.status_code >= 500 {
+                    err5_c += 1;
+                } else if ev.status_code == 401 || ev.status_code == 402 {
+                    auth_c += 1;
+                }
+                if ev.failover_attempts > 0 {
+                    fail_away += 1;
+                }
+                t_in += ev.input_tokens;
+                t_out += ev.output_tokens;
+                t_cached += ev.cached_tokens;
+                cost += ev.estimated_provider_cost_nano_usd;
+                lats.push(ev.latency_ms);
+                if last_act.is_none() {
+                    last_act = Some(fmt_ts(ev.created_at));
+                }
+            }
+        }
+        lats.sort_unstable();
+        let p50 = if lats.is_empty() {
+            0
+        } else {
+            lats[lats.len() / 2]
+        };
+        let p95 = if lats.is_empty() {
+            0
+        } else {
+            lats[(lats.len() * 95) / 100]
+        };
+        let share = if total_requests > 0 {
+            (reqs as f64) * 100.0 / (total_requests as f64)
+        } else {
+            0.0
+        };
+        let est_rem = pk
+            .provider_reported_remaining_nano_usd
+            .or_else(|| pk.starting_balance_nano_usd.map(|s| (s - cost).max(0)));
+        provider_key_stats.push(ProviderKeyStatDto {
+            key_id: pk.key_id.clone(),
+            name: pk.name.clone(),
+            provider: pk.provider.clone(),
+            key_hint: pk.key_hint.clone(),
+            priority_rank: pk.priority_rank,
+            enabled: pk.enabled,
+            requests: reqs,
+            traffic_share_pct: share,
+            succeeded: ok_c,
+            rate_limited_429: rl_c,
+            upstream_errors_5xx: err5_c,
+            auth_quota_errors: auth_c,
+            failovers_away: fail_away,
+            tokens_in: t_in,
+            tokens_out: t_out,
+            tokens_cached: t_cached,
+            p50_ms: p50,
+            p95_ms: p95,
+            approx_cost_nano_usd: cost,
+            starting_balance_nano_usd: pk.starting_balance_nano_usd,
+            provider_reported_remaining_nano_usd: pk.provider_reported_remaining_nano_usd,
+            estimated_remaining_nano_usd: est_rem,
+            health_status: pk.last_health_status.clone(),
+            last_active_at: last_act,
+        });
+    }
+
+    // ORBIT API key stats
+    let orbit_api_key_stats: Vec<OrbitApiKeyStatDto> = api_keys
+        .iter()
+        .map(|ak| {
+            let ak_id = ak.key_id.to_string();
+            let mut touched = std::collections::HashSet::new();
+            for ev in &events {
+                if ev.api_key_id.as_deref() == Some(&ak_id) {
+                    if let Some(ref pid) = ev.project_id {
+                        touched.insert(pid.clone());
+                    }
+                }
+            }
+            OrbitApiKeyStatDto {
+                key_id: ak_id,
+                name: ak.name.clone(),
+                role: ak
+                    .roles
+                    .first()
+                    .map(|r| format!("{r:?}").to_ascii_lowercase())
+                    .unwrap_or_else(|| "developer".to_string()),
+                project_id: ak.project_id.clone(),
+                project_name: ak
+                    .project_id
+                    .as_ref()
+                    .and_then(|pid| proj_name_map.get(pid).cloned()),
+                requests: ak.total_requests,
+                projects_touched: touched.len() as i64,
+                last_used_at: ak.last_used_at.map(fmt_ts),
+                revoked: ak.revoked_at.is_some(),
+            }
+        })
+        .collect();
+
+    // Model bill breakdown
+    let pricing = orbit_gateway::PricingTable::default();
+    let mut model_map: std::collections::BTreeMap<(String, String), ModelBillBreakdownDto> =
+        std::collections::BTreeMap::new();
+    for ev in &events {
+        let k = (ev.provider.clone(), ev.model.clone());
+        let rate = pricing.rate_for(&ev.model);
+        let entry = model_map.entry(k).or_insert_with(|| ModelBillBreakdownDto {
+            provider: ev.provider.clone(),
+            model: ev.model.clone(),
+            tokens_in: 0,
+            tokens_out: 0,
+            tokens_cached: 0,
+            input_rate_per_1m_usd: (rate.input_nano_usd_per_1m as f64) / 1_000_000_000.0,
+            output_rate_per_1m_usd: (rate.output_nano_usd_per_1m as f64) / 1_000_000_000.0,
+            tokens_exact: true,
+            approx_cost_nano_usd: 0,
+        });
+        entry.tokens_in += ev.input_tokens;
+        entry.tokens_out += ev.output_tokens;
+        entry.tokens_cached += ev.cached_tokens;
+        if !ev.tokens_exact {
+            entry.tokens_exact = false;
+        }
+        entry.approx_cost_nano_usd += ev.estimated_provider_cost_nano_usd;
+    }
+
+    // Project summaries
+    let project_summaries: Vec<DashboardProjectSummaryDto> = projects
+        .iter()
+        .map(|p| {
+            let mut p_reqs = 0i64;
+            let mut p_toks = 0i64;
+            for ev in &events {
+                if ev.project_id.as_deref() == Some(&p.project_id) {
+                    p_reqs += 1;
+                    p_toks += ev.input_tokens + ev.output_tokens;
+                }
+            }
+            DashboardProjectSummaryDto {
+                project_id: p.project_id.clone(),
+                slug: p.slug.clone(),
+                name: p.name.clone(),
+                daily_budget_nano_usd: p.daily_budget_nano_usd,
+                daily_spent_nano_usd: p.daily_spent_nano_usd,
+                total_tokens: p_toks,
+                requests: p_reqs,
+                status: p.status.as_str().to_string(),
+            }
+        })
+        .collect();
+
+    // Incident feed
+    let mut incident_feed: Vec<DashboardIncidentDto> = Vec::new();
+    for ev in &events {
+        if ev.failover_attempts > 0 || ev.status_code >= 400 || ev.outcome != "succeeded" {
+            let category = if ev.failover_attempts > 0 || ev.outcome == "failover_recovered" {
+                "failover"
+            } else if ev.outcome == "blocked_loop" {
+                "loop"
+            } else if ev.outcome == "blocked_pii" {
+                "pii"
+            } else if ev.outcome == "blocked_budget" {
+                "budget"
+            } else {
+                "error"
+            };
+            let plain = if category == "failover" {
+                format!(
+                    "Primary key hit a temporary limit and auto-switched to '{}' ({} retry).",
+                    ev.provider_key_name.as_deref().unwrap_or("backup key"),
+                    ev.failover_attempts
+                )
+            } else {
+                format!(
+                    "Request ended with {} ({}).",
+                    ev.status_code,
+                    ev.error_code.as_deref().unwrap_or(&ev.outcome)
+                )
+            };
+            incident_feed.push(DashboardIncidentDto {
+                ts: fmt_ts(ev.created_at),
+                project_name: ev
+                    .project_id
+                    .as_ref()
+                    .and_then(|pid| proj_name_map.get(pid).cloned()),
+                category: category.to_string(),
+                provider_key_name: ev.provider_key_name.clone(),
+                fallback_key_name: if category == "failover" {
+                    ev.provider_key_name.clone()
+                } else {
+                    None
+                },
+                plain_summary: plain,
+                saved_nano_usd: ev.saved_nano_usd,
+                raw_error_code: ev.error_code.clone(),
+                task_id: ev.task_id.clone(),
+                attempt_epoch: ev.attempt_epoch,
+            });
+        }
+    }
+
+    Ok(Json(TenantDashboardResponse {
+        tenant_id: tid.as_str().to_string(),
+        range: range_norm,
+        from_ts: fmt_ts(from_ts),
+        to_ts: fmt_ts(to_ts),
+        kpis: DashboardKpisDto {
+            orbit_balance_nano_usd: credit_acct.balance_nano_usd,
+            enforce_credits: credit_acct.enforced,
+            approx_provider_bill_nano_usd: approx_provider_bill,
+            tokens_in,
+            tokens_out,
+            tokens_cached,
+            tokens_exact_ratio: if total_requests > 0 {
+                (exact_count as f64) / (total_requests as f64)
+            } else {
+                1.0
+            },
+            total_requests,
+            total_runs: run_ids.len() as i64,
+            success_rate_pct: if total_requests > 0 {
+                (succeeded_count as f64) * 100.0 / (total_requests as f64)
+            } else {
+                100.0
+            },
+            p50_latency_ms,
+            crashes_recovered,
+            failovers_recovered,
+            duplicates_prevented,
+            loops_stopped,
+            pii_masked_count,
+            estimated_saved_nano_usd: estimated_saved,
+        },
+        timeseries: bucket_map.into_values().collect(),
+        orbit_deduction_breakdown: breakdown,
+        provider_key_stats,
+        orbit_api_key_stats,
+        model_bill_breakdown: model_map.into_values().collect(),
+        project_summaries,
+        incident_feed,
+        ledger: ledger_dtos,
+    }))
 }

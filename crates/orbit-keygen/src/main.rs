@@ -132,13 +132,24 @@ fn write_secret_seed_file(path: &Path, hex_seed: &str, force: bool) -> Result<()
             fs::create_dir_all(parent)?;
         }
     }
-    fs::write(path, format!("{hex_seed}\n"))
-        .with_context(|| format!("failed to write seed file '{}'", path.display()))?;
-
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .with_context(|| format!("failed to open seed file '{}'", path.display()))?;
+        f.write_all(format!("{hex_seed}\n").as_bytes())
+            .with_context(|| format!("failed to write seed file '{}'", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, format!("{hex_seed}\n"))
+            .with_context(|| format!("failed to write seed file '{}'", path.display()))?;
     }
     Ok(())
 }

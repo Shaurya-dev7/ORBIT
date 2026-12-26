@@ -478,6 +478,56 @@ pub enum CoreError {
     #[error("tenant BYOK vault master key is not configured")]
     VaultMasterKeyMissing,
 
+    /// Named BYOK provider key was not found.
+    #[error("provider key '{key_id}' not found")]
+    ProviderKeyNotFound { key_id: String },
+
+    /// Named BYOK provider key name collided within the same tenant.
+    #[error("provider key name '{name}' already exists in this workspace")]
+    ProviderKeyNameConflict { name: String },
+
+    /// Tenant reached the maximum number of named BYOK provider keys.
+    #[error("provider key limit reached (max {max_keys} per tenant)")]
+    ProviderKeyLimitReached { max_keys: usize },
+
+    /// Project was not found in the caller's tenant.
+    #[error("project '{project_ref}' not found")]
+    ProjectNotFound { project_ref: String },
+
+    /// Project slug collided within the same tenant.
+    #[error("project slug '{slug}' already exists in this workspace")]
+    ProjectSlugConflict { slug: String },
+
+    /// Project daily spend budget was exhausted.
+    #[error(
+        "project '{project_id}' daily budget exhausted (spent {daily_spent_nano_usd} / limit {daily_budget_nano_usd} nano-USD)"
+    )]
+    ProjectBudgetExhausted {
+        project_id: String,
+        daily_budget_nano_usd: i64,
+        daily_spent_nano_usd: i64,
+    },
+
+    /// API key is locked to a different project than the requested `X-Orbit-Project`.
+    #[error(
+        "API key is scoped to project '{expected_project_id}' and cannot access '{requested_project}'"
+    )]
+    ProjectScopeMismatch {
+        expected_project_id: String,
+        requested_project: String,
+    },
+
+    /// Project cannot be deleted while tasks are still active unless `force=true`.
+    #[error("project '{project_id}' still has {active_tasks} active task(s)")]
+    ProjectHasActiveTasks {
+        project_id: String,
+        active_tasks: u64,
+    },
+
+    /// All enabled BYOK provider keys failed during failover execution.
+    #[error("all {attempts} enabled provider key(s) failed: {reason}")]
+    AllProvidersExhausted { attempts: usize, reason: String },
+
     /// Invalid input or cryptographic authentication failure.
     #[error("invalid input: {reason}")]
     InvalidInput { reason: String },
@@ -581,6 +631,15 @@ impl CoreError {
             Self::LicenseTierRequired { .. } => "LICENSE_TIER_REQUIRED",
             Self::TenantCreditsExhausted { .. } => "TENANT_CREDITS_EXHAUSTED",
             Self::VaultMasterKeyMissing => "VAULT_MASTER_KEY_MISSING",
+            Self::ProviderKeyNotFound { .. } => "PROVIDER_KEY_NOT_FOUND",
+            Self::ProviderKeyNameConflict { .. } => "PROVIDER_KEY_NAME_CONFLICT",
+            Self::ProviderKeyLimitReached { .. } => "PROVIDER_KEY_LIMIT_REACHED",
+            Self::ProjectNotFound { .. } => "PROJECT_NOT_FOUND",
+            Self::ProjectSlugConflict { .. } => "PROJECT_SLUG_CONFLICT",
+            Self::ProjectBudgetExhausted { .. } => "PROJECT_BUDGET_EXHAUSTED",
+            Self::ProjectScopeMismatch { .. } => "PROJECT_SCOPE_MISMATCH",
+            Self::ProjectHasActiveTasks { .. } => "PROJECT_HAS_ACTIVE_TASKS",
+            Self::AllProvidersExhausted { .. } => "ALL_PROVIDERS_EXHAUSTED",
             Self::InvalidInput { .. } => "INVALID_INPUT",
         }
     }

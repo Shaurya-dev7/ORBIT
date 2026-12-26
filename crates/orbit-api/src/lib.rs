@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod handlers;
 pub mod metrics_prom;
+pub mod password;
 pub mod rate_limit;
 pub mod router;
 

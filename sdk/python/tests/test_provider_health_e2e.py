@@ -242,7 +242,8 @@ def test_provider_health_telemetry_sdk_and_cli_e2e(tmp_path: Path) -> None:
                 input_data={},
                 requested_capabilities=[cap2],
             )
-            _ = _wait_terminal(client, t2.task_id)
+            t2_done = _wait_terminal(client, t2.task_id)
+            assert t2_done.state in (TaskState.FAILED, TaskState.COMPLETED)
 
             provs_open = client.list_providers()
             target_open = next(p for p in provs_open if p.provider_id == "py-health-mock")
@@ -269,5 +270,7 @@ def test_provider_health_telemetry_sdk_and_cli_e2e(tmp_path: Path) -> None:
             orbitd_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             orbitd_proc.kill()
+            orbitd_proc.wait(timeout=5)
         server.shutdown()
+        server.server_close()
         log_file.close()

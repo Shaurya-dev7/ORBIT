@@ -1,10 +1,12 @@
 use orbit_core::{
     decide_low_balance_alert, evaluate_credit_access, evaluate_credit_access_with_mode,
-    evaluate_invite_acceptance, CoreError, CreditAccessOutcome, CreditLedgerKind,
-    LowBalanceAlertKind, Role, TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy,
+    evaluate_invite_acceptance, evaluate_project_daily_budget, utc_day_string, CoreError,
+    CreditAccessOutcome, CreditLedgerKind, LowBalanceAlertKind, ProjectRecord, ProjectRoutingMode,
+    ProjectStatus, Role, TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy,
     TenantId, TenantInviteRecord, TenantInviteStatus, TenantMemberRecord,
     DEFAULT_CREDIT_GRACE_HOURS, DEFAULT_LOW_BALANCE_THRESHOLD_NANO_USD,
     DEFAULT_MAX_INFLIGHT_OVERDRAFT_NANO_USD, LOW_BALANCE_WARNING_THRESHOLD_NANO_USD,
+    MAX_PROVIDER_KEYS_PER_TENANT,
 };
 use sqlx::Row;
 use time::OffsetDateTime;
@@ -13,8 +15,10 @@ use uuid::Uuid;
 use super::{fmt_ts, parse_ts, parse_uuid, SqliteStore};
 use crate::error::StateError;
 use crate::store::{
-    CreditDebitIdempotentResult, CreditDebitResult, CreditLedgerEntry, CreditTopupResult,
-    LowBalanceAlertCandidate, StoredProviderKeyEncrypted, StoredProviderKeyMeta,
+    CreateNamedProviderKeyParams, CreateProjectParams, CreditDebitIdempotentResult,
+    CreditDebitResult, CreditLedgerEntry, CreditTopupResult, LowBalanceAlertCandidate,
+    StoredProviderKeyEncrypted, StoredProviderKeyMeta, UpdateNamedProviderKeyParams,
+    UpdateProjectParams,
 };
 
 fn parse_ledger_kind(s: &str) -> Result<CreditLedgerKind, StateError> {
@@ -66,33 +70,92 @@ impl SqliteStore {
         now: OffsetDateTime,
     ) -> Result<StoredProviderKeyMeta, StateError> {
         let now_str = fmt_ts(now)?;
-        sqlx::query(
-            "INSERT INTO tenant_provider_keys (tenant_id, provider, key_hint, nonce_b64, ciphertext_b64, key_version, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(tenant_id, provider) DO UPDATE SET
-                 key_hint = excluded.key_hint,
-                 nonce_b64 = excluded.nonce_b64,
-                 ciphertext_b64 = excluded.ciphertext_b64,
-                 key_version = excluded.key_version,
-                 updated_at = excluded.updated_at",
+        let mut tx = self.begin_immediate().await?;
+        let existing_id: Option<String> = sqlx::query_scalar(
+            "SELECT key_id FROM tenant_provider_keys
+             WHERE tenant_id = ?1 AND provider = ?2
+             ORDER BY priority_rank ASC, created_at ASC
+             LIMIT 1",
         )
         .bind(tenant_id.as_str())
         .bind(provider)
-        .bind(key_hint)
-        .bind(nonce_b64)
-        .bind(ciphertext_b64)
-        .bind(key_version)
-        .bind(&now_str)
-        .execute(&self.writer_pool)
+        .fetch_optional(&mut *tx)
         .await?;
 
-        Ok(StoredProviderKeyMeta {
-            tenant_id: tenant_id.clone(),
-            provider: provider.to_string(),
-            key_hint: key_hint.to_string(),
-            key_version,
-            updated_at: now,
-        })
+        let key_id = if let Some(id) = existing_id {
+            sqlx::query(
+                "UPDATE tenant_provider_keys
+                 SET key_hint = ?1, nonce_b64 = ?2, ciphertext_b64 = ?3,
+                     key_version = ?4, enabled = 1, updated_at = ?5
+                 WHERE key_id = ?6 AND tenant_id = ?7",
+            )
+            .bind(key_hint)
+            .bind(nonce_b64)
+            .bind(ciphertext_b64)
+            .bind(key_version)
+            .bind(&now_str)
+            .bind(&id)
+            .bind(tenant_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+            id
+        } else {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM tenant_provider_keys WHERE tenant_id = ?1",
+            )
+            .bind(tenant_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if count as usize >= MAX_PROVIDER_KEYS_PER_TENANT {
+                return Err(StateError::Core(CoreError::ProviderKeyLimitReached {
+                    max_keys: MAX_PROVIDER_KEYS_PER_TENANT,
+                }));
+            }
+            let id = format!("pvk_{}", Uuid::new_v4().simple());
+            let default_name = default_provider_key_name(provider);
+            let next_rank: i32 = sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT MAX(priority_rank) FROM tenant_provider_keys WHERE tenant_id = ?1",
+            )
+            .bind(tenant_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?
+            .map(|m| (m + 1) as i32)
+            .unwrap_or(0);
+            sqlx::query(
+                "INSERT INTO tenant_provider_keys (
+                    key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
+                    key_version, priority_rank, enabled, role_tags_json, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, '[]', ?10, ?10)",
+            )
+            .bind(&id)
+            .bind(tenant_id.as_str())
+            .bind(&default_name)
+            .bind(provider)
+            .bind(key_hint)
+            .bind(nonce_b64)
+            .bind(ciphertext_b64)
+            .bind(key_version)
+            .bind(next_rank)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await?;
+            id
+        };
+
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, provider, key_hint, key_version, priority_rank,
+                    enabled, role_tags_json, starting_balance_nano_usd,
+                    provider_reported_remaining_nano_usd, last_health_status,
+                    last_health_http_status, last_health_message,
+                    last_health_checked_at, created_at, updated_at
+             FROM tenant_provider_keys WHERE key_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(&key_id)
+        .bind(tenant_id.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        row_to_provider_key_meta(&row)
     }
 
     pub(super) async fn list_tenant_provider_keys_impl(
@@ -100,26 +163,20 @@ impl SqliteStore {
         tenant_id: &TenantId,
     ) -> Result<Vec<StoredProviderKeyMeta>, StateError> {
         let rows = sqlx::query(
-            "SELECT tenant_id, provider, key_hint, key_version, updated_at
+            "SELECT key_id, tenant_id, name, provider, key_hint, key_version, priority_rank,
+                    enabled, role_tags_json, starting_balance_nano_usd,
+                    provider_reported_remaining_nano_usd, last_health_status,
+                    last_health_http_status, last_health_message,
+                    last_health_checked_at, created_at, updated_at
              FROM tenant_provider_keys
              WHERE tenant_id = ?1
-             ORDER BY provider ASC",
+             ORDER BY priority_rank ASC, created_at ASC",
         )
         .bind(tenant_id.as_str())
         .fetch_all(&self.reader_pool)
         .await?;
 
-        rows.into_iter()
-            .map(|r| {
-                Ok(StoredProviderKeyMeta {
-                    tenant_id: TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
-                    provider: r.try_get("provider")?,
-                    key_hint: r.try_get("key_hint")?,
-                    key_version: r.try_get("key_version")?,
-                    updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
-                })
-            })
-            .collect()
+        rows.iter().map(row_to_provider_key_meta).collect()
     }
 
     pub(super) async fn get_tenant_provider_key_encrypted_impl(
@@ -128,27 +185,21 @@ impl SqliteStore {
         provider: &str,
     ) -> Result<Option<StoredProviderKeyEncrypted>, StateError> {
         let row = sqlx::query(
-            "SELECT tenant_id, provider, key_hint, nonce_b64, ciphertext_b64, key_version, updated_at
+            "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
+                    key_version, priority_rank, enabled, role_tags_json,
+                    starting_balance_nano_usd, provider_reported_remaining_nano_usd,
+                    last_health_status, last_health_checked_at, created_at, updated_at
              FROM tenant_provider_keys
-             WHERE tenant_id = ?1 AND provider = ?2",
+             WHERE tenant_id = ?1 AND provider = ?2 AND enabled = 1
+             ORDER BY priority_rank ASC, created_at ASC
+             LIMIT 1",
         )
         .bind(tenant_id.as_str())
         .bind(provider)
         .fetch_optional(&self.reader_pool)
         .await?;
 
-        row.map(|r| {
-            Ok(StoredProviderKeyEncrypted {
-                tenant_id: TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
-                provider: r.try_get("provider")?,
-                key_hint: r.try_get("key_hint")?,
-                nonce_b64: r.try_get("nonce_b64")?,
-                ciphertext_b64: r.try_get("ciphertext_b64")?,
-                key_version: r.try_get("key_version")?,
-                updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
-            })
-        })
-        .transpose()
+        row.as_ref().map(row_to_provider_key_encrypted).transpose()
     }
 
     pub(super) async fn delete_tenant_provider_key_impl(
@@ -1175,6 +1226,719 @@ impl SqliteStore {
             first_request_at,
         ))
     }
+
+    pub(super) async fn create_tenant_provider_key_impl(
+        &self,
+        params: CreateNamedProviderKeyParams,
+    ) -> Result<StoredProviderKeyMeta, StateError> {
+        let now_str = fmt_ts(params.now)?;
+        let role_tags_json = serde_json::to_string(&params.role_tags)?;
+        let mut tx = self.begin_immediate().await?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM tenant_provider_keys WHERE tenant_id = ?1")
+                .bind(params.tenant_id.as_str())
+                .fetch_one(&mut *tx)
+                .await?;
+        if count as usize >= MAX_PROVIDER_KEYS_PER_TENANT {
+            return Err(StateError::Core(CoreError::ProviderKeyLimitReached {
+                max_keys: MAX_PROVIDER_KEYS_PER_TENANT,
+            }));
+        }
+        let dup: Option<String> = sqlx::query_scalar(
+            "SELECT key_id FROM tenant_provider_keys WHERE tenant_id = ?1 AND lower(name) = lower(?2) LIMIT 1",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(&params.name)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if dup.is_some() {
+            return Err(StateError::Core(CoreError::ProviderKeyNameConflict {
+                name: params.name,
+            }));
+        }
+        let next_rank: i32 = sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT MAX(priority_rank) FROM tenant_provider_keys WHERE tenant_id = ?1",
+        )
+        .bind(params.tenant_id.as_str())
+        .fetch_one(&mut *tx)
+        .await?
+        .map(|m| (m + 1) as i32)
+        .unwrap_or(0);
+
+        sqlx::query(
+            "INSERT INTO tenant_provider_keys (
+                key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
+                key_version, priority_rank, enabled, role_tags_json, starting_balance_nano_usd,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
+        )
+        .bind(&params.key_id)
+        .bind(params.tenant_id.as_str())
+        .bind(&params.name)
+        .bind(&params.provider)
+        .bind(&params.key_hint)
+        .bind(&params.nonce_b64)
+        .bind(&params.ciphertext_b64)
+        .bind(params.key_version)
+        .bind(next_rank)
+        .bind(i64::from(params.enabled))
+        .bind(&role_tags_json)
+        .bind(params.starting_balance_nano_usd)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(StoredProviderKeyMeta {
+            key_id: params.key_id,
+            tenant_id: params.tenant_id,
+            name: params.name,
+            provider: params.provider,
+            key_hint: params.key_hint,
+            key_version: params.key_version,
+            priority_rank: next_rank,
+            enabled: params.enabled,
+            role_tags: params.role_tags,
+            starting_balance_nano_usd: params.starting_balance_nano_usd,
+            provider_reported_remaining_nano_usd: None,
+            last_health_status: None,
+            last_health_http_status: None,
+            last_health_message: None,
+            last_health_checked_at: None,
+            created_at: params.now,
+            updated_at: params.now,
+        })
+    }
+
+    pub(super) async fn update_tenant_provider_key_impl(
+        &self,
+        params: UpdateNamedProviderKeyParams,
+    ) -> Result<StoredProviderKeyMeta, StateError> {
+        let now_str = fmt_ts(params.now)?;
+        let mut tx = self.begin_immediate().await?;
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
+                    key_version, priority_rank, enabled, role_tags_json,
+                    starting_balance_nano_usd, provider_reported_remaining_nano_usd,
+                    last_health_status, last_health_checked_at, created_at, updated_at
+             FROM tenant_provider_keys WHERE key_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(&params.key_id)
+        .bind(params.tenant_id.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            StateError::Core(CoreError::ProviderKeyNotFound {
+                key_id: params.key_id.clone(),
+            })
+        })?;
+        let cur = row_to_provider_key_encrypted(&row)?;
+
+        let new_name = params.name.unwrap_or(cur.name);
+        let dup: Option<String> = sqlx::query_scalar(
+            "SELECT key_id FROM tenant_provider_keys
+             WHERE tenant_id = ?1 AND lower(name) = lower(?2) AND key_id != ?3 LIMIT 1",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(&new_name)
+        .bind(&params.key_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if dup.is_some() {
+            return Err(StateError::Core(CoreError::ProviderKeyNameConflict {
+                name: new_name,
+            }));
+        }
+
+        let (new_hint, new_nonce, new_ct, new_ver) = match params.rotated_secret {
+            Some((h, n, c, v)) => (h, n, c, v),
+            None => (
+                cur.key_hint,
+                cur.nonce_b64,
+                cur.ciphertext_b64,
+                cur.key_version,
+            ),
+        };
+        let new_enabled = params.enabled.unwrap_or(cur.enabled);
+        let new_tags = params.role_tags.unwrap_or(cur.role_tags);
+        let new_tags_json = serde_json::to_string(&new_tags)?;
+        let new_rank = params.priority_rank.unwrap_or(cur.priority_rank);
+        let cur_start: Option<i64> = row.try_get("starting_balance_nano_usd").ok().flatten();
+        let cur_rep: Option<i64> = row
+            .try_get("provider_reported_remaining_nano_usd")
+            .ok()
+            .flatten();
+        let new_start = params.starting_balance_nano_usd.unwrap_or(cur_start);
+        let new_rep = params
+            .provider_reported_remaining_nano_usd
+            .unwrap_or(cur_rep);
+        let new_health = params.last_health_status.or(cur.last_health_status);
+        let new_health_http_status = params
+            .last_health_http_status
+            .unwrap_or(cur.last_health_http_status);
+        let new_health_http_status_i32 = new_health_http_status.map(i32::from);
+        let new_health_message = params
+            .last_health_message
+            .unwrap_or(cur.last_health_message);
+        let new_health_at = params.last_health_checked_at.or(cur.last_health_checked_at);
+        let new_health_at_str = new_health_at.map(fmt_ts).transpose()?;
+
+        sqlx::query(
+            "UPDATE tenant_provider_keys
+             SET name = ?1, key_hint = ?2, nonce_b64 = ?3, ciphertext_b64 = ?4,
+                 key_version = ?5, enabled = ?6, role_tags_json = ?7, priority_rank = ?8,
+                 starting_balance_nano_usd = ?9, provider_reported_remaining_nano_usd = ?10,
+                 last_health_status = ?11, last_health_http_status = ?12,
+                 last_health_message = ?13, last_health_checked_at = ?14, updated_at = ?15
+             WHERE key_id = ?16 AND tenant_id = ?17",
+        )
+        .bind(&new_name)
+        .bind(&new_hint)
+        .bind(&new_nonce)
+        .bind(&new_ct)
+        .bind(new_ver)
+        .bind(i64::from(new_enabled))
+        .bind(&new_tags_json)
+        .bind(new_rank)
+        .bind(new_start)
+        .bind(new_rep)
+        .bind(&new_health)
+        .bind(new_health_http_status_i32)
+        .bind(&new_health_message)
+        .bind(&new_health_at_str)
+        .bind(&now_str)
+        .bind(&params.key_id)
+        .bind(params.tenant_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(StoredProviderKeyMeta {
+            key_id: params.key_id,
+            tenant_id: params.tenant_id,
+            name: new_name,
+            provider: cur.provider,
+            key_hint: new_hint,
+            key_version: new_ver,
+            priority_rank: new_rank,
+            enabled: new_enabled,
+            role_tags: new_tags,
+            starting_balance_nano_usd: new_start,
+            provider_reported_remaining_nano_usd: new_rep,
+            last_health_status: new_health,
+            last_health_http_status: new_health_http_status,
+            last_health_message: new_health_message,
+            last_health_checked_at: new_health_at,
+            created_at: cur.created_at,
+            updated_at: params.now,
+        })
+    }
+
+    pub(super) async fn delete_tenant_provider_key_by_id_impl(
+        &self,
+        tenant_id: &TenantId,
+        key_id: &str,
+    ) -> Result<bool, StateError> {
+        let res =
+            sqlx::query("DELETE FROM tenant_provider_keys WHERE key_id = ?1 AND tenant_id = ?2")
+                .bind(key_id)
+                .bind(tenant_id.as_str())
+                .execute(&self.writer_pool)
+                .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
+    pub(super) async fn reorder_tenant_provider_keys_impl(
+        &self,
+        tenant_id: &TenantId,
+        ordered_key_ids: &[String],
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredProviderKeyMeta>, StateError> {
+        let now_str = fmt_ts(now)?;
+        let mut tx = self.begin_immediate().await?;
+        for (idx, kid) in ordered_key_ids.iter().enumerate() {
+            let res = sqlx::query(
+                "UPDATE tenant_provider_keys SET priority_rank = ?1, updated_at = ?2
+                 WHERE key_id = ?3 AND tenant_id = ?4",
+            )
+            .bind(idx as i32)
+            .bind(&now_str)
+            .bind(kid)
+            .bind(tenant_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+            if res.rows_affected() == 0 {
+                return Err(StateError::Core(CoreError::ProviderKeyNotFound {
+                    key_id: kid.clone(),
+                }));
+            }
+        }
+        tx.commit().await?;
+        self.list_tenant_provider_keys_impl(tenant_id).await
+    }
+
+    pub(super) async fn get_tenant_provider_key_encrypted_by_id_impl(
+        &self,
+        tenant_id: &TenantId,
+        key_id: &str,
+    ) -> Result<Option<StoredProviderKeyEncrypted>, StateError> {
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
+                    key_version, priority_rank, enabled, role_tags_json,
+                    starting_balance_nano_usd, provider_reported_remaining_nano_usd,
+                    last_health_status, last_health_checked_at, created_at, updated_at
+             FROM tenant_provider_keys
+             WHERE tenant_id = ?1 AND key_id = ?2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(key_id)
+        .fetch_optional(&self.reader_pool)
+        .await?;
+        row.as_ref().map(row_to_provider_key_encrypted).transpose()
+    }
+
+    pub(super) async fn list_tenant_provider_keys_encrypted_impl(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredProviderKeyEncrypted>, StateError> {
+        let rows = sqlx::query(
+            "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
+                    key_version, priority_rank, enabled, role_tags_json,
+                    starting_balance_nano_usd, provider_reported_remaining_nano_usd,
+                    last_health_status, last_health_checked_at, created_at, updated_at
+             FROM tenant_provider_keys
+             WHERE tenant_id = ?1
+             ORDER BY priority_rank ASC, created_at ASC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.reader_pool)
+        .await?;
+        rows.iter().map(row_to_provider_key_encrypted).collect()
+    }
+
+    pub(super) async fn create_tenant_project_impl(
+        &self,
+        params: CreateProjectParams,
+    ) -> Result<ProjectRecord, StateError> {
+        let now_str = fmt_ts(params.now)?;
+        let today = utc_day_string(params.now);
+        let pinned_json = params
+            .pinned_provider_key_ids
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let mut tx = self.begin_immediate().await?;
+        let dup: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM tenant_projects WHERE tenant_id = ?1 AND slug = ?2 LIMIT 1",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(&params.slug)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if dup.is_some() {
+            return Err(StateError::Core(CoreError::ProjectSlugConflict {
+                slug: params.slug,
+            }));
+        }
+        sqlx::query(
+            "INSERT INTO tenant_projects (
+                project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
+                daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
+                routing_mode, pinned_provider_key_ids_json, default_model, routing_config_json, status,
+                created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'active', ?14, ?14)",
+        )
+        .bind(&params.project_id)
+        .bind(params.tenant_id.as_str())
+        .bind(&params.slug)
+        .bind(&params.name)
+        .bind(&params.description)
+        .bind(params.daily_budget_nano_usd)
+        .bind(&today)
+        .bind(i64::from(params.protection_enabled))
+        .bind(&params.pii_preset_override)
+        .bind(params.routing_mode.as_str())
+        .bind(&pinned_json)
+        .bind(&params.default_model)
+        .bind(&params.routing_config_json)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(ProjectRecord {
+            project_id: params.project_id,
+            tenant_id: params.tenant_id,
+            slug: params.slug,
+            name: params.name,
+            description: params.description,
+            daily_budget_nano_usd: params.daily_budget_nano_usd,
+            daily_spent_nano_usd: 0,
+            budget_day_utc: today,
+            protection_enabled: params.protection_enabled,
+            pii_preset_override: params.pii_preset_override,
+            routing_mode: params.routing_mode,
+            pinned_provider_key_ids: params.pinned_provider_key_ids,
+            default_model: params.default_model,
+            routing_config_json: params.routing_config_json,
+            status: ProjectStatus::Active,
+            created_at: params.now,
+            updated_at: params.now,
+        })
+    }
+
+    pub(super) async fn list_tenant_projects_impl(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<ProjectRecord>, StateError> {
+        let rows = sqlx::query(
+            "SELECT project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
+                    daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
+                    routing_mode, pinned_provider_key_ids_json, default_model, routing_config_json, status,
+                    created_at, updated_at
+             FROM tenant_projects
+             WHERE tenant_id = ?1
+             ORDER BY created_at ASC",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.reader_pool)
+        .await?;
+        rows.iter().map(row_to_project_record).collect()
+    }
+
+    pub(super) async fn get_tenant_project_impl(
+        &self,
+        tenant_id: &TenantId,
+        project_ref: &str,
+    ) -> Result<Option<ProjectRecord>, StateError> {
+        let row = sqlx::query(
+            "SELECT project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
+                    daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
+                    routing_mode, pinned_provider_key_ids_json, default_model, routing_config_json, status,
+                    created_at, updated_at
+             FROM tenant_projects
+             WHERE tenant_id = ?1 AND (project_id = ?2 OR slug = ?2)
+             LIMIT 1",
+        )
+        .bind(tenant_id.as_str())
+        .bind(project_ref.trim())
+        .fetch_optional(&self.reader_pool)
+        .await?;
+        row.as_ref().map(row_to_project_record).transpose()
+    }
+
+    pub(super) async fn update_tenant_project_impl(
+        &self,
+        params: UpdateProjectParams,
+    ) -> Result<ProjectRecord, StateError> {
+        let now_str = fmt_ts(params.now)?;
+        let mut tx = self.begin_immediate().await?;
+        let row = sqlx::query(
+            "SELECT project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
+                    daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
+                    routing_mode, pinned_provider_key_ids_json, default_model, routing_config_json, status,
+                    created_at, updated_at
+             FROM tenant_projects
+             WHERE tenant_id = ?1 AND (project_id = ?2 OR slug = ?2)
+             LIMIT 1",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(&params.project_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            StateError::Core(CoreError::ProjectNotFound {
+                project_ref: params.project_id.clone(),
+            })
+        })?;
+        let cur = row_to_project_record(&row)?;
+
+        let new_name = params.name.unwrap_or(cur.name);
+        let new_desc = params.description.unwrap_or(cur.description);
+        let new_budget = params
+            .daily_budget_nano_usd
+            .unwrap_or(cur.daily_budget_nano_usd);
+        let new_prot = params.protection_enabled.unwrap_or(cur.protection_enabled);
+        let new_pii = params
+            .pii_preset_override
+            .unwrap_or(cur.pii_preset_override);
+        let new_mode = params.routing_mode.unwrap_or(cur.routing_mode);
+        let new_pinned = params
+            .pinned_provider_key_ids
+            .unwrap_or(cur.pinned_provider_key_ids);
+        let new_pinned_json = new_pinned.as_ref().map(serde_json::to_string).transpose()?;
+        let new_default_model = params.default_model.unwrap_or(cur.default_model);
+        let new_rcfg = params
+            .routing_config_json
+            .unwrap_or(cur.routing_config_json);
+        let new_status = params.status.unwrap_or(cur.status);
+
+        sqlx::query(
+            "UPDATE tenant_projects
+             SET name = ?1, description = ?2, daily_budget_nano_usd = ?3,
+                 protection_enabled = ?4, pii_preset_override = ?5, routing_mode = ?6,
+                 pinned_provider_key_ids_json = ?7, default_model = ?8, routing_config_json = ?9,
+                 status = ?10, updated_at = ?11
+             WHERE project_id = ?12 AND tenant_id = ?13",
+        )
+        .bind(&new_name)
+        .bind(&new_desc)
+        .bind(new_budget)
+        .bind(i64::from(new_prot))
+        .bind(&new_pii)
+        .bind(new_mode.as_str())
+        .bind(&new_pinned_json)
+        .bind(&new_default_model)
+        .bind(&new_rcfg)
+        .bind(new_status.as_str())
+        .bind(&now_str)
+        .bind(&cur.project_id)
+        .bind(params.tenant_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(ProjectRecord {
+            project_id: cur.project_id,
+            tenant_id: cur.tenant_id,
+            slug: cur.slug,
+            name: new_name,
+            description: new_desc,
+            daily_budget_nano_usd: new_budget,
+            daily_spent_nano_usd: cur.daily_spent_nano_usd,
+            budget_day_utc: cur.budget_day_utc,
+            protection_enabled: new_prot,
+            pii_preset_override: new_pii,
+            routing_mode: new_mode,
+            pinned_provider_key_ids: new_pinned,
+            default_model: new_default_model,
+            routing_config_json: new_rcfg,
+            status: new_status,
+            created_at: cur.created_at,
+            updated_at: params.now,
+        })
+    }
+
+    pub(super) async fn delete_tenant_project_impl(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &str,
+        force: bool,
+    ) -> Result<bool, StateError> {
+        let mut tx = self.begin_immediate().await?;
+        let existing_id: Option<String> = sqlx::query_scalar(
+            "SELECT project_id FROM tenant_projects WHERE tenant_id = ?1 AND (project_id = ?2 OR slug = ?2) LIMIT 1",
+        )
+        .bind(tenant_id.as_str())
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(pid) = existing_id else {
+            return Ok(false);
+        };
+        if !force {
+            let active_tasks: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM tasks
+                 WHERE tenant_id = ?1 AND project_id = ?2
+                   AND status IN ('created', 'queued', 'running', 'paused')",
+            )
+            .bind(tenant_id.as_str())
+            .bind(&pid)
+            .fetch_one(&mut *tx)
+            .await?;
+            if active_tasks > 0 {
+                return Err(StateError::Core(CoreError::ProjectHasActiveTasks {
+                    project_id: pid,
+                    active_tasks: active_tasks as u64,
+                }));
+            }
+        }
+        sqlx::query("DELETE FROM tenant_projects WHERE project_id = ?1 AND tenant_id = ?2")
+            .bind(&pid)
+            .bind(tenant_id.as_str())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub(super) async fn reserve_project_daily_budget_impl(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &str,
+        required_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<i64, StateError> {
+        let today = utc_day_string(now);
+        let now_str = fmt_ts(now)?;
+        let mut tx = self.begin_immediate().await?;
+        let row = sqlx::query(
+            "SELECT project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
+                    daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
+                    routing_mode, pinned_provider_key_ids_json, default_model, routing_config_json, status,
+                    created_at, updated_at
+             FROM tenant_projects
+             WHERE tenant_id = ?1 AND (project_id = ?2 OR slug = ?2)
+             LIMIT 1",
+        )
+        .bind(tenant_id.as_str())
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            StateError::Core(CoreError::ProjectNotFound {
+                project_ref: project_id.to_string(),
+            })
+        })?;
+        let proj = row_to_project_record(&row)?;
+        let remaining = evaluate_project_daily_budget(&proj, required_nano_usd, &today)?;
+        let new_spent = if proj.budget_day_utc == today {
+            proj.daily_spent_nano_usd
+                .max(0)
+                .saturating_add(required_nano_usd)
+        } else {
+            required_nano_usd
+        };
+        sqlx::query(
+            "UPDATE tenant_projects
+             SET daily_spent_nano_usd = ?1, budget_day_utc = ?2, updated_at = ?3
+             WHERE project_id = ?4 AND tenant_id = ?5",
+        )
+        .bind(new_spent)
+        .bind(&today)
+        .bind(&now_str)
+        .bind(&proj.project_id)
+        .bind(tenant_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(remaining)
+    }
+
+    pub(super) async fn settle_project_daily_budget_impl(
+        &self,
+        tenant_id: &TenantId,
+        project_id: &str,
+        reserved_nano_usd: i64,
+        actual_nano_usd: i64,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        let today = utc_day_string(now);
+        let now_str = fmt_ts(now)?;
+        let delta = actual_nano_usd.saturating_sub(reserved_nano_usd);
+        if delta == 0 {
+            return Ok(());
+        }
+        let mut tx = self.begin_immediate().await?;
+        sqlx::query(
+            "UPDATE tenant_projects
+             SET daily_spent_nano_usd = MAX(0, daily_spent_nano_usd + ?1),
+                 updated_at = ?2
+             WHERE tenant_id = ?3 AND (project_id = ?4 OR slug = ?4) AND budget_day_utc = ?5",
+        )
+        .bind(delta)
+        .bind(&now_str)
+        .bind(tenant_id.as_str())
+        .bind(project_id)
+        .bind(&today)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+}
+
+fn default_provider_key_name(provider: &str) -> String {
+    let mut chars = provider.trim().chars();
+    match chars.next() {
+        Some(first) => format!("{}{} Key", first.to_ascii_uppercase(), chars.as_str()),
+        None => "Provider Key".to_string(),
+    }
+}
+
+fn row_to_provider_key_meta(
+    r: &sqlx::sqlite::SqliteRow,
+) -> Result<StoredProviderKeyMeta, StateError> {
+    let tags_str: String = r.try_get("role_tags_json")?;
+    let checked_str: Option<String> = r.try_get("last_health_checked_at")?;
+    Ok(StoredProviderKeyMeta {
+        key_id: r.try_get("key_id")?,
+        tenant_id: TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
+        name: r.try_get("name")?,
+        provider: r.try_get("provider")?,
+        key_hint: r.try_get("key_hint")?,
+        key_version: r.try_get("key_version")?,
+        priority_rank: r.try_get("priority_rank")?,
+        enabled: r.try_get::<i64, _>("enabled")? != 0,
+        role_tags: serde_json::from_str(&tags_str).unwrap_or_default(),
+        starting_balance_nano_usd: r.try_get("starting_balance_nano_usd").ok().flatten(),
+        provider_reported_remaining_nano_usd: r
+            .try_get("provider_reported_remaining_nano_usd")
+            .ok()
+            .flatten(),
+        last_health_status: r.try_get("last_health_status")?,
+        last_health_http_status: r
+            .try_get::<Option<i64>, _>("last_health_http_status")
+            .ok()
+            .flatten()
+            .and_then(|v| u16::try_from(v).ok()),
+        last_health_message: r.try_get("last_health_message").ok().flatten(),
+        last_health_checked_at: checked_str.as_deref().map(parse_ts).transpose()?,
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+        updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
+    })
+}
+
+fn row_to_provider_key_encrypted(
+    r: &sqlx::sqlite::SqliteRow,
+) -> Result<StoredProviderKeyEncrypted, StateError> {
+    let meta = row_to_provider_key_meta(r)?;
+    Ok(StoredProviderKeyEncrypted {
+        key_id: meta.key_id,
+        tenant_id: meta.tenant_id,
+        name: meta.name,
+        provider: meta.provider,
+        key_hint: meta.key_hint,
+        nonce_b64: r.try_get("nonce_b64")?,
+        ciphertext_b64: r.try_get("ciphertext_b64")?,
+        key_version: meta.key_version,
+        priority_rank: meta.priority_rank,
+        enabled: meta.enabled,
+        role_tags: meta.role_tags,
+        last_health_status: meta.last_health_status,
+        last_health_http_status: meta.last_health_http_status,
+        last_health_message: meta.last_health_message,
+        last_health_checked_at: meta.last_health_checked_at,
+        created_at: meta.created_at,
+        updated_at: meta.updated_at,
+    })
+}
+
+fn row_to_project_record(r: &sqlx::sqlite::SqliteRow) -> Result<ProjectRecord, StateError> {
+    let pinned_json: Option<String> = r.try_get("pinned_provider_key_ids_json")?;
+    let pinned = pinned_json
+        .as_deref()
+        .map(serde_json::from_str::<Vec<String>>)
+        .transpose()?;
+    Ok(ProjectRecord {
+        project_id: r.try_get("project_id")?,
+        tenant_id: TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
+        slug: r.try_get("slug")?,
+        name: r.try_get("name")?,
+        description: r.try_get("description")?,
+        daily_budget_nano_usd: r.try_get("daily_budget_nano_usd")?,
+        daily_spent_nano_usd: r.try_get("daily_spent_nano_usd")?,
+        budget_day_utc: r.try_get("budget_day_utc")?,
+        protection_enabled: r.try_get::<i64, _>("protection_enabled")? != 0,
+        pii_preset_override: r.try_get("pii_preset_override")?,
+        routing_mode: ProjectRoutingMode::parse(&r.try_get::<String, _>("routing_mode")?)?,
+        pinned_provider_key_ids: pinned,
+        default_model: r.try_get("default_model").ok().flatten(),
+        routing_config_json: r.try_get("routing_config_json")?,
+        status: ProjectStatus::parse(&r.try_get::<String, _>("status")?)?,
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+        updated_at: parse_ts(&r.try_get::<String, _>("updated_at")?)?,
+    })
 }
 
 fn parse_role_str(raw: &str) -> Result<Role, StateError> {
@@ -1187,5 +1951,124 @@ fn parse_role_str(raw: &str) -> Result<Role, StateError> {
         other => Err(StateError::Core(CoreError::InvalidInput {
             reason: format!("invalid role '{other}'"),
         })),
+    }
+}
+
+impl SqliteStore {
+    pub(super) async fn record_gateway_usage_event_impl(
+        &self,
+        params: crate::store::RecordGatewayUsageEventParams,
+    ) -> Result<(), StateError> {
+        let created_str = fmt_ts(params.created_at)?;
+        sqlx::query(
+            "INSERT INTO tenant_gateway_usage_events (
+                id, tenant_id, project_id, api_key_id, provider_key_id, provider_key_name,
+                provider, model, status_code, outcome, failover_attempts,
+                input_tokens, output_tokens, cached_tokens, tokens_exact,
+                estimated_provider_cost_nano_usd, orbit_fee_nano_usd, saved_nano_usd,
+                latency_ms, task_id, attempt_epoch, error_code, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+        )
+        .bind(&params.id)
+        .bind(params.tenant_id.as_str())
+        .bind(&params.project_id)
+        .bind(&params.api_key_id)
+        .bind(&params.provider_key_id)
+        .bind(&params.provider_key_name)
+        .bind(&params.provider)
+        .bind(&params.model)
+        .bind(params.status_code)
+        .bind(&params.outcome)
+        .bind(params.failover_attempts)
+        .bind(params.input_tokens)
+        .bind(params.output_tokens)
+        .bind(params.cached_tokens)
+        .bind(i64::from(params.tokens_exact))
+        .bind(params.estimated_provider_cost_nano_usd)
+        .bind(params.orbit_fee_nano_usd)
+        .bind(params.saved_nano_usd)
+        .bind(params.latency_ms)
+        .bind(&params.task_id)
+        .bind(params.attempt_epoch)
+        .bind(&params.error_code)
+        .bind(&created_str)
+        .execute(&self.writer_pool)
+        .await?;
+        Ok(())
+    }
+
+    pub(super) async fn list_gateway_usage_events_impl(
+        &self,
+        tenant_id: &TenantId,
+        from_ts: OffsetDateTime,
+        to_ts: OffsetDateTime,
+        project_id: Option<&str>,
+    ) -> Result<Vec<crate::store::GatewayUsageEventRow>, StateError> {
+        let from_str = fmt_ts(from_ts)?;
+        let to_str = fmt_ts(to_ts)?;
+        let rows = if let Some(pid) = project_id {
+            sqlx::query(
+                "SELECT id, tenant_id, project_id, api_key_id, provider_key_id, provider_key_name,
+                        provider, model, status_code, outcome, failover_attempts,
+                        input_tokens, output_tokens, cached_tokens, tokens_exact,
+                        estimated_provider_cost_nano_usd, orbit_fee_nano_usd, saved_nano_usd,
+                        latency_ms, task_id, attempt_epoch, error_code, created_at
+                 FROM tenant_gateway_usage_events
+                 WHERE tenant_id = ?1 AND project_id = ?2 AND created_at >= ?3 AND created_at <= ?4
+                 ORDER BY created_at DESC LIMIT 2000",
+            )
+            .bind(tenant_id.as_str())
+            .bind(pid)
+            .bind(&from_str)
+            .bind(&to_str)
+            .fetch_all(&self.reader_pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, tenant_id, project_id, api_key_id, provider_key_id, provider_key_name,
+                        provider, model, status_code, outcome, failover_attempts,
+                        input_tokens, output_tokens, cached_tokens, tokens_exact,
+                        estimated_provider_cost_nano_usd, orbit_fee_nano_usd, saved_nano_usd,
+                        latency_ms, task_id, attempt_epoch, error_code, created_at
+                 FROM tenant_gateway_usage_events
+                 WHERE tenant_id = ?1 AND created_at >= ?2 AND created_at <= ?3
+                 ORDER BY created_at DESC LIMIT 2000",
+            )
+            .bind(tenant_id.as_str())
+            .bind(&from_str)
+            .bind(&to_str)
+            .fetch_all(&self.reader_pool)
+            .await?
+        };
+        rows.iter()
+            .map(|r| {
+                Ok(crate::store::GatewayUsageEventRow {
+                    id: r.try_get("id")?,
+                    tenant_id: TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
+                    project_id: r.try_get("project_id")?,
+                    api_key_id: r.try_get("api_key_id")?,
+                    provider_key_id: r.try_get("provider_key_id")?,
+                    provider_key_name: r.try_get("provider_key_name")?,
+                    provider: r.try_get("provider")?,
+                    model: r.try_get("model")?,
+                    status_code: r.try_get("status_code")?,
+                    outcome: r.try_get("outcome")?,
+                    failover_attempts: r.try_get("failover_attempts")?,
+                    input_tokens: r.try_get("input_tokens")?,
+                    output_tokens: r.try_get("output_tokens")?,
+                    cached_tokens: r.try_get("cached_tokens")?,
+                    tokens_exact: r.try_get::<i64, _>("tokens_exact")? != 0,
+                    estimated_provider_cost_nano_usd: r
+                        .try_get("estimated_provider_cost_nano_usd")?,
+                    orbit_fee_nano_usd: r.try_get("orbit_fee_nano_usd")?,
+                    saved_nano_usd: r.try_get("saved_nano_usd")?,
+                    latency_ms: r.try_get("latency_ms")?,
+                    task_id: r.try_get("task_id")?,
+                    attempt_epoch: r.try_get("attempt_epoch")?,
+                    error_code: r.try_get("error_code")?,
+                    created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+                })
+            })
+            .collect()
     }
 }

@@ -1,0 +1,58 @@
+name: Deploy Staging
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-build:
+    name: Verify & Build Unified Staging Bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm --prefix site ci && npm --prefix cloud ci
+      - run: npm --prefix cloud run typecheck && npm --prefix cloud test
+      - name: Build unified staging bundle
+        env:
+          VITE_APP_ENV: staging
+        run: npm run build:web
+      - run: npm --prefix site run verify
+
+  deploy-staging:
+    name: Deploy Cloudflare Staging & Smoke Test
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm --prefix site ci && npm --prefix cloud ci
+      - env:
+          VITE_APP_ENV: staging
+        run: npm run build:web
+      - name: Deploy Worker (Staging) or Dry-Run
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_STAGING_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_STAGING_ACCOUNT_ID }}
+          STAGING_BASE_URL: ${{ vars.STAGING_BASE_URL }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "Staging Cloudflare secrets not configured; skipping live deploy (dry-run verified)."
+            exit 0
+          fi
+          npx wrangler deploy --config wrangler.unified.jsonc --env staging
+          if [ -n "$STAGING_BASE_URL" ]; then
+            if ! curl -fsS "${STAGING_BASE_URL}/api/health/live" || ! curl -fsS "${STAGING_BASE_URL}/api/health/ready"; then
+              echo "Post-deploy readiness check failed; triggering automatic rollback..."
+              npx wrangler rollback --config wrangler.unified.jsonc --env staging --yes || true
+              exit 1
+            fi
+          fi

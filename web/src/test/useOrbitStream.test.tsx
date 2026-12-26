@@ -142,10 +142,9 @@ describe("useOrbitStream authenticated fetch SSE", () => {
     });
     for (const key of [
       "dashboardSummary",
-      "dashboard",
       "workflows",
       "tasks",
-      "approvals",
+      "pendingApprovals",
       "providers",
       "analytics",
     ]) {

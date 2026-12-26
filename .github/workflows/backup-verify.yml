@@ -1,0 +1,24 @@
+name: Backup & Restore Verification
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite-backup-restore-check:
+    name: SQLite Online Backup & Restore Integrity Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify backup-sqlite.sh + sha256 + PRAGMA integrity_check
+        run: |
+          sudo apt-get update && sudo apt-get install -y sqlite3
+          mkdir -p /tmp/orbit-bkp-src /tmp/orbit-bkp-out
+          sqlite3 /tmp/orbit-bkp-src/orbit.db "PRAGMA journal_mode=WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, val TEXT); INSERT INTO t(val) VALUES ('ok');"
+          bash scripts/backup-sqlite.sh /tmp/orbit-bkp-src/orbit.db /tmp/orbit-bkp-out
+          sha256sum -c /tmp/orbit-bkp-out/orbit-*.db.sha256
+          sqlite3 /tmp/orbit-bkp-out/orbit-*.db "SELECT val FROM t;" | grep -q "^ok$"

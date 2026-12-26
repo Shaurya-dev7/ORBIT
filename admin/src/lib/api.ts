@@ -1,7 +1,6 @@
 export interface AdminCredentials {
   jwtToken?: string;
   devEmail?: string;
-  cfAccessJwt?: string;
 }
 
 export function formatUsd(nanoUsd: number | undefined | null): string {
@@ -48,9 +47,6 @@ export class AdminApiClient {
       h["authorization"] = `Bearer ${this.creds.jwtToken}`;
     } else if (this.creds.devEmail) {
       h["x-orbit-admin-dev-user"] = this.creds.devEmail;
-    }
-    if (this.creds.cfAccessJwt) {
-      h["cf-access-jwt-assertion"] = this.creds.cfAccessJwt;
     }
     if (reason) {
       h["x-admin-reason"] = reason;

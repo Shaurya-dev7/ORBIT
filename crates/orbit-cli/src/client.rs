@@ -16,6 +16,18 @@ use orbit_protocol::{
 use reqwest::Method;
 use uuid::Uuid;
 
+fn pct_encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 #[derive(Debug)]
 pub struct CliApiError {
     pub code: String,
@@ -259,10 +271,10 @@ impl OrbitHttpClient {
     ) -> anyhow::Result<Vec<StateSummaryDto>> {
         let mut qs = Vec::new();
         if let Some(s) = scope {
-            qs.push(format!("scope_kind={s}"));
+            qs.push(format!("scope_kind={}", pct_encode(s)));
         }
         if let Some(id) = scope_id {
-            qs.push(format!("scope_id={id}"));
+            qs.push(format!("scope_id={}", pct_encode(id)));
         }
         let path = if qs.is_empty() {
             "/v1/state".to_string()
@@ -280,7 +292,12 @@ impl OrbitHttpClient {
     ) -> anyhow::Result<StateEntryResponse> {
         self.request_json::<(), _>(
             Method::GET,
-            &format!("/v1/state/{scope}/{scope_id}/{key}"),
+            &format!(
+                "/v1/state/{}/{}/{}",
+                pct_encode(scope),
+                pct_encode(scope_id),
+                pct_encode(key)
+            ),
             None,
         )
         .await
@@ -353,7 +370,7 @@ impl OrbitHttpClient {
         let req = SetModelHealthRequest { health };
         self.request_json(
             Method::POST,
-            &format!("/v1/models/{model_id}/health"),
+            &format!("/v1/models/{}/health", pct_encode(model_id)),
             Some(&req),
         )
         .await
@@ -429,7 +446,7 @@ impl OrbitHttpClient {
         tenant_id: Option<&str>,
     ) -> anyhow::Result<ListApiKeysResponse> {
         let path = match tenant_id {
-            Some(tid) => format!("/v1/auth/keys?tenant_id={tid}"),
+            Some(tid) => format!("/v1/auth/keys?tenant_id={}", pct_encode(tid)),
             None => "/v1/auth/keys".to_string(),
         };
         self.request_json::<(), _>(Method::GET, &path, None).await
@@ -447,7 +464,7 @@ impl OrbitHttpClient {
     ) -> anyhow::Result<AuditExportResponse> {
         let mut params = Vec::new();
         if let Some(s) = since {
-            params.push(format!("since={s}"));
+            params.push(format!("since={}", pct_encode(s)));
         }
         if let Some(l) = limit {
             params.push(format!("limit={l}"));

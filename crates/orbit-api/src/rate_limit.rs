@@ -175,9 +175,104 @@ impl ApiRateLimiter {
     }
 }
 
+pub const HTTP_LATENCY_BUCKETS_SECS: [f64; 11] = [
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
+
+#[derive(Debug, Clone, Default)]
+pub struct HttpLatencySnapshot {
+    pub bucket_counts: [u64; 11],
+    pub total_count: u64,
+    pub sum_secs: f64,
+    pub count_2xx: u64,
+    pub count_4xx: u64,
+    pub count_5xx: u64,
+    pub p50_ms: f64,
+    pub p95_ms: f64,
+    pub p99_ms: f64,
+    pub error_rate_pct: f64,
+}
+
+#[derive(Debug)]
+pub struct HttpLatencyTracker {
+    bucket_counts: [u64; 11],
+    total_count: u64,
+    sum_secs: f64,
+    count_2xx: u64,
+    count_4xx: u64,
+    count_5xx: u64,
+    recent_ms: VecDeque<f64>,
+}
+
+impl Default for HttpLatencyTracker {
+    fn default() -> Self {
+        Self {
+            bucket_counts: [0; 11],
+            total_count: 0,
+            sum_secs: 0.0,
+            count_2xx: 0,
+            count_4xx: 0,
+            count_5xx: 0,
+            recent_ms: VecDeque::with_capacity(512),
+        }
+    }
+}
+
+impl HttpLatencyTracker {
+    pub fn record(&mut self, duration_secs: f64, status_code: u16) {
+        self.total_count += 1;
+        self.sum_secs += duration_secs;
+        for (idx, bound) in HTTP_LATENCY_BUCKETS_SECS.iter().enumerate() {
+            if duration_secs <= *bound {
+                self.bucket_counts[idx] += 1;
+            }
+        }
+        match status_code {
+            500..=599 => self.count_5xx += 1,
+            400..=499 => self.count_4xx += 1,
+            _ => self.count_2xx += 1,
+        }
+        if self.recent_ms.len() >= 512 {
+            self.recent_ms.pop_front();
+        }
+        self.recent_ms.push_back(duration_secs * 1000.0);
+    }
+
+    #[must_use]
+    pub fn snapshot(&self) -> HttpLatencySnapshot {
+        let mut sorted: Vec<f64> = self.recent_ms.iter().copied().collect();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        let pct = |q: f64| -> f64 {
+            if sorted.is_empty() {
+                return 0.0;
+            }
+            let idx = ((sorted.len() as f64 - 1.0) * q).round() as usize;
+            sorted[idx.min(sorted.len() - 1)]
+        };
+        let error_rate_pct = if self.total_count == 0 {
+            0.0
+        } else {
+            (self.count_5xx as f64 / self.total_count as f64) * 100.0
+        };
+        HttpLatencySnapshot {
+            bucket_counts: self.bucket_counts,
+            total_count: self.total_count,
+            sum_secs: self.sum_secs,
+            count_2xx: self.count_2xx,
+            count_4xx: self.count_4xx,
+            count_5xx: self.count_5xx,
+            p50_ms: pct(0.50),
+            p95_ms: pct(0.95),
+            p99_ms: pct(0.99),
+            error_rate_pct,
+        }
+    }
+}
+
 /// Shared runtime operational state (rate limiter + GC counters + optional `/metrics` bearer token + license guard).
 pub struct OpsRuntimeState {
     pub rate_limiter: Arc<ApiRateLimiter>,
+    pub http_latency: Arc<Mutex<HttpLatencyTracker>>,
     pub gc_runs_total: AtomicU64,
     pub gc_rows_reclaimed_total: AtomicU64,
     pub gc_artifacts_reclaimed_total: AtomicU64,
@@ -197,14 +292,7 @@ pub struct OpsRuntimeState {
     pub sysinfo_system: Arc<std::sync::Mutex<sysinfo::System>>,
 }
 
-fn vault_master_key_from_env() -> Option<[u8; 32]> {
-    let raw = std::env::var("ORBIT_VAULT_MASTER_KEY").ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    orbit_core::parse_vault_master_key_hex(trimmed).ok()
-}
+use orbit_gateway::vault_master_key_from_env;
 
 fn cloud_credits_from_env() -> bool {
     std::env::var("ORBIT_CLOUD_CREDITS_ENABLED")
@@ -236,6 +324,7 @@ impl OpsRuntimeState {
         sys.refresh_memory();
         Self {
             rate_limiter: Arc::new(ApiRateLimiter::from_env(auth_mode)),
+            http_latency: Arc::new(Mutex::new(HttpLatencyTracker::default())),
             gc_runs_total: AtomicU64::new(0),
             gc_rows_reclaimed_total: AtomicU64::new(0),
             gc_artifacts_reclaimed_total: AtomicU64::new(0),
@@ -271,6 +360,7 @@ impl OpsRuntimeState {
         sys.refresh_memory();
         Self {
             rate_limiter,
+            http_latency: Arc::new(Mutex::new(HttpLatencyTracker::default())),
             gc_runs_total: AtomicU64::new(0),
             gc_rows_reclaimed_total: AtomicU64::new(0),
             gc_artifacts_reclaimed_total: AtomicU64::new(0),

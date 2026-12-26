@@ -49,23 +49,14 @@ def orbit_openai_client_kwargs(
     if ctx.traceparent:
         headers["traceparent"] = ctx.traceparent
 
-    extra_body: dict[str, Any] = {}
-    if routing_policy is not None:
-        extra_body["routing_policy"] = routing_policy
-    if cache_policy is not None:
-        extra_body["cache_policy"] = cache_policy
-
     token = getattr(ctx, "_task_token", None) or os.environ.get(
         "ORBIT_TASK_TOKEN", "orbit-managed"
     )
-    kwargs: dict[str, Any] = {
+    return {
         "base_url": f"{base}/v1",
         "api_key": token,
         "default_headers": headers,
     }
-    if extra_body:
-        kwargs["default_query"] = {}
-    return kwargs
 
 
 @dataclass

@@ -2,7 +2,10 @@
   "name": "orbit-neon-root",
   "private": true,
   "scripts": {
+    "dev": "node scripts/dev-unified.mjs",
+    "preview:unified": "node scripts/dev-unified.mjs --preview",
     "build": "npm --prefix cloud run build",
+    "build:web": "node scripts/build-unified.mjs",
     "test": "npm --prefix cloud test"
   },
   "dependencies": {

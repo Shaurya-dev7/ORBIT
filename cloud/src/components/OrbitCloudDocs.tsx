@@ -17,6 +17,8 @@ import "./OrbitCloudDocs.css";
 
 interface OrbitCloudDocsProps {
   siteBaseUrl: string;
+  isAuthenticated?: boolean;
+  needsOnboarding?: boolean;
   onBackHome: () => void;
   onOpenAuth: (mode?: "signin" | "signup") => void;
 }
@@ -79,18 +81,28 @@ const BYOK_PROVIDERS = [
   "openai",
   "anthropic",
   "gemini",
-  "nvidia_nim",
-  "openrouter",
-  "groq",
-  "deepseek",
   "xai",
+  "deepseek",
   "mistral",
-  "together",
+  "cohere",
+  "openrouter",
+  "nvidia",
+  "groq",
+  "cerebras",
+  "sambanova",
   "fireworks",
+  "together",
+  "deepinfra",
+  "perplexity",
+  "huggingface",
+  "moonshot",
+  "cloudflare",
+  "azure_openai",
   "bedrock",
   "vertex",
-  "azure_openai",
   "ollama",
+  "lmstudio",
+  "vllm",
 ];
 
 const MCP_TOOLS = [
@@ -157,17 +169,27 @@ const NAV_SECTIONS = [
   { id: "errors", label: "Error Codes", icon: ShieldAlert },
 ];
 
-export function OrbitCloudDocs({ siteBaseUrl, onBackHome, onOpenAuth }: OrbitCloudDocsProps) {
+export function OrbitCloudDocs({
+  siteBaseUrl,
+  isAuthenticated = false,
+  needsOnboarding = false,
+  onBackHome,
+  onOpenAuth,
+}: OrbitCloudDocsProps) {
   const [query, setQuery] = useState("");
   const [sdkLang, setSdkLang] = useState<SdkLang>("python");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState("quickstart");
 
   const copyText = (id: string, text: string) => {
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopiedId(id);
-      window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
-    });
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedId(id);
+        window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+      })
+      .catch(() => undefined);
   };
 
   const filteredErrors = useMemo(() => {
@@ -209,11 +231,19 @@ export function OrbitCloudDocs({ siteBaseUrl, onBackHome, onOpenAuth }: OrbitClo
             <a href={`${siteBaseUrl}/pricing/`} className="ocd-nav-link">
               Pricing
             </a>
-            <button type="button" className="ocd-nav-link" onClick={() => onOpenAuth("signin")}>
-              Sign In
-            </button>
+            {!isAuthenticated && !needsOnboarding && (
+              <button type="button" className="ocd-nav-link" onClick={() => onOpenAuth("signin")}>
+                Sign In
+              </button>
+            )}
             <button type="button" className="ocd-nav-cta" onClick={() => onOpenAuth("signup")}>
-              <span>Get Started</span>
+              <span>
+                {needsOnboarding
+                  ? "Complete Profile"
+                  : isAuthenticated
+                    ? "Open Console"
+                    : "Get Started"}
+              </span>
               <ArrowRight size={14} aria-hidden="true" />
             </button>
           </nav>
