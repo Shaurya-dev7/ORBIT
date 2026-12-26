@@ -475,6 +475,7 @@ async fn main() {
         budget_override: None,
         deadline_at: None,
         required_tags: vec![],
+        auto_inject_parent_context: true,
     }];
     let mut fan_keys = Vec::with_capacity(23);
     for i in 0..23 {
@@ -495,6 +496,7 @@ async fn main() {
             budget_override: None,
             deadline_at: None,
             required_tags: vec![],
+            auto_inject_parent_context: true,
         });
         fan_keys.push(key);
     }
@@ -528,6 +530,7 @@ async fn main() {
         budget_override: None,
         deadline_at: None,
         required_tags: vec![],
+        auto_inject_parent_context: true,
     });
     let dag_res: SubmitDagResponse = http
         .post(format!("{base}/v1/workflows/dag"))

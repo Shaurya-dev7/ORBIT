@@ -1751,6 +1751,7 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                         GatewayError::AllProvidersCoolingDown { .. } => {
                             "PROVIDERS_COOLING_DOWN".to_string()
                         }
+                        GatewayError::Configuration { body, .. } => body.error.code.clone(),
                     };
                     ordered[index] = Some(BatchToolResultDto {
                         index,

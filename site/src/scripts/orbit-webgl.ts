@@ -153,10 +153,31 @@ function createLetterTexture(letter: string): { texture: THREE.CanvasTexture; ca
 export function initWebGLStage(canvas: HTMLCanvasElement | null, reducedMotion: boolean): WebGLController | null {
   if (!canvas || reducedMotion) return null;
 
+  // Probe WebGL availability before instantiating Three.js so software/headless
+  // runners without a GPU skip gracefully without emitting console errors.
+  let gl: WebGL2RenderingContext | WebGLRenderingContext | null = null;
+  try {
+    gl =
+      (canvas.getContext("webgl2", {
+        alpha: true,
+        antialias: true,
+        powerPreference: "high-performance",
+      }) as WebGL2RenderingContext | null) ||
+      (canvas.getContext("webgl", {
+        alpha: true,
+        antialias: true,
+        powerPreference: "high-performance",
+      }) as WebGLRenderingContext | null);
+  } catch {
+    return null;
+  }
+  if (!gl) return null;
+
   let renderer: THREE.WebGLRenderer;
   try {
     renderer = new THREE.WebGLRenderer({
       canvas,
+      context: gl,
       alpha: true,
       antialias: true,
       powerPreference: "high-performance",

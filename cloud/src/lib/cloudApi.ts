@@ -248,6 +248,23 @@ export function createCloudApi(opts: CloudApiClientOptions) {
       const suffix = qs.toString() ? `?${qs.toString()}` : "";
       return request<T>(`/api/cloud/workflows${suffix}`, { method: "GET", signal });
     },
+    listGatewayRuns: <T = Record<string, unknown>>(
+      params?: { project_id?: string; limit?: number },
+      signal?: AbortSignal,
+    ) => {
+      const qs = new URLSearchParams();
+      if (params?.project_id && params.project_id !== "all") {
+        qs.set("project_id", params.project_id);
+      }
+      if (params?.limit) qs.set("limit", String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return request<T>(`/api/cloud/gateway-runs${suffix}`, { method: "GET", signal });
+    },
+    getGatewayRun: <T = Record<string, unknown>>(runId: string, signal?: AbortSignal) =>
+      request<T>(`/api/cloud/gateway-runs/${encodeURIComponent(runId)}`, {
+        method: "GET",
+        signal,
+      }),
     getWorkflow: <T = Record<string, unknown>>(workflowId: string, signal?: AbortSignal) =>
       request<T>(`/api/cloud/workflows/${encodeURIComponent(workflowId)}`, { method: "GET", signal }),
     getExecutionEvents: <T = Record<string, unknown>>(executionId: string, signal?: AbortSignal) =>

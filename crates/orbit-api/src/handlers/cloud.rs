@@ -1955,8 +1955,23 @@ pub async fn create_tenant_project_handler(
 ) -> Result<(StatusCode, Json<ProjectDto>), ApiError> {
     let rid = req_id(&headers);
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
-    let slug = validate_project_slug(&req.slug)
+    let raw_slug = if req.slug.trim().is_empty() {
+        orbit_core::slugify_project_name(&req.name)
+    } else {
+        req.slug.clone()
+    };
+    let slug = validate_project_slug(&raw_slug)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(ref cfg_raw) = req.routing_config_json {
+        serde_json::from_str::<orbit_core::ProjectRoutingConfig>(cfg_raw).map_err(|e| {
+            ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: format!("invalid routing_config_json: {e}"),
+                }),
+                rid,
+            )
+        })?;
+    }
     let name = validate_key_display_name(&req.name)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     if let Some(budget) = req.daily_budget_nano_usd {
@@ -2045,6 +2060,16 @@ pub async fn update_tenant_project_handler(
         .map(ProjectStatus::parse)
         .transpose()
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(Some(ref cfg_raw)) = req.routing_config_json {
+        serde_json::from_str::<orbit_core::ProjectRoutingConfig>(cfg_raw).map_err(|e| {
+            ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: format!("invalid routing_config_json: {e}"),
+                }),
+                rid,
+            )
+        })?;
+    }
 
     let updated = state
         .store

@@ -12,6 +12,7 @@ import type { PendingApprovalsData } from "./components/ApprovalsView";
 import { ConnectOrbitPanel } from "./components/ConnectOrbitPanel";
 import { SectionSkeleton } from "./components/SectionSkeleton";
 import { TwoFactorCard } from "./components/TwoFactorCard";
+import { GatewayHandoffRunsPanel } from "./components/GatewayHandoffRunsPanel";
 import type { ExecutionEventItem, WorkflowItem } from "./components/LiveRunsView";
 import { OrbitAuthPage } from "./components/OrbitAuthPage";
 import { OrbitCloudLanding } from "./components/OrbitCloudLanding";
@@ -42,6 +43,7 @@ const ProfileSettingsView = React.lazy(() =>
 import {
   createConsoleApi,
   type ConsoleSummary,
+  type GatewayRunRecord,
   type TenantDashboardData,
 } from "./lib/consoleApi";
 import { createCloudApi } from "./lib/cloudApi";
@@ -361,6 +363,10 @@ function AppInner() {
   const [workflowsData, setWorkflowsData] = useState<WorkflowItem[]>([]);
   const [workflowsLoading, setWorkflowsLoading] = useState(false);
   const [workflowsError, setWorkflowsError] = useState<string | null>(null);
+  const [gatewayRunsData, setGatewayRunsData] = useState<GatewayRunRecord[]>([]);
+  const [gatewayRunsLoading, setGatewayRunsLoading] = useState(false);
+  const [gatewayRunsError, setGatewayRunsError] = useState<string | null>(null);
+  const [gatewayRunsProjectFilter, setGatewayRunsProjectFilter] = useState<string>("all");
   const [auditRange, setAuditRange] = useState<"24h" | "7d" | "30d" | "all">("7d");
   const [auditResult, setAuditResult] = useState<{
     event_count: number;
@@ -723,14 +729,40 @@ function AppInner() {
     },
   });
 
+  const loadGatewayRuns = useCallback(
+    async (projectId: string = gatewayRunsProjectFilter) => {
+      if (authState !== "authenticated" || !bootstrap?.onboarding_completed) return;
+      setGatewayRunsLoading(true);
+      setGatewayRunsError(null);
+      try {
+        const res = await consoleApi.listGatewayRuns({ project_id: projectId, limit: 50 });
+        setGatewayRunsData(res.runs ?? []);
+      } catch (e) {
+        setGatewayRunsError(e instanceof Error ? e.message : "Failed to load gateway handoffs");
+      } finally {
+        setGatewayRunsLoading(false);
+      }
+    },
+    [authState, bootstrap?.onboarding_completed, consoleApi, gatewayRunsProjectFilter],
+  );
+
   useEffect(() => {
     if (authState === "authenticated" && bootstrap?.onboarding_completed) {
       void loadApprovals();
       if (accountNav === "runs") {
         void loadWorkflows();
+        void loadGatewayRuns(gatewayRunsProjectFilter);
       }
     }
-  }, [authState, bootstrap?.onboarding_completed, accountNav, loadApprovals, loadWorkflows]);
+  }, [
+    authState,
+    bootstrap?.onboarding_completed,
+    accountNav,
+    loadApprovals,
+    loadWorkflows,
+    loadGatewayRuns,
+    gatewayRunsProjectFilter,
+  ]);
 
   const bootstrapRef = useRef(bootstrap);
   bootstrapRef.current = bootstrap;
@@ -1921,6 +1953,20 @@ function AppInner() {
               await loadWorkflows();
             }}
             onOpenConnect={() => handleAccountNav("mcp")}
+            gatewayRunsPanel={
+              <GatewayHandoffRunsPanel
+                runs={gatewayRunsData}
+                projects={consoleSummary?.projects ?? []}
+                loading={gatewayRunsLoading}
+                error={gatewayRunsError}
+                selectedProjectId={gatewayRunsProjectFilter}
+                onProjectFilterChange={(pid) => {
+                  setGatewayRunsProjectFilter(pid);
+                  void loadGatewayRuns(pid);
+                }}
+                onRefresh={() => void loadGatewayRuns(gatewayRunsProjectFilter)}
+              />
+            }
           />
         )}
 

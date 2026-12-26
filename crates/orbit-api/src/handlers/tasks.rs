@@ -936,6 +936,7 @@ pub async fn get_workflow_summary(
             .map(|e| DagEdgeDto {
                 task_id: e.task_id,
                 depends_on_task_id: e.depends_on_task_id,
+                auto_inject_parent_context: true,
             })
             .collect(),
         barriers: summary.barriers.into_iter().map(barrier_to_dto).collect(),

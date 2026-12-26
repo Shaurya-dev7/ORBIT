@@ -1208,6 +1208,26 @@ pub trait StateStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<(), StateError>;
 
+    async fn save_gateway_run(
+        &self,
+        record: &orbit_core::GatewayRunHandoffRecord,
+    ) -> Result<(), StateError>;
+
+    async fn get_gateway_run(
+        &self,
+        tenant_id: &TenantId,
+        run_id: &str,
+    ) -> Result<Option<orbit_core::GatewayRunHandoffRecord>, StateError>;
+
+    async fn list_gateway_runs_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        project_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<orbit_core::GatewayRunHandoffRecord>, StateError>;
+
+    async fn purge_expired_gateway_runs(&self, now: OffsetDateTime) -> Result<u64, StateError>;
+
     async fn get_or_create_credit_account(
         &self,
         tenant_id: &TenantId,
@@ -2812,6 +2832,7 @@ pub async fn run_gc_pass(
 ) -> Result<GcReport, StateError> {
     let expired_state_deleted = store.purge_expired_shared_state(now).await?;
     let expired_cache_deleted = store.purge_expired_llm_cache(now).await?;
+    let _expired_gateway_runs_deleted = store.purge_expired_gateway_runs(now).await?;
     let old_events_deleted = if cfg.event_retention_days > 0 {
         let cutoff = now - time::Duration::days(cfg.event_retention_days as i64);
         store.purge_events_older_than(cutoff).await?

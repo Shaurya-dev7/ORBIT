@@ -205,6 +205,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
             DagNodeSpec {
                 node_key: "b".into(),
@@ -217,6 +218,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
         ],
     };

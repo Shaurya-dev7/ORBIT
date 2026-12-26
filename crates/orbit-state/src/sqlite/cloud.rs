@@ -2071,4 +2071,146 @@ impl SqliteStore {
             })
             .collect()
     }
+
+    pub(super) async fn save_gateway_run_impl(
+        &self,
+        record: &orbit_core::GatewayRunHandoffRecord,
+    ) -> Result<(), StateError> {
+        let parents_json = serde_json::to_string(&record.parent_run_ids)?;
+        let taint_json = serde_json::to_string(&record.taint_state)?;
+        let created_at = fmt_ts(record.created_at)?;
+        let expires_at = fmt_ts(record.expires_at)?;
+        let mut tx = self.begin_immediate().await?;
+        sqlx::query(
+            "INSERT INTO gateway_runs (
+                run_id, tenant_id, project_id, role, selected_key_name,
+                selected_provider, selected_model, parent_run_ids_json, summary_text,
+                artifact_digest, payload_bytes, taint_state_json, created_at, expires_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             ON CONFLICT(run_id) DO UPDATE SET
+                summary_text = excluded.summary_text,
+                artifact_digest = excluded.artifact_digest,
+                payload_bytes = excluded.payload_bytes,
+                taint_state_json = excluded.taint_state_json,
+                expires_at = excluded.expires_at",
+        )
+        .bind(&record.run_id)
+        .bind(record.tenant_id.as_str())
+        .bind(record.project_id.as_deref())
+        .bind(record.role.as_deref())
+        .bind(record.selected_key_name.as_deref())
+        .bind(&record.selected_provider)
+        .bind(&record.selected_model)
+        .bind(&parents_json)
+        .bind(&record.summary_text)
+        .bind(record.artifact_digest.as_ref().map(|d| d.as_str()))
+        .bind(record.payload_bytes as i64)
+        .bind(&taint_json)
+        .bind(&created_at)
+        .bind(&expires_at)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn get_gateway_run_impl(
+        &self,
+        tenant_id: &TenantId,
+        run_id: &str,
+    ) -> Result<Option<orbit_core::GatewayRunHandoffRecord>, StateError> {
+        let row = sqlx::query(
+            "SELECT run_id, tenant_id, project_id, role, selected_key_name,
+                    selected_provider, selected_model, parent_run_ids_json, summary_text,
+                    artifact_digest, payload_bytes, taint_state_json, created_at, expires_at
+             FROM gateway_runs
+             WHERE tenant_id = ?1 AND run_id = ?2
+             LIMIT 1",
+        )
+        .bind(tenant_id.as_str())
+        .bind(run_id)
+        .fetch_optional(&self.reader_pool)
+        .await?;
+        row.map(|r| row_to_gateway_run(&r)).transpose()
+    }
+
+    pub(super) async fn list_gateway_runs_for_tenant_impl(
+        &self,
+        tenant_id: &TenantId,
+        project_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<orbit_core::GatewayRunHandoffRecord>, StateError> {
+        let lim = i64::from(limit.clamp(1, 500));
+        let rows = if let Some(pid) = project_id {
+            sqlx::query(
+                "SELECT run_id, tenant_id, project_id, role, selected_key_name,
+                        selected_provider, selected_model, parent_run_ids_json, summary_text,
+                        artifact_digest, payload_bytes, taint_state_json, created_at, expires_at
+                 FROM gateway_runs
+                 WHERE tenant_id = ?1 AND project_id = ?2
+                 ORDER BY created_at DESC
+                 LIMIT ?3",
+            )
+            .bind(tenant_id.as_str())
+            .bind(pid)
+            .bind(lim)
+            .fetch_all(&self.reader_pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT run_id, tenant_id, project_id, role, selected_key_name,
+                        selected_provider, selected_model, parent_run_ids_json, summary_text,
+                        artifact_digest, payload_bytes, taint_state_json, created_at, expires_at
+                 FROM gateway_runs
+                 WHERE tenant_id = ?1
+                 ORDER BY created_at DESC
+                 LIMIT ?2",
+            )
+            .bind(tenant_id.as_str())
+            .bind(lim)
+            .fetch_all(&self.reader_pool)
+            .await?
+        };
+        rows.iter().map(row_to_gateway_run).collect()
+    }
+
+    pub(super) async fn purge_expired_gateway_runs_impl(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<u64, StateError> {
+        let now_str = fmt_ts(now)?;
+        let mut tx = self.begin_immediate().await?;
+        let res = sqlx::query("DELETE FROM gateway_runs WHERE expires_at <= ?1")
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(res.rows_affected())
+    }
+}
+
+fn row_to_gateway_run(
+    r: &sqlx::sqlite::SqliteRow,
+) -> Result<orbit_core::GatewayRunHandoffRecord, StateError> {
+    let parents_json: String = r.try_get("parent_run_ids_json")?;
+    let taint_json: String = r.try_get("taint_state_json")?;
+    let digest_opt: Option<String> = r.try_get("artifact_digest")?;
+    Ok(orbit_core::GatewayRunHandoffRecord {
+        run_id: r.try_get("run_id")?,
+        tenant_id: TenantId::new(r.try_get::<String, _>("tenant_id")?)?,
+        project_id: r.try_get("project_id")?,
+        role: r.try_get("role")?,
+        selected_key_name: r.try_get("selected_key_name")?,
+        selected_provider: r.try_get("selected_provider")?,
+        selected_model: r.try_get("selected_model")?,
+        parent_run_ids: serde_json::from_str(&parents_json)?,
+        summary_text: r.try_get("summary_text")?,
+        artifact_digest: digest_opt
+            .map(|d| orbit_core::ContentDigest::new(&d))
+            .transpose()?,
+        payload_bytes: r.try_get::<i64, _>("payload_bytes")?.max(0) as u64,
+        taint_state: serde_json::from_str(&taint_json)?,
+        created_at: parse_ts(&r.try_get::<String, _>("created_at")?)?,
+        expires_at: parse_ts(&r.try_get::<String, _>("expires_at")?)?,
+    })
 }

@@ -17,7 +17,7 @@ fn postgres_rls_migration_is_fail_closed_across_all_multitenant_tables() {
         "tenant_guardrails",
         "tenant_members",
         "tenant_invites",
-        "gateway_usage_events",
+        "tenant_gateway_usage_events",
     ];
 
     for tbl in required_tables {
@@ -123,4 +123,86 @@ fn postgres_store_satisfies_rls_bypass_event_tenant_and_fencing_parity() {
         pg_admin.contains("self.begin_system_tx().await?"),
         "Postgres admin cross-tenant queries must use begin_system_tx"
     );
+}
+
+#[test]
+fn postgres_rls_migration_columns_exist_in_cumulative_schema() {
+    let migrations_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations_pg");
+    let mut files: Vec<_> = std::fs::read_dir(&migrations_dir)
+        .expect("read migrations_pg")
+        .filter_map(|e| e.ok().map(|p| p.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sql"))
+        .collect();
+    files.sort();
+
+    let mut all_tables = std::collections::BTreeSet::new();
+    let mut tables_with_tenant_id = std::collections::BTreeSet::new();
+
+    for path in files {
+        let content = std::fs::read_to_string(&path).expect("read migration sql");
+        let mut current_create_table: Option<String> = None;
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.starts_with("--") || line.is_empty() {
+                continue;
+            }
+            let lower = line.to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("create table if not exists ") {
+                let tbl = rest
+                    .split(|c: char| c.is_whitespace() || c == '(')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                if !tbl.is_empty() {
+                    all_tables.insert(tbl.clone());
+                    current_create_table = Some(tbl);
+                }
+            } else if let Some(rest) = lower.strip_prefix("create table ") {
+                let tbl = rest
+                    .split(|c: char| c.is_whitespace() || c == '(')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                if !tbl.is_empty() {
+                    all_tables.insert(tbl.clone());
+                    current_create_table = Some(tbl);
+                }
+            }
+            if let Some(ref tbl) = current_create_table {
+                if lower.starts_with("tenant_id ") || lower.contains(" tenant_id ") {
+                    tables_with_tenant_id.insert(tbl.clone());
+                }
+                if line.ends_with(");") {
+                    current_create_table = None;
+                }
+            }
+            if lower.starts_with("alter table ")
+                && lower.contains("add column")
+                && lower.contains("tenant_id")
+            {
+                if let Some(tbl) = lower
+                    .strip_prefix("alter table ")
+                    .and_then(|r| r.split_whitespace().next())
+                {
+                    tables_with_tenant_id.insert(tbl.to_string());
+                }
+            }
+        }
+    }
+
+    let rls_sql = include_str!("../migrations_pg/0024_rls_fail_closed_hardening.sql");
+    let start = rls_sql
+        .find("tables TEXT[] := ARRAY[")
+        .expect("ARRAY[ in 0024");
+    let end = rls_sql[start..].find("];").expect("]; in 0024") + start;
+    for raw_tbl in rls_sql[start..end].split('\'').skip(1).step_by(2) {
+        assert!(
+            all_tables.contains(raw_tbl),
+            "0024_rls_fail_closed_hardening.sql references unknown table '{raw_tbl}'"
+        );
+        assert!(
+            tables_with_tenant_id.contains(raw_tbl),
+            "0024_rls_fail_closed_hardening.sql applies tenant_id RLS policy to '{raw_tbl}', which has no tenant_id column in cumulative migrations_pg/"
+        );
+    }
 }

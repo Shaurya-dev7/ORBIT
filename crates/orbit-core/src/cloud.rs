@@ -1243,7 +1243,11 @@ pub struct ProjectRecord {
     pub protection_enabled: bool,
     pub pii_preset_override: Option<String>,
     pub routing_mode: ProjectRoutingMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "allowed_provider_key_ids"
+    )]
     pub pinned_provider_key_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -1301,4 +1305,457 @@ pub fn evaluate_project_daily_budget(
         });
     }
     Ok(limit - next_spent)
+}
+
+/// Role-based route target inside `ProjectRoutingConfig`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleRouteTarget {
+    pub provider_key_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub fallback_key_ids: Vec<String>,
+}
+
+/// Structured project routing configuration stored in `tenant_projects.routing_config_json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectRoutingConfig {
+    #[serde(default)]
+    pub role_routes: std::collections::BTreeMap<String, RoleRouteTarget>,
+    #[serde(default)]
+    pub allow_model_override: bool,
+}
+
+/// Derives a valid lowercase project slug from a human display name when `slug` is omitted.
+#[must_use]
+pub fn slugify_project_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.len() < 2 {
+        "project".to_string()
+    } else if out.len() > 64 {
+        out[..64].trim_end_matches('-').to_string()
+    } else {
+        out
+    }
+}
+
+/// Parses `@<key_alias>/<upstream_model>` shorthand into `(alias, upstream_model)`.
+#[must_use]
+pub fn parse_key_alias_model(raw_model: &str) -> Option<(String, String)> {
+    let trimmed = raw_model.trim();
+    let rest = trimmed.strip_prefix('@')?;
+    let (alias, upstream) = rest.split_once('/')?;
+    let alias = alias.trim();
+    let upstream = upstream.trim();
+    if alias.is_empty() || upstream.is_empty() {
+        return None;
+    }
+    Some((alias.to_string(), upstream.to_string()))
+}
+
+/// Fail-fast configuration/routing error codes returned before any upstream HTTP call (`$0.00` charged).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayRouteFailureCode {
+    TenantByokRequired,
+    ProviderKeyMissing,
+    ProjectKeyNotPinned,
+    ProjectScopeMismatch,
+    RoleNotMapped,
+    HandoffRunNotFound,
+    HandoffScopeMismatch,
+    HandoffExpired,
+}
+
+impl GatewayRouteFailureCode {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::TenantByokRequired => "TENANT_BYOK_REQUIRED",
+            Self::ProviderKeyMissing => "PROVIDER_KEY_MISSING",
+            Self::ProjectKeyNotPinned => "PROJECT_KEY_NOT_PINNED",
+            Self::ProjectScopeMismatch => "PROJECT_SCOPE_MISMATCH",
+            Self::RoleNotMapped => "ROLE_NOT_MAPPED",
+            Self::HandoffRunNotFound => "HANDOFF_RUN_NOT_FOUND",
+            Self::HandoffScopeMismatch => "HANDOFF_SCOPE_MISMATCH",
+            Self::HandoffExpired => "HANDOFF_EXPIRED",
+        }
+    }
+
+    #[must_use]
+    pub const fn http_status(&self) -> u16 {
+        match self {
+            Self::RoleNotMapped => 400,
+            Self::TenantByokRequired
+            | Self::ProviderKeyMissing
+            | Self::ProjectKeyNotPinned
+            | Self::ProjectScopeMismatch
+            | Self::HandoffScopeMismatch => 403,
+            Self::HandoffRunNotFound => 404,
+            Self::HandoffExpired => 410,
+        }
+    }
+}
+
+/// Structured, zero-secret fail-fast routing rejection from `resolve_project_route`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatewayRouteFailure {
+    pub code: GatewayRouteFailureCode,
+    pub param: String,
+    pub message: String,
+    pub requested_model: String,
+    pub resolved_provider: String,
+    pub project: Option<String>,
+    pub available_providers: Vec<String>,
+    pub available_key_names: Vec<String>,
+    pub pinned_key_names: Vec<String>,
+    pub configured_roles: Vec<String>,
+    pub suggested_fixes: Vec<String>,
+}
+
+/// Deterministic routing output from `resolve_project_route`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedProjectRoute {
+    pub ordered_key_ids: Vec<String>,
+    pub primary_key_name: String,
+    pub resolved_provider: String,
+    pub final_model: String,
+    pub alias_matched: bool,
+}
+
+fn collect_unique_providers_and_names(keys: &[&TenantProviderKey]) -> (Vec<String>, Vec<String>) {
+    let mut providers = Vec::new();
+    let mut names = Vec::new();
+    for k in keys {
+        if !providers.iter().any(|p| p == &k.provider) {
+            providers.push(k.provider.clone());
+        }
+        names.push(k.name.clone());
+    }
+    (providers, names)
+}
+
+/// Pure, deterministic project & workspace BYOK key/role/alias router.
+/// Never reads env vars, disk, or system clock, and never includes secret material in errors.
+#[allow(clippy::result_large_err)]
+pub fn resolve_project_route(
+    project: Option<&ProjectRecord>,
+    workspace_keys: &[TenantProviderKey],
+    requested_model: &str,
+    resolved_model_provider: &str,
+    role_header: Option<&str>,
+) -> Result<ResolvedProjectRoute, GatewayRouteFailure> {
+    let enabled_workspace_keys: Vec<&TenantProviderKey> =
+        workspace_keys.iter().filter(|k| k.enabled).collect();
+    let project_label = project.map(|p| p.slug.clone());
+
+    let pinned_ids: Option<&[String]> = project
+        .and_then(|p| p.pinned_provider_key_ids.as_deref())
+        .filter(|ids| !ids.is_empty());
+
+    let allowed_keys: Vec<&TenantProviderKey> = enabled_workspace_keys
+        .iter()
+        .copied()
+        .filter(|k| {
+            pinned_ids
+                .map(|ids| ids.iter().any(|id| id == &k.key_id))
+                .unwrap_or(true)
+        })
+        .collect();
+
+    let (avail_providers, avail_key_names) =
+        collect_unique_providers_and_names(&enabled_workspace_keys);
+    let pinned_key_names: Vec<String> = if pinned_ids.is_some() {
+        allowed_keys.iter().map(|k| k.name.clone()).collect()
+    } else {
+        Vec::new()
+    };
+
+    let routing_cfg: ProjectRoutingConfig = project
+        .and_then(|p| p.routing_config_json.as_deref())
+        .and_then(|raw| serde_json::from_str::<ProjectRoutingConfig>(raw).ok())
+        .unwrap_or_default();
+    let configured_roles: Vec<String> = routing_cfg.role_routes.keys().cloned().collect();
+
+    if enabled_workspace_keys.is_empty() {
+        return Err(GatewayRouteFailure {
+            code: GatewayRouteFailureCode::TenantByokRequired,
+            param: "model".to_string(),
+            message: format!(
+                "No enabled BYOK provider keys are configured in this workspace for model '{requested_model}' (resolved provider '{resolved_model_provider}'). No upstream call was made ($0.00 charged)."
+            ),
+            requested_model: requested_model.to_string(),
+            resolved_provider: resolved_model_provider.to_string(),
+            project: project_label,
+            available_providers: avail_providers,
+            available_key_names: avail_key_names,
+            pinned_key_names,
+            configured_roles,
+            suggested_fixes: vec![
+                "Add and enable at least one AI provider key in ORBIT Cloud Console -> Provider Keys."
+                    .to_string(),
+            ],
+        });
+    }
+
+    // 1. Named Key Shorthand: @<key_alias>/<upstream_model>
+    if let Some((alias, upstream_model)) = parse_key_alias_model(requested_model) {
+        let matched_ws = enabled_workspace_keys
+            .iter()
+            .copied()
+            .find(|k| k.name.trim().eq_ignore_ascii_case(&alias) || k.key_id == alias);
+
+        let Some(key) = matched_ws else {
+            return Err(GatewayRouteFailure {
+                code: GatewayRouteFailureCode::ProviderKeyMissing,
+                param: "model".to_string(),
+                message: format!(
+                    "Requested key alias '@{alias}' for model '{requested_model}' does not match any enabled key in this workspace (active providers: [{}]). No upstream call was made ($0.00 charged).",
+                    avail_providers.join(", ")
+                ),
+                requested_model: requested_model.to_string(),
+                resolved_provider: resolved_model_provider.to_string(),
+                project: project_label,
+                available_providers: avail_providers,
+                available_key_names: avail_key_names.clone(),
+                pinned_key_names,
+                configured_roles,
+                suggested_fixes: vec![
+                    format!("Use one of your active key names: {}", avail_key_names.join(", ")),
+                ],
+            });
+        };
+
+        if pinned_ids.is_some() && !allowed_keys.iter().any(|k| k.key_id == key.key_id) {
+            return Err(GatewayRouteFailure {
+                code: GatewayRouteFailureCode::ProjectKeyNotPinned,
+                param: "model".to_string(),
+                message: format!(
+                    "Key '{}' (provider '{}') is excluded by this project's pinned key allow-list (pinned keys: [{}]). No upstream call was made ($0.00 charged).",
+                    key.name,
+                    key.provider,
+                    pinned_key_names.join(", ")
+                ),
+                requested_model: requested_model.to_string(),
+                resolved_provider: key.provider.clone(),
+                project: project_label,
+                available_providers: avail_providers,
+                available_key_names: avail_key_names,
+                pinned_key_names: pinned_key_names.clone(),
+                configured_roles,
+                suggested_fixes: vec![
+                    format!("Use a pinned key for this project: {}", pinned_key_names.join(", ")),
+                    "Or add this key to the project's pinned key allow-list.".to_string(),
+                ],
+            });
+        }
+
+        let mut ordered = vec![key.key_id.clone()];
+        for k in &allowed_keys {
+            if k.provider == key.provider && k.key_id != key.key_id {
+                ordered.push(k.key_id.clone());
+            }
+        }
+        return Ok(ResolvedProjectRoute {
+            ordered_key_ids: ordered,
+            primary_key_name: key.name.clone(),
+            resolved_provider: key.provider.clone(),
+            final_model: upstream_model,
+            alias_matched: true,
+        });
+    }
+
+    // 2. Role Header Routing: X-Orbit-Role
+    if let Some(raw_role) = role_header.map(str::trim).filter(|r| !r.is_empty()) {
+        let role_key = raw_role.to_ascii_lowercase();
+        let target = routing_cfg
+            .role_routes
+            .get(&role_key)
+            .or_else(|| routing_cfg.role_routes.get(raw_role));
+
+        let Some(target) = target else {
+            return Err(GatewayRouteFailure {
+                code: GatewayRouteFailureCode::RoleNotMapped,
+                param: "X-Orbit-Role".to_string(),
+                message: format!(
+                    "Role '{raw_role}' is not mapped in this project's routing rules (configured roles: [{}]). No upstream call was made ($0.00 charged).",
+                    configured_roles.join(", ")
+                ),
+                requested_model: requested_model.to_string(),
+                resolved_provider: resolved_model_provider.to_string(),
+                project: project_label,
+                available_providers: avail_providers,
+                available_key_names: avail_key_names,
+                pinned_key_names,
+                configured_roles: configured_roles.clone(),
+                suggested_fixes: vec![
+                    if configured_roles.is_empty() {
+                        "Configure role_routes on this project or omit X-Orbit-Role.".to_string()
+                    } else {
+                        format!("Use a configured role: {}", configured_roles.join(", "))
+                    },
+                ],
+            });
+        };
+
+        let Some(primary_ws) = enabled_workspace_keys
+            .iter()
+            .copied()
+            .find(|k| k.key_id == target.provider_key_id)
+        else {
+            return Err(GatewayRouteFailure {
+                code: GatewayRouteFailureCode::ProviderKeyMissing,
+                param: "X-Orbit-Role".to_string(),
+                message: format!(
+                    "Role '{raw_role}' points to a disabled or missing provider key. No upstream call was made ($0.00 charged)."
+                ),
+                requested_model: requested_model.to_string(),
+                resolved_provider: resolved_model_provider.to_string(),
+                project: project_label,
+                available_providers: avail_providers,
+                available_key_names: avail_key_names,
+                pinned_key_names,
+                configured_roles,
+                suggested_fixes: vec!["Re-enable or re-bind the role's provider key in Project Settings.".to_string()],
+            });
+        };
+
+        if pinned_ids.is_some() && !allowed_keys.iter().any(|k| k.key_id == primary_ws.key_id) {
+            return Err(GatewayRouteFailure {
+                code: GatewayRouteFailureCode::ProjectKeyNotPinned,
+                param: "X-Orbit-Role".to_string(),
+                message: format!(
+                    "Role '{raw_role}' targets key '{}' which is not in this project's pinned key allow-list (pinned keys: [{}]). No upstream call was made ($0.00 charged).",
+                    primary_ws.name,
+                    pinned_key_names.join(", ")
+                ),
+                requested_model: requested_model.to_string(),
+                resolved_provider: primary_ws.provider.clone(),
+                project: project_label,
+                available_providers: avail_providers,
+                available_key_names: avail_key_names,
+                pinned_key_names: pinned_key_names.clone(),
+                configured_roles,
+                suggested_fixes: vec![format!(
+                    "Pin '{}' to this project or remap role '{raw_role}'.",
+                    primary_ws.name
+                )],
+            });
+        }
+
+        let mut ordered = vec![primary_ws.key_id.clone()];
+        for fb in &target.fallback_key_ids {
+            if let Some(fk) = allowed_keys.iter().copied().find(|k| &k.key_id == fb) {
+                if !ordered.iter().any(|id| id == &fk.key_id) {
+                    ordered.push(fk.key_id.clone());
+                }
+            }
+        }
+        let final_model = if requested_model.trim().is_empty()
+            || requested_model.trim().eq_ignore_ascii_case("auto")
+        {
+            target
+                .default_model
+                .clone()
+                .or_else(|| project.and_then(|p| p.default_model.clone()))
+                .unwrap_or_else(|| requested_model.to_string())
+        } else {
+            requested_model.to_string()
+        };
+
+        return Ok(ResolvedProjectRoute {
+            ordered_key_ids: ordered,
+            primary_key_name: primary_ws.name.clone(),
+            resolved_provider: primary_ws.provider.clone(),
+            final_model,
+            alias_matched: false,
+        });
+    }
+
+    // 3. Standard Model / auto routing: strictly filter to keys for resolved_model_provider
+    let provider_allowed: Vec<&TenantProviderKey> = allowed_keys
+        .iter()
+        .copied()
+        .filter(|k| k.provider == resolved_model_provider)
+        .collect();
+
+    if !provider_allowed.is_empty() {
+        let mut ordered: Vec<String> = provider_allowed.iter().map(|k| k.key_id.clone()).collect();
+        let is_simple_failover = project
+            .map(|p| p.routing_mode == ProjectRoutingMode::SimpleAutoFailover)
+            .unwrap_or(true);
+        if is_simple_failover && (pinned_ids.is_none() || routing_cfg.allow_model_override) {
+            for k in &allowed_keys {
+                if k.provider != resolved_model_provider {
+                    ordered.push(k.key_id.clone());
+                }
+            }
+        }
+        return Ok(ResolvedProjectRoute {
+            ordered_key_ids: ordered,
+            primary_key_name: provider_allowed[0].name.clone(),
+            resolved_provider: resolved_model_provider.to_string(),
+            final_model: requested_model.to_string(),
+            alias_matched: false,
+        });
+    }
+
+    // Check if a workspace key for that provider exists but was excluded by project pinning
+    let workspace_has_provider = enabled_workspace_keys
+        .iter()
+        .any(|k| k.provider == resolved_model_provider);
+    if pinned_ids.is_some() && (workspace_has_provider || !routing_cfg.allow_model_override) {
+        return Err(GatewayRouteFailure {
+            code: GatewayRouteFailureCode::ProjectKeyNotPinned,
+            param: "model".to_string(),
+            message: format!(
+                "Model '{requested_model}' (resolved provider '{resolved_model_provider}') is blocked by this project's pinned key allow-list (pinned keys: [{}]). No upstream call was made ($0.00 charged).",
+                pinned_key_names.join(", ")
+            ),
+            requested_model: requested_model.to_string(),
+            resolved_provider: resolved_model_provider.to_string(),
+            project: project_label,
+            available_providers: avail_providers,
+            available_key_names: avail_key_names,
+            pinned_key_names: pinned_key_names.clone(),
+            configured_roles,
+            suggested_fixes: vec![
+                format!("Use a model supported by this project's pinned keys: {}", pinned_key_names.join(", ")),
+                "Or add a key for this provider to the project's pinned key allow-list.".to_string(),
+            ],
+        });
+    }
+
+    Err(GatewayRouteFailure {
+        code: GatewayRouteFailureCode::ProviderKeyMissing,
+        param: "model".to_string(),
+        message: format!(
+            "Requested model '{requested_model}' resolves to provider '{resolved_model_provider}', but this workspace only has active keys for [{}]. No upstream call was made ($0.00 charged).",
+            avail_providers.join(", ")
+        ),
+        requested_model: requested_model.to_string(),
+        resolved_provider: resolved_model_provider.to_string(),
+        project: project_label,
+        available_providers: avail_providers.clone(),
+        available_key_names: avail_key_names,
+        pinned_key_names,
+        configured_roles,
+        suggested_fixes: vec![
+            format!("Add an enabled '{resolved_model_provider}' BYOK key in Provider Keys."),
+            format!("Or switch model to one supported by your active providers: [{}].", avail_providers.join(", ")),
+        ],
+    })
 }

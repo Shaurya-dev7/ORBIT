@@ -139,6 +139,19 @@ impl ApiError {
             GatewayError::AllProvidersCoolingDown { retry_after_secs } => {
                 Self::providers_cooling_down(retry_after_secs, request_id)
             }
+            GatewayError::Configuration { status, body } => {
+                let mut err_body = ApiErrorResponse::new(
+                    body.error.code.clone(),
+                    body.error.message.clone(),
+                    false,
+                    request_id,
+                );
+                err_body.details = serde_json::to_value(&*body).ok();
+                ApiError {
+                    status: StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN),
+                    body: err_body,
+                }
+            }
         }
     }
 
@@ -309,6 +322,19 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if self
+            .body
+            .details
+            .as_ref()
+            .and_then(|d| d.get("error"))
+            .and_then(|e| e.get("type"))
+            .and_then(|t| t.as_str())
+            == Some("orbit_configuration_error")
+        {
+            if let Some(cfg_json) = self.body.details {
+                return (self.status, Json(cfg_json)).into_response();
+            }
+        }
         let retry_after = (self.body.code == "PROVIDERS_COOLING_DOWN")
             .then(|| {
                 self.body

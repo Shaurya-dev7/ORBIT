@@ -651,6 +651,8 @@ pub struct DagNodeSpec {
     pub input: serde_json::Value,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    #[serde(default = "default_true")]
+    pub auto_inject_parent_context: bool,
     #[serde(default)]
     pub requested_capabilities: Vec<CapabilityGrantDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -760,6 +762,8 @@ pub struct BarrierResponse {
 pub struct DagEdgeDto {
     pub task_id: TaskId,
     pub depends_on_task_id: TaskId,
+    #[serde(default = "default_true")]
+    pub auto_inject_parent_context: bool,
 }
 
 /// Summary response for `GET /v1/workflows/{workflow_id}`.
@@ -2093,7 +2097,11 @@ pub struct ProjectDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pii_preset_override: Option<String>,
     pub routing_mode: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "allowed_provider_key_ids"
+    )]
     pub pinned_provider_key_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -2110,9 +2118,50 @@ pub struct ListProjectsResponse {
     pub projects: Vec<ProjectDto>,
 }
 
+/// Deserializes `Option<Option<T>>` so that an omitted JSON field becomes `None`
+/// while an explicit JSON `null` becomes `Some(None)`.
+pub fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
+}
+
+/// `GET /v1/gateway/runs/{run_id}` DTO (zero secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayRunDto {
+    pub run_id: String,
+    pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_key_name: Option<String>,
+    pub selected_provider: String,
+    pub selected_model: String,
+    #[serde(default)]
+    pub parent_run_ids: Vec<String>,
+    pub summary_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_digest: Option<String>,
+    pub payload_bytes: u64,
+    pub taint_state: orbit_core::TaintState,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+/// `GET /v1/gateway/runs` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListGatewayRunsResponse {
+    pub runs: Vec<GatewayRunDto>,
+}
+
 /// `POST /v1/tenants/{tenant_id}/projects` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateProjectRequest {
+    #[serde(default)]
     pub slug: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2125,7 +2174,11 @@ pub struct CreateProjectRequest {
     pub pii_preset_override: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "allowed_provider_key_ids"
+    )]
     pub pinned_provider_key_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
@@ -2138,24 +2191,109 @@ pub struct CreateProjectRequest {
 pub struct UpdateProjectRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub description: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub daily_budget_nano_usd: Option<Option<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protection_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub pii_preset_override: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "allowed_provider_key_ids",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub pinned_provider_key_ids: Option<Option<Vec<String>>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub default_model: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub routing_config_json: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+}
+
+/// OpenAI-compatible fail-fast gateway configuration error details (zero secrets).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayErrorDetails {
+    pub requested_model: String,
+    pub resolved_provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub available_providers: Vec<String>,
+    pub available_key_names: Vec<String>,
+    pub pinned_key_names: Vec<String>,
+    pub configured_roles: Vec<String>,
+    pub suggested_fixes: Vec<String>,
+    pub docs_url: String,
+}
+
+/// Inner OpenAI-compatible error body for fail-fast gateway rejections.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayErrorBody {
+    #[serde(rename = "type")]
+    pub error_type: String,
+    pub code: String,
+    pub param: String,
+    pub message: String,
+    pub retryable: bool,
+    pub details: GatewayErrorDetails,
+}
+
+/// OpenAI-compatible structured fail-fast gateway error response (`{ "error": { ... } }`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayErrorResponse {
+    pub error: GatewayErrorBody,
+}
+
+impl GatewayErrorResponse {
+    #[must_use]
+    pub fn from_route_failure(f: &orbit_core::GatewayRouteFailure) -> Self {
+        let code = f.code.as_str().to_string();
+        Self {
+            error: GatewayErrorBody {
+                error_type: "orbit_configuration_error".to_string(),
+                code: code.clone(),
+                param: f.param.clone(),
+                message: f.message.clone(),
+                retryable: false,
+                details: GatewayErrorDetails {
+                    requested_model: f.requested_model.clone(),
+                    resolved_provider: f.resolved_provider.clone(),
+                    project: f.project.clone(),
+                    available_providers: f.available_providers.clone(),
+                    available_key_names: f.available_key_names.clone(),
+                    pinned_key_names: f.pinned_key_names.clone(),
+                    configured_roles: f.configured_roles.clone(),
+                    suggested_fixes: f.suggested_fixes.clone(),
+                    docs_url: format!("/docs/errors/#{code}"),
+                },
+            },
+        }
+    }
 }
 
 /// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}` response.

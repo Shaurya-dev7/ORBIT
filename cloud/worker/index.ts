@@ -1513,23 +1513,28 @@ async function handleCloudRequestInner(
       }
 
       const rawBody = await req.text();
-      let parsed: { name?: string; roles?: string[]; project_id?: string };
+      let parsed: { name?: string; roles?: string[]; project_id?: string | null };
       try {
         parsed = rawBody ? (JSON.parse(rawBody) as typeof parsed) : {};
       } catch {
         return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+      }
+      const createKeyBody: Record<string, unknown> = {
+        tenant_id: user.tenantId,
+        name: parsed.name ?? "portal-key",
+        roles: parsed.roles ?? ["operator"],
+      };
+      if (parsed.project_id === null || typeof parsed.project_id === "string") {
+        const trimmedPid =
+          typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
+        createKeyBody.project_id = trimmedPid ? trimmedPid : null;
       }
       const r = await orbitAdminFetch(
         env,
         "/v1/auth/keys",
         {
           method: "POST",
-          body: JSON.stringify({
-            tenant_id: user.tenantId,
-            name: parsed.name ?? "portal-key",
-            project_id: parsed.project_id,
-            roles: parsed.roles ?? ["operator"],
-          }),
+          body: JSON.stringify(createKeyBody),
         },
         fetchFn,
       );
@@ -1584,6 +1589,79 @@ async function handleCloudRequestInner(
     return jsonResponse(await r.json().catch(() => ({})), r.status);
   }
 
+  const sanitizeProjectPayload = (
+    raw: Record<string, unknown>,
+    isUpdate: boolean,
+  ): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (!isUpdate && typeof raw.slug === "string") {
+      out.slug = raw.slug;
+    }
+    if (typeof raw.name === "string") {
+      out.name = raw.name;
+    }
+    if ("description" in raw) {
+      out.description = raw.description === null ? null : String(raw.description ?? "");
+    }
+    if ("daily_budget_nano_usd" in raw) {
+      // Preserve explicit null (Unlimited) and exact integer nano_usd — never inject a default cap.
+      out.daily_budget_nano_usd =
+        raw.daily_budget_nano_usd === null || raw.daily_budget_nano_usd === undefined
+          ? null
+          : Number(raw.daily_budget_nano_usd);
+    } else if (!isUpdate) {
+      out.daily_budget_nano_usd = null;
+    }
+    if (typeof raw.protection_enabled === "boolean") {
+      out.protection_enabled = raw.protection_enabled;
+    }
+    if ("pii_preset_override" in raw) {
+      out.pii_preset_override =
+        raw.pii_preset_override === null || raw.pii_preset_override === undefined
+          ? null
+          : String(raw.pii_preset_override);
+    }
+    if (
+      raw.routing_mode === "simple_auto_failover" ||
+      raw.routing_mode === "advanced_role_routing"
+    ) {
+      out.routing_mode = raw.routing_mode;
+    }
+    const pinnedRaw =
+      "pinned_provider_key_ids" in raw
+        ? raw.pinned_provider_key_ids
+        : "allowed_provider_key_ids" in raw
+          ? raw.allowed_provider_key_ids
+          : undefined;
+    if (pinnedRaw !== undefined) {
+      if (pinnedRaw === null) {
+        out.pinned_provider_key_ids = null;
+      } else if (Array.isArray(pinnedRaw)) {
+        out.pinned_provider_key_ids = pinnedRaw.filter((v): v is string => typeof v === "string");
+      }
+    }
+    if ("default_model" in raw) {
+      out.default_model =
+        raw.default_model === null || raw.default_model === undefined || raw.default_model === ""
+          ? null
+          : String(raw.default_model);
+    }
+    if (typeof raw.routing_config_json === "string" || raw.routing_config_json === null) {
+      out.routing_config_json = raw.routing_config_json;
+    } else if ("role_routes" in raw || "allow_model_override" in raw) {
+      const cfg: Record<string, unknown> = {
+        role_routes:
+          raw.role_routes && typeof raw.role_routes === "object" ? raw.role_routes : {},
+        allow_model_override: Boolean(raw.allow_model_override),
+      };
+      out.routing_config_json = JSON.stringify(cfg);
+    }
+    if (isUpdate && typeof raw.status === "string") {
+      out.status = raw.status;
+    }
+    return out;
+  };
+
   if (path === "/api/cloud/projects") {
     if (req.method === "GET") {
       const r = await orbitTenantFetch(
@@ -1597,16 +1675,18 @@ async function handleCloudRequestInner(
     }
     if (req.method === "POST") {
       const bodyText = await req.text();
+      let parsed: Record<string, unknown>;
       try {
-        JSON.parse(bodyText);
+        parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
       } catch {
         return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
       }
+      const sanitized = sanitizeProjectPayload(parsed, false);
       const r = await orbitTenantFetch(
         env,
         user,
         `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects`,
-        { method: "POST", body: bodyText },
+        { method: "POST", body: JSON.stringify(sanitized) },
         fetchFn,
       );
       return jsonResponse(await r.json().catch(() => ({})), r.status);
@@ -1687,18 +1767,20 @@ async function handleCloudRequestInner(
     }
 
     const projectId = decodeURIComponent(path.slice("/api/cloud/projects/".length));
-    if (req.method === "PATCH") {
+    if (req.method === "PATCH" || req.method === "PUT") {
       const bodyText = await req.text();
+      let parsed: Record<string, unknown>;
       try {
-        JSON.parse(bodyText);
+        parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
       } catch {
         return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
       }
+      const sanitized = sanitizeProjectPayload(parsed, true);
       const r = await orbitTenantFetch(
         env,
         user,
         `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}`,
-        { method: "PATCH", body: bodyText },
+        { method: "PATCH", body: JSON.stringify(sanitized) },
         fetchFn,
       );
       return jsonResponse(await r.json().catch(() => ({})), r.status);
@@ -1868,6 +1950,30 @@ async function handleCloudRequestInner(
       user,
       `/v1/tools/${encodeURIComponent(toolName)}/approve-pin`,
       { method: "POST", body: bodyText || "{}" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  // ── Gateway Run Handoff Lineage (Phase P2/P3) ───────────────────────────
+  if (path === "/api/cloud/gateway-runs" && req.method === "GET") {
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/gateway/runs${url.search}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path.startsWith("/api/cloud/gateway-runs/") && req.method === "GET") {
+    const runId = decodeURIComponent(path.slice("/api/cloud/gateway-runs/".length)).trim();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/gateway/runs/${encodeURIComponent(runId)}`,
+      { method: "GET" },
       fetchFn,
     );
     return jsonResponse(await r.json().catch(() => ({})), r.status);

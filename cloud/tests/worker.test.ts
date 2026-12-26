@@ -1987,4 +1987,183 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(calls.some((c) => c.url.endsWith("/projects/prj_123/memory") && c.method === "GET")).toBe(true);
     expect(calls.some((c) => c.url.endsWith("/projects/prj_123/memory") && c.method === "DELETE")).toBe(true);
   });
+
+  it("Phase P3: preserves optional null budgets, maps allowed_provider_key_ids, forwards role_routes, API key scope, gateway-runs, and structured gateway errors", async () => {
+    const captured: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    const p3Fetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const parsedBody =
+        typeof init?.body === "string" && init.body
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+      captured.push({ url, method, body: parsedBody });
+
+      if (url.endsWith("/v1/auth/keys") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            key: { key_id: "k_p3", name: parsedBody?.name ?? "k", project_id: parsedBody?.project_id ?? null },
+            plaintext_key: "orb_p3_test",
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(
+          JSON.stringify({ onboarding_completed: true, profile: { notification_preferences: { security_key_alerts: false } } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/v1/gateway/runs/run_2")) {
+        return new Response(
+          JSON.stringify({ run_id: "run_2", role: "coder", parent_run_ids: ["run_1"] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/v1/gateway/runs")) {
+        return new Response(
+          JSON.stringify({ runs: [{ run_id: "run_2", role: "coder", parent_run_ids: ["run_1"] }] }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/projects/proj_err")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              type: "orbit_configuration_error",
+              code: "PROVIDER_KEY_MISSING",
+              param: "model",
+              message: "No active key for gemini.",
+              retryable: false,
+              details: {
+                requested_model: "gemini-4-neon",
+                resolved_provider: "gemini",
+                project: "alpha",
+                available_providers: ["openai"],
+                available_key_names: ["OpenAI Main"],
+                pinned_key_names: ["OpenAI Main"],
+                configured_roles: ["researcher"],
+                suggested_fixes: ["Add a Gemini provider key"],
+                docs_url: "/docs/errors/#PROVIDER_KEY_MISSING",
+              },
+            },
+          }),
+          { status: 400 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // 1. POST /api/cloud/projects without budget forwards explicit null
+    const createRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/projects", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "p3@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ slug: "alpha", name: "Alpha" }),
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    expect(createRes.status).toBe(200);
+    const createCall = captured.find((c) => c.url.endsWith("/projects") && c.method === "POST");
+    expect(createCall?.body?.daily_budget_nano_usd).toBeNull();
+
+    // 2. PATCH /api/cloud/projects/:id maps allowed_provider_key_ids -> pinned_provider_key_ids,
+    // preserves explicit null budget, and serializes role_routes + allow_model_override
+    const patchRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/projects/proj_1", {
+        method: "PATCH",
+        headers: { "x-orbit-dev-user": "p3@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({
+          daily_budget_nano_usd: null,
+          routing_mode: "advanced_role_routing",
+          allowed_provider_key_ids: ["k1", "k2", "k3"],
+          allow_model_override: false,
+          role_routes: {
+            researcher: { provider_key_id: "k1", default_model: "gemini-4-neon" },
+            coder: { provider_key_id: "k2", default_model: "gpt-6.2-sol" },
+          },
+        }),
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    expect(patchRes.status).toBe(200);
+    const patchCall = captured.find((c) => c.url.endsWith("/projects/proj_1") && c.method === "PATCH");
+    expect(patchCall?.body?.daily_budget_nano_usd).toBeNull();
+    expect(patchCall?.body?.pinned_provider_key_ids).toEqual(["k1", "k2", "k3"]);
+    expect(patchCall?.body?.routing_mode).toBe("advanced_role_routing");
+    const cfg = JSON.parse(String(patchCall?.body?.routing_config_json)) as {
+      allow_model_override: boolean;
+      role_routes: Record<string, { provider_key_id: string }>;
+    };
+    expect(cfg.allow_model_override).toBe(false);
+    expect(cfg.role_routes.researcher.provider_key_id).toBe("k1");
+    expect(cfg.role_routes.coder.provider_key_id).toBe("k2");
+
+    // 3. POST /api/cloud/api-keys forwards both null (shared) and project_id (locked)
+    await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "p3@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "shared-key", project_id: null }),
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "p3@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "locked-key", project_id: "proj_1" }),
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    const userKeyCalls = captured.filter(
+      (c) => c.url.endsWith("/v1/auth/keys") && c.method === "POST" && c.body?.name !== "orbit-cloud-portal-bff",
+    );
+    expect(userKeyCalls.find((c) => c.body?.name === "shared-key")?.body?.project_id).toBeNull();
+    expect(userKeyCalls.find((c) => c.body?.name === "locked-key")?.body?.project_id).toBe("proj_1");
+
+    // 4. GET /api/cloud/gateway-runs and /:runId forward query params cleanly
+    const runsRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/gateway-runs?project_id=proj_1&limit=25", {
+        method: "GET",
+        headers: { "x-orbit-dev-user": "p3@acme.io" },
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    expect(runsRes.status).toBe(200);
+    expect(
+      captured.some((c) => c.url.endsWith("/v1/gateway/runs?project_id=proj_1&limit=25")),
+    ).toBe(true);
+
+    const runRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/gateway-runs/run_2", {
+        method: "GET",
+        headers: { "x-orbit-dev-user": "p3@acme.io" },
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    expect(runRes.status).toBe(200);
+    expect(captured.some((c) => c.url.endsWith("/v1/gateway/runs/run_2"))).toBe(true);
+
+    // 5. Structured GatewayErrorResponse passes through unmodified
+    const errRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/projects/proj_err", {
+        method: "PATCH",
+        headers: { "x-orbit-dev-user": "p3@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "Bad" }),
+      }),
+      BASE_ENV,
+      p3Fetch,
+    );
+    expect(errRes.status).toBe(400);
+    const errBody = (await errRes.json()) as { error?: { code?: string; details?: { resolved_provider?: string } } };
+    expect(errBody.error?.code).toBe("PROVIDER_KEY_MISSING");
+    expect(errBody.error?.details?.resolved_provider).toBe("gemini");
+  });
 });

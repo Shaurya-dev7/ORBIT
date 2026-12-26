@@ -111,6 +111,15 @@ class TaskContext:
         # Local counter so tests/demos can observe whether a step actually executed or replayed
         self.executed_steps: list[str] = []
 
+    @property
+    def parent_handoff(self) -> dict[str, Any] | None:
+        """Auto-injected upstream DAG parent handoff bundle (`_orbit_handoff`), if present."""
+        if isinstance(self.input, dict):
+            handoff = self.input.get("_orbit_handoff")
+            if isinstance(handoff, dict):
+                return handoff
+        return None
+
     def _make_envelope(self, payload: dict[str, Any]) -> IpcEnvelope:
         req_id = uuid4()
         return IpcEnvelope(

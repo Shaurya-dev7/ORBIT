@@ -4,6 +4,15 @@
 -- System/bootstrap paths that intentionally span tenants must explicitly set
 -- SET LOCAL orbit.bypass_rls = '1' within a scoped transaction.
 
+-- Ensure child/meter tables covered by RLS carry tenant_id and backfill from parent tasks.
+ALTER TABLE checkpoints ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
+UPDATE checkpoints c
+SET tenant_id = t.tenant_id
+FROM tasks t
+WHERE c.task_id = t.task_id
+  AND c.tenant_id <> t.tenant_id;
+CREATE INDEX IF NOT EXISTS idx_checkpoints_tenant ON checkpoints(tenant_id);
+
 DO $$
 DECLARE
     tbl TEXT;
@@ -16,14 +25,20 @@ DECLARE
         'events',
         'shared_state',
         'checkpoints',
+        'providers',
+        'task_steering_directives',
         'tenant_provider_keys',
-        'tenant_projects',
+        'tenant_credit_accounts',
         'tenant_credit_ledger',
-        'billing_invoices',
         'tenant_guardrails',
+        'tenant_profiles',
+        'payment_checkout_orders',
+        'billing_invoices',
+        'tenant_alert_watermarks',
         'tenant_members',
         'tenant_invites',
-        'gateway_usage_events'
+        'tenant_projects',
+        'tenant_gateway_usage_events'
     ];
 BEGIN
     FOREACH tbl IN ARRAY tables LOOP

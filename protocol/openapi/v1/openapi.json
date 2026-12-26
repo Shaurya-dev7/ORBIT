@@ -1901,6 +1901,69 @@
         }
       }
     },
+    "/v1/gateway/runs": {
+      "get": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "List recent gateway handoff runs (X-Orbit-Run-Id / X-Orbit-Context-From / X-Orbit-Context-Applied)",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of gateway handoff runs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/gateway/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Get metadata and parent lineage for one gateway handoff run",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gateway handoff run record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/v1/embeddings": {
       "post": {
         "tags": [

@@ -1010,6 +1010,7 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
             DagNodeSpec {
                 node_key: "b1_child".into(),
@@ -1022,6 +1023,7 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
             DagNodeSpec {
                 node_key: "b2_ok".into(),
@@ -1034,6 +1036,7 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
         ],
     };
@@ -1079,6 +1082,7 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
             DagNodeSpec {
                 node_key: "gate_wait".into(),
@@ -1091,6 +1095,7 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
             DagNodeSpec {
                 node_key: "sibling_wait".into(),
@@ -1103,6 +1108,7 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
                 budget_override: None,
                 deadline_at: None,
                 required_tags: vec![],
+                auto_inject_parent_context: true,
             },
         ],
     };

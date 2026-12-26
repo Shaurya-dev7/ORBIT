@@ -59,6 +59,12 @@ pub enum GatewayError {
 
     #[error("all eligible providers are cooling down; retry after {retry_after_secs}s")]
     AllProvidersCoolingDown { retry_after_secs: u64 },
+
+    #[error("{}", .body.error.message)]
+    Configuration {
+        status: u16,
+        body: Box<orbit_protocol::GatewayErrorResponse>,
+    },
 }
 
 /// Request passed to [`LlmGateway::chat_completions`].
@@ -76,6 +82,10 @@ pub struct LlmProxyRequest {
 pub struct ProjectDispatchContext {
     pub project_id: Option<String>,
     pub pinned_provider_key_ids: Option<Vec<String>>,
+    pub project: Option<orbit_core::ProjectRecord>,
+    pub role_header: Option<String>,
+    pub context_from: Vec<String>,
+    pub locked_project_id: Option<String>,
 }
 
 /// RAII guard that releases an active `NanoUsd` reservation if a gateway call
@@ -419,6 +429,12 @@ pub struct LlmProxyResponse {
     pub tokens_exact: bool,
     #[serde(default)]
     pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub context_applied: Vec<String>,
+    #[serde(default)]
+    pub context_taint: orbit_core::TaintState,
 }
 
 /// Streaming SSE response returned by [`LlmGateway::chat_completions_stream`].
@@ -436,6 +452,9 @@ pub struct LlmStreamResponse {
     pub cached_prompt_tokens: u64,
     pub sticky_provider_used: bool,
     pub pii_redacted_count: usize,
+    pub run_id: Option<String>,
+    pub context_applied: Vec<String>,
+    pub context_taint: orbit_core::TaintState,
 }
 
 /// Gateway configuration.
@@ -899,6 +918,198 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
         self.vault.register_scrub_only(&plaintext);
         Ok(zeroize::Zeroizing::new(plaintext))
+    }
+
+    async fn resolve_and_inject_handoff(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_ctx: Option<&ProjectDispatchContext>,
+        upstream_body: &mut serde_json::Value,
+        task_id: TaskId,
+        now: OffsetDateTime,
+    ) -> Result<(Vec<String>, orbit_core::TaintState), GatewayError> {
+        let Some(ctx) = project_ctx else {
+            return Ok((Vec::new(), orbit_core::TaintState::Clean));
+        };
+        if ctx.context_from.is_empty() {
+            return Ok((Vec::new(), orbit_core::TaintState::Clean));
+        }
+
+        let mut parents = Vec::with_capacity(ctx.context_from.len());
+        let requested_model = upstream_body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let project_slug = ctx
+            .project
+            .as_ref()
+            .map(|p| p.slug.clone())
+            .or_else(|| ctx.project_id.clone());
+
+        for run_id in &ctx.context_from {
+            let Some(rec) = self.store.get_gateway_run(tenant_id, run_id).await? else {
+                let failure = orbit_core::GatewayRouteFailure {
+                    code: orbit_core::GatewayRouteFailureCode::HandoffRunNotFound,
+                    param: "X-Orbit-Context-From".to_string(),
+                    message: format!(
+                        "Upstream gateway run '{run_id}' was not found in this workspace. No upstream call was made ($0.00 charged)."
+                    ),
+                    requested_model,
+                    resolved_provider: "unknown".to_string(),
+                    project: project_slug,
+                    available_providers: Vec::new(),
+                    available_key_names: Vec::new(),
+                    pinned_key_names: Vec::new(),
+                    configured_roles: Vec::new(),
+                    suggested_fixes: vec![
+                        "Verify X-Orbit-Context-From references a valid X-Orbit-Run-Id from the same workspace."
+                            .to_string(),
+                    ],
+                };
+                return Err(GatewayError::Configuration {
+                    status: failure.code.http_status(),
+                    body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                        &failure,
+                    )),
+                });
+            };
+
+            if let Some(ref locked_pid) = ctx.locked_project_id {
+                if rec.project_id.as_deref() != Some(locked_pid.as_str()) {
+                    let failure = orbit_core::GatewayRouteFailure {
+                        code: orbit_core::GatewayRouteFailureCode::HandoffScopeMismatch,
+                        param: "X-Orbit-Context-From".to_string(),
+                        message: format!(
+                            "This API key is locked to project '{locked_pid}' and cannot consume handoff context from run '{run_id}'. No upstream call was made ($0.00 charged)."
+                        ),
+                        requested_model,
+                        resolved_provider: rec.selected_provider.clone(),
+                        project: project_slug,
+                        available_providers: Vec::new(),
+                        available_key_names: Vec::new(),
+                        pinned_key_names: Vec::new(),
+                        configured_roles: Vec::new(),
+                        suggested_fixes: vec![
+                            "Use a shared workspace ORBIT API key or reference a run from the same project."
+                                .to_string(),
+                        ],
+                    };
+                    return Err(GatewayError::Configuration {
+                        status: failure.code.http_status(),
+                        body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                            &failure,
+                        )),
+                    });
+                }
+            }
+
+            if now > rec.expires_at {
+                let failure = orbit_core::GatewayRouteFailure {
+                    code: orbit_core::GatewayRouteFailureCode::HandoffExpired,
+                    param: "X-Orbit-Context-From".to_string(),
+                    message: format!(
+                        "Upstream gateway run '{run_id}' has expired. No upstream call was made ($0.00 charged)."
+                    ),
+                    requested_model,
+                    resolved_provider: rec.selected_provider.clone(),
+                    project: project_slug,
+                    available_providers: Vec::new(),
+                    available_key_names: Vec::new(),
+                    pinned_key_names: Vec::new(),
+                    configured_roles: Vec::new(),
+                    suggested_fixes: vec![
+                        "Re-run the upstream step to generate a fresh X-Orbit-Run-Id.".to_string(),
+                    ],
+                };
+                return Err(GatewayError::Configuration {
+                    status: failure.code.http_status(),
+                    body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                        &failure,
+                    )),
+                });
+            }
+
+            parents.push(rec);
+        }
+
+        let (handoff_text, joined_taint) = orbit_core::build_gateway_handoff_message(
+            &parents,
+            orbit_core::DEFAULT_HANDOFF_INLINE_BYTES,
+        );
+        if let Some(msgs) = upstream_body
+            .get_mut("messages")
+            .and_then(|v| v.as_array_mut())
+        {
+            orbit_core::inject_handoff_preserving_prefix(msgs, handoff_text);
+        }
+        if joined_taint.is_tainted() {
+            let _ = self
+                .store
+                .update_task_taint(task_id, &joined_taint, now)
+                .await;
+        }
+        Ok((ctx.context_from.clone(), joined_taint))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn persist_gateway_run_handoff(
+        &self,
+        run_id: String,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        project_ctx: Option<&ProjectDispatchContext>,
+        selected_key_name: Option<String>,
+        selected_provider: String,
+        selected_model: String,
+        parent_run_ids: Vec<String>,
+        context_taint: orbit_core::TaintState,
+        raw_output_text: &str,
+        now: OffsetDateTime,
+    ) {
+        let scrubbed = self.vault.redact(raw_output_text);
+        let payload_bytes = scrubbed.len() as u64;
+        let mut artifact_digest = None;
+        let summary_text = if scrubbed.len() > orbit_core::HANDOFF_OFFLOAD_THRESHOLD_BYTES {
+            if let Some(ref arts) = self.artifacts {
+                if let Ok(orbit_core::PayloadRef::Blob { digest, .. }) =
+                    arts.put_bytes(scrubbed.as_bytes()).await
+                {
+                    artifact_digest = Some(digest);
+                }
+            }
+            orbit_core::truncate_utf8_bytes(&scrubbed, orbit_core::DEFAULT_HANDOFF_INLINE_BYTES)
+        } else {
+            scrubbed
+        };
+
+        let task_taint = self
+            .store
+            .get_task(task_id)
+            .await
+            .ok()
+            .flatten()
+            .map(|t| t.taint_state)
+            .unwrap_or_default();
+        let final_taint = task_taint.merge_from(&context_taint);
+
+        let rec = orbit_core::GatewayRunHandoffRecord {
+            run_id,
+            tenant_id: tenant_id.clone(),
+            project_id: project_ctx.and_then(|c| c.project_id.clone()),
+            role: project_ctx.and_then(|c| c.role_header.clone()),
+            selected_key_name,
+            selected_provider,
+            selected_model,
+            parent_run_ids,
+            summary_text,
+            artifact_digest,
+            payload_bytes,
+            taint_state: final_taint,
+            created_at: now,
+            expires_at: now + time::Duration::hours(24),
+        };
+        let _ = self.store.save_gateway_run(&rec).await;
     }
 
     async fn resolve_provider_secret_for_tenant(
@@ -1558,6 +1769,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         output_tokens: 0,
                         tokens_exact: false,
                         latency_ms: 0,
+                        run_id: None,
+                        context_applied: Vec::new(),
+                        context_taint: orbit_core::TaintState::Clean,
                     });
                 }
                 return Err(CoreError::ReplayRecordingMissing {
@@ -1602,6 +1816,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 output_tokens: 0,
                                 tokens_exact: false,
                                 latency_ms: 0,
+                                run_id: None,
+                                context_applied: Vec::new(),
+                                context_taint: orbit_core::TaintState::Clean,
                             });
                         }
                     }
@@ -1671,6 +1888,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                             output_tokens: 0,
                                             tokens_exact: false,
                                             latency_ms: 0,
+                                            run_id: None,
+                                            context_applied: Vec::new(),
+                                            context_taint: orbit_core::TaintState::Clean,
                                         });
                                     }
                                 }
@@ -1742,6 +1962,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 output_tokens: 0,
                                 tokens_exact: false,
                                 latency_ms: 0,
+                                run_id: None,
+                                context_applied: Vec::new(),
+                                context_taint: orbit_core::TaintState::Clean,
                             });
                         }
                     }
@@ -1848,6 +2071,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     output_tokens: 0,
                     tokens_exact: false,
                     latency_ms: 0,
+                    run_id: None,
+                    context_applied: Vec::new(),
+                    context_taint: orbit_core::TaintState::Clean,
                 });
             }
         }
@@ -2018,6 +2244,21 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 .await;
             return Err(CoreError::VelocityWatchdogTripped { reason: detail }.into());
         }
+        let handoff_tenant_id = self
+            .store
+            .get_task_tenant(req.task_id)
+            .await?
+            .unwrap_or_default();
+        let (context_applied, context_taint) = self
+            .resolve_and_inject_handoff(
+                &handoff_tenant_id,
+                project_ctx.as_ref(),
+                &mut upstream_body,
+                req.task_id,
+                now,
+            )
+            .await?;
+
         let estimated_delta = BudgetDelta {
             cost_nano_usd: est_cost,
             input_tokens: est_in_tokens,
@@ -2387,68 +2628,88 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .list_tenant_provider_keys_encrypted(&tenant_id)
             .await?;
 
-        if !all_named_keys.is_empty() {
-            let pinned_ids = project_ctx
-                .as_ref()
-                .and_then(|c| c.pinned_provider_key_ids.as_ref())
-                .filter(|v| !v.is_empty());
-
-            let enabled_keys: Vec<_> = all_named_keys
-                .into_iter()
-                .filter(|k| {
-                    k.enabled
-                        && pinned_ids
-                            .map(|ids| ids.iter().any(|id| id == &k.key_id))
-                            .unwrap_or(true)
+        if !all_named_keys.is_empty()
+            || self
+                .require_tenant_byok
+                .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            let ws_key_meta: Vec<orbit_core::TenantProviderKey> = all_named_keys
+                .iter()
+                .map(|k| orbit_core::TenantProviderKey {
+                    key_id: k.key_id.clone(),
+                    tenant_id: k.tenant_id.clone(),
+                    name: k.name.clone(),
+                    provider: k.provider.clone(),
+                    key_hint: k.key_hint.clone(),
+                    key_version: i64::from(k.key_version),
+                    priority_rank: k.priority_rank,
+                    enabled: k.enabled,
+                    role_tags: k.role_tags.clone(),
+                    starting_balance_nano_usd: None,
+                    provider_reported_remaining_nano_usd: None,
+                    last_health_status: k.last_health_status.clone(),
+                    last_health_checked_at: k.last_health_checked_at,
+                    last_health_http_status: k.last_health_http_status,
+                    last_health_message: k.last_health_message.clone(),
+                    created_at: k.created_at,
+                    updated_at: k.updated_at,
                 })
                 .collect();
-
-            if enabled_keys.is_empty() {
-                res_guard.disarm();
-                let reason_code = if pinned_ids.is_some() {
-                    "PROJECT_NO_ELIGIBLE_PROVIDER_KEY"
-                } else {
-                    "byok_key_required"
-                };
-                res_guard.disarm();
-                self.release_and_audit(
-                    res_id,
-                    wf_id,
-                    req.task_id,
-                    req.attempt_epoch,
-                    exec_mode,
-                    reason_code,
-                )
-                .await;
-                let action = if pinned_ids.is_some() {
-                    format!(
-                        "PROJECT_NO_ELIGIBLE_PROVIDER_KEY: tenant '{tenant_id}' has no enabled pinned BYOK provider keys for this project"
-                    )
-                } else {
-                    format!(
-                        "byok_key_required: tenant '{tenant_id}' has no enabled BYOK provider keys"
-                    )
-                };
-                return Err(GatewayError::Core(CoreError::PermissionDenied { action }));
-            }
 
             let primary_model = candidate_chain
                 .first()
                 .cloned()
                 .unwrap_or_else(|| active_model.clone());
-            let reg_model = catalog_models.iter().find(|m| m.model_id == primary_model);
-            let (primary_provider, primary_upstream_model) =
-                resolve_provider_and_model(&primary_model, reg_model, &providers);
-
-            // Order: keys for the primary provider first (priority_rank ASC), then cross-provider fallback keys
-            let mut ordered_keys: Vec<_> = enabled_keys
+            let probe_model_name = orbit_core::parse_key_alias_model(&primary_model)
+                .map(|(_, m)| m)
+                .unwrap_or_else(|| primary_model.clone());
+            let reg_model_probe = catalog_models
                 .iter()
-                .filter(|k| k.provider == primary_provider)
-                .cloned()
-                .collect();
-            for k in &enabled_keys {
-                if k.provider != primary_provider {
-                    ordered_keys.push(k.clone());
+                .find(|m| m.model_id == probe_model_name);
+            let (inferred_provider, _) =
+                resolve_provider_and_model(&probe_model_name, reg_model_probe, &providers);
+
+            let route = match orbit_core::resolve_project_route(
+                project_ctx.as_ref().and_then(|c| c.project.as_ref()),
+                &ws_key_meta,
+                &primary_model,
+                &inferred_provider,
+                project_ctx.as_ref().and_then(|c| c.role_header.as_deref()),
+            ) {
+                Ok(r) => r,
+                Err(failure) => {
+                    res_guard.disarm();
+                    self.release_and_audit(
+                        res_id,
+                        wf_id,
+                        req.task_id,
+                        req.attempt_epoch,
+                        exec_mode,
+                        failure.code.as_str(),
+                    )
+                    .await;
+                    return Err(GatewayError::Configuration {
+                        status: failure.code.http_status(),
+                        body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                            &failure,
+                        )),
+                    });
+                }
+            };
+
+            active_model = route.final_model.clone();
+            active_provider = route.resolved_provider.clone();
+            let reg_model = catalog_models.iter().find(|m| m.model_id == active_model);
+            let (primary_provider, primary_upstream_model) = if route.alias_matched {
+                (route.resolved_provider.clone(), route.final_model.clone())
+            } else {
+                resolve_provider_and_model(&active_model, reg_model, &providers)
+            };
+
+            let mut ordered_keys = Vec::with_capacity(route.ordered_key_ids.len());
+            for kid in &route.ordered_key_ids {
+                if let Some(enc_key) = all_named_keys.iter().find(|k| &k.key_id == kid) {
+                    ordered_keys.push(enc_key.clone());
                 }
             }
 
@@ -3481,6 +3742,26 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
         }
 
+        let run_id = format!("run_{}", Uuid::new_v4().simple());
+        let assistant_text = extract_assistant_text(&parsed_json);
+        let settle_now_handoff = OffsetDateTime::now_utc();
+        self.persist_gateway_run_handoff(
+            run_id.clone(),
+            &tenant_id,
+            req.task_id,
+            project_ctx.as_ref(),
+            selected_key_name.clone(),
+            selected_provider_used
+                .clone()
+                .unwrap_or_else(|| active_provider.clone()),
+            active_model.clone(),
+            context_applied.clone(),
+            context_taint.clone(),
+            &assistant_text,
+            settle_now_handoff,
+        )
+        .await;
+
         Ok(LlmProxyResponse {
             body: parsed_json,
             replayed: false,
@@ -3504,6 +3785,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             output_tokens: usage.output_tokens,
             tokens_exact: usage.usage_source == UsageSource::Measured,
             latency_ms: usage.latency_ms,
+            run_id: Some(run_id),
+            context_applied,
+            context_taint,
         })
     }
 
@@ -3793,6 +4077,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         output_tokens: 0,
                         tokens_exact: false,
                         latency_ms: 0,
+                        run_id: None,
+                        context_applied: Vec::new(),
+                        context_taint: orbit_core::TaintState::Clean,
                     });
                 }
             }
@@ -4067,6 +4354,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             output_tokens: 0,
             tokens_exact: false,
             latency_ms: 0,
+            run_id: None,
+            context_applied: Vec::new(),
+            context_taint: orbit_core::TaintState::Clean,
         })
     }
 
@@ -4076,6 +4366,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
     pub async fn chat_completions_stream(
         self: &Arc<Self>,
         req: LlmProxyRequest,
+    ) -> Result<LlmStreamResponse, GatewayError> {
+        self.chat_completions_stream_with_project(req, None).await
+    }
+
+    pub async fn chat_completions_stream_with_project(
+        self: &Arc<Self>,
+        req: LlmProxyRequest,
+        project_ctx: Option<ProjectDispatchContext>,
     ) -> Result<LlmStreamResponse, GatewayError> {
         let req_start = Instant::now();
         let now = OffsetDateTime::now_utc();
@@ -4315,6 +4613,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     cached_prompt_tokens: 0,
                                     sticky_provider_used: false,
                                     pii_redacted_count: 0,
+                                    run_id: None,
+                                    context_applied: Vec::new(),
+                                    context_taint: orbit_core::TaintState::Clean,
                                 });
                             }
                         }
@@ -4378,6 +4679,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cached_prompt_tokens: 0,
                                 sticky_provider_used: false,
                                 pii_redacted_count: 0,
+                                run_id: None,
+                                context_applied: Vec::new(),
+                                context_taint: orbit_core::TaintState::Clean,
                             });
                         }
                     }
@@ -4459,6 +4763,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     cached_prompt_tokens: 0,
                     sticky_provider_used: false,
                     pii_redacted_count: 0,
+                    run_id: None,
+                    context_applied: Vec::new(),
+                    context_taint: orbit_core::TaintState::Clean,
                 });
             }
         }
@@ -4575,6 +4882,21 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
             }
         }
+
+        let handoff_tenant_id = self
+            .store
+            .get_task_tenant(req.task_id)
+            .await?
+            .unwrap_or_default();
+        let (context_applied, context_taint) = self
+            .resolve_and_inject_handoff(
+                &handoff_tenant_id,
+                project_ctx.as_ref(),
+                &mut upstream_body,
+                req.task_id,
+                now,
+            )
+            .await?;
 
         // 5. Atomic Budget Pre-Reservation (INV-04)
         let req_bytes_len = serde_json::to_vec(&upstream_body)
@@ -4813,6 +5135,12 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     let step_key_clone = req.step_key.clone();
                     let cache_key_clone = cache_key_opt.clone();
                     let cache_ttl = cache_policy.ttl_seconds;
+                    let run_id = format!("run_{}", Uuid::new_v4().simple());
+                    let run_id_clone = run_id.clone();
+                    let tenant_id_clone = tenant_id.clone();
+                    let project_ctx_clone = project_ctx.clone();
+                    let context_applied_clone = context_applied.clone();
+                    let context_taint_clone = context_taint.clone();
                     let req_digest_clone = req_digest.clone();
                     let cand_upstream_clone = cand_upstream_model.clone();
                     let active_model_res = active_model.clone();
@@ -5235,6 +5563,22 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             })
                             .await;
 
+                        let stream_text = extract_assistant_text(&parsed_json);
+                        gw.persist_gateway_run_handoff(
+                            run_id_clone,
+                            &tenant_id_clone,
+                            req.task_id,
+                            project_ctx_clone.as_ref(),
+                            None,
+                            active_provider.clone(),
+                            active_model.clone(),
+                            context_applied_clone,
+                            context_taint_clone,
+                            &stream_text,
+                            settle_now,
+                        )
+                        .await;
+
                         if let Some(ck) = cache_key_clone {
                             let _ = gw
                                 .store
@@ -5278,6 +5622,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         cached_prompt_tokens: 0,
                         sticky_provider_used: sticky_used,
                         pii_redacted_count: outbound_pii_count,
+                        run_id: Some(run_id),
+                        context_applied,
+                        context_taint,
                     });
                 }
                 Ok(resp) => {
@@ -5858,4 +6205,26 @@ impl SsePiiScrubber {
         out.push(bytes::Bytes::from(format!("data: {val}\n\n")));
         Ok(())
     }
+}
+
+fn extract_assistant_text(body: &serde_json::Value) -> String {
+    if let Some(s) = body
+        .get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|v| v.as_str())
+    {
+        return s.to_string();
+    }
+    if let Some(arr) = body.get("content").and_then(|c| c.as_array()) {
+        let joined: Vec<&str> = arr
+            .iter()
+            .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
+            .collect();
+        if !joined.is_empty() {
+            return joined.join("\n");
+        }
+    }
+    String::new()
 }

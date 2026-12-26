@@ -637,7 +637,7 @@ async fn cloud_byok_dynamic_pii_and_idempotent_credits_e2e() {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN, "{body_b2}");
-    assert_eq!(body_b2["code"], "PERMISSION_DENIED");
+    assert_eq!(body_b2["error"]["code"], "TENANT_BYOK_REQUIRED");
 
     // -------------------------------------------------------------------------
     // Progressive Onboarding (Individual -> Organization), DPDP Consent & GSTIN

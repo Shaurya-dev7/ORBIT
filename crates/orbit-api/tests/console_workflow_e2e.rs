@@ -855,7 +855,7 @@ async fn console_workflow_one_key_n_keys_failover_projects_and_idor() {
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    assert_eq!(scope_err["code"], "PROJECT_SCOPE_MISMATCH");
+    assert_eq!(scope_err["error"]["code"], "PROJECT_SCOPE_MISMATCH");
 
     // Disable ALL keys -> 403 permission denied / byok_key_required
     for kid in [&k1_id, &k2_id, &k3_id] {
@@ -1247,10 +1247,8 @@ async fn project_key_pinning_enforces_strict_bound_keys_without_silent_failover(
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert!(
-        err_body
-            .to_string()
-            .contains("PROJECT_NO_ELIGIBLE_PROVIDER_KEY"),
-        "expected PROJECT_NO_ELIGIBLE_PROVIDER_KEY, got: {err_body}"
+        err_body.to_string().contains("PROJECT_KEY_NOT_PINNED"),
+        "expected PROJECT_KEY_NOT_PINNED, got: {err_body}"
     );
 
     drop(store);

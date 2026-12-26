@@ -507,9 +507,9 @@ impl PostgresStore {
         cp: &CheckpointRecord,
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
-            "SELECT workflow_id, attempt_epoch, execution_mode FROM tasks WHERE task_id = $1 FOR UPDATE",
+            "SELECT workflow_id, attempt_epoch, execution_mode, tenant_id FROM tasks WHERE task_id = $1 FOR UPDATE",
         )
         .bind(cp.task_id.as_uuid().to_string())
         .fetch_optional(&mut *tx)
@@ -520,6 +520,7 @@ impl PostgresStore {
         let wf_id =
             WorkflowId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("workflow_id")?)?);
         let mode = str_to_execution_mode(&row.try_get::<String, _>("execution_mode")?);
+        let tenant_id: String = row.try_get("tenant_id")?;
 
         let kind_str = serde_json::to_value(cp.kind)?
             .as_str()
@@ -528,8 +529,8 @@ impl PostgresStore {
         sqlx::query(
             "INSERT INTO checkpoints \
              (task_id, step_key, attempt_epoch, schema_version, kind, payload_ref_json, \
-              payload_digest, request_digest, cost_nano_usd, created_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+              payload_digest, request_digest, cost_nano_usd, created_at, tenant_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
              ON CONFLICT (task_id, step_key) DO UPDATE SET \
                attempt_epoch = EXCLUDED.attempt_epoch, \
                schema_version = EXCLUDED.schema_version, \
@@ -538,7 +539,8 @@ impl PostgresStore {
                payload_digest = EXCLUDED.payload_digest, \
                request_digest = EXCLUDED.request_digest, \
                cost_nano_usd = EXCLUDED.cost_nano_usd, \
-               created_at = EXCLUDED.created_at",
+               created_at = EXCLUDED.created_at, \
+               tenant_id = EXCLUDED.tenant_id",
         )
         .bind(cp.task_id.as_uuid().to_string())
         .bind(cp.step_key.as_str())
@@ -550,6 +552,7 @@ impl PostgresStore {
         .bind(cp.request_digest.as_ref().map(ContentDigest::as_str))
         .bind(cp.cost_nano_usd.as_u64() as i64)
         .bind(format_ts(cp.created_at)?)
+        .bind(&tenant_id)
         .execute(&mut *tx)
         .await?;
 
@@ -959,9 +962,9 @@ impl PostgresStore {
         &self,
         params: SettleLlmCallParams,
     ) -> Result<(), StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let task_row = sqlx::query(
-            "SELECT attempt_epoch, budget_usage_json FROM tasks WHERE task_id = $1 FOR UPDATE",
+            "SELECT attempt_epoch, budget_usage_json, tenant_id FROM tasks WHERE task_id = $1 FOR UPDATE",
         )
         .bind(params.task_id.as_uuid().to_string())
         .fetch_optional(&mut *tx)
@@ -1026,6 +1029,9 @@ impl PostgresStore {
         .await?;
 
         if let Some(cp) = params.checkpoint {
+            let cp_tenant_id: String = task_row
+                .try_get::<String, _>("tenant_id")
+                .unwrap_or_else(|_| "default".to_string());
             let kind_str = serde_json::to_value(cp.kind)?
                 .as_str()
                 .unwrap_or("llm_response")
@@ -1033,15 +1039,16 @@ impl PostgresStore {
             sqlx::query(
                 "INSERT INTO checkpoints \
                  (task_id, step_key, attempt_epoch, schema_version, kind, payload_ref_json, \
-                  payload_digest, request_digest, cost_nano_usd, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                  payload_digest, request_digest, cost_nano_usd, created_at, tenant_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
                  ON CONFLICT (task_id, step_key) DO UPDATE SET \
                    attempt_epoch = EXCLUDED.attempt_epoch, \
                    payload_ref_json = EXCLUDED.payload_ref_json, \
                    payload_digest = EXCLUDED.payload_digest, \
                    request_digest = EXCLUDED.request_digest, \
                    cost_nano_usd = EXCLUDED.cost_nano_usd, \
-                   created_at = EXCLUDED.created_at \
+                   created_at = EXCLUDED.created_at, \
+                   tenant_id = EXCLUDED.tenant_id \
                  WHERE checkpoints.attempt_epoch <= EXCLUDED.attempt_epoch",
             )
             .bind(cp.task_id.as_uuid().to_string())
@@ -1054,6 +1061,7 @@ impl PostgresStore {
             .bind(cp.request_digest.as_ref().map(ContentDigest::as_str))
             .bind(cp.cost_nano_usd.as_u64() as i64)
             .bind(format_ts(cp.created_at)?)
+            .bind(&cp_tenant_id)
             .execute(&mut *tx)
             .await?;
 

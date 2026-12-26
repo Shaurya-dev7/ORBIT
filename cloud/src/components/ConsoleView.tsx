@@ -16,8 +16,23 @@ import type {
   ConsoleSummary,
   NamedOrbitApiKey,
   NamedProviderKey,
+  ParsedOrbitGatewayError,
   ProjectConnectKit,
+  RoleRouteTarget,
 } from "../lib/consoleApi";
+import {
+  ConsoleApiError,
+  parseOrbitGatewayError,
+  parseProjectRoutingConfig,
+} from "../lib/consoleApi";
+import { GatewayErrorJustificationCard } from "./GatewayErrorJustificationCard";
+import {
+  ProjectRoutingEditor,
+  type RoleRouteDraftRow,
+  draftRowsToRoleRoutes,
+  roleRoutesToDraftRows,
+  validateRoleRouteRows,
+} from "./ProjectRoutingEditor";
 import { translateKernelError } from "../lib/plainEnglish";
 import { type DisplayUnit, formatMoney } from "../lib/units";
 import { useToast } from "./ToastProvider";
@@ -87,6 +102,8 @@ export interface ConsoleViewProps {
     routing_mode?: "simple_auto_failover" | "advanced_role_routing";
     pinned_provider_key_ids?: string[] | null;
     default_model?: string | null;
+    role_routes?: Record<string, RoleRouteTarget>;
+    allow_model_override?: boolean;
   }) => Promise<void>;
   onUpdateProject: (
     projectId: string,
@@ -98,12 +115,14 @@ export interface ConsoleViewProps {
       routing_mode: "simple_auto_failover" | "advanced_role_routing";
       pinned_provider_key_ids: string[] | null;
       default_model: string | null;
+      role_routes: Record<string, RoleRouteTarget>;
+      allow_model_override: boolean;
     }>,
   ) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
   onCreateOrbitKey: (input: {
     name: string;
-    project_id?: string;
+    project_id?: string | null;
     roles?: string[];
   }) => Promise<{ key: NamedOrbitApiKey; plaintext_key: string }>;
   onRenameOrbitKey: (keyId: string, name: string) => Promise<void>;
@@ -154,27 +173,38 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   onOpenRecharge,
 }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [gatewayError, setGatewayError] = useState<ParsedOrbitGatewayError | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [editingOrbitKeyId, setEditingOrbitKeyId] = useState<string | null>(null);
   const [editingOrbitKeyName, setEditingOrbitKeyName] = useState("");
   const [showRevokedKeys, setShowRevokedKeys] = useState(false);
 
-  // Step 2: Project state
+  // Step 2: Project state (Budget defaults to Unlimited / null)
   const [showNewProj, setShowNewProj] = useState(false);
   const [projName, setProjName] = useState("");
-  const [projDailyUsd, setProjDailyUsd] = useState("10");
+  const [projHasBudget, setProjHasBudget] = useState(false);
+  const [projDailyUsd, setProjDailyUsd] = useState("");
   const [projProtection, setProjProtection] = useState(true);
   const [projPii, setProjPii] = useState("dpdp");
   const [projKeyScope, setProjKeyScope] = useState<"all" | "pin">("all");
   const [projPinnedKeyIds, setProjPinnedKeyIds] = useState<string[]>([]);
+  const [projRoutingMode, setProjRoutingMode] = useState<"simple_auto_failover" | "advanced_role_routing">("simple_auto_failover");
+  const [projRoleRows, setProjRoleRows] = useState<RoleRouteDraftRow[]>([]);
+  const [projAllowModelOverride, setProjAllowModelOverride] = useState(false);
   const [projDefaultModel, setProjDefaultModel] = useState("");
-  const [projFormErrors, setProjFormErrors] = useState<{ name?: string; daily?: string }>({});
+  const [projFormErrors, setProjFormErrors] = useState<{ name?: string; daily?: string; routing?: string }>({});
   const [editingProjId, setEditingProjId] = useState<string | null>(null);
+  const [editProjName, setEditProjName] = useState("");
+  const [editProjHasBudget, setEditProjHasBudget] = useState(false);
   const [editProjCapUsd, setEditProjCapUsd] = useState("");
   const [editProjKeyScope, setEditProjKeyScope] = useState<"all" | "pin">("all");
   const [editProjPinnedKeyIds, setEditProjPinnedKeyIds] = useState<string[]>([]);
+  const [editProjRoutingMode, setEditProjRoutingMode] = useState<"simple_auto_failover" | "advanced_role_routing">("simple_auto_failover");
+  const [editProjRoleRows, setEditProjRoleRows] = useState<RoleRouteDraftRow[]>([]);
+  const [editProjAllowModelOverride, setEditProjAllowModelOverride] = useState(false);
   const [editProjDefaultModel, setEditProjDefaultModel] = useState("");
+  const [editProjRoutingError, setEditProjRoutingError] = useState<string | null>(null);
   const [memoryDrawerProj, setMemoryDrawerProj] = useState<ConsoleProject | null>(null);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryEntries, setMemoryEntries] = useState<
@@ -193,10 +223,12 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
   // Step 3: ORBIT Key & Connect Kit
   const [orbitKeyName, setOrbitKeyName] = useState("Cursor Laptop");
+  const [orbitKeyScope, setOrbitKeyScope] = useState<"locked" | "shared">("locked");
   const [orbitKeyProjId, setOrbitKeyProjId] = useState("");
   const [mintedSecret, setMintedSecret] = useState<string | null>(null);
+  const [mintedKeyScope, setMintedKeyScope] = useState<"locked" | "shared">("shared");
   const [connectKit, setConnectKit] = useState<ProjectConnectKit | null>(null);
-  const [connectTab, setConnectTab] = useState<"ai_prompt" | "mcp" | "python" | "typescript">("ai_prompt");
+  const [connectTab, setConnectTab] = useState<"ai_prompt" | "mcp" | "python" | "typescript" | "handoff">("ai_prompt");
   const [includeRealKeyInCopy, setIncludeRealKeyInCopy] = useState(false);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
 
@@ -208,10 +240,20 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
   async function runAction(fn: () => Promise<void>) {
     setErrorMsg(null);
+    setGatewayError(null);
     setBusy(true);
     try {
       await fn();
     } catch (err) {
+      if (err instanceof ConsoleApiError && err.gatewayError) {
+        setGatewayError(err.gatewayError);
+        return;
+      }
+      const parsedGw = parseOrbitGatewayError(err);
+      if (parsedGw) {
+        setGatewayError(parsedGw);
+        return;
+      }
       const code =
         err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string"
           ? (err as { code: string }).code
@@ -232,18 +274,32 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
     const name = projName.trim();
-    const errs: { name?: string; daily?: string } = {};
+    const errs: { name?: string; daily?: string; routing?: string } = {};
     if (!name) {
       errs.name = "Enter a project name.";
     }
-    const dailyNano = projDailyUsd.trim()
-      ? Math.round(Number(projDailyUsd) * 1_000_000_000)
-      : null;
-    if (projDailyUsd.trim() && (dailyNano === null || !Number.isFinite(dailyNano) || dailyNano < 0)) {
+    const dailyNano =
+      projHasBudget && projDailyUsd.trim()
+        ? Math.round(Number(projDailyUsd) * 1_000_000_000)
+        : null;
+    if (
+      projHasBudget &&
+      projDailyUsd.trim() &&
+      (dailyNano === null || !Number.isFinite(dailyNano) || dailyNano < 0)
+    ) {
       errs.daily = "Enter a valid non-negative USD cap.";
     }
+    const routingErr = validateRoleRouteRows(
+      projKeyScope,
+      projPinnedKeyIds,
+      projRoutingMode,
+      projRoleRows,
+    );
+    if (routingErr) {
+      errs.routing = routingErr;
+    }
     setProjFormErrors(errs);
-    if (errs.name || errs.daily) return;
+    if (errs.name || errs.daily || errs.routing) return;
     const slug = name
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -253,16 +309,24 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
       await onCreateProject({
         slug,
         name,
-        daily_budget_nano_usd: dailyNano !== null && Number.isFinite(dailyNano) ? dailyNano : null,
+        daily_budget_nano_usd: projHasBudget ? dailyNano : null,
         protection_enabled: projProtection,
         pii_preset_override: advancedMode ? projPii : null,
+        routing_mode: projRoutingMode,
         pinned_provider_key_ids:
           projKeyScope === "pin" && projPinnedKeyIds.length > 0 ? projPinnedKeyIds : null,
         default_model: projDefaultModel.trim() || null,
+        role_routes: draftRowsToRoleRoutes(projRoleRows),
+        allow_model_override: projKeyScope === "pin" ? projAllowModelOverride : false,
       });
       setProjName("");
+      setProjHasBudget(false);
+      setProjDailyUsd("");
       setProjKeyScope("all");
       setProjPinnedKeyIds([]);
+      setProjRoutingMode("simple_auto_failover");
+      setProjRoleRows([]);
+      setProjAllowModelOverride(false);
       setProjDefaultModel("");
       setProjFormErrors({});
       setShowNewProj(false);
@@ -314,12 +378,17 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
   async function handleMintOrbitKey(e: React.FormEvent) {
     e.preventDefault();
+    const targetPid =
+      orbitKeyScope === "locked"
+        ? orbitKeyProjId || projects[0]?.project_id || null
+        : null;
     await runAction(async () => {
       const res = await onCreateOrbitKey({
         name: orbitKeyName.trim() || "My Agent Key",
-        project_id: advancedMode && orbitKeyProjId ? orbitKeyProjId : undefined,
+        project_id: targetPid,
       });
       setMintedSecret(res.plaintext_key);
+      setMintedKeyScope(targetPid ? "locked" : "shared");
       setOrbitKeyName("");
     });
   }
@@ -341,30 +410,66 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
     const projSlug = activeProj?.slug ?? "my-project";
     const keyToken =
       includeRealKeyInCopy && mintedSecret ? mintedSecret : "$ORBIT_API_KEY";
+    const useSharedHeader = mintedKeyScope === "shared";
+    const routingCfg = parseProjectRoutingConfig(activeProj?.routing_config_json);
+    const configuredRoles = Object.keys(routingCfg.role_routes);
 
     const origin =
       typeof window !== "undefined" ? window.location.origin : "https://api.orbit.dev";
     const apiBase = (connectKit?.api_base_url || `${origin}/v1`).replace(/\/+$/, "");
     const mcpUrl = connectKit?.mcp_url || `${origin}/api/mcp`;
+    if (connectTab === "handoff") {
+      return `// 2-Step Handoff (Key 1 Research -> Key 2 Coder)\n` +
+        `# Python (OpenAI SDK drop-in)\n` +
+        `import os\n` +
+        `from openai import OpenAI\n\n` +
+        `client = OpenAI(base_url="${apiBase}", api_key=os.environ["ORBIT_API_KEY"]${useSharedHeader ? `, default_headers={"X-Orbit-Project": "${projSlug}"}` : ""})\n\n` +
+        `# Call 1: Researcher\n` +
+        `r1 = client.chat.completions.with_raw_response.create(\n` +
+        `    model="${activeProj?.default_model || "gemini-4-neon"}",\n` +
+        `    extra_headers={"X-Orbit-Role": "researcher"},\n` +
+        `    messages=[{"role": "user", "content": "Audit this module and list findings."}],\n` +
+        `)\n` +
+        `run_1_id = r1.headers["x-orbit-run-id"]\n\n` +
+        `# Call 2: Coder (automatically receives Call 1 summary & taint carryover)\n` +
+        `r2 = client.chat.completions.create(\n` +
+        `    model="${activeProj?.default_model || "gpt-6.2-sol"}",\n` +
+        `    extra_headers={"X-Orbit-Role": "coder", "X-Orbit-Context-From": run_1_id},\n` +
+        `    messages=[{"role": "user", "content": "Implement the fix based on the research findings."}],\n` +
+        `)\n\n` +
+        `// TypeScript\n` +
+        `const call1 = await orbit.chat.completions.create({\n` +
+        `  model: "${activeProj?.default_model || "gemini-4-neon"}",\n` +
+        `  messages: [{ role: "user", content: "Audit this module and list findings." }],\n` +
+        `}, { headers: { "X-Orbit-Role": "researcher"${useSharedHeader ? `, "X-Orbit-Project": "${projSlug}"` : ""} } }).withResponse();\n` +
+        `const run1Id = call1.response.headers.get("x-orbit-run-id") ?? "";\n` +
+        `const call2 = await orbit.chat.completions.create({\n` +
+        `  model: "${activeProj?.default_model || "gpt-6.2-sol"}",\n` +
+        `  messages: [{ role: "user", content: "Implement the fix." }],\n` +
+        `}, { headers: { "X-Orbit-Role": "coder", "X-Orbit-Context-From": run1Id${useSharedHeader ? `, "X-Orbit-Project": "${projSlug}"` : ""} } });`;
+    }
     if (connectTab === "ai_prompt") {
-      if (connectKit?.prompt) {
-        return includeRealKeyInCopy && mintedSecret
+      const rolesBlock =
+        configuredRoles.length > 0
+          ? `\n- Configured X-Orbit-Role routes: ${configuredRoles.join(", ")}`
+          : "";
+      const basePrompt = connectKit?.prompt
+        ? includeRealKeyInCopy && mintedSecret
           ? connectKit.prompt.replace(/\$ORBIT_API_KEY/g, mintedSecret)
-          : connectKit.prompt;
-      }
-      return `Connect this project to ORBIT so my AI agents never crash, loop, or overspend:\n- Base URL: ${apiBase}\n- API Key: ${keyToken}\n- Header: X-Orbit-Project: ${projSlug}\nKeep all existing OpenAI/Anthropic SDK calls working with zero provider keys in client code.`;
+          : connectKit.prompt
+        : `Connect this project to ORBIT so my AI agents never crash, loop, or overspend:\n- Base URL: ${apiBase}\n- API Key: ${keyToken}${useSharedHeader ? `\n- Header: X-Orbit-Project: ${projSlug}` : "\n- Key is locked to this project (no X-Orbit-Project header required)"}\nKeep all existing OpenAI/Anthropic SDK calls working with zero provider keys in client code.`;
+      return `${basePrompt}${rolesBlock}\n- For multi-step Key 1 -> Key 2 handoffs, pass x-orbit-run-id from Call 1 into Call 2 via X-Orbit-Context-From.`;
     }
     if (connectTab === "mcp") {
+      const headers: Record<string, string> = { Authorization: `Bearer ${keyToken}` };
+      if (useSharedHeader) headers["X-Orbit-Project"] = projSlug;
       return JSON.stringify(
         {
           mcpServers: {
             orbit: {
               type: "streamable-http",
               url: mcpUrl,
-              headers: {
-                Authorization: `Bearer ${keyToken}`,
-                "X-Orbit-Project": projSlug,
-              },
+              headers,
             },
           },
         },
@@ -376,12 +481,18 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
       ? `\n# Default model: ${activeProj.default_model}`
       : "";
     if (connectTab === "python") {
-      return `from openai import OpenAI${modelComment}\n\nclient = OpenAI(\n    base_url="${apiBase}",\n    api_key="${keyToken}",\n    default_headers={"X-Orbit-Project": "${projSlug}"},\n)`;
+      const headerLine = useSharedHeader
+        ? `,\n    default_headers={"X-Orbit-Project": "${projSlug}"}`
+        : "";
+      return `from openai import OpenAI${modelComment}\n\nclient = OpenAI(\n    base_url="${apiBase}",\n    api_key="${keyToken}"${headerLine},\n)`;
     }
     const tsModelComment = activeProj?.default_model
       ? `\n// Default model: ${activeProj.default_model}`
       : "";
-    return `import OpenAI from "openai";${tsModelComment}\n\nconst client = new OpenAI({\n  baseURL: "${apiBase}",\n  apiKey: "${keyToken}",\n  defaultHeaders: { "X-Orbit-Project": "${projSlug}" },\n});`;
+    const tsHeaderLine = useSharedHeader
+      ? `,\n  defaultHeaders: { "X-Orbit-Project": "${projSlug}" }`
+      : "";
+    return `import OpenAI from "openai";${tsModelComment}\n\nconst client = new OpenAI({\n  baseURL: "${apiBase}",\n  apiKey: "${keyToken}"${tsHeaderLine},\n});`;
   }
 
   async function copyPrompt(label: string) {
@@ -443,6 +554,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           + Recharge Credits
         </button>
       </div>
+
+      {gatewayError && (
+        <GatewayErrorJustificationCard
+          error={gatewayError}
+          onDismiss={() => setGatewayError(null)}
+        />
+      )}
 
       {errorMsg && (
         <div
@@ -534,27 +652,49 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                 </p>
               ) : null}
             </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.8rem" }}>
-              Daily Spend Limit ($ / day)
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                value={projDailyUsd}
-                aria-invalid={Boolean(projFormErrors.daily)}
-                aria-describedby={projFormErrors.daily ? "proj-daily-error" : undefined}
-                onChange={(e) => {
-                  setProjDailyUsd(e.target.value);
-                  if (projFormErrors.daily) setProjFormErrors((p) => ({ ...p, daily: undefined }));
-                }}
-                className="input"
-              />
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem", fontSize: "0.8rem" }}>
+              <label style={{ display: "inline-flex", alignItems: "center", gap: "0.45rem", cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={projHasBudget}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setProjHasBudget(checked);
+                    if (!checked) {
+                      setProjDailyUsd("");
+                      if (projFormErrors.daily) setProjFormErrors((p) => ({ ...p, daily: undefined }));
+                    }
+                  }}
+                />
+                Set optional daily spend limit
+              </label>
+              {projHasBudget ? (
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  placeholder="USD / day (e.g. 10)"
+                  aria-label="Daily spend limit in USD"
+                  value={projDailyUsd}
+                  aria-invalid={Boolean(projFormErrors.daily)}
+                  aria-describedby={projFormErrors.daily ? "proj-daily-error" : undefined}
+                  onChange={(e) => {
+                    setProjDailyUsd(e.target.value);
+                    if (projFormErrors.daily) setProjFormErrors((p) => ({ ...p, daily: undefined }));
+                  }}
+                  className="input"
+                />
+              ) : (
+                <span className="mono" style={{ fontSize: "0.74rem", color: "#34D399" }}>
+                  No limit (Unlimited) — wallet &amp; loop guard still active
+                </span>
+              )}
               {projFormErrors.daily ? (
                 <p id="proj-daily-error" className="field-error">
                   {projFormErrors.daily}
                 </p>
               ) : null}
-            </label>
+            </div>
             <label style={{ display: "flex", alignItems: "center", gap: "0.5rem", fontSize: "0.84rem", paddingTop: "1.1rem" }}>
               <input
                 type="checkbox"
@@ -584,70 +724,21 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                 className="input mono"
               />
             </label>
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", gridColumn: "1 / -1" }}>
-              <span>API Keys</span>
-              <div style={{ display: "flex", gap: "0.85rem", flexWrap: "wrap", alignItems: "center" }}>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-                  <input
-                    type="radio"
-                    name="new-proj-key-scope"
-                    checked={projKeyScope === "all"}
-                    onChange={() => setProjKeyScope("all")}
-                  />
-                  Use all workspace keys (auto-failover)
-                </label>
-                <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-                  <input
-                    type="radio"
-                    name="new-proj-key-scope"
-                    checked={projKeyScope === "pin"}
-                    onChange={() => setProjKeyScope("pin")}
-                  />
-                  Pin specific API keys
-                </label>
-              </div>
-              {projKeyScope === "pin" && (
-                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.25rem" }}>
-                  {providerKeys.length === 0 ? (
-                    <span style={{ color: "#8F99AD", fontSize: "0.76rem" }}>Add an AI provider key in Step 1 first.</span>
-                  ) : (
-                    providerKeys.map((pk) => {
-                      const checked = projPinnedKeyIds.includes(pk.key_id);
-                      return (
-                        <label
-                          key={pk.key_id}
-                          style={{
-                            display: "inline-flex",
-                            alignItems: "center",
-                            gap: "0.38rem",
-                            padding: "0.28rem 0.6rem",
-                            borderRadius: "6px",
-                            border: checked ? "1px solid #E5984B" : "1px solid #262B36",
-                            background: checked ? "rgba(229, 152, 75, 0.12)" : "#0A0C10",
-                            fontSize: "0.76rem",
-                            cursor: "pointer",
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              setProjPinnedKeyIds((prev) =>
-                                e.target.checked
-                                  ? [...prev, pk.key_id]
-                                  : prev.filter((id) => id !== pk.key_id),
-                              );
-                            }}
-                          />
-                          <span>{pk.name}</span>
-                          <span className="mono" style={{ color: "#8F99AD" }}>({pk.provider})</span>
-                        </label>
-                      );
-                    })
-                  )}
-                </div>
-              )}
-            </div>
+            <ProjectRoutingEditor
+              idPrefix="new-proj"
+              providerKeys={providerKeys}
+              keyScope={projKeyScope}
+              onKeyScopeChange={setProjKeyScope}
+              pinnedKeyIds={projPinnedKeyIds}
+              onPinnedKeyIdsChange={setProjPinnedKeyIds}
+              routingMode={projRoutingMode}
+              onRoutingModeChange={setProjRoutingMode}
+              roleRows={projRoleRows}
+              onRoleRowsChange={setProjRoleRows}
+              allowModelOverride={projAllowModelOverride}
+              onAllowModelOverrideChange={setProjAllowModelOverride}
+              validationError={projFormErrors.routing}
+            />
             <div style={{ display: "flex", alignItems: "flex-end" }}>
               <button type="submit" className="btn btn-primary" disabled={busy}>
                 Create Project
@@ -659,9 +750,6 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
         {projects.length > 0 && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
             {projects.map((p) => {
-              const boundKeys = (p.pinned_provider_key_ids ?? [])
-                .map((id) => providerKeys.find((k) => k.key_id === id))
-                .filter((k): k is NamedProviderKey => Boolean(k));
               const memCount = memoryCountsByProjId[p.project_id];
               return (
               <div
@@ -700,9 +788,29 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   Today: {formatMoney(p.daily_spent_nano_usd, unit, inrPerUsd)} /{" "}
                   {p.daily_budget_nano_usd != null
                     ? formatMoney(p.daily_budget_nano_usd, unit, inrPerUsd)
-                    : "Uncapped"}
+                    : "Unlimited"}
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: "0.35rem", fontSize: "0.72rem" }}>
+                  <span
+                    className="mono"
+                    style={{
+                      padding: "0.14rem 0.45rem",
+                      borderRadius: "4px",
+                      background:
+                        p.daily_budget_nano_usd == null
+                          ? "rgba(16, 185, 129, 0.08)"
+                          : "rgba(244, 234, 213, 0.06)",
+                      border:
+                        p.daily_budget_nano_usd == null
+                          ? "1px solid rgba(16, 185, 129, 0.28)"
+                          : "1px solid rgba(244, 234, 213, 0.14)",
+                      color: p.daily_budget_nano_usd == null ? "#34D399" : "#D1D5DB",
+                    }}
+                  >
+                    {p.daily_budget_nano_usd != null
+                      ? `${formatMoney(p.daily_budget_nano_usd, unit, inrPerUsd)}/day`
+                      : "Unlimited"}
+                  </span>
                   <span
                     className="mono"
                     style={{
@@ -714,9 +822,34 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     }}
                   >
                     {p.pinned_provider_key_ids && p.pinned_provider_key_ids.length > 0
-                      ? `Keys: ${boundKeys.map((k) => k.name).join(", ") || `${p.pinned_provider_key_ids.length} pinned`}`
-                      : "Keys: All workspace keys"}
+                      ? `${p.pinned_provider_key_ids.length} of ${providerKeys.length} keys pinned`
+                      : "All keys"}
                   </span>
+                  {(() => {
+                    const cfg = parseProjectRoutingConfig(p.routing_config_json);
+                    const roleNames = Object.keys(cfg.role_routes);
+                    const isRoleMode = p.routing_mode === "advanced_role_routing";
+                    return (
+                      <span
+                        className="mono"
+                        style={{
+                          padding: "0.14rem 0.45rem",
+                          borderRadius: "4px",
+                          background: isRoleMode
+                            ? "rgba(229, 152, 75, 0.12)"
+                            : "rgba(244, 234, 213, 0.06)",
+                          border: isRoleMode
+                            ? "1px solid rgba(229, 152, 75, 0.3)"
+                            : "1px solid rgba(244, 234, 213, 0.12)",
+                          color: isRoleMode ? "#E5984B" : "#D1D5DB",
+                        }}
+                      >
+                        {isRoleMode
+                          ? `Role Routing${roleNames.length > 0 ? `: ${roleNames.join(", ")}` : ""}`
+                          : "Auto-Failover"}
+                      </span>
+                    );
+                  })()}
                   {p.default_model ? (
                     <span
                       className="mono"
@@ -749,16 +882,32 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     onSubmit={(e) => {
                       e.preventDefault();
                       const raw = editProjCapUsd.trim();
-                      const nano = raw ? Math.round(Number(raw) * 1_000_000_000) : null;
+                      const nano =
+                        editProjHasBudget && raw
+                          ? Math.round(Number(raw) * 1_000_000_000)
+                          : null;
                       if (nano !== null && (!Number.isFinite(nano) || nano < 0)) return;
+                      const rErr = validateRoleRouteRows(
+                        editProjKeyScope,
+                        editProjPinnedKeyIds,
+                        editProjRoutingMode,
+                        editProjRoleRows,
+                      );
+                      setEditProjRoutingError(rErr);
+                      if (rErr) return;
                       void runAction(async () => {
                         await onUpdateProject(p.project_id, {
-                          daily_budget_nano_usd: nano,
+                          name: editProjName.trim() || p.name,
+                          daily_budget_nano_usd: editProjHasBudget ? nano : null,
+                          routing_mode: editProjRoutingMode,
                           pinned_provider_key_ids:
                             editProjKeyScope === "pin" && editProjPinnedKeyIds.length > 0
                               ? editProjPinnedKeyIds
                               : null,
                           default_model: editProjDefaultModel.trim() || null,
+                          role_routes: draftRowsToRoleRoutes(editProjRoleRows),
+                          allow_model_override:
+                            editProjKeyScope === "pin" ? editProjAllowModelOverride : false,
                         });
                         setEditingProjId(null);
                       });
@@ -766,8 +915,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     style={{
                       display: "flex",
                       flexDirection: "column",
-                      gap: "0.5rem",
-                      padding: "0.65rem",
+                      gap: "0.55rem",
+                      padding: "0.7rem",
                       background: "#08090C",
                       borderRadius: "6px",
                       border: "1px solid rgba(244, 234, 213, 0.12)",
@@ -776,17 +925,17 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   >
                     <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
                       <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="USD/day (blank = uncapped)"
-                        value={editProjCapUsd}
-                        onChange={(e) => setEditProjCapUsd(e.target.value)}
-                        className="input mono"
-                        style={{ minHeight: 32, flex: 1, minWidth: 120, padding: "4px 8px", fontSize: 12 }}
+                        type="text"
+                        aria-label="Edit project name"
+                        placeholder="Project name"
+                        value={editProjName}
+                        onChange={(e) => setEditProjName(e.target.value)}
+                        className="input"
+                        style={{ minHeight: 32, flex: 1, minWidth: 140, padding: "4px 8px", fontSize: 12 }}
                       />
                       <input
                         type="text"
+                        aria-label="Edit default model"
                         placeholder="Default model (optional)"
                         value={editProjDefaultModel}
                         onChange={(e) => setEditProjDefaultModel(e.target.value)}
@@ -794,61 +943,53 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                         style={{ minHeight: 32, flex: 1, minWidth: 140, padding: "4px 8px", fontSize: 12 }}
                       />
                     </div>
-                    <div style={{ display: "flex", gap: "0.65rem", fontSize: "0.75rem", flexWrap: "wrap" }}>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", cursor: "pointer" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap", fontSize: "0.76rem" }}>
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: "0.35rem", cursor: "pointer" }}>
                         <input
-                          type="radio"
-                          name={`edit-scope-${p.project_id}`}
-                          checked={editProjKeyScope === "all"}
-                          onChange={() => setEditProjKeyScope("all")}
+                          type="checkbox"
+                          checked={editProjHasBudget}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setEditProjHasBudget(checked);
+                            if (!checked) setEditProjCapUsd("");
+                          }}
                         />
-                        All workspace keys
+                        Set optional daily spend limit
                       </label>
-                      <label style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", cursor: "pointer" }}>
+                      {editProjHasBudget ? (
                         <input
-                          type="radio"
-                          name={`edit-scope-${p.project_id}`}
-                          checked={editProjKeyScope === "pin"}
-                          onChange={() => setEditProjKeyScope("pin")}
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          aria-label="Edit daily spend limit in USD"
+                          placeholder="USD/day"
+                          value={editProjCapUsd}
+                          onChange={(e) => setEditProjCapUsd(e.target.value)}
+                          className="input mono"
+                          style={{ minHeight: 30, width: 120, padding: "3px 8px", fontSize: 12 }}
                         />
-                        Pin specific keys
-                      </label>
+                      ) : (
+                        <span className="mono" style={{ color: "#34D399", fontSize: "0.72rem" }}>
+                          Unlimited
+                        </span>
+                      )}
                     </div>
-                    {editProjKeyScope === "pin" && (
-                      <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                        {providerKeys.map((pk) => {
-                          const checked = editProjPinnedKeyIds.includes(pk.key_id);
-                          return (
-                            <label
-                              key={pk.key_id}
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "0.3rem",
-                                padding: "0.2rem 0.5rem",
-                                borderRadius: "4px",
-                                border: checked ? "1px solid #E5984B" : "1px solid #262B36",
-                                fontSize: "0.72rem",
-                                cursor: "pointer",
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) => {
-                                  setEditProjPinnedKeyIds((prev) =>
-                                    e.target.checked
-                                      ? [...prev, pk.key_id]
-                                      : prev.filter((id) => id !== pk.key_id),
-                                  );
-                                }}
-                              />
-                              {pk.name}
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <ProjectRoutingEditor
+                      idPrefix={`edit-proj-${p.project_id}`}
+                      providerKeys={providerKeys}
+                      keyScope={editProjKeyScope}
+                      onKeyScopeChange={setEditProjKeyScope}
+                      pinnedKeyIds={editProjPinnedKeyIds}
+                      onPinnedKeyIdsChange={setEditProjPinnedKeyIds}
+                      routingMode={editProjRoutingMode}
+                      onRoutingModeChange={setEditProjRoutingMode}
+                      roleRows={editProjRoleRows}
+                      onRoleRowsChange={setEditProjRoleRows}
+                      allowModelOverride={editProjAllowModelOverride}
+                      onAllowModelOverrideChange={setEditProjAllowModelOverride}
+                      defaultExpanded={editProjKeyScope === "pin" || editProjRoutingMode === "advanced_role_routing"}
+                      validationError={editProjRoutingError}
+                    />
                     <div style={{ display: "flex", gap: "0.4rem" }}>
                       <button type="submit" className="btn btn-primary" style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }} disabled={busy}>
                         Save
@@ -881,7 +1022,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }}
                     onClick={() => {
+                      const cfg = parseProjectRoutingConfig(p.routing_config_json);
                       setEditingProjId(p.project_id);
+                      setEditProjName(p.name);
+                      setEditProjHasBudget(p.daily_budget_nano_usd != null);
                       setEditProjCapUsd(
                         p.daily_budget_nano_usd != null
                           ? String(p.daily_budget_nano_usd / 1_000_000_000)
@@ -893,7 +1037,15 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                           : "all",
                       );
                       setEditProjPinnedKeyIds(p.pinned_provider_key_ids ?? []);
+                      setEditProjRoutingMode(
+                        p.routing_mode === "advanced_role_routing"
+                          ? "advanced_role_routing"
+                          : "simple_auto_failover",
+                      );
+                      setEditProjRoleRows(roleRoutesToDraftRows(cfg.role_routes));
+                      setEditProjAllowModelOverride(cfg.allow_model_override);
                       setEditProjDefaultModel(p.default_model ?? "");
+                      setEditProjRoutingError(null);
                     }}
                   >
                     Edit Project
@@ -1056,35 +1208,63 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
         <form
           onSubmit={handleMintOrbitKey}
-          style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", alignItems: "center" }}
+          style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}
         >
-          <input
-            type="text"
-            required
-            placeholder="Key name (e.g. Cursor Laptop)"
-            value={orbitKeyName}
-            onChange={(e) => setOrbitKeyName(e.target.value)}
-            className="input"
-            style={{ maxWidth: 260 }}
-          />
-          {advancedMode && projects.length > 0 && (
-            <select
-              value={orbitKeyProjId}
-              onChange={(e) => setOrbitKeyProjId(e.target.value)}
+          <div style={{ display: "flex", gap: "0.65rem", flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              type="text"
+              required
+              placeholder="Key name (e.g. Cursor Laptop)"
+              value={orbitKeyName}
+              onChange={(e) => setOrbitKeyName(e.target.value)}
               className="input"
-              style={{ maxWidth: 220 }}
-            >
-              <option value="">All Projects (Unscoped)</option>
-              {projects.map((p) => (
-                <option key={p.project_id} value={p.project_id}>
-                  Lock to: {p.name}
-                </option>
-              ))}
-            </select>
-          )}
-          <button type="submit" className="btn btn-primary" disabled={busy}>
-            Mint ORBIT Key
-          </button>
+              style={{ maxWidth: 260 }}
+            />
+            {projects.length > 0 && orbitKeyScope === "locked" && (
+              <select
+                aria-label="Project for locked API key"
+                value={orbitKeyProjId || projects[0]?.project_id || ""}
+                onChange={(e) => setOrbitKeyProjId(e.target.value)}
+                className="input"
+                style={{ maxWidth: 220 }}
+              >
+                {projects.map((p) => (
+                  <option key={p.project_id} value={p.project_id}>
+                    Lock to: {p.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              Mint ORBIT Key
+            </button>
+          </div>
+          <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", fontSize: "0.78rem", color: "#D1D5DB" }}>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
+              <input
+                type="radio"
+                name="orbit-key-scope"
+                checked={orbitKeyScope === "locked"}
+                onChange={() => {
+                  setOrbitKeyScope("locked");
+                  setMintedKeyScope("locked");
+                }}
+              />
+              Project-Locked Key (Recommended)
+            </label>
+            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
+              <input
+                type="radio"
+                name="orbit-key-scope"
+                checked={orbitKeyScope === "shared"}
+                onChange={() => {
+                  setOrbitKeyScope("shared");
+                  setMintedKeyScope("shared");
+                }}
+              />
+              Shared Workspace Key (use <code className="mono">X-Orbit-Project</code>)
+            </label>
+          </div>
         </form>
 
         {mintedSecret && (
@@ -1160,7 +1340,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       color: pinnedProj ? "#E5984B" : "#B0B8C9",
                     }}
                   >
-                    {pinnedProj ? `Pinned: ${pinnedProj.slug}` : "All Projects"}
+                    {pinnedProj ? `Locked: ${pinnedProj.slug}` : "Workspace-Wide"}
                   </span>
                 </div>
                 <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
@@ -1287,7 +1467,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
             <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
               {(
                 [
-                  ["ai_prompt", "AI Prompt"],
+                  ["ai_prompt", "AI Setup Prompt"],
+                  ["handoff", "2-Step Handoff (Key 1 → Key 2)"],
                   ["mcp", "MCP (Claude / Cursor / VS Code)"],
                   ["python", "Python"],
                   ["typescript", "TypeScript"],

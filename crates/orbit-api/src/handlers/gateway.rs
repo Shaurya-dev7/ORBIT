@@ -2,21 +2,14 @@
 
 use super::*;
 
-/// `POST /v1/llm/chat/completions` — OpenAI-compatible mandatory LLM syscall gateway.
-pub async fn llm_chat_completions(
-    State(state): State<AppState>,
-    Extension(principal): Extension<AuthPrincipal>,
-    headers: HeaderMap,
-    Json(mut body): Json<serde_json::Value>,
-) -> Result<Response, ApiError> {
-    let rid = req_id(&headers);
-    authorize_action(
-        &principal,
-        &principal.tenant_id,
-        caller_action(&principal, AuthAction::SubmitTask),
-    )
-    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let _ = enforce_runtime_license(&state, rid).await?;
+/// Resolves the active project for a gateway request, enforcing locked `orb_...` key scope.
+async fn resolve_gateway_project(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    headers: &HeaderMap,
+    body: &serde_json::Value,
+    rid: Option<Uuid>,
+) -> Result<Option<orbit_core::ProjectRecord>, ApiError> {
     let requested_project = headers
         .get("x-orbit-project")
         .and_then(|v| v.to_str().ok())
@@ -36,51 +29,235 @@ pub async fn llm_chat_completions(
     } else {
         None
     };
-    let resolved_project: Option<orbit_core::ProjectRecord> =
-        if let Some(locked_pid) = locked_project_id {
-            let locked_proj = state
-                .store
-                .get_tenant_project(&principal.tenant_id, locked_pid.as_str())
-                .await
-                .map_err(|e| ApiError::from_state(e, rid))?
-                .ok_or_else(|| {
-                    ApiError::from_state(
-                        StateError::Core(CoreError::ProjectNotFound {
-                            project_ref: locked_pid.to_string(),
-                        }),
-                        rid,
-                    )
-                })?;
-            if let Some(ref req_proj) = requested_project {
-                if req_proj != &locked_proj.project_id && req_proj != &locked_proj.slug {
-                    return Err(ApiError::from_state(
-                        StateError::Core(CoreError::ProjectScopeMismatch {
-                            expected_project_id: locked_proj.project_id,
-                            requested_project: req_proj.clone(),
-                        }),
-                        rid,
-                    ));
-                }
+
+    if let Some(locked_pid) = locked_project_id {
+        let locked_proj = state
+            .store
+            .get_tenant_project(&principal.tenant_id, locked_pid.as_str())
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::ProjectNotFound {
+                        project_ref: locked_pid.to_string(),
+                    }),
+                    rid,
+                )
+            })?;
+        if let Some(ref req_proj) = requested_project {
+            if req_proj != &locked_proj.project_id && req_proj != &locked_proj.slug {
+                let requested_model = body
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")
+                    .to_string();
+                let failure = orbit_core::GatewayRouteFailure {
+                    code: orbit_core::GatewayRouteFailureCode::ProjectScopeMismatch,
+                    param: "X-Orbit-Project".to_string(),
+                    message: format!(
+                        "This API key is locked to project '{}' and cannot access project '{req_proj}'. No upstream call was made ($0.00 charged).",
+                        locked_proj.slug
+                    ),
+                    requested_model,
+                    resolved_provider: "unknown".to_string(),
+                    project: Some(locked_proj.slug.clone()),
+                    available_providers: Vec::new(),
+                    available_key_names: Vec::new(),
+                    pinned_key_names: Vec::new(),
+                    configured_roles: Vec::new(),
+                    suggested_fixes: vec![
+                        format!("Use 'X-Orbit-Project: {}' or omit the header.", locked_proj.slug),
+                        "Or use a shared workspace ORBIT API key.".to_string(),
+                    ],
+                };
+                return Err(ApiError::from_gateway(
+                    GatewayError::Configuration {
+                        status: 403,
+                        body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                            &failure,
+                        )),
+                    },
+                    rid,
+                ));
             }
-            Some(locked_proj)
-        } else if let Some(ref req_proj) = requested_project {
-            let proj = state
-                .store
-                .get_tenant_project(&principal.tenant_id, req_proj)
-                .await
-                .map_err(|e| ApiError::from_state(e, rid))?
-                .ok_or_else(|| {
-                    ApiError::from_state(
-                        StateError::Core(CoreError::ProjectNotFound {
-                            project_ref: req_proj.clone(),
-                        }),
-                        rid,
-                    )
-                })?;
-            Some(proj)
-        } else {
-            None
+        }
+        Ok(Some(locked_proj))
+    } else if let Some(ref req_proj) = requested_project {
+        let proj = state
+            .store
+            .get_tenant_project(&principal.tenant_id, req_proj)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::ProjectNotFound {
+                        project_ref: req_proj.clone(),
+                    }),
+                    rid,
+                )
+            })?;
+        Ok(Some(proj))
+    } else {
+        Ok(None)
+    }
+}
+
+fn extract_role_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-orbit-role")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn extract_context_from_header(
+    headers: &HeaderMap,
+    rid: Option<Uuid>,
+) -> Result<Vec<String>, ApiError> {
+    let Some(raw) = headers
+        .get("x-orbit-context-from")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(Vec::new());
+    };
+    orbit_core::parse_context_from_header(raw)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))
+}
+
+fn stamp_handoff_headers(
+    resp: &mut Response,
+    run_id: Option<&str>,
+    context_applied: &[String],
+    context_taint: &orbit_core::TaintState,
+) {
+    if let Some(id) = run_id {
+        if let Ok(val) = axum::http::HeaderValue::from_str(id) {
+            resp.headers_mut().insert("x-orbit-run-id", val);
+        }
+    }
+    if !context_applied.is_empty() {
+        let joined = context_applied.join(",");
+        if let Ok(val) = axum::http::HeaderValue::from_str(&joined) {
+            resp.headers_mut().insert("x-orbit-context-applied", val);
+        }
+    }
+    if context_taint.is_tainted() {
+        let taint_str = match context_taint {
+            orbit_core::TaintState::Tainted { sources } => {
+                format!("tainted:{}", sources.join(","))
+            }
+            orbit_core::TaintState::TaintedConfidential { sources } => {
+                format!("tainted_confidential:{}", sources.join(","))
+            }
+            orbit_core::TaintState::Confidential => "confidential".to_string(),
+            orbit_core::TaintState::Clean => "clean".to_string(),
         };
+        if let Ok(val) = axum::http::HeaderValue::from_str(&taint_str) {
+            resp.headers_mut().insert("x-orbit-context-taint", val);
+        }
+    }
+}
+
+fn gateway_run_to_dto(r: orbit_core::GatewayRunHandoffRecord) -> orbit_protocol::GatewayRunDto {
+    orbit_protocol::GatewayRunDto {
+        run_id: r.run_id,
+        tenant_id: r.tenant_id.as_str().to_string(),
+        project_id: r.project_id,
+        role: r.role,
+        selected_key_name: r.selected_key_name,
+        selected_provider: r.selected_provider,
+        selected_model: r.selected_model,
+        parent_run_ids: r.parent_run_ids,
+        summary_text: r.summary_text,
+        artifact_digest: r.artifact_digest.map(|d| d.as_str().to_string()),
+        payload_bytes: r.payload_bytes,
+        taint_state: r.taint_state,
+        created_at: r
+            .created_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+        expires_at: r
+            .expires_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default(),
+    }
+}
+
+fn apply_project_default_model(
+    body: &mut serde_json::Value,
+    project: Option<&orbit_core::ProjectRecord>,
+    role_header: Option<&str>,
+) {
+    let Some(proj) = project else {
+        return;
+    };
+    let current_model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if !current_model.is_empty() && !current_model.eq_ignore_ascii_case("auto") {
+        return;
+    }
+
+    let role_default = role_header
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+        .and_then(|role| {
+            let cfg = proj.routing_config_json.as_deref().and_then(|raw| {
+                serde_json::from_str::<orbit_core::ProjectRoutingConfig>(raw).ok()
+            })?;
+            let target = cfg
+                .role_routes
+                .get(&role.to_ascii_lowercase())
+                .or_else(|| cfg.role_routes.get(role))?;
+            target.default_model.clone()
+        });
+
+    let chosen = role_default.or_else(|| proj.default_model.clone());
+    if let Some(model_str) = chosen {
+        let trimmed = model_str.trim();
+        if !trimmed.is_empty() {
+            if let Some(obj) = body.as_object_mut() {
+                obj.insert(
+                    "model".to_string(),
+                    serde_json::Value::String(trimmed.to_string()),
+                );
+            }
+        }
+    }
+}
+
+/// `POST /v1/llm/chat/completions` — OpenAI-compatible mandatory LLM syscall gateway.
+pub async fn llm_chat_completions(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(mut body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let _ = enforce_runtime_license(&state, rid).await?;
+    let resolved_project =
+        resolve_gateway_project(&state, &principal, &headers, &body, rid).await?;
+    let role_header = extract_role_header(&headers);
+    let context_from = extract_context_from_header(&headers, rid)?;
+    let locked_project_id_ctx = if principal.auth_method != orbit_core::AuthMethod::Local {
+        principal
+            .project_id
+            .as_ref()
+            .map(|p| p.as_str().to_string())
+    } else {
+        None
+    };
 
     if let Some(ref proj) = resolved_project {
         let call_cost = state
@@ -118,38 +295,28 @@ pub async fn llm_chat_completions(
             .touch_api_key_usage(kid, state.ops.clock.now())
             .await;
     }
-    if let Some(ref proj) = resolved_project {
-        if let Some(ref default_model) = proj.default_model {
-            let trimmed = default_model.trim();
-            if !trimmed.is_empty() {
-                let current_model = body
-                    .get("model")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or("");
-                if current_model.is_empty() || current_model.eq_ignore_ascii_case("auto") {
-                    if let Some(obj) = body.as_object_mut() {
-                        obj.insert(
-                            "model".to_string(),
-                            serde_json::Value::String(trimmed.to_string()),
-                        );
-                    }
-                }
-            }
-        }
-    }
+    apply_project_default_model(&mut body, resolved_project.as_ref(), role_header.as_deref());
     let req_model_label = body
         .get("model")
         .and_then(|v| v.as_str())
         .unwrap_or("unknown")
         .to_string();
 
-    let project_ctx = resolved_project
-        .as_ref()
-        .map(|p| orbit_gateway::ProjectDispatchContext {
-            project_id: Some(p.project_id.clone()),
-            pinned_provider_key_ids: p.pinned_provider_key_ids.clone(),
-        });
+    let project_ctx =
+        if resolved_project.is_some() || role_header.is_some() || !context_from.is_empty() {
+            Some(orbit_gateway::ProjectDispatchContext {
+                project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+                pinned_provider_key_ids: resolved_project
+                    .as_ref()
+                    .and_then(|p| p.pinned_provider_key_ids.clone()),
+                project: resolved_project.clone(),
+                role_header: role_header.clone(),
+                context_from: context_from.clone(),
+                locked_project_id: locked_project_id_ctx.clone(),
+            })
+        } else {
+            None
+        };
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -185,13 +352,16 @@ pub async fn llm_chat_completions(
     let wants_stream = body.get("stream").and_then(|v| v.as_bool()) == Some(true);
     if wants_stream {
         let stream_res = gw
-            .chat_completions_stream(LlmProxyRequest {
-                task_id,
-                attempt_epoch,
-                step_key,
-                priority,
-                body,
-            })
+            .chat_completions_stream_with_project(
+                LlmProxyRequest {
+                    task_id,
+                    attempt_epoch,
+                    step_key,
+                    priority,
+                    body,
+                },
+                project_ctx,
+            )
             .await
             .map_err(|e| ApiError::from_gateway(e, rid))?;
 
@@ -213,6 +383,12 @@ pub async fn llm_chat_completions(
         {
             resp.headers_mut().insert("x-orbit-replayed", val);
         }
+        stamp_handoff_headers(
+            &mut resp,
+            stream_res.run_id.as_deref(),
+            &stream_res.context_applied,
+            &stream_res.context_taint,
+        );
         if let Ok(val) = axum::http::HeaderValue::from_str(if stream_res.cache_hit {
             "true"
         } else {
@@ -233,6 +409,12 @@ pub async fn llm_chat_completions(
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_provider) {
             resp.headers_mut().insert("x-orbit-provider", val);
         }
+        stamp_handoff_headers(
+            &mut resp,
+            stream_res.run_id.as_deref(),
+            &stream_res.context_applied,
+            &stream_res.context_taint,
+        );
         let mode_str = match stream_res.execution_mode {
             ExecutionMode::Live => "live",
             ExecutionMode::RecordedReplay => "recorded_replay",
@@ -389,7 +571,8 @@ pub async fn llm_chat_completions(
     }
     if let Some(ref key_name) = proxy_res.key_name_used {
         if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
-            resp.headers_mut().insert("x-orbit-key-name", val);
+            resp.headers_mut().insert("x-orbit-key-name", val.clone());
+            resp.headers_mut().insert("x-orbit-selected-key-name", val);
         }
     }
     if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.failover_attempts.to_string()) {
@@ -420,6 +603,12 @@ pub async fn llm_chat_completions(
     if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
         resp.headers_mut().insert("x-orbit-selected-model", val);
     }
+    stamp_handoff_headers(
+        &mut resp,
+        proxy_res.run_id.as_deref(),
+        &proxy_res.context_applied,
+        &proxy_res.context_taint,
+    );
     let mode_str = match proxy_res.execution_mode {
         ExecutionMode::Live => "live",
         ExecutionMode::RecordedReplay => "recorded_replay",
@@ -488,6 +677,26 @@ pub async fn llm_responses(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let resolved_project =
+        resolve_gateway_project(&state, &principal, &headers, &body, rid).await?;
+    let role_header = extract_role_header(&headers);
+    let context_from = extract_context_from_header(&headers, rid)?;
+    let locked_project_id_ctx = if principal.auth_method != orbit_core::AuthMethod::Local {
+        principal
+            .project_id
+            .as_ref()
+            .map(|p| p.as_str().to_string())
+    } else {
+        None
+    };
+    if let Some(ref proj) = resolved_project {
+        let now = state.ops.clock.now();
+        let _ = state
+            .store
+            .reserve_project_daily_budget(&principal.tenant_id, &proj.project_id, 0, now)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+    }
     let credit_debit = enforce_and_debit_credits(
         &state,
         &principal.tenant_id,
@@ -526,20 +735,43 @@ pub async fn llm_responses(
         .map(priority_from_str)
         .unwrap_or(TaskPriority::Normal);
 
-    let chat_body = orbit_core::responses_request_to_chat_body(&body)
+    let mut chat_body = orbit_core::responses_request_to_chat_body(&body)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    apply_project_default_model(
+        &mut chat_body,
+        resolved_project.as_ref(),
+        role_header.as_deref(),
+    );
     let wants_stream = chat_body.get("stream").and_then(|v| v.as_bool()) == Some(true);
     let response_id = format!("resp_{}", Uuid::new_v4().simple());
+    let project_ctx =
+        if resolved_project.is_some() || role_header.is_some() || !context_from.is_empty() {
+            Some(orbit_gateway::ProjectDispatchContext {
+                project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+                pinned_provider_key_ids: resolved_project
+                    .as_ref()
+                    .and_then(|p| p.pinned_provider_key_ids.clone()),
+                project: resolved_project.clone(),
+                role_header: role_header.clone(),
+                context_from: context_from.clone(),
+                locked_project_id: locked_project_id_ctx.clone(),
+            })
+        } else {
+            None
+        };
 
     if wants_stream {
         let stream_res = gw
-            .chat_completions_stream(LlmProxyRequest {
-                task_id,
-                attempt_epoch,
-                step_key,
-                priority,
-                body: chat_body,
-            })
+            .chat_completions_stream_with_project(
+                LlmProxyRequest {
+                    task_id,
+                    attempt_epoch,
+                    step_key,
+                    priority,
+                    body: chat_body,
+                },
+                project_ctx.clone(),
+            )
             .await
             .map_err(|e| ApiError::from_gateway(e, rid))?;
 
@@ -607,17 +839,26 @@ pub async fn llm_responses(
         {
             resp.headers_mut().insert("x-orbit-replayed", val);
         }
+        stamp_handoff_headers(
+            &mut resp,
+            stream_res.run_id.as_deref(),
+            &stream_res.context_applied,
+            &stream_res.context_taint,
+        );
         return Ok(resp);
     }
 
     let proxy_res = gw
-        .chat_completions(LlmProxyRequest {
-            task_id,
-            attempt_epoch,
-            step_key,
-            priority,
-            body: chat_body,
-        })
+        .chat_completions_with_project(
+            LlmProxyRequest {
+                task_id,
+                attempt_epoch,
+                step_key,
+                priority,
+                body: chat_body,
+            },
+            project_ctx,
+        )
         .await
         .map_err(|e| ApiError::from_gateway(e, rid))?;
 
@@ -627,6 +868,17 @@ pub async fn llm_responses(
         OffsetDateTime::now_utc().unix_timestamp(),
     );
     let mut resp = Json(responses_body).into_response();
+    if let Some(ref proj) = resolved_project {
+        if let Ok(val) = axum::http::HeaderValue::from_str(&proj.slug) {
+            resp.headers_mut().insert("x-orbit-project", val);
+        }
+    }
+    if let Some(ref key_name) = proxy_res.key_name_used {
+        if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
+            resp.headers_mut().insert("x-orbit-key-name", val.clone());
+            resp.headers_mut().insert("x-orbit-selected-key-name", val);
+        }
+    }
     if let Ok(val) =
         axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
     {
@@ -635,6 +887,12 @@ pub async fn llm_responses(
     if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
         resp.headers_mut().insert("x-orbit-selected-model", val);
     }
+    stamp_handoff_headers(
+        &mut resp,
+        proxy_res.run_id.as_deref(),
+        &proxy_res.context_applied,
+        &proxy_res.context_taint,
+    );
     if proxy_res.pii_redacted_count > 0 {
         if let Ok(val) =
             axum::http::HeaderValue::from_str(&proxy_res.pii_redacted_count.to_string())
@@ -1443,4 +1701,68 @@ pub async fn quarantined_extract(
         .await
         .map_err(|e| ApiError::from_gateway(e, rid))?;
     Ok(Json(resp))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct ListGatewayRunsQuery {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// `GET /v1/gateway/runs` — List recent gateway handoff runs for the caller's tenant.
+pub async fn list_gateway_runs_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Query(q): Query<ListGatewayRunsQuery>,
+) -> Result<Json<orbit_protocol::ListGatewayRunsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::ReadState),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let runs = state
+        .store
+        .list_gateway_runs_for_tenant(
+            &principal.tenant_id,
+            q.project_id.as_deref(),
+            q.limit.unwrap_or(50),
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(orbit_protocol::ListGatewayRunsResponse {
+        runs: runs.into_iter().map(gateway_run_to_dto).collect(),
+    }))
+}
+
+/// `GET /v1/gateway/runs/{run_id}` — Fetch metadata + lineage for one gateway run.
+pub async fn get_gateway_run_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<orbit_protocol::GatewayRunDto>, ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(
+        &principal,
+        &principal.tenant_id,
+        caller_action(&principal, AuthAction::ReadState),
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let run = state
+        .store
+        .get_gateway_run(&principal.tenant_id, &run_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("gateway run '{run_id}' not found")),
+                rid,
+            )
+        })?;
+    Ok(Json(gateway_run_to_dto(run)))
 }

@@ -81,6 +81,8 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/responses"),
         ("POST", "/v1/embeddings"),
+        ("GET", "/v1/gateway/runs"),
+        ("GET", "/v1/gateway/runs/{run_id}"),
         ("POST", "/v1/quarantine/extract"),
         ("POST", "/v1/tools"),
         ("GET", "/v1/tools"),
@@ -321,6 +323,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/chat/completions", post(handlers::llm_chat_completions))
         .route("/v1/responses", post(handlers::llm_responses))
         .route("/v1/embeddings", post(handlers::llm_embeddings))
+        .route("/v1/gateway/runs", get(handlers::list_gateway_runs_handler))
+        .route(
+            "/v1/gateway/runs/{run_id}",
+            get(handlers::get_gateway_run_handler),
+        )
         .route(
             "/v1/tools",
             post(handlers::register_tool).get(handlers::list_tools),

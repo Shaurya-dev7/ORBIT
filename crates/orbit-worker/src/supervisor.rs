@@ -657,6 +657,73 @@ impl PendingDispatch {
     }
 }
 
+async fn inject_parent_handoff_if_enabled<S: StateStore + ?Sized>(
+    store: &S,
+    task_id: TaskId,
+    input: &mut serde_json::Value,
+    dependency_outputs: &serde_json::Value,
+    now: time::OffsetDateTime,
+) {
+    let Some(obj) = input.as_object_mut() else {
+        return;
+    };
+    if obj
+        .get("_orbit_auto_inject_parent_context")
+        .and_then(|v| v.as_bool())
+        == Some(false)
+    {
+        return;
+    }
+    let Some(dep_map) = dependency_outputs.as_object() else {
+        return;
+    };
+    if dep_map.is_empty() {
+        return;
+    }
+
+    let mut parents = Vec::with_capacity(dep_map.len());
+    let mut joined_taint = orbit_core::TaintState::Clean;
+    let mut keys: Vec<&String> = dep_map.keys().collect();
+    keys.sort();
+
+    for parent_key in keys {
+        let val = &dep_map[parent_key];
+        if let Ok(puuid) = uuid::Uuid::parse_str(parent_key) {
+            if let Ok(Some(ptask)) = store.get_task(TaskId::from_uuid(puuid)).await {
+                joined_taint = joined_taint.merge_from(&ptask.taint_state);
+            }
+        }
+        let serialized = serde_json::to_string(val).unwrap_or_default();
+        let offloaded = serialized.len() > orbit_core::HANDOFF_OFFLOAD_THRESHOLD_BYTES;
+        let summary =
+            orbit_core::truncate_utf8_bytes(&serialized, orbit_core::DEFAULT_HANDOFF_INLINE_BYTES);
+        let inline_output = if offloaded {
+            serde_json::Value::String(summary.clone())
+        } else {
+            val.clone()
+        };
+        parents.push(serde_json::json!({
+            "parent_id": parent_key,
+            "summary": summary,
+            "output": inline_output,
+            "offloaded": offloaded,
+        }));
+    }
+
+    if joined_taint.is_tainted() {
+        let _ = store.update_task_taint(task_id, &joined_taint, now).await;
+    }
+
+    obj.insert(
+        "_orbit_handoff".to_string(),
+        serde_json::json!({
+            "version": "1",
+            "parents": parents,
+            "taint_state": joined_taint,
+        }),
+    );
+}
+
 fn make_dispatch_envelope(pending: PendingDispatch, sent_at: time::OffsetDateTime) -> IpcEnvelope {
     IpcEnvelope {
         protocol_version: PROTOCOL_VERSION.to_string(),
@@ -1075,11 +1142,20 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                             running.attempt_epoch,
                         )
                     });
+                    let mut task_input = stored.input_json;
+                    inject_parent_handoff_if_enabled(
+                        self.store.as_ref(),
+                        task_id,
+                        &mut task_input,
+                        &dependency_outputs,
+                        dispatch_now,
+                    )
+                    .await;
                     let pending = PendingDispatch {
                         task_id,
                         attempt_epoch: running.attempt_epoch,
                         entrypoint: agent.entrypoint.clone(),
-                        input: stored.input_json,
+                        input: task_input,
                         checkpoints: cps,
                         execution_mode: stored.execution_mode,
                         fork_after_step: stored.fork_after_step,
@@ -1293,11 +1369,20 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             });
 
             let runtime_key = normalize_runtime_key(&agent.runtime).to_string();
+            let mut task_input = stored.input_json;
+            inject_parent_handoff_if_enabled(
+                self.store.as_ref(),
+                task_id,
+                &mut task_input,
+                &dependency_outputs,
+                now,
+            )
+            .await;
             let pending = PendingDispatch {
                 task_id,
                 attempt_epoch: running.attempt_epoch,
                 entrypoint: agent.entrypoint.clone(),
-                input: stored.input_json,
+                input: task_input,
                 checkpoints: cps,
                 execution_mode: stored.execution_mode,
                 fork_after_step: stored.fork_after_step,

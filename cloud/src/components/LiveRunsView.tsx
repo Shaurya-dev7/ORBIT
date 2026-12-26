@@ -51,6 +51,7 @@ interface LiveRunsViewProps {
   onReplayExecution: (executionId: string) => Promise<void>;
   onCancelTask: (taskId: string) => Promise<void>;
   onOpenConnect: () => void;
+  gatewayRunsPanel?: React.ReactNode;
 }
 
 export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
@@ -64,6 +65,7 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
   onReplayExecution,
   onCancelTask,
   onOpenConnect,
+  gatewayRunsPanel,
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
@@ -497,6 +499,8 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
           </aside>
         </div>
       )}
+
+      {gatewayRunsPanel}
     </div>
   );
 };

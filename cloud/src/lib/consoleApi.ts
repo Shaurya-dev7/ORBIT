@@ -89,15 +89,138 @@ export interface ProjectConnectKit {
   };
 }
 
+export interface RoleRouteTarget {
+  provider_key_id: string;
+  default_model?: string | null;
+  fallback_key_ids?: string[];
+}
+
+export interface ProjectRoutingConfig {
+  role_routes: Record<string, RoleRouteTarget>;
+  allow_model_override: boolean;
+}
+
+export function parseProjectRoutingConfig(raw?: string | null): ProjectRoutingConfig {
+  if (!raw) {
+    return { role_routes: {}, allow_model_override: false };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ProjectRoutingConfig>;
+    return {
+      role_routes:
+        parsed.role_routes && typeof parsed.role_routes === "object"
+          ? parsed.role_routes
+          : {},
+      allow_model_override: Boolean(parsed.allow_model_override),
+    };
+  } catch {
+    return { role_routes: {}, allow_model_override: false };
+  }
+}
+
+export interface GatewayErrorDetails {
+  requested_model: string;
+  resolved_provider: string;
+  project?: string | null;
+  available_providers: string[];
+  available_key_names: string[];
+  pinned_key_names: string[];
+  configured_roles: string[];
+  suggested_fixes: string[];
+  docs_url: string;
+}
+
+export interface ParsedOrbitGatewayError {
+  code: string;
+  message: string;
+  retryable: boolean;
+  details: GatewayErrorDetails;
+}
+
+const KNOWN_GATEWAY_ERROR_CODES = new Set([
+  "PROVIDER_KEY_MISSING",
+  "PROJECT_KEY_NOT_PINNED",
+  "PROJECT_SCOPE_MISMATCH",
+  "ROLE_NOT_MAPPED",
+  "TENANT_BYOK_REQUIRED",
+  "HANDOFF_RUN_NOT_FOUND",
+  "HANDOFF_SCOPE_MISMATCH",
+  "HANDOFF_EXPIRED",
+]);
+
+export function parseOrbitGatewayError(payload: unknown): ParsedOrbitGatewayError | null {
+  if (!payload || typeof payload !== "object") return null;
+  const obj = payload as Record<string, unknown>;
+  const inner =
+    obj.error && typeof obj.error === "object"
+      ? (obj.error as Record<string, unknown>)
+      : obj;
+  const code = typeof inner.code === "string" ? inner.code : "";
+  const detailsRaw =
+    inner.details && typeof inner.details === "object"
+      ? (inner.details as Record<string, unknown>)
+      : null;
+  if (!code || (!detailsRaw && !KNOWN_GATEWAY_ERROR_CODES.has(code))) {
+    return null;
+  }
+  const asStrings = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  return {
+    code,
+    message: typeof inner.message === "string" ? inner.message : code,
+    retryable: Boolean(inner.retryable),
+    details: {
+      requested_model:
+        typeof detailsRaw?.requested_model === "string" ? detailsRaw.requested_model : "",
+      resolved_provider:
+        typeof detailsRaw?.resolved_provider === "string" ? detailsRaw.resolved_provider : "",
+      project: typeof detailsRaw?.project === "string" ? detailsRaw.project : null,
+      available_providers: asStrings(detailsRaw?.available_providers),
+      available_key_names: asStrings(detailsRaw?.available_key_names),
+      pinned_key_names: asStrings(detailsRaw?.pinned_key_names),
+      configured_roles: asStrings(detailsRaw?.configured_roles),
+      suggested_fixes: asStrings(detailsRaw?.suggested_fixes),
+      docs_url:
+        typeof detailsRaw?.docs_url === "string"
+          ? detailsRaw.docs_url
+          : `/docs/errors/#${code}`,
+    },
+  };
+}
+
+export interface GatewayRunRecord {
+  run_id: string;
+  tenant_id: string;
+  project_id?: string | null;
+  role?: string | null;
+  selected_key_name?: string | null;
+  selected_provider: string;
+  selected_model: string;
+  parent_run_ids: string[];
+  summary_text: string;
+  artifact_digest?: string | null;
+  payload_bytes: number;
+  taint_state: { kind?: string; sources?: string[] } | string;
+  created_at: string;
+  expires_at: string;
+}
+
 export class ConsoleApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly gatewayError?: ParsedOrbitGatewayError;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    gatewayError?: ParsedOrbitGatewayError,
+  ) {
     super(message);
     this.name = "ConsoleApiError";
     this.status = status;
     this.code = code;
+    this.gatewayError = gatewayError;
   }
 }
 
@@ -106,13 +229,20 @@ type HeadersProvider = () => Record<string, string>;
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const payload = (await res.json().catch(() => ({}))) as {
     code?: string;
-    error?: string;
+    error?: string | Record<string, unknown>;
     message?: string;
   } & T;
   if (!res.ok) {
+    const gwErr = parseOrbitGatewayError(payload);
+    if (gwErr) {
+      throw new ConsoleApiError(res.status, gwErr.code, gwErr.message, gwErr);
+    }
+    const errCode =
+      payload.code ??
+      (typeof payload.error === "string" ? payload.error : "REQUEST_FAILED");
     throw new ConsoleApiError(
       res.status,
-      payload.code ?? payload.error ?? "REQUEST_FAILED",
+      errCode,
       payload.message ?? `Request failed (${res.status})`,
     );
   }
@@ -256,7 +386,7 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
 
     async createOrbitApiKey(input: {
       name: string;
-      project_id?: string;
+      project_id?: string | null;
       roles?: string[];
     }): Promise<{ key: NamedOrbitApiKey; plaintext_key: string }> {
       const res = await consoleFetch("/api/cloud/api-keys", {
@@ -290,7 +420,11 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
       pii_preset_override?: string | null;
       routing_mode?: "simple_auto_failover" | "advanced_role_routing";
       pinned_provider_key_ids?: string[] | null;
+      allowed_provider_key_ids?: string[] | null;
       default_model?: string | null;
+      routing_config_json?: string | null;
+      role_routes?: Record<string, RoleRouteTarget>;
+      allow_model_override?: boolean;
     }): Promise<ConsoleProject> {
       const res = await consoleFetch("/api/cloud/projects", {
         method: "POST",
@@ -309,7 +443,11 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
         pii_preset_override: string | null;
         routing_mode: "simple_auto_failover" | "advanced_role_routing";
         pinned_provider_key_ids: string[] | null;
+        allowed_provider_key_ids: string[] | null;
         default_model: string | null;
+        routing_config_json: string | null;
+        role_routes: Record<string, RoleRouteTarget>;
+        allow_model_override: boolean;
         status: "active" | "paused" | "archived";
       }>,
     ): Promise<ConsoleProject> {
@@ -318,6 +456,31 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
         body: JSON.stringify(patch),
       });
       return parseJsonOrThrow<ConsoleProject>(res);
+    },
+
+    async listGatewayRuns(
+      params?: { project_id?: string; limit?: number },
+      signal?: AbortSignal,
+    ): Promise<{ runs: GatewayRunRecord[] }> {
+      const qs = new URLSearchParams();
+      if (params?.project_id && params.project_id !== "all") {
+        qs.set("project_id", params.project_id);
+      }
+      if (params?.limit) qs.set("limit", String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await consoleFetch(`/api/cloud/gateway-runs${suffix}`, {
+        method: "GET",
+        signal,
+      });
+      return parseJsonOrThrow<{ runs: GatewayRunRecord[] }>(res);
+    },
+
+    async getGatewayRun(runId: string, signal?: AbortSignal): Promise<GatewayRunRecord> {
+      const res = await consoleFetch(`/api/cloud/gateway-runs/${encodeURIComponent(runId)}`, {
+        method: "GET",
+        signal,
+      });
+      return parseJsonOrThrow<GatewayRunRecord>(res);
     },
 
     async deleteProject(

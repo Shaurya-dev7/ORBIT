@@ -2577,6 +2577,35 @@ impl StateStore for SqliteStore {
         self.purge_expired_llm_cache_impl(now).await
     }
 
+    async fn save_gateway_run(
+        &self,
+        record: &orbit_core::GatewayRunHandoffRecord,
+    ) -> Result<(), StateError> {
+        self.save_gateway_run_impl(record).await
+    }
+
+    async fn get_gateway_run(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        run_id: &str,
+    ) -> Result<Option<orbit_core::GatewayRunHandoffRecord>, StateError> {
+        self.get_gateway_run_impl(tenant_id, run_id).await
+    }
+
+    async fn list_gateway_runs_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        project_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<orbit_core::GatewayRunHandoffRecord>, StateError> {
+        self.list_gateway_runs_for_tenant_impl(tenant_id, project_id, limit)
+            .await
+    }
+
+    async fn purge_expired_gateway_runs(&self, now: OffsetDateTime) -> Result<u64, StateError> {
+        self.purge_expired_gateway_runs_impl(now).await
+    }
+
     async fn purge_events_older_than(&self, cutoff: OffsetDateTime) -> Result<u64, StateError> {
         self.purge_events_older_than_impl(cutoff).await
     }

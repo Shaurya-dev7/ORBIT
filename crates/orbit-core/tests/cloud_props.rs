@@ -381,3 +381,141 @@ fn profile_avatar_display_name_and_legacy_serde_defaults() {
     valid_dn.avatar_url = Some("https://cdn.example.com/shaurya.webp".to_string());
     assert!(valid_dn.validate().is_ok());
 }
+
+#[test]
+fn resolve_project_route_enforces_pinning_roles_aliases_and_fail_fast_errors() {
+    use orbit_core::{
+        evaluate_project_daily_budget, parse_key_alias_model, resolve_project_route,
+        slugify_project_name, GatewayRouteFailureCode, ProjectRecord, ProjectRoutingConfig,
+        ProjectRoutingMode, ProjectStatus, RoleRouteTarget, TenantId, TenantProviderKey,
+    };
+    use std::collections::BTreeMap;
+    use time::OffsetDateTime;
+
+    assert_eq!(slugify_project_name("Research 1!"), "research-1");
+    assert_eq!(
+        parse_key_alias_model("@key1-research/gpt-4o-mini"),
+        Some(("key1-research".to_string(), "gpt-4o-mini".to_string()))
+    );
+    assert_eq!(parse_key_alias_model("gpt-4o-mini"), None);
+
+    let now = OffsetDateTime::from_unix_timestamp(1_766_700_000).unwrap();
+    let tid = TenantId::new("t_route").unwrap();
+    let make_key = |id: &str, name: &str, provider: &str, rank: i32| TenantProviderKey {
+        key_id: id.to_string(),
+        tenant_id: tid.clone(),
+        name: name.to_string(),
+        provider: provider.to_string(),
+        key_hint: "sk-...test".to_string(),
+        key_version: 1,
+        priority_rank: rank,
+        enabled: true,
+        role_tags: vec![],
+        starting_balance_nano_usd: None,
+        provider_reported_remaining_nano_usd: None,
+        last_health_status: None,
+        last_health_checked_at: None,
+        last_health_http_status: None,
+        last_health_message: None,
+        created_at: now,
+        updated_at: now,
+    };
+
+    // 1. Zero enabled keys -> TENANT_BYOK_REQUIRED (403)
+    let err0 = resolve_project_route(None, &[], "gpt-4o-mini", "openai", None).unwrap_err();
+    assert_eq!(err0.code, GatewayRouteFailureCode::TenantByokRequired);
+    assert_eq!(err0.code.http_status(), 403);
+
+    let keys = vec![
+        make_key("k1", "OpenAI Main", "openai", 0),
+        make_key("k2", "Claude Research", "anthropic", 1),
+        make_key("k3", "Groq Fast", "groq", 2),
+        make_key("k4", "Gemini Spare", "gemini", 3),
+    ];
+
+    // 2. Only OpenAI key -> gemini-4-neon -> PROVIDER_KEY_MISSING (403)
+    let err_missing =
+        resolve_project_route(None, &keys[..1], "gemini-4-neon", "gemini", None).unwrap_err();
+    assert_eq!(
+        err_missing.code,
+        GatewayRouteFailureCode::ProviderKeyMissing
+    );
+    assert_eq!(err_missing.available_providers, vec!["openai"]);
+    assert_eq!(err_missing.resolved_provider, "gemini");
+    assert!(err_missing.message.contains("$0.00 charged"));
+
+    // 3. Optional budget unlimited (None)
+    let mut role_routes = BTreeMap::new();
+    role_routes.insert(
+        "researcher".to_string(),
+        RoleRouteTarget {
+            provider_key_id: "k2".to_string(),
+            default_model: Some("claude-3-5-sonnet-20241022".to_string()),
+            fallback_key_ids: vec![],
+        },
+    );
+    let proj_cfg = ProjectRoutingConfig {
+        role_routes,
+        allow_model_override: false,
+    };
+    let proj = ProjectRecord {
+        project_id: "prj_1".to_string(),
+        tenant_id: tid.clone(),
+        slug: "app-builder".to_string(),
+        name: "App Builder".to_string(),
+        description: None,
+        daily_budget_nano_usd: None,
+        daily_spent_nano_usd: 999_999_999,
+        budget_day_utc: "2026-12-26".to_string(),
+        protection_enabled: true,
+        pii_preset_override: None,
+        routing_mode: ProjectRoutingMode::AdvancedRoleRouting,
+        pinned_provider_key_ids: Some(vec!["k1".into(), "k2".into(), "k3".into()]),
+        default_model: None,
+        routing_config_json: Some(serde_json::to_string(&proj_cfg).unwrap()),
+        status: ProjectStatus::Active,
+        created_at: now,
+        updated_at: now,
+    };
+    assert_eq!(
+        evaluate_project_daily_budget(&proj, 500_000_000, "2026-12-26").unwrap(),
+        i64::MAX
+    );
+
+    // 4. Role routing hits k2 and uses default_model on "auto"
+    let r_role =
+        resolve_project_route(Some(&proj), &keys, "auto", "openai", Some("researcher")).unwrap();
+    assert_eq!(r_role.ordered_key_ids, vec!["k2"]);
+    assert_eq!(r_role.primary_key_name, "Claude Research");
+    assert_eq!(r_role.final_model, "claude-3-5-sonnet-20241022");
+
+    // 5. Unmapped role -> ROLE_NOT_MAPPED (400)
+    let err_role =
+        resolve_project_route(Some(&proj), &keys, "auto", "openai", Some("unknown-role"))
+            .unwrap_err();
+    assert_eq!(err_role.code, GatewayRouteFailureCode::RoleNotMapped);
+    assert_eq!(err_role.code.http_status(), 400);
+    assert_eq!(err_role.configured_roles, vec!["researcher"]);
+
+    // 6. Unpinned key k4 -> PROJECT_KEY_NOT_PINNED (403) listing only pinned keys
+    let err_pin =
+        resolve_project_route(Some(&proj), &keys, "gemini-2.5-flash", "gemini", None).unwrap_err();
+    assert_eq!(err_pin.code, GatewayRouteFailureCode::ProjectKeyNotPinned);
+    assert_eq!(
+        err_pin.pinned_key_names,
+        vec!["OpenAI Main", "Claude Research", "Groq Fast"]
+    );
+
+    // 7. @key-alias/model shorthand strips prefix
+    let r_alias = resolve_project_route(
+        Some(&proj),
+        &keys,
+        "@Groq Fast/llama-3.3-70b-versatile",
+        "groq",
+        None,
+    )
+    .unwrap();
+    assert_eq!(r_alias.ordered_key_ids, vec!["k3"]);
+    assert_eq!(r_alias.final_model, "llama-3.3-70b-versatile");
+    assert!(r_alias.alias_matched);
+}
