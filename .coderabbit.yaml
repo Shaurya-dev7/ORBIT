@@ -1,0 +1,52 @@
+language: "en-US"
+reviews:
+  profile: "assertive"
+  high_level_summary: true
+  review_status: true
+  auto_review:
+    enabled: true
+    drafts: true
+  path_filters:
+    - "!**/target/**"
+    - "!**/dist/**"
+    - "!**/node_modules/**"
+    - "!**/*.lock"
+    - "!**/package-lock.json"
+    - "!**/*.db*"
+    - "!**/AUDIT_REPORT*.md"
+    - "!**/CODERABBIT_FULL_AUDIT.md"
+  path_instructions:
+    - path: "crates/orbit-api/src/handlers/**"
+      instructions: |
+        - Flag ANY hardcoded "default" tenant_id or TenantId::default() outside AuthMode::Local.
+        - Verify every read/write/delete enforces principal.tenant_id and project scope isolation.
+        - Verify zero-header drop-in /v1/chat/completions & /v1/responses never brick via VelocityWatchdog while managed worker calls keep strict INV-02/INV-03/INV-06 fencing.
+        - Verify fail-fast 400/403/404 errors charge $0.00 and return structured error codes.
+    - path: "crates/orbit-core/**"
+      instructions: |
+        - Enforce zero I/O and zero system-clock usage inside orbit-core.
+        - Verify INV-01..INV-06 invariants, integer NanoUsd arithmetic (zero float money math), and monotonic TaintState::join().
+    - path: "crates/orbit-gateway/**"
+      instructions: |
+        - Check streaming SSE & drop-safe NanoUsd reservation release on disconnect/error.
+        - Check reasoning-model extraction (content -> reasoning_content -> reasoning -> thinking) and PII redaction across chunk boundaries.
+        - Flag any .unwrap() / .expect() panics on untrusted upstream provider responses.
+    - path: "crates/orbit-state/**"
+      instructions: |
+        - Flag any non-parameterized SQL string interpolation or missing tenant_id filters.
+        - Check SQLite vs PostgreSQL migration parity and fail-closed Postgres RLS policies.
+    - path: "crates/orbit-sandbox/**"
+      instructions: |
+        - Audit OCI container flags (--network=none, --read-only, --cap-drop=ALL, non-root, timeout/cleanup) and Wasmtime fuel/memory boundaries.
+    - path: "cloud/worker/**"
+      instructions: |
+        - Verify /api/v1/* and /api/mcp accept orb_... API keys without passing them to Neon Auth JWT verification, and block /api/v1/admin/*.
+        - Verify /reveal and /rotate return Cache-Control: no-store and block internal portal keys.
+        - Verify Razorpay/Dodo webhook HMAC verification uses raw body + constant-time compare + idempotency.
+    - path: "cloud/src/**"
+      instructions: |
+        - Flag ANY raw plaintext orb_proj_ or orb_ws_ secret rendered in DOM, state banners, or localStorage.
+        - Flag orphaned legacy screens/routes in App.tsx, swallowed API errors, broken Back/Cancel navigation, or dead buttons.
+    - path: "site/src/**"
+      instructions: |
+        - Check CSP/security headers, broken links, placeholder tokens (TODO/TBD/example.com), and error-anchor parity with /docs/errors/.
