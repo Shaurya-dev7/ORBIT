@@ -6,6 +6,9 @@ import path from "node:path";
 
 const root = path.resolve(import.meta.dirname, "..");
 const isPreview = process.argv.includes("--preview");
+const noOpen = process.argv.includes("--no-open") || process.env.CI === "true";
+const isWin = process.platform === "win32";
+const npmCmd = isWin ? "npm.cmd" : "npm";
 const GATEWAY_PORT = 3000;
 const ORBITD_PORT = 8080;
 const WORKER_PORT = 8787;
@@ -33,6 +36,39 @@ function loadEnvFile(filePath) {
   return out;
 }
 
+function ensureNodeModules(dirName) {
+  const pkgDir = path.join(root, dirName);
+  const nmDir = path.join(pkgDir, "node_modules");
+  if (fs.existsSync(nmDir)) return;
+  console.log(`[orbit] Installing dependencies in ${dirName}/ (first-time setup)...`);
+  const cmd = isWin ? `cmd.exe /d /c "${npmCmd} install --no-audit --no-fund"` : `${npmCmd} install --no-audit --no-fund`;
+  execSync(cmd, { cwd: pkgDir, stdio: "inherit" });
+}
+
+function hasCommand(cmd) {
+  try {
+    execSync(isWin ? `where ${cmd}` : `command -v ${cmd}`, { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function openBrowser(targetUrl) {
+  if (noOpen) return;
+  try {
+    if (isWin) {
+      spawn("cmd.exe", ["/d", "/c", "start", "", targetUrl], { detached: true, stdio: "ignore" }).unref();
+    } else if (process.platform === "darwin") {
+      spawn("open", [targetUrl], { detached: true, stdio: "ignore" }).unref();
+    } else {
+      spawn("xdg-open", [targetUrl], { detached: true, stdio: "ignore" }).unref();
+    }
+  } catch {
+    // Non-fatal: user can open the printed URL manually
+  }
+}
+
 function prefixStream(stream, label, colorCode) {
   let buf = "";
   stream.on("data", (chunk) => {
@@ -40,7 +76,16 @@ function prefixStream(stream, label, colorCode) {
     const lines = buf.split(/\r?\n/);
     buf = lines.pop() ?? "";
     for (const l of lines) {
-      if (l.trim()) console.log(`\x1b[${colorCode}m[${label}]\x1b[0m ${l}`);
+      if (!l.trim()) continue;
+      // Suppress raw internal Vite/Astro localhost URLs so users always open http://localhost:3000/
+      if (
+        (label === "cloud" || label === "site") &&
+        (l.includes(`:${CLOUD_VITE_PORT}`) || l.includes(`:${SITE_ASTRO_PORT}`)) &&
+        /Local:|Network:|http:\/\/(127\.0\.0\.1|localhost):/i.test(l)
+      ) {
+        continue;
+      }
+      console.log(`\x1b[${colorCode}m[${label}]\x1b[0m ${l}`);
     }
   });
 }
@@ -212,44 +257,68 @@ function proxyWs(req, socket, head, targetPort) {
 }
 
 async function main() {
+  const localDefaults = {
+    ORBIT_API_BASE_URL: `http://127.0.0.1:${ORBITD_PORT}`,
+    ORBIT_AUTH_MODE: "local",
+    SITE_URL: `http://localhost:${GATEWAY_PORT}`,
+    PUBLIC_CLOUD_PORTAL_URL: "/app/",
+  };
   const devEnv = {
+    ...localDefaults,
     ...loadEnvFile(path.join(root, ".env.local")),
     ...loadEnvFile(path.join(root, "cloud", ".dev.vars")),
   };
 
+  if (!isPreview) {
+    ensureNodeModules("site");
+    ensureNodeModules("cloud");
+  }
+
+  let orbitdStartedOrHealthy = false;
   if (!(await isHealthy(`http://127.0.0.1:${ORBITD_PORT}/v1/health`))) {
-    const relBin = path.join(root, "target", "release", process.platform === "win32" ? "orbitd.exe" : "orbitd");
-    const dbgBin = path.join(root, "target", "debug", process.platform === "win32" ? "orbitd.exe" : "orbitd");
-    const bin = fs.existsSync(relBin) ? relBin : fs.existsSync(dbgBin) ? dbgBin : null;
-    if (!bin) {
-      throw new Error("orbitd binary not found in target/release or target/debug. Run `cargo build --release -p orbitd` first.");
+    const relBin = path.join(root, "target", "release", isWin ? "orbitd.exe" : "orbitd");
+    const dbgBin = path.join(root, "target", "debug", isWin ? "orbitd.exe" : "orbitd");
+    let bin = fs.existsSync(relBin) ? relBin : fs.existsSync(dbgBin) ? dbgBin : null;
+    if (!bin && hasCommand("cargo")) {
+      console.log("[orbitd] No binary found yet — building `cargo build --bin orbitd`...");
+      execSync("cargo build --bin orbitd", { cwd: root, stdio: "inherit" });
+      bin = fs.existsSync(dbgBin) ? dbgBin : null;
     }
-    const dataDir = path.join(root, "target", "local_self_test");
-    fs.mkdirSync(dataDir, { recursive: true });
-    const vaultKeyFile = path.join(dataDir, ".vault_master_key");
-    const vaultMasterKey = fs.existsSync(vaultKeyFile)
-      ? fs.readFileSync(vaultKeyFile, "utf8").trim()
-      : devEnv.ORBIT_VAULT_MASTER_KEY ||
-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    spawnManaged(
-      "orbitd",
-      bin,
-      ["--auth-mode", "api_key"],
-      root,
-      {
-        ORBIT_BIND_ADDR: `127.0.0.1:${ORBITD_PORT}`,
-        ORBIT_DATA_DIR: dataDir,
-        ORBIT_REQUIRE_TENANT_BYOK: "1",
-        ORBIT_ENFORCE_CREDITS: "1",
-        ORBIT_VAULT_MASTER_KEY: vaultMasterKey,
-        ORBIT_API_KEY: devEnv.ORBIT_ADMIN_API_KEY || "orb_dev_local_admin",
-        ORBIT_BOOTSTRAP_ADMIN_KEY: devEnv.ORBIT_ADMIN_API_KEY || "orb_dev_local_admin",
-      },
-      "33",
-      true,
-    );
-    await waitForUrl(`http://127.0.0.1:${ORBITD_PORT}/v1/health`, "orbitd");
+    if (!bin) {
+      console.warn(
+        "[orbitd] WARNING: Rust/cargo not found and no orbitd binary exists. Starting site/, cloud/, and BFF without orbitd (install Rust to enable live kernel API calls).",
+      );
+    } else {
+      const dataDir = path.join(root, "target", "local_self_test");
+      fs.mkdirSync(dataDir, { recursive: true });
+      const vaultKeyFile = path.join(dataDir, ".vault_master_key");
+      const vaultMasterKey = fs.existsSync(vaultKeyFile)
+        ? fs.readFileSync(vaultKeyFile, "utf8").trim()
+        : devEnv.ORBIT_VAULT_MASTER_KEY ||
+          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      spawnManaged(
+        "orbitd",
+        bin,
+        ["--auth-mode", "api_key"],
+        root,
+        {
+          ORBIT_BIND_ADDR: `127.0.0.1:${ORBITD_PORT}`,
+          ORBIT_DATA_DIR: dataDir,
+          ORBIT_REQUIRE_TENANT_BYOK: "1",
+          ORBIT_CLOUD_CREDITS_ENABLED: "1",
+          ORBIT_ENFORCE_CREDITS: "1",
+          ORBIT_VAULT_MASTER_KEY: vaultMasterKey,
+          ORBIT_API_KEY: devEnv.ORBIT_ADMIN_API_KEY || "orb_dev_local_admin",
+          ORBIT_BOOTSTRAP_ADMIN_KEY: devEnv.ORBIT_ADMIN_API_KEY || "orb_dev_local_admin",
+        },
+        "33",
+        true,
+      );
+      await waitForUrl(`http://127.0.0.1:${ORBITD_PORT}/v1/health`, "orbitd");
+      orbitdStartedOrHealthy = true;
+    }
   } else {
+    orbitdStartedOrHealthy = true;
     console.log("[orbitd] Reusing healthy instance on 127.0.0.1:8080");
   }
 
@@ -259,7 +328,11 @@ async function main() {
       "npx",
       ["wrangler", "dev", "--port", String(WORKER_PORT), "--ip", "127.0.0.1"],
       path.join(root, "cloud"),
-      {},
+      {
+        ORBIT_API_BASE_URL: devEnv.ORBIT_API_BASE_URL,
+        ORBIT_AUTH_MODE: devEnv.ORBIT_AUTH_MODE,
+        SITE_URL: devEnv.SITE_URL,
+      },
       "36",
       true,
     );
@@ -272,8 +345,8 @@ async function main() {
     if (!(await isHealthy(`http://127.0.0.1:${CLOUD_VITE_PORT}/app/`))) {
       spawnManaged(
         "cloud",
-        "npm",
-        ["run", "dev", "--", "--port", String(CLOUD_VITE_PORT), "--host", "127.0.0.1"],
+        npmCmd,
+        ["run", "dev", "--", "--port", String(CLOUD_VITE_PORT), "--strictPort", "--host", "127.0.0.1"],
         path.join(root, "cloud"),
         {},
         "35",
@@ -284,10 +357,10 @@ async function main() {
     if (!(await isHealthy(`http://127.0.0.1:${SITE_ASTRO_PORT}/`))) {
       spawnManaged(
         "site",
-        "npm",
-        ["run", "dev", "--", "--port", String(SITE_ASTRO_PORT), "--host", "127.0.0.1"],
+        npmCmd,
+        ["run", "dev", "--", "--port", String(SITE_ASTRO_PORT), "--strictPort", "--host", "127.0.0.1"],
         path.join(root, "site"),
-        {},
+        { PUBLIC_CLOUD_PORTAL_URL: devEnv.PUBLIC_CLOUD_PORTAL_URL },
         "32",
       );
     } else {
@@ -312,7 +385,7 @@ async function main() {
       return proxyHttp(req, res, WORKER_PORT);
     }
     if (p === "/app") {
-      res.writeHead(301, { location: `/app/${reqUrl.search}` });
+      res.writeHead(302, { location: `/app/${reqUrl.search}` });
       res.end();
       return;
     }
@@ -326,8 +399,13 @@ async function main() {
       res.end();
       return;
     }
+    if (p === "/profile") {
+      res.writeHead(302, { location: `/app/profile${reqUrl.search}` });
+      res.end();
+      return;
+    }
     if (p === "/login") {
-      res.writeHead(302, { location: `/app/${reqUrl.search}` });
+      res.writeHead(302, { location: `/app/login${reqUrl.search}` });
       res.end();
       return;
     }
@@ -355,14 +433,23 @@ async function main() {
   });
 
   server.listen(GATEWAY_PORT, "127.0.0.1", () => {
-    console.log(`
+    void (async () => {
+      await Promise.all([
+        waitForUrl(`http://localhost:${GATEWAY_PORT}/`, "Unified B2B Site"),
+        waitForUrl(`http://localhost:${GATEWAY_PORT}/app/`, "Unified Cloud App"),
+        waitForUrl(`http://localhost:${GATEWAY_PORT}/api/health`, "Unified API Gateway"),
+      ]);
+      console.log(`
 ORBIT Unified Site + Cloud Ready:
   Website (B2B):   http://localhost:${GATEWAY_PORT}/
-  Cloud Console:   http://localhost:${GATEWAY_PORT}/app/
+  Cloud Home:      http://localhost:${GATEWAY_PORT}/app/
+  Cloud Login:     http://localhost:${GATEWAY_PORT}/app/login
   Dashboard:       http://localhost:${GATEWAY_PORT}/app/dashboard
-  API Health:      http://localhost:${GATEWAY_PORT}/api/health
+  API Health:      http://localhost:${GATEWAY_PORT}/api/health${orbitdStartedOrHealthy ? "" : "\n  Kernel (orbitd): not started (install Rust/cargo for live kernel calls)"}
 Press Ctrl+C to stop all services cleanly.
 `);
+      openBrowser(`http://localhost:${GATEWAY_PORT}/`);
+    })();
   });
 }
 

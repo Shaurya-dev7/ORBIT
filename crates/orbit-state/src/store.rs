@@ -864,6 +864,11 @@ pub trait StateStore: Send + Sync {
     ) -> Result<TenantRecord, StateError>;
 
     async fn create_api_key(&self, params: CreateApiKeyParams) -> Result<StoredApiKey, StateError>;
+    async fn get_api_key(
+        &self,
+        tenant_id: &TenantId,
+        key_id: Uuid,
+    ) -> Result<Option<StoredApiKey>, StateError>;
 
     async fn lookup_api_key_by_hash(
         &self,
@@ -1227,6 +1232,42 @@ pub trait StateStore: Send + Sync {
     ) -> Result<Vec<orbit_core::GatewayRunHandoffRecord>, StateError>;
 
     async fn purge_expired_gateway_runs(&self, now: OffsetDateTime) -> Result<u64, StateError>;
+
+    async fn set_agent_role_card(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+        card: &orbit_core::AgentRoleCard,
+    ) -> Result<(), StateError>;
+
+    async fn get_agent_role_card(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+    ) -> Result<Option<orbit_core::AgentRoleCard>, StateError>;
+
+    async fn create_goal(&self, goal: &orbit_core::GoalRecord) -> Result<(), StateError>;
+
+    async fn get_goal(
+        &self,
+        tenant_id: &TenantId,
+        goal_id: orbit_core::GoalId,
+    ) -> Result<Option<orbit_core::GoalRecord>, StateError>;
+
+    async fn update_goal(&self, goal: &orbit_core::GoalRecord) -> Result<(), StateError>;
+
+    async fn list_goals(
+        &self,
+        tenant_id: &TenantId,
+        limit: u32,
+    ) -> Result<Vec<orbit_core::GoalRecord>, StateError>;
+
+    async fn inject_task_context_once(
+        &self,
+        task_id: TaskId,
+        context_value: serde_json::Value,
+        parent_taint: TaintState,
+    ) -> Result<bool, StateError>;
 
     async fn get_or_create_credit_account(
         &self,
@@ -2567,7 +2608,9 @@ pub struct CreateApiKeyParams {
     pub name: String,
     pub project_id: Option<String>,
     pub key_prefix: String,
+    pub key_suffix: Option<String>,
     pub key_hash_sha256: String,
+    pub encrypted_secret_blob: Option<Vec<u8>>,
     pub roles: Vec<Role>,
     pub expires_at: Option<OffsetDateTime>,
     pub created_at: OffsetDateTime,
@@ -2581,7 +2624,9 @@ pub struct StoredApiKey {
     pub name: String,
     pub project_id: Option<String>,
     pub key_prefix: String,
+    pub key_suffix: Option<String>,
     pub key_hash_sha256: String,
+    pub encrypted_secret_blob: Option<Vec<u8>>,
     pub roles: Vec<Role>,
     pub expires_at: Option<OffsetDateTime>,
     pub revoked_at: Option<OffsetDateTime>,

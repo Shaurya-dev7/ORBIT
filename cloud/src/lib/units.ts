@@ -24,13 +24,16 @@ export function formatMoney(
   if (unit === "coins") {
     const coins = abs / NANO_USD_PER_COIN;
     if (coins === 0) return "0 Coins";
-    if (coins < 10 && !Number.isInteger(coins)) {
-      return `${sign}${coins.toFixed(1)} Coins`;
-    }
     if (compact && coins >= 1_000_000) {
       return `${sign}${(coins / 1_000_000).toFixed(2)}M Coins`;
     }
-    return `${sign}${Math.round(coins).toLocaleString("en-US")} Coins`;
+    if (!Number.isInteger(coins)) {
+      return `${sign}${coins.toLocaleString("en-US", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      })} Coins`;
+    }
+    return `${sign}${coins.toLocaleString("en-US")} Coins`;
   }
 
   if (unit === "inr") {

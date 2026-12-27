@@ -242,6 +242,8 @@ async fn console_stress_60_concurrent_projects_and_failover() {
             name: "stress-key".into(),
             project_id: None,
             key_prefix: pfx,
+            key_suffix: None,
+            encrypted_secret_blob: None,
             key_hash_sha256: hash,
             roles: vec![Role::Admin],
             expires_at: None,

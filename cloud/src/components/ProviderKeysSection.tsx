@@ -51,7 +51,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
   const [keyProvider, setKeyProvider] = useState(providers[0]?.id ?? "openai");
   const [keySecret, setKeySecret] = useState("");
   const [keyStartingUsd, setKeyStartingUsd] = useState("");
-  const [keyRoleTags, setKeyRoleTags] = useState("");
+  // Role tags are now managed on agents, not on provider keys/models.
   const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
   const [editingKeyName, setEditingKeyName] = useState("");
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
@@ -104,10 +104,6 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
   async function handleAddKey(e: React.FormEvent) {
     e.preventDefault();
     const parsedStart = keyStartingUsd.trim() ? Number(keyStartingUsd) : null;
-    const tags = keyRoleTags
-      .split(",")
-      .map((t) => t.trim())
-      .filter(Boolean);
     const selectedProviderLabel =
       providers.find((p) => p.id === keyProvider)?.label ?? keyProvider;
     await runAction(async () => {
@@ -116,12 +112,10 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
         provider: keyProvider,
         api_key: keySecret.trim(),
         starting_balance_usd: parsedStart !== null && Number.isFinite(parsedStart) ? parsedStart : null,
-        role_tags: tags,
       });
       setKeyName("");
       setKeySecret("");
       setKeyStartingUsd("");
-      setKeyRoleTags("");
       setShowAddKey(false);
       if (created && created.key_id) {
         await verifyKeyWithFeedback(created.key_id, selectedProviderLabel);
@@ -240,18 +234,6 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
               className="input"
             />
           </label>
-          {advancedMode && (
-            <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.8rem" }}>
-              Role Tags (comma-separated)
-              <input
-                type="text"
-                placeholder="planner, coder"
-                value={keyRoleTags}
-                onChange={(e) => setKeyRoleTags(e.target.value)}
-                className="input"
-              />
-            </label>
-          )}
           <div style={{ display: "flex", alignItems: "flex-end", gap: "0.5rem" }}>
             <button type="submit" className="btn btn-primary" disabled={busy}>
               Save &amp; Test Key
@@ -352,7 +334,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                           : effectiveMsg}
                       </div>
                     )}
-                    {advancedMode && k.role_tags.length > 0 && (
+                    {false && k.role_tags.length > 0 && (
                       <div className="mono" style={{ fontSize: "0.72rem", color: "#E5984B" }}>
                         roles: {k.role_tags.join(", ")}
                       </div>

@@ -19,6 +19,7 @@ pub mod dag;
 pub mod effect;
 pub mod error;
 pub mod event;
+pub mod goal;
 pub mod handoff;
 pub mod hybrid_search;
 pub mod ids;
@@ -78,23 +79,23 @@ pub use capability::{
 pub use checkpoint::{CheckpointKind, CheckpointRecord, ExecutionMode, PayloadRef};
 pub use clock::{OrbitClock, VirtualClock};
 pub use cloud::{
-    compute_data_export_digest, decide_low_balance_alert, decrypt_tenant_secret,
-    decrypt_tenant_secret_v2, encrypt_tenant_secret, encrypt_tenant_secret_v2,
-    evaluate_credit_access, evaluate_credit_access_with_mode, evaluate_invite_acceptance,
-    evaluate_project_daily_budget, hash_invite_token, mask_secret_hint, parse_key_alias_model,
-    parse_vault_master_key_hex, redact_profile_for_deletion, resolve_project_route,
-    slugify_project_name, utc_day_string, validate_and_normalize_gstin, validate_avatar_url,
-    validate_key_display_name, validate_project_slug, validate_team_invite_role,
-    validate_workspace_deletion_confirmation, AccountType, CreditAccessOutcome, CreditLedgerKind,
-    CreditPricingSchedule, DpdpConsentRecord, GatewayRouteFailure, GatewayRouteFailureCode,
-    LowBalanceAlertKind, MeteredOperation, ProjectRecord, ProjectRoutingConfig, ProjectRoutingMode,
-    ProjectStatus, ResolvedProjectRoute, RoleRouteTarget, TenantActivationStatus,
-    TenantBillingProfile, TenantCreditAccount, TenantGuardrailPolicy, TenantInviteRecord,
-    TenantInviteStatus, TenantMemberRecord, TenantNotificationPreferences, TenantProfile,
-    TenantProviderKey, DEFAULT_CREDIT_GRACE_HOURS, DEFAULT_DELETION_PURGE_DAYS,
-    DEFAULT_DPDP_NOTICE_PURPOSES, DEFAULT_LOW_BALANCE_THRESHOLD_NANO_USD,
-    DEFAULT_MAX_INFLIGHT_OVERDRAFT_NANO_USD, LOW_BALANCE_WARNING_THRESHOLD_NANO_USD,
-    MAX_PROVIDER_KEYS_PER_TENANT,
+    classify_project_log_severity, compute_data_export_digest, decide_low_balance_alert,
+    decrypt_tenant_secret, decrypt_tenant_secret_v2, encrypt_tenant_secret,
+    encrypt_tenant_secret_v2, evaluate_credit_access, evaluate_credit_access_with_mode,
+    evaluate_invite_acceptance, evaluate_project_daily_budget, hash_invite_token,
+    mask_orbit_api_key, mask_secret_hint, parse_key_alias_model, parse_vault_master_key_hex,
+    redact_profile_for_deletion, resolve_project_route, slugify_project_name, utc_day_string,
+    validate_and_normalize_gstin, validate_avatar_url, validate_key_display_name,
+    validate_project_slug, validate_team_invite_role, validate_workspace_deletion_confirmation,
+    AccountType, CreditAccessOutcome, CreditLedgerKind, CreditPricingSchedule, DpdpConsentRecord,
+    GatewayRouteFailure, GatewayRouteFailureCode, LowBalanceAlertKind, MeteredOperation,
+    ProjectRecord, ProjectRoutingConfig, ProjectRoutingMode, ProjectStatus, ResolvedProjectRoute,
+    RoleRouteTarget, TenantActivationStatus, TenantBillingProfile, TenantCreditAccount,
+    TenantGuardrailPolicy, TenantInviteRecord, TenantInviteStatus, TenantMemberRecord,
+    TenantNotificationPreferences, TenantProfile, TenantProviderKey, DEFAULT_CREDIT_GRACE_HOURS,
+    DEFAULT_DELETION_PURGE_DAYS, DEFAULT_DPDP_NOTICE_PURPOSES,
+    DEFAULT_LOW_BALANCE_THRESHOLD_NANO_USD, DEFAULT_MAX_INFLIGHT_OVERDRAFT_NANO_USD,
+    LOW_BALANCE_WARNING_THRESHOLD_NANO_USD, MAX_PROVIDER_KEYS_PER_TENANT,
 };
 pub use comms::{
     check_mailbox_rate_limit, evaluate_supervision, validate_mailbox_or_topic_name,
@@ -119,6 +120,10 @@ pub use effect::{
 };
 pub use error::CoreError;
 pub use event::{EventKind, EventRecord};
+pub use goal::{
+    evaluate_goal_complexity, AgentRoleCard, GoalExecutionMode, GoalRecord, GoalRoutingDecision,
+    GoalStatus,
+};
 pub use handoff::{
     build_gateway_handoff_message, inject_handoff_preserving_prefix, parse_context_from_header,
     truncate_utf8_bytes, GatewayRunHandoffRecord, HandoffContextBlock, HandoffContextEntry,
@@ -129,9 +134,9 @@ pub use hybrid_search::{
     fuse_rrf, hamming_distance, validate_embedding, DEFAULT_RRF_K, MAX_EMBEDDING_DIM,
 };
 pub use ids::{
-    AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GrantId,
-    IdempotencyKey, MessageId, PlanId, ReservationId, StepKey, TaskId, ToolId, VerificationId,
-    WorkflowId, MAX_KEY_LEN,
+    AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GoalId,
+    GrantId, IdempotencyKey, MessageId, PlanId, ReservationId, StepKey, TaskId, ToolId,
+    VerificationId, WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,

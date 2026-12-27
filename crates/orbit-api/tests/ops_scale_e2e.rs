@@ -260,6 +260,8 @@ async fn rate_limiter_brute_force_guard_and_prometheus_metrics_scrape() {
             name: "ops-admin".into(),
             project_id: None,
             key_prefix: pfx,
+            key_suffix: None,
+            encrypted_secret_blob: None,
             key_hash_sha256: hash,
             roles: vec![Role::Admin],
             expires_at: None,

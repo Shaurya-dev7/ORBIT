@@ -84,16 +84,41 @@ if (fs.existsSync(rssPath)) {
   }
 }
 
-// Validate docs/errors.json
+// Validate docs/errors.json & Phase P1/P2 exact uppercase anchor IDs
+const REQUIRED_P1_P2_ERROR_CODES = [
+  "TENANT_BYOK_REQUIRED",
+  "PROVIDER_KEY_MISSING",
+  "PROJECT_KEY_NOT_PINNED",
+  "PROJECT_SCOPE_MISMATCH",
+  "ROLE_NOT_MAPPED",
+  "HANDOFF_RUN_NOT_FOUND",
+  "HANDOFF_SCOPE_MISMATCH",
+  "HANDOFF_EXPIRED",
+];
 const errorsJsonPath = path.join(distDir, "docs", "errors.json");
 if (fs.existsSync(errorsJsonPath)) {
   try {
     const parsed = JSON.parse(fs.readFileSync(errorsJsonPath, "utf8"));
-    if (typeof parsed.error_count !== "number" || parsed.error_count < 40) {
-      fail(`docs/errors.json error_count must be >= 40, got ${parsed.error_count}`);
+    if (typeof parsed.error_count !== "number" || parsed.error_count < 60) {
+      fail(`docs/errors.json error_count must be >= 60, got ${parsed.error_count}`);
+    }
+    const codeSet = new Set((parsed.errors || []).map((x) => x.code));
+    for (const code of REQUIRED_P1_P2_ERROR_CODES) {
+      if (!codeSet.has(code)) {
+        fail(`docs/errors.json missing required P1/P2 error code: ${code}`);
+      }
     }
   } catch (err) {
     fail(`docs/errors.json invalid JSON: ${err}`);
+  }
+}
+const errorsHtmlPath = path.join(distDir, "docs", "errors", "index.html");
+if (fs.existsSync(errorsHtmlPath)) {
+  const errorsHtml = fs.readFileSync(errorsHtmlPath, "utf8");
+  for (const code of REQUIRED_P1_P2_ERROR_CODES) {
+    if (!errorsHtml.includes(`id="${code}"`)) {
+      fail(`docs/errors/index.html missing exact anchor id="${code}"`);
+    }
   }
 }
 

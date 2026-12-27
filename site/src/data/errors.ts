@@ -12,6 +12,8 @@ export interface OrbitErrorDoc {
   httpStatus: number | string;
   category: string;
   severity: ErrorSeverity;
+  retryable?: boolean;
+  zeroCharge?: boolean;
   plainEnglish: string;
   causes: string[];
   humanFixSteps: string[];
@@ -39,6 +41,7 @@ function e(
   causes: string[],
   humanFixSteps: string[],
   codeExample?: { lang: string; snippet: string },
+  meta?: { retryable?: boolean; zeroCharge?: boolean },
 ): OrbitErrorDoc {
   const id = code.toLowerCase().replace(/_/g, "-");
   return {
@@ -47,11 +50,13 @@ function e(
     httpStatus,
     category,
     severity,
+    retryable: meta?.retryable,
+    zeroCharge: meta?.zeroCharge,
     plainEnglish,
     causes,
     humanFixSteps,
     codeExample,
-    aiFixPrompt: `I hit ORBIT error ${code} (HTTP ${httpStatus}). Plain meaning: ${plainEnglish} Check my ORBIT client config, headers, and environment variables, explain the root cause in this repo, and propose the smallest safe fix. Reference: https://orbitkernel.dev/docs/errors/#${id}`,
+    aiFixPrompt: `I hit ORBIT error ${code} (HTTP ${httpStatus}). Plain meaning: ${plainEnglish} Check my ORBIT client config, headers, and environment variables, explain the root cause in this repo, and propose the smallest safe fix. Reference: https://orbitkernel.dev/docs/errors/#${code}`,
   };
 }
 
@@ -124,11 +129,62 @@ export const ORBIT_ERRORS: OrbitErrorDoc[] = [
     ["Ask your workspace Admin to generate a fresh invite link in Cloud Portal."],
   ),
 
-  // 2. BYOK Vault & Upstream LLM Providers (7)
-  e("TENANT_BYOK_REQUIRED", 400, "byok", "action_required",
-    "ORBIT Cloud runs in strict BYOK mode and requires your own provider API key before dispatching LLM calls.",
+  // 2. BYOK Vault & Upstream LLM Providers (14)
+  e("TENANT_BYOK_REQUIRED", 403, "byok", "action_required",
+    "ORBIT Cloud runs in strict BYOK mode and requires your own provider API key before dispatching LLM calls (fail-fast, $0.00 charged).",
     ["ORBIT_REQUIRE_TENANT_BYOK=1 is active and no encrypted key is saved for the requested provider."],
-    ["Open Cloud Portal -> 1. Connect BYOK Provider Key, select your provider, and save your key."],
+    ["Open Cloud Portal -> Provider Keys, select your provider, and save your key.", "Retry after the key health check passes."],
+    undefined,
+    { retryable: false, zeroCharge: true },
+  ),
+  e("PROVIDER_KEY_MISSING", 403, "byok", "action_required",
+    "Requesting a model whose provider has no active BYOK key (e.g., gemini-4-neon when only an OpenAI key is saved) fails fast before calling upstream.",
+    ["Model resolved to a provider with no enabled key in this workspace.", "Key was disabled or deleted in Cloud Portal -> Provider Keys."],
+    ["Open Cloud Portal -> Provider Keys and add an active key for the requested provider.", "Or switch the request model to one of your active workspace providers (e.g., gpt-6.2-sol or groq:openai/gpt-oss-120b)."],
+    { lang: "bash", snippet: 'curl -H "Authorization: Bearer $ORBIT_API_KEY" https://api.orbitkernel.dev/v1/chat/completions -d \'{"model":"gpt-6.2-sol","messages":[{"role":"user","content":"ping"}]}\'' },
+    { retryable: false, zeroCharge: true },
+  ),
+  e("PROJECT_KEY_NOT_PINNED", 403, "byok", "security_block",
+    "The requested model or key alias resolved to a workspace key that is NOT pinned to this project (fail-fast, zero silent failover).",
+    ["Project uses N-of-M key pinning and allow_model_override is false.", "Requested @key-alias/model or provider is outside the project's pinned key set."],
+    ["Open Cloud Portal -> Projects -> Edit Project -> Advanced Routing & Keys and pin the required key.", "Or pass a model/role mapped to one of the project's pinned keys."],
+    undefined,
+    { retryable: false, zeroCharge: true },
+  ),
+  e("PROJECT_SCOPE_MISMATCH", 403, "byok", "security_block",
+    "A project-locked orb_... API key was used with a conflicting X-Orbit-Project header.",
+    ["Caller passed X-Orbit-Project for Project B using an API key locked to Project A."],
+    ["Omit X-Orbit-Project when using a Project-Locked Key (recommended), or mint a Shared Workspace Key for multi-project callers."],
+    undefined,
+    { retryable: false, zeroCharge: true },
+  ),
+  e("ROLE_NOT_MAPPED", 400, "byok", "config",
+    "The X-Orbit-Role header named a role that has no route configured on this project.",
+    ["Project is in Role Routing mode and X-Orbit-Role does not match any saved role route (e.g., researcher, coder)."],
+    ["Open Cloud Portal -> Projects -> Edit Project -> Advanced Routing & Keys and add the missing role mapping.", "Or fix the X-Orbit-Role header value in your request."],
+    { lang: "python", snippet: 'client.chat.completions.create(model="gemini-4-neon", extra_headers={"X-Orbit-Role": "researcher"}, messages=[...])' },
+    { retryable: false, zeroCharge: true },
+  ),
+  e("HANDOFF_RUN_NOT_FOUND", 404, "byok", "action_required",
+    "The run ID referenced in X-Orbit-Context-From does not exist or has already been purged.",
+    ["Typo in the x-orbit-run-id value copied from Call 1.", "The run ID belongs to a different environment or was garbage-collected."],
+    ["Read the exact x-orbit-run-id response header from Call 1 and pass it unmodified in X-Orbit-Context-From.", "Inspect recent runs under Cloud Portal -> Live Runs -> Gateway Handoffs."],
+    undefined,
+    { retryable: false, zeroCharge: true },
+  ),
+  e("HANDOFF_SCOPE_MISMATCH", 403, "byok", "security_block",
+    "X-Orbit-Context-From referenced a gateway run belonging to a different tenant or project.",
+    ["Cross-project or cross-tenant handoff attempt blocked by isolation boundary."],
+    ["Ensure Call 1 and Call 2 execute inside the same tenant and project scope."],
+    undefined,
+    { retryable: false, zeroCharge: true },
+  ),
+  e("HANDOFF_EXPIRED", 410, "byok", "action_required",
+    "The upstream gateway handoff record referenced in X-Orbit-Context-From has expired past its retention TTL.",
+    ["More than the retention window elapsed between Call 1 and Call 2."],
+    ["Re-run Call 1 to generate a fresh x-orbit-run-id before invoking Call 2."],
+    undefined,
+    { retryable: false, zeroCharge: true },
   ),
   e("PROVIDER_NOT_CONFIGURED", 400, "byok", "config",
     "No route or provider preset matches the requested model name.",

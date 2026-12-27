@@ -57,3 +57,14 @@
 - Never claim universal exactly-once external side effects or bit-identical fresh LLM inference. Determinism in ORBIT strictly means **deterministic runtime control and recorded-input replay**.
 - Every API route mounted in `crates/orbit-api/src/router.rs` MUST be listed in `api_route_manifest()` and `protocol/openapi/v1/openapi.json` (enforced by `openapi_parity`).
 - All workspace tests (`cargo test --workspace`, `pytest`, `web/` Vitest, `sdk/typescript/` tests) MUST remain `$0` (no live external API keys required).
+
+---
+
+## 6. Before Saying Done — Verification & Critic Checklist
+
+1. **Never trust mocked frontend `fetch` tests alone** for auth, routing, or key-creation flows.
+2. **After modifying `crates/orbit-api`, `cloud/worker`, or `cloud/src`:**
+   - Run `npm run check:guardrails` and `npm run smoke:e2e`.
+   - If Playwright MCP is connected and local dev (`http://localhost:3000`) is running, open the actual changed page, execute the user flow end-to-end, assert `0` console errors, `0` unexpected `4xx/5xx` network requests, and `0` raw `orb_proj_`/`orb_ws_` secrets in rendered DOM text.
+3. **Always search the repo for legacy/duplicate views** (e.g. older routes in `App.tsx`) whenever replacing a UI component so old screens never stay behind.
+4. **Always test backend handlers under a non-`default` tenant** (`AuthMode::ApiKey`), never only `AuthMode::Local`.

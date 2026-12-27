@@ -54,8 +54,14 @@ Legal Entity: ${LEGAL_ENTITY_NAME} (${LEGAL_JURISDICTION})
 - 6 Tenant-Scoped Tools: orbit_workspace_status, orbit_list_tasks, orbit_get_task_trace, orbit_steer_task, orbit_search_memory, orbit_diagnose_error.
 - Resources: orbit://docs/quickstart, orbit://docs/errors.
 
-## 7. Complete Error Code Quick-Fix Table (${ORBIT_ERRORS.length} Errors)
-${ORBIT_ERRORS.map((err) => `- ${err.code} (HTTP ${err.httpStatus}): ${err.plainEnglish} Fix: ${err.humanFixSteps[0] ?? ""} [${origin}/docs/errors/#${err.id}]`).join("\n")}
+## 7. Routing, Optional Budgets & Key 1 -> Key 2 Context Handoff Headers
+- Optional Project Budgets: Project daily spend caps default to \`null\` (Unlimited) and can be cleared anytime while prepaid credit wallets and loop circuit breakers remain active.
+- Locked vs Shared Keys: Project-locked \`orb_...\` keys bind strictly to 1 project (zero headers); Shared Workspace Keys pass \`X-Orbit-Project: <slug>\`.
+- N-of-M Key Pinning & Role Routing: Pin N of M workspace keys per project and target keys via \`X-Orbit-Role: researcher / coder\` or \`@key-alias/model\`.
+- Key 1 -> Key 2 Context Handoff: Read \`x-orbit-run-id\` from Call 1 and send \`X-Orbit-Context-From: <run_id>\` on Call 2 (compact \`<orbit-handoff>\` injection, \`orbit://artifact/<sha256>\` offload > 8 KiB, preserved KV-cache prefix, and monotonic taint carryover). In Managed DAG mode (\`orbit-sdk\`), use \`auto_inject_parent_context=True\` and read \`ctx.parent_handoff\`.
+
+## 8. Complete Error Code Quick-Fix Table (${ORBIT_ERRORS.length} Errors)
+${ORBIT_ERRORS.map((err) => `- ${err.code} (HTTP ${err.httpStatus}): ${err.plainEnglish} Fix: ${err.humanFixSteps[0] ?? ""} [${origin}/docs/errors/#${err.code}]`).join("\n")}
 `;
 
   return new Response(body, {

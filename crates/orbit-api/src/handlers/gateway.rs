@@ -2,6 +2,218 @@
 
 use super::*;
 
+/// Deterministic UUIDv5-style identifier from SHA-256 of `label`.
+fn deterministic_uuid(label: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(label.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Resolves `(task_id, attempt_epoch)` for a gateway call.
+///
+/// - Managed workers passing `X-Orbit-Task-Id` keep strict `INV-02` / `INV-03` / `INV-06` checks.
+/// - Bare OpenAI-style drop-in callers authenticated with `Bearer orb_...` (no `X-Orbit-Task-Id`)
+///   use an isolated per-tenant synthetic carrier task so drop-in routing, BYOK vault lookup,
+///   P1 budgets/pinning, PII scrubbing, and P2 handoffs work with zero task headers.
+async fn resolve_task_or_dropin_context(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    headers: &HeaderMap,
+    rid: Option<Uuid>,
+) -> Result<(TaskId, AttemptEpoch, bool), ApiError> {
+    if headers.contains_key("x-orbit-task-id") {
+        let task_id = extract_task_header(headers, rid)?;
+        require_task_access(
+            state,
+            principal,
+            task_id,
+            caller_action(principal, AuthAction::SubmitTask),
+            rid,
+        )
+        .await?;
+        let attempt_epoch = extract_epoch_header(headers, rid)?;
+        return Ok((task_id, attempt_epoch, false));
+    }
+
+    let tid_str = principal.tenant_id.as_str();
+    let mut task_id =
+        TaskId::from_uuid(deterministic_uuid(&format!("orbit-dropin-task:{tid_str}")));
+    let mut needs_fresh = false;
+    if let Some(existing) = state
+        .store
+        .get_task(task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+    {
+        let now = state.ops.clock.now();
+        let mut cur_state = existing.record.state;
+        let mut cur_epoch = existing.record.attempt_epoch;
+        if cur_state == TaskState::Paused {
+            if let Ok(rec) = state
+                .store
+                .transition_task(
+                    task_id,
+                    orbit_core::TaskTransitionTrigger::ResumedFromPause,
+                    Some(cur_epoch),
+                    now,
+                )
+                .await
+            {
+                cur_state = rec.state;
+                cur_epoch = rec.attempt_epoch;
+            } else {
+                needs_fresh = true;
+            }
+        }
+        if !needs_fresh && cur_state == TaskState::Created {
+            if state
+                .store
+                .transition_task(
+                    task_id,
+                    orbit_core::TaskTransitionTrigger::Admitted,
+                    Some(cur_epoch),
+                    now,
+                )
+                .await
+                .is_ok()
+            {
+                cur_state = TaskState::Queued;
+            } else {
+                needs_fresh = true;
+            }
+        }
+        if !needs_fresh && cur_state == TaskState::Queued {
+            if let Ok(rec) = state
+                .store
+                .transition_task(
+                    task_id,
+                    orbit_core::TaskTransitionTrigger::Dispatched,
+                    Some(cur_epoch),
+                    now,
+                )
+                .await
+            {
+                cur_state = rec.state;
+                cur_epoch = rec.attempt_epoch;
+            } else {
+                needs_fresh = true;
+            }
+        }
+        if !needs_fresh && cur_state == TaskState::Running {
+            return Ok((task_id, cur_epoch, true));
+        }
+        // Recovering or terminal carrier task from a prior run: allocate a fresh active carrier.
+        needs_fresh = true;
+    }
+    if needs_fresh {
+        task_id = TaskId::from_uuid(Uuid::new_v4());
+    }
+
+    let now = state.ops.clock.now();
+    let agent_id = AgentId::from_uuid(deterministic_uuid(&format!("orbit-dropin-agent:{tid_str}")));
+    let wf_id = WorkflowId::from_uuid(deterministic_uuid(&format!("orbit-dropin-wf:{tid_str}")));
+    let mut ceiling = CapabilitySet::new();
+    ceiling
+        .insert(CapabilityGrant {
+            id: GrantId::from_uuid(deterministic_uuid(&format!("orbit-dropin-grant:{tid_str}"))),
+            capability: orbit_core::Capability::Llm {
+                model: "*".to_string(),
+            },
+            expires_at: now + time::Duration::days(3650),
+            revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
+        })
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let dropin_budget = BudgetLimits::default();
+    let spec = AgentSpec {
+        agent_id,
+        version: "1.0.0".to_string(),
+        name: "orbit-dropin-gateway".to_string(),
+        runtime: "http".to_string(),
+        entrypoint: "dropin_gateway".to_string(),
+        capability_ceiling: ceiling.clone(),
+        default_budget: dropin_budget,
+        checkpoint_schema_version: 1,
+        status: AgentStatus::Active,
+        created_at: now,
+    };
+    let _ = state.store.register_agent(&spec).await;
+    if tid_str != DEFAULT_TENANT_ID {
+        let _ = state
+            .store
+            .set_agent_tenant(agent_id, "1.0.0", &principal.tenant_id)
+            .await;
+    }
+    let _ = state
+        .store
+        .ensure_workflow(wf_id, &dropin_budget, now)
+        .await;
+    if tid_str != DEFAULT_TENANT_ID {
+        let _ = state
+            .store
+            .set_workflow_tenant(wf_id, &principal.tenant_id)
+            .await;
+    }
+
+    let idem = orbit_core::IdempotencyKey::new(format!("dropin-carrier:{task_id}"))
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let digest_hex = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(tid_str.as_bytes()))
+    };
+    let req_digest = ContentDigest::new(digest_hex)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let _ = state
+        .store
+        .submit_task(SubmitTaskParams {
+            task_id,
+            workflow_id: wf_id,
+            agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "normal".to_string(),
+            idempotency_key: idem,
+            request_digest: req_digest,
+            input_json: serde_json::json!({"dropin": true}),
+            requested_caps: ceiling,
+            budget_limits: dropin_budget,
+            deadline_at: None,
+            required_tags: vec![],
+            now,
+        })
+        .await;
+    if tid_str != DEFAULT_TENANT_ID {
+        let _ = state
+            .store
+            .set_task_tenant(task_id, &principal.tenant_id)
+            .await;
+    }
+    let _ = state
+        .store
+        .transition_task(
+            task_id,
+            orbit_core::TaskTransitionTrigger::Admitted,
+            Some(AttemptEpoch::new(0)),
+            now,
+        )
+        .await;
+    let rec = state
+        .store
+        .transition_task(
+            task_id,
+            orbit_core::TaskTransitionTrigger::Dispatched,
+            Some(AttemptEpoch::new(0)),
+            now,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((task_id, rec.attempt_epoch, true))
+}
+
 /// Resolves the active project for a gateway request, enforcing locked `orb_...` key scope.
 async fn resolve_gateway_project(
     state: &AppState,
@@ -302,21 +514,6 @@ pub async fn llm_chat_completions(
         .unwrap_or("unknown")
         .to_string();
 
-    let project_ctx =
-        if resolved_project.is_some() || role_header.is_some() || !context_from.is_empty() {
-            Some(orbit_gateway::ProjectDispatchContext {
-                project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
-                pinned_provider_key_ids: resolved_project
-                    .as_ref()
-                    .and_then(|p| p.pinned_provider_key_ids.clone()),
-                project: resolved_project.clone(),
-                role_header: role_header.clone(),
-                context_from: context_from.clone(),
-                locked_project_id: locked_project_id_ctx.clone(),
-            })
-        } else {
-            None
-        };
     let gw = state.gateway.as_ref().ok_or_else(|| {
         ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
@@ -324,17 +521,28 @@ pub async fn llm_chat_completions(
         )
     })?;
 
-    let task_id = extract_task_header(&headers, rid)?;
-    require_task_access(
-        &state,
-        &principal,
-        task_id,
-        caller_action(&principal, AuthAction::SubmitTask),
-        rid,
-    )
-    .await?;
+    let (task_id, attempt_epoch, is_dropin) =
+        resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
 
-    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+    let project_ctx = if is_dropin
+        || resolved_project.is_some()
+        || role_header.is_some()
+        || !context_from.is_empty()
+    {
+        Some(orbit_gateway::ProjectDispatchContext {
+            project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+            pinned_provider_key_ids: resolved_project
+                .as_ref()
+                .and_then(|p| p.pinned_provider_key_ids.clone()),
+            project: resolved_project.clone(),
+            role_header: role_header.clone(),
+            context_from: context_from.clone(),
+            locked_project_id: locked_project_id_ctx.clone(),
+            is_dropin_carrier: is_dropin,
+        })
+    } else {
+        None
+    };
 
     let step_key = headers
         .get("x-orbit-step-key")
@@ -519,10 +727,35 @@ pub async fn llm_chat_completions(
         Err(e) => {
             let api_err = ApiError::from_gateway(e, rid);
             let st_code = i32::from(api_err.status.as_u16());
+            let is_fail_fast = matches!(st_code, 400 | 403 | 404 | 410);
+            if is_fail_fast {
+                let charged = credit_debit
+                    .entry
+                    .as_ref()
+                    .map(|entry| entry.amount_nano_usd.abs())
+                    .unwrap_or(0);
+                if charged > 0 {
+                    let refund_ref = format!("refund:fail_fast:{}", Uuid::new_v4().simple());
+                    let _ = state
+                        .store
+                        .credit_tenant_balance_idempotent(
+                            &principal.tenant_id,
+                            orbit_core::CreditLedgerKind::Refund,
+                            charged,
+                            Some(&refund_ref),
+                            "Refund fail-fast gateway rejection ($0.00 charged)",
+                            None,
+                            state.ops.clock.now(),
+                        )
+                        .await;
+                }
+            }
             let outcome = if st_code == 429 {
                 "rate_limited"
             } else if st_code == 402 {
                 "blocked_budget"
+            } else if is_fail_fast {
+                "blocked_config"
             } else {
                 "upstream_error"
             };
@@ -545,7 +778,7 @@ pub async fn llm_chat_completions(
                     cached_tokens: 0,
                     tokens_exact: false,
                     estimated_provider_cost_nano_usd: 0,
-                    orbit_fee_nano_usd: call_cost,
+                    orbit_fee_nano_usd: if is_fail_fast { 0 } else { call_cost },
                     saved_nano_usd: 0,
                     latency_ms: 0,
                     task_id: Some(task_id.as_uuid().to_string()),
@@ -712,16 +945,8 @@ pub async fn llm_responses(
         )
     })?;
 
-    let task_id = extract_task_header(&headers, rid)?;
-    require_task_access(
-        &state,
-        &principal,
-        task_id,
-        caller_action(&principal, AuthAction::SubmitTask),
-        rid,
-    )
-    .await?;
-    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+    let (task_id, attempt_epoch, is_dropin) =
+        resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
     let step_key = headers
         .get("x-orbit-step-key")
         .and_then(|v| v.to_str().ok())
@@ -744,21 +969,25 @@ pub async fn llm_responses(
     );
     let wants_stream = chat_body.get("stream").and_then(|v| v.as_bool()) == Some(true);
     let response_id = format!("resp_{}", Uuid::new_v4().simple());
-    let project_ctx =
-        if resolved_project.is_some() || role_header.is_some() || !context_from.is_empty() {
-            Some(orbit_gateway::ProjectDispatchContext {
-                project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
-                pinned_provider_key_ids: resolved_project
-                    .as_ref()
-                    .and_then(|p| p.pinned_provider_key_ids.clone()),
-                project: resolved_project.clone(),
-                role_header: role_header.clone(),
-                context_from: context_from.clone(),
-                locked_project_id: locked_project_id_ctx.clone(),
-            })
-        } else {
-            None
-        };
+    let project_ctx = if is_dropin
+        || resolved_project.is_some()
+        || role_header.is_some()
+        || !context_from.is_empty()
+    {
+        Some(orbit_gateway::ProjectDispatchContext {
+            project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+            pinned_provider_key_ids: resolved_project
+                .as_ref()
+                .and_then(|p| p.pinned_provider_key_ids.clone()),
+            project: resolved_project.clone(),
+            role_header: role_header.clone(),
+            context_from: context_from.clone(),
+            locked_project_id: locked_project_id_ctx.clone(),
+            is_dropin_carrier: is_dropin,
+        })
+    } else {
+        None
+    };
 
     if wants_stream {
         let stream_res = gw
@@ -933,16 +1162,8 @@ pub async fn llm_embeddings(
         )
     })?;
 
-    let task_id = extract_task_header(&headers, rid)?;
-    require_task_access(
-        &state,
-        &principal,
-        task_id,
-        caller_action(&principal, AuthAction::SubmitTask),
-        rid,
-    )
-    .await?;
-    let attempt_epoch = extract_epoch_header(&headers, rid)?;
+    let (task_id, attempt_epoch, _is_dropin) =
+        resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
     let step_key = headers
         .get("x-orbit-step-key")
         .and_then(|v| v.to_str().ok())

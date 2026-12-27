@@ -25,10 +25,40 @@ export interface NamedOrbitApiKey {
   name: string;
   project_id?: string | null;
   key_prefix: string;
+  masked_key?: string;
+  retrievable?: boolean;
   roles: string[];
   expires_at?: string | null;
   revoked_at?: string | null;
+  last_used_at?: string | null;
+  total_requests?: number;
   created_at: string;
+}
+
+export interface ProjectLogEntry {
+  log_id: string;
+  timestamp: string;
+  severity: "critical" | "warning" | "info" | string;
+  event_type: string;
+  code?: string | null;
+  api_key_id?: string | null;
+  api_key_name?: string | null;
+  model?: string | null;
+  provider_key_name?: string | null;
+  http_status?: number | null;
+  latency_ms: number;
+  cost_nano_usd: number;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+export interface ListProjectLogsResponse {
+  project_id: string;
+  project_slug: string;
+  critical_count: number;
+  warning_count: number;
+  total_count: number;
+  logs: ProjectLogEntry[];
 }
 
 export interface ConsoleProject {
@@ -411,6 +441,49 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
       return parseJsonOrThrow<NamedOrbitApiKey>(res);
     },
 
+    async revealApiKey(
+      keyId: string,
+    ): Promise<{ key_id: string; api_key: string; masked_key: string }> {
+      const res = await consoleFetch(`/api/cloud/api-keys/${encodeURIComponent(keyId)}/reveal`, {
+        method: "POST",
+      });
+      return parseJsonOrThrow<{ key_id: string; api_key: string; masked_key: string }>(res);
+    },
+
+    async rotateApiKey(
+      keyId: string,
+      opts: { revoke_old?: boolean; name?: string } = { revoke_old: true },
+    ): Promise<{ key: NamedOrbitApiKey; plaintext_key: string }> {
+      const res = await consoleFetch(`/api/cloud/api-keys/${encodeURIComponent(keyId)}/rotate`, {
+        method: "POST",
+        body: JSON.stringify({ revoke_old: opts.revoke_old ?? true, name: opts.name }),
+      });
+      return parseJsonOrThrow<{ key: NamedOrbitApiKey; plaintext_key: string }>(res);
+    },
+
+    async listProjectLogs(
+      projectId: string,
+      params?: {
+        severity?: "all" | "critical" | "warning" | "info";
+        api_key_id?: string;
+        search?: string;
+        limit?: number;
+      },
+      signal?: AbortSignal,
+    ): Promise<ListProjectLogsResponse> {
+      const qs = new URLSearchParams();
+      if (params?.severity && params.severity !== "all") qs.set("severity", params.severity);
+      if (params?.api_key_id && params.api_key_id !== "all") qs.set("api_key_id", params.api_key_id);
+      if (params?.search?.trim()) qs.set("search", params.search.trim());
+      if (params?.limit) qs.set("limit", String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      const res = await consoleFetch(
+        `/api/cloud/projects/${encodeURIComponent(projectId)}/logs${suffix}`,
+        { method: "GET", signal },
+      );
+      return parseJsonOrThrow<ListProjectLogsResponse>(res);
+    },
+
     async createProject(input: {
       slug: string;
       name: string;
@@ -502,6 +575,8 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
         scope_id: string;
         key: string;
         summary?: string | null;
+        value_preview?: string | null;
+        version?: number | null;
         tags: string[];
         updated_at: string;
       }>;
@@ -510,6 +585,40 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
       const res = await consoleFetch(
         `/api/cloud/projects/${encodeURIComponent(projectId)}/memory`,
         { method: "GET" },
+      );
+      return parseJsonOrThrow(res);
+    },
+
+    async upsertProjectMemory(
+      projectId: string,
+      payload: { key: string; value: string | Record<string, unknown>; pinned?: boolean },
+    ): Promise<{
+      scope: string;
+      scope_id: string;
+      key: string;
+      summary?: string | null;
+      value_preview?: string | null;
+      version?: number | null;
+      tags: string[];
+      updated_at: string;
+    }> {
+      const res = await consoleFetch(
+        `/api/cloud/projects/${encodeURIComponent(projectId)}/memory`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        },
+      );
+      return parseJsonOrThrow(res);
+    },
+
+    async deleteProjectMemoryKey(
+      projectId: string,
+      key: string,
+    ): Promise<{ project_id: string; slug: string; key: string; deleted: boolean }> {
+      const res = await consoleFetch(
+        `/api/cloud/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(key)}`,
+        { method: "DELETE" },
       );
       return parseJsonOrThrow(res);
     },

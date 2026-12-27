@@ -81,6 +81,18 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         req: CreatePlanRequest,
         now: OffsetDateTime,
     ) -> Result<ExecutionPlanResponse, GatewayError> {
+        let default_tid = orbit_core::TenantId::default_tenant();
+        self.create_plan_for_tenant(req, &default_tid, now).await
+    }
+
+    /// Tenant-scoped variant of [`Self::create_plan`] ensuring the workflow, planner task,
+    /// and BYOK gateway lookup all execute under `tenant_id`.
+    pub async fn create_plan_for_tenant(
+        &self,
+        req: CreatePlanRequest,
+        tenant_id: &orbit_core::TenantId,
+        now: OffsetDateTime,
+    ) -> Result<ExecutionPlanResponse, GatewayError> {
         let plan_id = PlanId::from_uuid(Uuid::new_v4());
         let workflow_id = req
             .workflow_id
@@ -97,6 +109,11 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         self.store
             .ensure_workflow(workflow_id, &wf_limits, now)
             .await?;
+        if tenant_id.as_str() != orbit_core::DEFAULT_TENANT_ID {
+            self.store
+                .set_workflow_tenant(workflow_id, tenant_id)
+                .await?;
+        }
 
         let ceiling_grants: Vec<CapabilityGrant> = req
             .capability_ceiling
@@ -118,17 +135,33 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
             .load_active_agents(req.available_agent_ids.as_deref())
             .await?;
 
-        let agent_summary: Vec<serde_json::Value> = agents_map
-            .values()
-            .map(|a| {
-                json!({
-                    "agent_id": a.agent_id,
-                    "name": a.name,
-                    "runtime": a.runtime,
-                    "version": a.version,
-                })
-            })
-            .collect();
+        let mut agent_summary: Vec<serde_json::Value> = Vec::with_capacity(agents_map.len());
+        for a in agents_map.values() {
+            let role_card = self
+                .store
+                .get_agent_role_card(a.agent_id, &a.version)
+                .await
+                .ok()
+                .flatten();
+            let mut obj = json!({
+                "agent_id": a.agent_id,
+                "name": a.name,
+                "runtime": a.runtime,
+                "version": a.version,
+            });
+            if let Some(card) = role_card {
+                if !card.description.is_empty() {
+                    obj["description"] = json!(card.description);
+                }
+                if !card.skills.is_empty() {
+                    obj["skills"] = json!(card.skills);
+                }
+                if let Some(schema) = card.input_schema {
+                    obj["input_schema"] = schema;
+                }
+            }
+            agent_summary.push(obj);
+        }
 
         let prompt_messages = vec![
             json!({
@@ -148,6 +181,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         let (selected_model, raw_content) = self
             .invoke_planner_llm(
                 workflow_id,
+                tenant_id,
                 &req.planner_config,
                 &wf_limits,
                 prompt_messages,
@@ -367,6 +401,23 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         req: TriggerReplanRequest,
         now: OffsetDateTime,
     ) -> Result<ExecutionPlanResponse, GatewayError> {
+        let tenant_id = self
+            .store
+            .get_plan_tenant(plan_id)
+            .await?
+            .unwrap_or_else(orbit_core::TenantId::default_tenant);
+        self.replan_workflow_for_tenant(plan_id, req, &tenant_id, now)
+            .await
+    }
+
+    /// Tenant-scoped variant of [`Self::replan_workflow`].
+    pub async fn replan_workflow_for_tenant(
+        &self,
+        plan_id: PlanId,
+        req: TriggerReplanRequest,
+        tenant_id: &orbit_core::TenantId,
+        now: OffsetDateTime,
+    ) -> Result<ExecutionPlanResponse, GatewayError> {
         let stored = self
             .store
             .get_execution_plan(plan_id)
@@ -434,6 +485,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         let (selected_model, raw_content) = self
             .invoke_planner_llm(
                 stored.plan.workflow_id,
+                tenant_id,
                 &stored.planner_config,
                 &wf_limits,
                 prompt_messages,
@@ -645,6 +697,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
     async fn invoke_planner_llm(
         &self,
         workflow_id: WorkflowId,
+        tenant_id: &orbit_core::TenantId,
         planner_cfg: &PlannerConfig,
         wf_limits: &BudgetLimits,
         messages: Vec<serde_json::Value>,
@@ -722,6 +775,14 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                 now,
             )
             .await?;
+            if tenant_id.as_str() != orbit_core::DEFAULT_TENANT_ID {
+                self.store
+                    .set_workflow_tenant(workflow_id, tenant_id)
+                    .await?;
+                self.store
+                    .set_task_tenant(planner_task_id, tenant_id)
+                    .await?;
+            }
 
             let proxy_res = self
                 .gateway

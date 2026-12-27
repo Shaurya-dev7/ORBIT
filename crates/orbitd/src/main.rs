@@ -490,6 +490,8 @@ async fn main() -> anyhow::Result<()> {
                     name: "bootstrap-admin".to_string(),
                     project_id: None,
                     key_prefix: prefix,
+                    key_suffix: None,
+                    encrypted_secret_blob: None,
                     key_hash_sha256: key_hash,
                     roles: vec![Role::Admin],
                     expires_at: None,

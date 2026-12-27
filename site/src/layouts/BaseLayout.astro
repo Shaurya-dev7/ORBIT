@@ -1,7 +1,6 @@
 ---
 import "../styles/global.css";
 import {
-  buildCloudUrl,
   CLOUD_PORTAL_URL,
   CONTACT_EMAIL,
   LEGAL_ENTITY_NAME,
@@ -42,7 +41,7 @@ const orgId = new URL("/#organization", SITE_URL).toString();
 const siteId = new URL("/#website", SITE_URL).toString();
 
 const cloudNavUrl = CLOUD_PORTAL_URL;
-const cloudSignupUrl = buildCloudUrl("/", { intent: "signup", from: "site" });
+const cloudSignupUrl = CLOUD_PORTAL_URL;
 
 const pillNavItems = [
   { label: "Home", href: "/", key: "home" },

@@ -1,0 +1,14 @@
+# Schemathesis OpenAPI Fuzzer Configuration for ORBIT
+# Safe defaults for deterministic CI runs (< 2 min).
+
+[checks]
+not_a_server_error = true
+status_code_conformance = true
+content_type_conformance = true
+response_schema_conformance = true
+
+[warnings]
+fail-on = ["missing_auth"]
+
+# Exclude infinite SSE streams, destructive admin routes, and stateful MCP JSON-RPC.
+exclude-path-regex = "^/v1/(events/stream|admin/.*|mcp)$"

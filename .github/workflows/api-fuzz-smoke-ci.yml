@@ -1,0 +1,100 @@
+name: API Fuzz & Smoke CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: api-fuzz-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  guardrails-and-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build orbitd binary
+        run: cargo build --bin orbitd
+
+      - name: Run static anti-regression guardrails
+        run: npm run check:guardrails
+
+      - name: Run unmocked non-default-tenant smoke E2E
+        env:
+          ORBITD_BIN: ${{ github.workspace }}/target/debug/orbitd
+        run: npm run smoke:e2e
+
+  schemathesis-openapi-fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build orbitd binary
+        run: cargo build --bin orbitd
+
+      - name: Start orbitd and seed non-default fuzz tenant
+        id: seed
+        run: |
+          ADMIN_KEY="orb_admin_$(openssl rand -hex 16)"
+          VAULT_KEY="$(openssl rand -hex 32)"
+          DATA_DIR="$(mktemp -d)"
+          ORBIT_BIND_ADDR="127.0.0.1:8080" ORBIT_DATA_DIR="$DATA_DIR" ORBIT_VAULT_MASTER_KEY="$VAULT_KEY" nohup ./target/debug/orbitd \
+            --auth-mode api_key \
+            --bootstrap-admin-key "$ADMIN_KEY" \
+            > /tmp/orbitd_fuzz.log 2>&1 &
+          echo "ORBITD_PID=$!" >> "$GITHUB_ENV"
+
+          for i in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:8080/v1/health > /dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          curl -sf -X POST http://127.0.0.1:8080/v1/tenants \
+            -H "x-api-key: $ADMIN_KEY" \
+            -H "content-type: application/json" \
+            -d '{"tenant_id":"u_fuzz_tenant","display_name":"Fuzz Tenant"}' > /dev/null
+
+          PROJ_ID=$(curl -sf -X POST http://127.0.0.1:8080/v1/tenants/u_fuzz_tenant/projects \
+            -H "x-api-key: $ADMIN_KEY" \
+            -H "content-type: application/json" \
+            -d '{"name":"fuzz-proj"}' | python3 -c "import sys,json; print(json.load(sys.stdin)['project_id'])")
+
+          FUZZ_KEY=$(curl -sf -X POST http://127.0.0.1:8080/v1/auth/keys \
+            -H "x-api-key: $ADMIN_KEY" \
+            -H "content-type: application/json" \
+            -d "{\"tenant_id\":\"u_fuzz_tenant\",\"name\":\"fuzz-key\",\"project_id\":\"$PROJ_ID\",\"roles\":[\"operator\"]}" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin)['plaintext_key'])")
+
+          echo "::add-mask::$FUZZ_KEY"
+          echo "fuzz_api_key=$FUZZ_KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Run Schemathesis OpenAPI fuzzing
+        uses: schemathesis/action@v3
+        with:
+          schema: 'http://127.0.0.1:8080/v1/openapi.json'
+          base-url: 'http://127.0.0.1:8080'
+          authorization: 'Bearer ${{ steps.seed.outputs.fuzz_api_key }}'
+          wait-for-schema: 30
+          checks: 'not_a_server_error'
+          max-examples: 15
+
+      - name: Stop orbitd
+        if: always()
+        run: |
+          if [ -n "${ORBITD_PID:-}" ]; then
+            kill "$ORBITD_PID" || true
+          fi

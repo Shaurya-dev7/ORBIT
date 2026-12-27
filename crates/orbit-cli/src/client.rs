@@ -502,4 +502,28 @@ impl OrbitHttpClient {
         self.request_json::<(), _>(Method::GET, &format!("/v1/tasks/{task_id}/steering"), None)
             .await
     }
+
+    pub async fn run_goal(
+        &self,
+        req: &orbit_protocol::RunGoalRequest,
+    ) -> anyhow::Result<orbit_protocol::GoalResponse> {
+        self.request_json(Method::POST, "/v1/goals", Some(req))
+            .await
+    }
+
+    pub async fn list_goals(
+        &self,
+        limit: Option<u32>,
+    ) -> anyhow::Result<orbit_protocol::ListGoalsResponse> {
+        let path = match limit {
+            Some(l) => format!("/v1/goals?limit={l}"),
+            None => "/v1/goals".to_string(),
+        };
+        self.request_json::<(), _>(Method::GET, &path, None).await
+    }
+
+    pub async fn get_goal(&self, goal_id: Uuid) -> anyhow::Result<orbit_protocol::GoalResponse> {
+        self.request_json::<(), _>(Method::GET, &format!("/v1/goals/{goal_id}"), None)
+            .await
+    }
 }

@@ -163,6 +163,27 @@ enum Commands {
         #[command(subcommand)]
         action: PlansAction,
     },
+    /// Run a goal end-to-end (automatically short-circuits simple goals to one agent).
+    RunGoal {
+        goal: String,
+        #[arg(long, value_enum, default_value_t = GoalModeArg::Auto)]
+        mode: GoalModeArg,
+        #[arg(long)]
+        wait: bool,
+        #[arg(long = "timeout-ms", default_value_t = 120_000)]
+        timeout_ms: u64,
+        #[arg(long)]
+        require_approval: bool,
+        #[arg(long = "max-usd")]
+        max_usd: Option<f64>,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// List and inspect Smart Goals.
+    Goals {
+        #[command(subcommand)]
+        action: GoalsAction,
+    },
     /// Inspect cross-model context bundles.
     Context {
         #[command(subcommand)]
@@ -459,6 +480,24 @@ enum PlansAction {
     Show { plan_id: String },
     /// Approve a `paused_for_approval` execution plan.
     Approve { plan_id: String },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum GoalModeArg {
+    Auto,
+    Single,
+    Multi,
+}
+
+#[derive(Subcommand)]
+enum GoalsAction {
+    /// List submitted goals for the current tenant.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: u32,
+    },
+    /// Show details for a single goal.
+    Show { goal_id: Uuid },
 }
 
 #[derive(Subcommand)]
@@ -1292,6 +1331,85 @@ async fn run() -> anyhow::Result<()> {
                 );
             }
         }
+        Commands::RunGoal {
+            goal,
+            mode,
+            wait,
+            timeout_ms,
+            require_approval,
+            max_usd,
+            project,
+        } => {
+            let execution_mode = match mode {
+                GoalModeArg::Auto => orbit_core::GoalExecutionMode::Auto,
+                GoalModeArg::Single => orbit_core::GoalExecutionMode::ForceSingleAgent,
+                GoalModeArg::Multi => orbit_core::GoalExecutionMode::ForceMultiAgent,
+            };
+            let budget_limits = max_usd.map(|usd| {
+                let nano = ((usd.max(0.0)) * 1_000_000_000.0).round() as u64;
+                orbit_core::BudgetLimits {
+                    cost_nano_usd: orbit_core::NanoUsd::try_from_u64(nano).ok(),
+                    ..Default::default()
+                }
+            });
+            let req = orbit_protocol::RunGoalRequest {
+                goal,
+                mode: execution_mode,
+                planner_config: None,
+                budget_limits,
+                require_human_approval: require_approval,
+                wait,
+                timeout_ms: Some(timeout_ms),
+                project_slug: project,
+                verification: None,
+            };
+            let res = client.run_goal(&req).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                println!("Goal:     {}", res.goal_id);
+                println!("Status:   {}", res.status.as_str());
+                println!("Routing:  {:?}", res.routing_decision);
+                if let Some(wf) = res.workflow_id {
+                    println!("Workflow: {wf}");
+                }
+                if let Some(rt) = res.root_task_id {
+                    println!("Task:     {rt}");
+                }
+                if let Some(pid) = res.plan_id {
+                    println!("Plan:     {pid}");
+                }
+            }
+        }
+        Commands::Goals { action } => match action {
+            GoalsAction::List { limit } => {
+                let res = client.list_goals(Some(limit)).await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else if res.goals.is_empty() {
+                    println!("No goals found.");
+                } else {
+                    println!("{:<36}  {:<18}  GOAL", "GOAL_ID", "STATUS");
+                    for g in res.goals {
+                        println!("{:<36}  {:<18}  {}", g.goal_id, g.status.as_str(), g.goal);
+                    }
+                }
+            }
+            GoalsAction::Show { goal_id } => {
+                let res = client.get_goal(goal_id).await?;
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!("Goal:     {}", res.goal_id);
+                    println!("Status:   {}", res.status.as_str());
+                    println!("Routing:  {:?}", res.routing_decision);
+                    println!("GoalText: {}", res.goal);
+                    if let Some(out) = res.final_output {
+                        println!("Output:   {}", serde_json::to_string_pretty(&out)?);
+                    }
+                }
+            }
+        },
         Commands::Plans { action } => match action {
             PlansAction::List => {
                 let res = client.list_plans().await?;

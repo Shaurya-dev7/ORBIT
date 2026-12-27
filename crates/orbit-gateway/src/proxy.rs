@@ -86,6 +86,7 @@ pub struct ProjectDispatchContext {
     pub role_header: Option<String>,
     pub context_from: Vec<String>,
     pub locked_project_id: Option<String>,
+    pub is_dropin_carrier: bool,
 }
 
 /// RAII guard that releases an active `NanoUsd` reservation if a gateway call
@@ -2199,6 +2200,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             )?
         };
 
+        let is_dropin_carrier = project_ctx.as_ref().is_some_and(|c| c.is_dropin_carrier);
         // Progress-aware velocity watchdog (oscillating loops & zero-progress stalls)
         if let WatchdogVerdict::PauseForInspection {
             pattern,
@@ -2215,34 +2217,44 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             },
             est_cost.as_u64(),
         ) {
-            self.store
-                .record_event(RecordEventParams {
-                    ts: now,
-                    workflow_id: wf_id,
-                    task_id: Some(req.task_id),
-                    attempt_epoch: Some(req.attempt_epoch),
-                    execution_mode: exec_mode,
-                    kind: EventKind::VelocityWatchdogTripped,
-                    detail: serde_json::json!({
-                        "pattern": pattern,
-                        "detail": detail,
-                        "calls_since_progress": calls_since_progress,
-                        "spend_since_progress_nano_usd": spend_since_progress_nano_usd,
-                    }),
-                })
-                .await?;
-            let _ = self
-                .store
-                .transition_task(
-                    req.task_id,
-                    TaskTransitionTrigger::Paused {
-                        reason: detail.clone(),
-                    },
-                    None,
-                    now,
-                )
-                .await;
-            return Err(CoreError::VelocityWatchdogTripped { reason: detail }.into());
+            // For shared synthetic drop-in carrier tasks, never trip ZeroProgressStall
+            // or OscillatingLoop across unrelated SDK calls, and never PAUSE the carrier task.
+            let is_identical_spam = format!("{pattern:?}")
+                .to_ascii_lowercase()
+                .contains("identical");
+            if !is_dropin_carrier || is_identical_spam {
+                self.store
+                    .record_event(RecordEventParams {
+                        ts: now,
+                        workflow_id: wf_id,
+                        task_id: Some(req.task_id),
+                        attempt_epoch: Some(req.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::VelocityWatchdogTripped,
+                        detail: serde_json::json!({
+                            "pattern": pattern,
+                            "detail": detail,
+                            "calls_since_progress": calls_since_progress,
+                            "spend_since_progress_nano_usd": spend_since_progress_nano_usd,
+                            "dropin_carrier": is_dropin_carrier,
+                        }),
+                    })
+                    .await?;
+                if !is_dropin_carrier {
+                    let _ = self
+                        .store
+                        .transition_task(
+                            req.task_id,
+                            TaskTransitionTrigger::Paused {
+                                reason: detail.clone(),
+                            },
+                            None,
+                            now,
+                        )
+                        .await;
+                }
+                return Err(CoreError::VelocityWatchdogTripped { reason: detail }.into());
+            }
         }
         let handoff_tenant_id = self
             .store
@@ -3513,21 +3525,23 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         detail: serde_json::json!({ "pattern": pattern, "reason": reason }),
                     })
                     .await;
-                let _ = self
-                    .store
-                    .transition_task(
-                        req.task_id,
-                        TaskTransitionTrigger::Paused {
-                            reason: reason.clone(),
-                        },
-                        None,
-                        OffsetDateTime::now_utc(),
-                    )
-                    .await;
-                return Err(CoreError::VelocityWatchdogTripped { reason }.into());
+                if !is_dropin_carrier {
+                    let _ = self
+                        .store
+                        .transition_task(
+                            req.task_id,
+                            TaskTransitionTrigger::Paused {
+                                reason: reason.clone(),
+                            },
+                            None,
+                            OffsetDateTime::now_utc(),
+                        )
+                        .await;
+                    return Err(CoreError::VelocityWatchdogTripped { reason }.into());
+                }
             }
             orbit_core::LoopIntervention::None => {
-                if had_tool_calls
+                if (had_tool_calls || is_dropin_carrier)
                     && self
                         .watchdog
                         .record_progress_and_check_recovery(req.task_id)
@@ -6207,24 +6221,73 @@ impl SsePiiScrubber {
     }
 }
 
+fn extract_text_parts(val: &serde_json::Value) -> Option<String> {
+    match val {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+        serde_json::Value::Array(arr) => {
+            let joined: Vec<&str> = arr
+                .iter()
+                .filter_map(|item| {
+                    let ty = item.get("type").and_then(|t| t.as_str()).unwrap_or("text");
+                    if matches!(ty, "text" | "output_text") {
+                        item.get("text")
+                            .and_then(|t| t.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if joined.is_empty() {
+                None
+            } else {
+                Some(joined.join("\n"))
+            }
+        }
+        _ => None,
+    }
+}
+
 fn extract_assistant_text(body: &serde_json::Value) -> String {
-    if let Some(s) = body
+    if let Some(msg) = body
         .get("choices")
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
-        .and_then(|m| m.get("content"))
+    {
+        if let Some(content) = msg.get("content").and_then(extract_text_parts) {
+            return content;
+        }
+        for field in ["reasoning_content", "reasoning", "thinking"] {
+            if let Some(s) = msg
+                .get(field)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                return s.to_string();
+            }
+        }
+    }
+    // OpenAI /v1/responses output_text or output[].content[].text
+    if let Some(s) = body
+        .get("output_text")
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
     {
         return s.to_string();
     }
-    if let Some(arr) = body.get("content").and_then(|c| c.as_array()) {
-        let joined: Vec<&str> = arr
-            .iter()
-            .filter_map(|item| item.get("text").and_then(|t| t.as_str()))
-            .collect();
-        if !joined.is_empty() {
-            return joined.join("\n");
+    if let Some(output) = body.get("output").and_then(|v| v.as_array()) {
+        let mut parts = Vec::new();
+        for item in output {
+            if let Some(content) = item.get("content").and_then(extract_text_parts) {
+                parts.push(content);
+            }
         }
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    if let Some(arr) = body.get("content").and_then(extract_text_parts) {
+        return arr;
     }
     String::new()
 }

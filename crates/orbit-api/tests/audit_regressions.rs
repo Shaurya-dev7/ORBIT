@@ -125,6 +125,8 @@ async fn seed_tenant_key(
             name: format!("key-{tenant_id}"),
             key_hash_sha256: hash_api_key(raw_key),
             key_prefix: raw_key[..12.min(raw_key.len())].to_string(),
+            key_suffix: None,
+            encrypted_secret_blob: None,
             roles,
             expires_at: None,
             created_at: now,

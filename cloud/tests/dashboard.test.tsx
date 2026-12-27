@@ -273,7 +273,8 @@ describe("ORBIT Units & Frontend Console + Dashboard Views", () => {
       />,
     );
     expect(html2).toContain("Auto-Failover Active (#1 → #2)");
-    expect(html2).toContain("roles: planner");
+    // Roles are managed on agents, not displayed on provider keys/models.
+    expect(html2).not.toContain("roles: planner");
     expect(html2).toContain("$25.00");
   });
 

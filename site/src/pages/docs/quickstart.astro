@@ -29,6 +29,7 @@ const tocItems = [
   { id: "sdk-tabs", label: "SDK & IDE Snippets" },
   { id: "mcp-setup", label: "Streamable HTTP MCP" },
   { id: "mcp-tools", label: "6 Live MCP Tools" },
+  { id: "routing-handoffs", label: "Routing & Key Handoffs" },
   { id: "verify-run", label: "Verify First Run" },
 ];
 ---
@@ -210,8 +211,55 @@ curl -s -X POST {mcpEndpoint} \
     </div>
   </section>
 
+  <section id="routing-handoffs" class="panel-surface" style="display: grid; gap: 1rem;">
+    <h2 style="font-size: 1.25rem; margin: 0;">7. Multi-Provider Routing, Optional Budgets &amp; Key 1 &rarr; Key 2 Handoffs</h2>
+    <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
+      Route across OpenAI (<code>gpt-6.2-sol</code>), Gemini (<code>gemini-4-neon</code>), and Groq (<code>groq:openai/gpt-oss-120b</code>) using one <code>orb_...</code> key and zero raw provider keys in client code. Project daily budgets are strictly optional (<code>null</code> = <strong>Unlimited</strong>, clearable anytime) while prepaid credit wallets and loop circuit breakers remain active.
+    </p>
+    <ul style="margin: 0; padding-left: 1.2rem; color: var(--docs-prose); font-size: 0.9rem; display: grid; gap: 0.35rem;">
+      <li><strong>Project-Locked Key (Recommended):</strong> Bound to 1 project; zero extra headers required (conflicting <code>X-Orbit-Project</code> returns <code>403 PROJECT_SCOPE_MISMATCH</code>).</li>
+      <li><strong>Shared Workspace Key:</strong> Pass <code>X-Orbit-Project: &lt;slug&gt;</code> per call to select the project.</li>
+      <li><strong>N-of-M Key Pinning &amp; Role Routing:</strong> Pin 3 of 5 keys to a project and target specific keys via <code>X-Orbit-Role: researcher</code> / <code>coder</code> or <code>@key-alias/model</code>.</li>
+    </ul>
+    <pre class="mono" style="margin: 0; padding: 0.9rem 1rem; font-size: 0.8rem; overflow-x: auto;"><code># Drop-In Gateway Mode: Key 1 (Research) -> Key 2 (Coder)
+import os
+from openai import OpenAI
+
+client = OpenAI(base_url="{apiV1}", api_key=os.environ["ORBIT_API_KEY"])
+
+# Call 1: Researcher (read x-orbit-run-id)
+r1 = client.chat.completions.with_raw_response.create(
+    model="gemini-4-neon",
+    extra_headers=&#123;"X-Orbit-Role": "researcher"&#125;,
+    messages=[&#123;"role": "user", "content": "Audit module and list findings."&#125;],
+)
+run_1_id = r1.headers["x-orbit-run-id"]
+
+# Call 2: Coder (receives &lt;orbit-handoff&gt; summary, artifact handle &gt; 8 KiB, &amp; taint carryover)
+r2 = client.chat.completions.create(
+    model="gpt-6.2-sol",
+    extra_headers=&#123;"X-Orbit-Role": "coder", "X-Orbit-Context-From": run_1_id&#125;,
+    messages=[&#123;"role": "user", "content": "Implement the fix."&#125;],
+)
+
+# Managed DAG Mode (orbit-sdk): auto_inject_parent_context=True ($0 parent replay on crash)
+# Inside coder worker: handoff = ctx.parent_handoff</code></pre>
+    <pre class="mono" style="margin: 0; padding: 0.9rem 1rem; font-size: 0.8rem; overflow-x: auto;"><code>// TypeScript (OpenAI SDK drop-in)
+import OpenAI from "openai";
+const orbit = new OpenAI(&#123; baseURL: "{apiV1}", apiKey: process.env.ORBIT_API_KEY &#125;);
+const c1 = await orbit.chat.completions.create(
+  &#123; model: "gemini-4-neon", messages: [&#123; role: "user", content: "Audit module." &#125;] &#125;,
+  &#123; headers: &#123; "X-Orbit-Role": "researcher" &#125; &#125;,
+).withResponse();
+const run1Id = c1.response.headers.get("x-orbit-run-id") ?? "";
+const c2 = await orbit.chat.completions.create(
+  &#123; model: "groq:openai/gpt-oss-120b", messages: [&#123; role: "user", content: "Patch it." &#125;] &#125;,
+  &#123; headers: &#123; "X-Orbit-Role": "coder", "X-Orbit-Context-From": run1Id &#125; &#125;,
+);</code></pre>
+  </section>
+
   <section id="verify-run" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">7. Verify Your First Run</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">8. Verify Your First Run</h2>
     <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
       Click <strong>Run Governed Test Call</strong> in <a href={CLOUD_PORTAL_URL} style="text-decoration: underline;">ORBIT Cloud Portal</a> or call <code>orbit_workspace_status</code> from Claude/Cursor to verify BYOK key health, active PII guardrails, and exact NanoUsd balance deduction.
     </p>

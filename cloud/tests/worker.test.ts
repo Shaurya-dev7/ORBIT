@@ -2166,4 +2166,299 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(errBody.error?.code).toBe("PROVIDER_KEY_MISSING");
     expect(errBody.error?.details?.resolved_provider).toBe("gemini");
   });
+
+  it("proxies /api/cloud/api-keys/:id/reveal, /rotate (blocking internal keys), and /projects/:id/logs", async () => {
+    const captured: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body =
+        typeof init?.body === "string" && init.body.length > 0
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined;
+      captured.push({ url, method, body });
+
+      if (url.endsWith("/v1/tenants") && method === "POST") {
+        return new Response(JSON.stringify({ tenant_id: body?.tenant_id }), { status: 201 });
+      }
+      if (url.endsWith("/v1/auth/keys") && method === "POST") {
+        return new Response(JSON.stringify({ raw_key: "orb_bff_mock_secret" }), { status: 201 });
+      }
+      if (url.includes("/v1/auth/keys") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            keys: [
+              {
+                key_id: "k_internal",
+                name: "orbit-cloud-portal-bff",
+                key_prefix: "orb_ws_0000",
+                masked_key: "orb_ws_0000••••••••1111",
+                retrievable: true,
+              },
+              {
+                key_id: "k_user_proj",
+                name: "Cursor Prod",
+                key_prefix: "orb_proj_8f2a",
+                masked_key: "orb_proj_8f2a••••••••4c91",
+                retrievable: true,
+                project_id: "proj_alpha",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api-keys/k_user_proj/reveal") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            key_id: "k_user_proj",
+            masked_key: "orb_proj_8f2a••••••••4c91",
+            api_key: "orb_proj_8f2a_REAL_SECRET_4c91",
+          }),
+          { status: 200, headers: { "cache-control": "no-store" } },
+        );
+      }
+      if (url.includes("/api-keys/k_user_proj/rotate") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            revoked_key_id: "k_user_proj",
+            api_key: {
+              key_id: "k_user_proj_v2",
+              name: "Cursor Prod",
+              masked_key: "orb_proj_99bb••••••••77cc",
+              retrievable: true,
+              project_id: "proj_alpha",
+            },
+            raw_key: "orb_proj_99bb_NEW_SECRET_77cc",
+          }),
+          { status: 201, headers: { "cache-control": "no-store" } },
+        );
+      }
+      if (url.includes("/projects/proj_alpha/logs") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            logs: [
+              {
+                id: "log_1",
+                timestamp: "2026-12-27T01:00:00Z",
+                severity: "critical",
+                api_key_id: "k_user_proj",
+                api_key_name: "Cursor Prod",
+                event_type: "PROVIDER_KEY_MISSING",
+                http_status: 403,
+                model: "gpt-6.2-sol",
+                latency_ms: 3,
+                cost_nano_usd: 0,
+                message: "No enabled provider key found",
+              },
+            ],
+            critical_count: 1,
+            warning_count: 0,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // 1. Reveal user project key -> 200 + no-store
+    const revOk = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys/k_user_proj/reveal", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "keys@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(revOk.status).toBe(200);
+    expect(revOk.headers.get("cache-control")).toContain("no-store");
+    const revBody = (await revOk.json()) as { api_key?: string };
+    expect(revBody.api_key).toBe("orb_proj_8f2a_REAL_SECRET_4c91");
+
+    // 2. Reveal internal portal key -> 403 INTERNAL_KEY_PROTECTED
+    const revBlocked = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys/k_internal/reveal", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "keys@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(revBlocked.status).toBe(403);
+    const revBlockedBody = (await revBlocked.json()) as { error?: string };
+    expect(revBlockedBody.error).toBe("INTERNAL_KEY_PROTECTED");
+
+    // 3. Rotate internal portal key -> 403 INTERNAL_KEY_PROTECTED
+    const rotBlocked = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys/k_internal/rotate", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "keys@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(rotBlocked.status).toBe(403);
+
+    // 4. Rotate user project key -> 201 + no-store
+    const rotOk = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys/k_user_proj/rotate", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "keys@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "Cursor Prod" }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(rotOk.status).toBe(201);
+    expect(rotOk.headers.get("cache-control")).toContain("no-store");
+
+    // 5. Project logs proxy forwards severity & api_key_id filters cleanly
+    const logsRes = await handleCloudRequest(
+      new Request(
+        "http://127.0.0.1/api/cloud/projects/proj_alpha/logs?severity=critical&api_key_id=k_user_proj",
+        {
+          method: "GET",
+          headers: { "x-orbit-dev-user": "keys@acme.io" },
+        },
+      ),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(logsRes.status).toBe(200);
+    const logsBody = (await logsRes.json()) as { critical_count: number; logs: Array<{ severity: string }> };
+    expect(logsBody.critical_count).toBe(1);
+    expect(logsBody.logs[0].severity).toBe("critical");
+    expect(
+      captured.some((c) =>
+        c.url.includes("/projects/proj_alpha/logs?severity=critical&api_key_id=k_user_proj"),
+      ),
+    ).toBe(true);
+
+    // 6. GET /api/cloud/console/summary preserves project_id, masked_key, and retrievable
+    const sumRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/console/summary", {
+        method: "GET",
+        headers: { "x-orbit-dev-user": "keys@acme.io" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(sumRes.status).toBe(200);
+    const sumBody = (await sumRes.json()) as {
+      api_keys: Array<{ key_id: string; project_id?: string | null; masked_key?: string; retrievable?: boolean }>;
+    };
+    const projKey = sumBody.api_keys.find((k) => k.key_id === "k_user_proj");
+    expect(projKey?.project_id).toBe("proj_alpha");
+    expect(projKey?.masked_key).toBe("orb_proj_8f2a••••••••4c91");
+    expect(projKey?.retrievable).toBe(true);
+  });
+
+  it("passes /api/v1/* through with orb_ keys (bypassing JWT), allows /api/v1/health, and blocks /api/v1/admin/*", async () => {
+    const captured: Array<{ url: string; method: string; headers: Headers; body?: string }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const headers = new Headers(init?.headers);
+      let body: string | undefined;
+      if (init?.body instanceof ArrayBuffer) {
+        body = new TextDecoder().decode(init.body);
+      } else if (typeof init?.body === "string") {
+        body = init.body;
+      }
+      captured.push({ url, method, headers, body });
+
+      if (url.endsWith("/v1/health")) {
+        return new Response(JSON.stringify({ status: "ok" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/v1/chat/completions")) {
+        return new Response(JSON.stringify({ id: "chatcmpl_test" }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "x-orbit-run-id": "run_abc123",
+            "x-orbit-context-applied": "true",
+          },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // 1. GET /api/v1/health succeeds without Neon JWT or orb_ key
+    const healthRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/v1/health", { method: "GET" }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(healthRes.status).toBe(200);
+    expect(captured[0].url).toBe("http://orbitd.local:8080/v1/health");
+
+    // 2. Missing token on /api/v1/chat/completions -> 401 ORBIT_API_KEY_REQUIRED
+    const missingRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "gpt-6.2-sol", messages: [] }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(missingRes.status).toBe(401);
+    const missingBody = (await missingRes.json()) as { error?: string };
+    expect(missingBody.error).toBe("ORBIT_API_KEY_REQUIRED");
+
+    // 3. Non-orb_ JWT on /api/v1/chat/completions -> 401 ORBIT_API_KEY_REQUIRED
+    const badRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer eyJhbGciOiJFZERTQSJ9.not_an_orbit_key.sig",
+        },
+        body: JSON.stringify({ model: "gpt-6.2-sol", messages: [] }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(badRes.status).toBe(401);
+
+    // 4. Valid orb_proj_ key forwards cleanly and preserves X-Orbit-* request & response headers
+    const chatRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer orb_proj_test1234567890",
+          "x-orbit-context-from": "run_prev",
+          "x-orbit-project": "researching",
+          "x-orbit-role": "researcher",
+        },
+        body: JSON.stringify({ model: "nvidia/llama-3.3-70b-instruct", messages: [] }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(chatRes.status).toBe(200);
+    expect(chatRes.headers.get("x-orbit-run-id")).toBe("run_abc123");
+    expect(chatRes.headers.get("x-orbit-context-applied")).toBe("true");
+    const last = captured[captured.length - 1];
+    expect(last.url).toBe("http://orbitd.local:8080/v1/chat/completions");
+    expect(last.headers.get("authorization")).toBe("Bearer orb_proj_test1234567890");
+    expect(last.headers.get("x-orbit-context-from")).toBe("run_prev");
+    expect(last.headers.get("x-orbit-project")).toBe("researching");
+    expect(last.headers.get("x-orbit-role")).toBe("researcher");
+
+    // 5. /api/v1/admin/* strictly blocked with 403
+    const adminRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/v1/admin/tenants", {
+        method: "GET",
+        headers: { authorization: "Bearer orb_proj_test1234567890" },
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(adminRes.status).toBe(403);
+  });
 });

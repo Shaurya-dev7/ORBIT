@@ -4318,6 +4318,43 @@
         "responses": { "200": { "description": "Success" }, "404": { "description": "API key not found" } }
       }
     },
+    "/v1/tenants/{tenant_id}/api-keys/{key_id}/reveal": {
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Decrypt and reveal a tenant API key on demand (no-store, audited)",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Decrypted API key" }, "409": { "description": "Legacy non-retrievable key" }, "410": { "description": "Revoked key" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/api-keys/{key_id}/rotate": {
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Rotate a tenant API key into a fresh retrievable replacement",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "201": { "description": "Replacement API key created" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/projects/{project_id}/logs": {
+      "get": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "List strictly scoped project API-key logs with critical/warning classification",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Sanitized project log entries" } }
+      }
+    },
     "/v1/tenants/{tenant_id}/dashboard": {
       "get": {
         "tags": ["Multi-Tenancy & Governance"],
@@ -4374,6 +4411,31 @@
         "responses": { "200": { "description": "Success" }, "409": { "description": "Active tasks" } }
       }
     },
+    "/v1/goals": {
+      "get": {
+        "tags": ["Planning & Goals"],
+        "summary": "List Smart Goal Runner executions for the authenticated tenant",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "200": { "description": "Success" } }
+      },
+      "post": {
+        "tags": ["Planning & Goals"],
+        "summary": "Run a high-level goal via complexity short-circuit or multi-agent DAG",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "responses": { "201": { "description": "Created" }, "200": { "description": "Completed" }, "400": { "description": "Invalid goal request" } }
+      }
+    },
+    "/v1/goals/{goal_id}": {
+      "get": {
+        "tags": ["Planning & Goals"],
+        "summary": "Fetch Smart Goal status, routing decision, and final output",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "goal_id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Goal not found" } }
+      }
+    },
     "/v1/tenants/{tenant_id}/projects/{project_id}/memory": {
       "get": {
         "tags": ["Multi-Tenancy & Governance"],
@@ -4385,6 +4447,16 @@
         ],
         "responses": { "200": { "description": "Success" }, "404": { "description": "Project not found" } }
       },
+      "post": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Upsert an isolated project prompt or memory entry under proj:<slug>:",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "201": { "description": "Created" }, "400": { "description": "Invalid key" }, "404": { "description": "Project not found" } }
+      },
       "delete": {
         "tags": ["Multi-Tenancy & Governance"],
         "summary": "Clear all isolated memory entries for a project",
@@ -4392,6 +4464,19 @@
         "parameters": [
           { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
           { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": { "200": { "description": "Success" }, "404": { "description": "Project not found" } }
+      }
+    },
+    "/v1/tenants/{tenant_id}/projects/{project_id}/memory/{key}": {
+      "delete": {
+        "tags": ["Multi-Tenancy & Governance"],
+        "summary": "Delete a single isolated memory entry for a project",
+        "security": [{ "BearerAuth": [] }, { "ApiKeyHeader": [] }],
+        "parameters": [
+          { "name": "tenant_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "project_id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }
         ],
         "responses": { "200": { "description": "Success" }, "404": { "description": "Project not found" } }
       }

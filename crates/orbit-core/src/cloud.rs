@@ -1759,3 +1759,58 @@ pub fn resolve_project_route(
         ],
     })
 }
+
+/// Formats a half-hidden masked display string for an ORBIT API key (never reveals the secret).
+/// Example: `orb_proj_8f2a••••••••4c91`
+#[must_use]
+pub fn mask_orbit_api_key(prefix: &str, suffix: Option<&str>) -> String {
+    let clean_prefix = prefix.trim();
+    match suffix.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(suf) => format!("{clean_prefix}••••••••{suf}"),
+        None => format!("{clean_prefix}••••••••"),
+    }
+}
+
+/// Deterministically classifies a project API-key log entry into `critical`, `warning`, or `info`.
+#[must_use]
+pub fn classify_project_log_severity(
+    code: &str,
+    http_status: Option<i32>,
+    taint_tainted: bool,
+) -> &'static str {
+    let upper = code.trim().to_ascii_uppercase();
+    if taint_tainted
+        || matches!(
+            upper.as_str(),
+            "TAINT_POLICY_BLOCKED"
+                | "TOOL_DEFINITION_DRIFT"
+                | "OUTCOME_UNKNOWN"
+                | "VELOCITY_WATCHDOG_TRIPPED"
+                | "PROJECT_BUDGET_EXHAUSTED"
+                | "TENANT_CREDITS_EXHAUSTED"
+                | "PROJECT_SCOPE_MISMATCH"
+                | "CAPABILITY_DENIED"
+                | "API_KEY_INVALID"
+                | "ALL_PROVIDERS_EXHAUSTED"
+        )
+        || upper.contains("PROMPT_INJECTION")
+        || upper.contains("CRASH")
+        || http_status.is_some_and(|s| s >= 500)
+    {
+        return "critical";
+    }
+    if matches!(
+        upper.as_str(),
+        "PROVIDER_KEY_MISSING"
+            | "PROJECT_KEY_NOT_PINNED"
+            | "ROLE_NOT_MAPPED"
+            | "CAS_CONFLICT"
+            | "BUDGET_WARNING"
+            | "RATE_LIMITED"
+    ) || http_status == Some(429)
+        || http_status == Some(409)
+    {
+        return "warning";
+    }
+    "info"
+}

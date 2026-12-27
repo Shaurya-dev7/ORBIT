@@ -254,6 +254,8 @@ async fn setup_rig() -> TestRig {
             tenant_id: tid.clone(),
             name: "p1-admin".into(),
             key_prefix: pfx,
+            key_suffix: None,
+            encrypted_secret_blob: None,
             key_hash_sha256: hash,
             roles: vec![Role::Admin],
             project_id: None,
@@ -773,4 +775,171 @@ async fn p1_optional_budgets_fail_fast_errors_pinning_roles_aliases_and_scope() 
     for secret in [raw_openai, raw_anth, raw_groq, raw_gem, raw_mis] {
         assert!(!mm_str.contains(secret));
     }
+}
+
+#[tokio::test]
+async fn zero_header_dropin_gateway_routing_fail_fast_and_handoff() {
+    let rig = setup_rig().await;
+    let auth_val = format!("Bearer {}", rig.admin_key);
+
+    // Register one OpenAI provider key only (no Gemini key).
+    let (st_k, _, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        &format!("/v1/tenants/{}/provider-keys", rig.tenant_id),
+        &[("authorization", &auth_val)],
+        Some(json!({
+            "name": "OpenAI DropIn",
+            "provider": "openai",
+            "api_key": "sk-dropin-test-openai-secret-9999",
+            "enabled": true,
+            "priority_rank": 1,
+        })),
+    )
+    .await;
+    assert_eq!(st_k, StatusCode::CREATED);
+
+    // 1. Bare OpenAI-style call (NO X-Orbit-Task-Id, NO X-Orbit-Attempt-Epoch) -> 200
+    let (st1, h1, b1) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[("authorization", &auth_val)],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "Call 1 research"}]
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK, "drop-in call 1 failed: {b1}");
+    let run1_id = h1
+        .get("x-orbit-run-id")
+        .and_then(|v| v.to_str().ok())
+        .expect("missing x-orbit-run-id")
+        .to_string();
+    assert_eq!(
+        h1.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("OpenAI DropIn")
+    );
+    assert!(h1.get("x-orbit-selected-model").is_some());
+
+    // 2. Unconfigured provider (gemini-4-neon) without task headers -> 403 PROVIDER_KEY_MISSING ($0.00 charged)
+    let (st_ff, _, b_ff) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[("authorization", &auth_val)],
+        Some(json!({
+            "model": "gemini-4-neon",
+            "messages": [{"role": "user", "content": "should fail fast"}]
+        })),
+    )
+    .await;
+    assert_eq!(st_ff, StatusCode::FORBIDDEN, "expected 403: {b_ff}");
+    assert_eq!(b_ff["error"]["code"], "PROVIDER_KEY_MISSING");
+    assert!(b_ff["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("$0.00"));
+
+    // 3. 2-step handoff via X-Orbit-Context-From without task headers -> links both runs
+    let (st2, h2, b2) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth_val),
+            ("x-orbit-context-from", &run1_id),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "Call 2 coder"}]
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "drop-in call 2 failed: {b2}");
+    let run2_id = h2
+        .get("x-orbit-run-id")
+        .and_then(|v| v.to_str().ok())
+        .expect("missing x-orbit-run-id on call 2")
+        .to_string();
+
+    let (st_runs, _, runs_body) = send_req(
+        &rig.base_url,
+        Method::GET,
+        "/v1/gateway/runs?limit=10",
+        &[("authorization", &auth_val)],
+        None,
+    )
+    .await;
+    assert_eq!(st_runs, StatusCode::OK);
+    let runs = runs_body["runs"].as_array().expect("runs array");
+    let r2 = runs
+        .iter()
+        .find(|r| r["run_id"].as_str() == Some(run2_id.as_str()))
+        .expect("run2 not found in /v1/gateway/runs");
+    assert!(r2["parent_run_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p.as_str() == Some(run1_id.as_str())));
+}
+
+#[tokio::test]
+async fn zero_header_dropin_15_distinct_calls_never_trip_watchdog_and_fail_fast_works() {
+    let rig = setup_rig().await;
+    let auth_val = format!("Bearer {}", rig.admin_key);
+
+    // Register one OpenAI provider key only (no Gemini key).
+    let (st_k, _, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        &format!("/v1/tenants/{}/provider-keys", rig.tenant_id),
+        &[("authorization", &auth_val)],
+        Some(json!({
+            "name": "OpenAI DropIn 15",
+            "provider": "openai",
+            "api_key": "sk-dropin-15-secret-0001",
+            "enabled": true,
+            "priority_rank": 1,
+        })),
+    )
+    .await;
+    assert_eq!(st_k, StatusCode::CREATED);
+
+    // Fire 15 distinct zero-header drop-in calls in a row -> all 15 MUST return 200.
+    for i in 1..=15 {
+        let (st, _, body) = send_req(
+            &rig.base_url,
+            Method::POST,
+            "/v1/chat/completions",
+            &[("authorization", &auth_val)],
+            Some(json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": format!("Distinct drop-in request #{i}")}]
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "drop-in call #{i} failed: {body}");
+    }
+
+    // Call #16 targeting unconfigured provider -> clean 403 PROVIDER_KEY_MISSING ($0.00 charged).
+    let (st_ff, _, b_ff) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[("authorization", &auth_val)],
+        Some(json!({
+            "model": "gemini-4-neon",
+            "messages": [{"role": "user", "content": "fail fast after 15 calls"}]
+        })),
+    )
+    .await;
+    assert_eq!(st_ff, StatusCode::FORBIDDEN, "expected 403: {b_ff}");
+    assert_eq!(b_ff["error"]["code"], "PROVIDER_KEY_MISSING");
+    assert!(b_ff["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("$0.00"));
 }

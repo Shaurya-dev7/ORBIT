@@ -111,6 +111,14 @@ pub struct RegisterAgentRequest {
     pub capability_ceiling: Vec<CapabilityGrantDto>,
     pub default_budget: BudgetLimits,
     pub checkpoint_schema_version: u32,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
 }
 
 /// Serializable capability grant entry for `/v1` requests and responses.
@@ -136,6 +144,79 @@ pub struct AgentResponse {
     pub status: AgentStatus,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<serde_json::Value>,
+}
+
+/// `POST /v1/goals` request for the One-Command Smart Goal Runner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunGoalRequest {
+    pub goal: String,
+    #[serde(default)]
+    pub mode: orbit_core::GoalExecutionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner_config: Option<orbit_core::PlannerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_limits: Option<BudgetLimits>,
+    #[serde(default)]
+    pub require_human_approval: bool,
+    #[serde(default)]
+    pub wait: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_slug: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<serde_json::Value>,
+}
+
+/// `POST /v1/goals` and `GET /v1/goals/{goal_id}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalResponse {
+    pub goal_id: orbit_core::GoalId,
+    pub tenant_id: TenantId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub goal: String,
+    pub mode: orbit_core::GoalExecutionMode,
+    pub routing_decision: orbit_core::GoalRoutingDecision,
+    pub status: orbit_core::GoalStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_id: Option<PlanId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<WorkflowId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_output: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_artifact_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_message: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub completed_at: Option<OffsetDateTime>,
+}
+
+/// `GET /v1/goals` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListGoalsResponse {
+    pub goals: Vec<GoalResponse>,
 }
 
 /// `GET /v1/agents` response.
@@ -1719,13 +1800,79 @@ pub struct ApiKeyDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     pub key_prefix: String,
+    #[serde(default)]
+    pub masked_key: String,
+    #[serde(default)]
+    pub retrievable: bool,
     pub roles: Vec<Role>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub expires_at: Option<OffsetDateTime>,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub revoked_at: Option<OffsetDateTime>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_used_at: Option<OffsetDateTime>,
+    #[serde(default)]
+    pub total_requests: i64,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+}
+
+fn default_true_api() -> bool {
+    true
+}
+
+/// `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/reveal` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevealApiKeyResponse {
+    pub key_id: Uuid,
+    pub api_key: String,
+    pub masked_key: String,
+}
+
+/// `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/rotate` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateApiKeyRequest {
+    #[serde(default = "default_true_api")]
+    pub revoke_old: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// Single log entry returned by `GET /v1/tenants/{tenant_id}/projects/{project_id}/logs`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectLogEntryDto {
+    pub log_id: String,
+    pub timestamp: String,
+    pub severity: String,
+    pub event_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_key_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<i32>,
+    pub latency_ms: i64,
+    pub cost_nano_usd: i64,
+    pub message: String,
+    #[serde(default)]
+    pub details: serde_json::Value,
+}
+
+/// `GET /v1/tenants/{tenant_id}/projects/{project_id}/logs` response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListProjectLogsResponse {
+    pub project_id: String,
+    pub project_slug: String,
+    pub critical_count: usize,
+    pub warning_count: usize,
+    pub total_count: usize,
+    pub logs: Vec<ProjectLogEntryDto>,
 }
 
 /// `POST /v1/auth/keys` response (returns `plaintext_key` ONCE on creation).
@@ -2311,9 +2458,31 @@ pub struct ProjectMemoryEntryDto {
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     pub updated_at: String,
+}
+
+/// `POST /v1/tenants/{tenant_id}/projects/{project_id}/memory` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertProjectMemoryRequest {
+    pub key: String,
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}/memory/{key}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteProjectMemoryKeyResponse {
+    pub project_id: String,
+    pub slug: String,
+    pub key: String,
+    pub deleted: bool,
 }
 
 /// `GET /v1/tenants/{tenant_id}/projects/{project_id}/memory` response.

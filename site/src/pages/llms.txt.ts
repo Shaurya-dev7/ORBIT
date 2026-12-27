@@ -2,6 +2,8 @@ import type { APIRoute } from "astro";
 import { CLOUD_PORTAL_URL, CONTACT_EMAIL, SITE_URL } from "../config/site";
 import { BLOG_POSTS } from "../data/blogs";
 
+import { ORBIT_ERRORS } from "../data/errors";
+
 export const prerender = true;
 
 export const GET: APIRoute = () => {
@@ -11,14 +13,14 @@ export const GET: APIRoute = () => {
   ).join("\n");
   const body = `# Orbit (v1.0.0) — Deterministic Execution Kernel for Production AI Agents
 
-> Orbit is a Rust execution kernel (\`orbitd\`) that enforces durable checkpoints, atomic \`NanoUsd\` prepaid budgets, streaming PII redaction, and cross-provider LLM routing across Python, TypeScript, and HTTP/JSON agents.
+> Orbit is a Rust execution kernel (\`orbitd\`) that enforces durable checkpoints, optional project budgets (\`Unlimited\` by default) with atomic \`NanoUsd\` prepaid wallets, N-of-M key pinning, \`X-Orbit-Project\` / \`X-Orbit-Role\` / \`X-Orbit-Context-From\` routing & handoffs, streaming PII redaction, and cross-provider LLM routing across Python, TypeScript, and HTTP/JSON agents.
 
 ## Canonical Pages
 - [Home](${origin}/): Architecture overview, 6 kernel invariants (\`INV-01\`–\`INV-06\`), and quickstart SDKs.
 - [Developer Docs](${origin}/docs/): Overview & capability map across ORBIT v1.0.0.
-- [5-Min Quickstart & MCP](${origin}/docs/quickstart/): Cloud onboarding, unique orb_... key minting, and Streamable HTTP MCP setup.
+- [5-Min Quickstart & MCP](${origin}/docs/quickstart/): Cloud onboarding, unique orb_... key minting, N-of-M key pinning, Key 1 -> Key 2 context handoffs, and Streamable HTTP MCP setup.
 - [Architecture Reference](${origin}/docs/capabilities/): 24-provider gateway, crash recovery, hybrid memory, PII Shield, and sandboxes.
-- [Error Encyclopedia](${origin}/docs/errors/): Searchable 53-error troubleshooting catalog with AI Fix Prompts.
+- [Error Encyclopedia](${origin}/docs/errors/): Searchable ${ORBIT_ERRORS.length}-error troubleshooting catalog (incl. \`TENANT_BYOK_REQUIRED\`, \`PROVIDER_KEY_MISSING\`, \`PROJECT_KEY_NOT_PINNED\`, \`PROJECT_SCOPE_MISMATCH\`, \`ROLE_NOT_MAPPED\`, \`HANDOFF_RUN_NOT_FOUND\`, \`HANDOFF_SCOPE_MISMATCH\`, \`HANDOFF_EXPIRED\`) with AI Fix Prompts.
 - [Machine Error Index](${origin}/docs/errors.json): Structured JSON error catalog for coding assistants and MCP tools.
 - [Engineering Blogs](${origin}/blogs/): ${BLOG_POSTS.length} technical deep dives on \`OUTCOME_UNKNOWN\` crash safety, 4-tier semantic loop healing, \`NanoUsd\` budgets, and zero-trust security.
 ${blogLines}

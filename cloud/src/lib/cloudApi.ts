@@ -248,6 +248,32 @@ export function createCloudApi(opts: CloudApiClientOptions) {
       const suffix = qs.toString() ? `?${qs.toString()}` : "";
       return request<T>(`/api/cloud/workflows${suffix}`, { method: "GET", signal });
     },
+    revealApiKey: <T = { key_id: string; api_key: string; masked_key: string }>(keyId: string) =>
+      request<T>(`/api/cloud/api-keys/${encodeURIComponent(keyId)}/reveal`, { method: "POST" }),
+    rotateApiKey: <T = Record<string, unknown>>(
+      keyId: string,
+      opts: { revoke_old?: boolean; name?: string } = { revoke_old: true },
+    ) =>
+      request<T>(`/api/cloud/api-keys/${encodeURIComponent(keyId)}/rotate`, {
+        method: "POST",
+        body: JSON.stringify({ revoke_old: opts.revoke_old ?? true, name: opts.name }),
+      }),
+    listProjectLogs: <T = Record<string, unknown>>(
+      projectId: string,
+      params?: { severity?: string; api_key_id?: string; search?: string; limit?: number },
+      signal?: AbortSignal,
+    ) => {
+      const qs = new URLSearchParams();
+      if (params?.severity && params.severity !== "all") qs.set("severity", params.severity);
+      if (params?.api_key_id && params.api_key_id !== "all") qs.set("api_key_id", params.api_key_id);
+      if (params?.search?.trim()) qs.set("search", params.search.trim());
+      if (params?.limit) qs.set("limit", String(params.limit));
+      const suffix = qs.toString() ? `?${qs.toString()}` : "";
+      return request<T>(`/api/cloud/projects/${encodeURIComponent(projectId)}/logs${suffix}`, {
+        method: "GET",
+        signal,
+      });
+    },
     listGatewayRuns: <T = Record<string, unknown>>(
       params?: { project_id?: string; limit?: number },
       signal?: AbortSignal,

@@ -121,7 +121,12 @@ impl SseTeeAccumulator {
                     self.has_content = true;
                     self.content.push_str(c);
                 }
-                if let Some(rc) = delta.get("reasoning_content").and_then(Value::as_str) {
+                if let Some(rc) = delta
+                    .get("reasoning_content")
+                    .or_else(|| delta.get("reasoning"))
+                    .or_else(|| delta.get("thinking"))
+                    .and_then(Value::as_str)
+                {
                     self.has_reasoning_content = true;
                     self.reasoning_content.push_str(rc);
                 }

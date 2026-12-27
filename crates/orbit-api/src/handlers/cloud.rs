@@ -11,14 +11,16 @@ use orbit_protocol::{
     ApiKeyDto, ClearProjectMemoryResponse, CreateNamedProviderKeyRequest, CreateProjectRequest,
     CreditLedgerEntryDto, DashboardIncidentDto, DashboardKpisDto, DashboardLedgerRowDto,
     DashboardProjectSummaryDto, DashboardTimeseriesBucketDto, DeleteNamedProviderKeyResponse,
-    DeleteProjectResponse, DeleteTenantProviderKeyResponse, ListProjectsResponse,
-    ListTenantProviderKeysResponse, MeterStorageRequest, MeterStorageResponse,
-    ModelBillBreakdownDto, OrbitApiKeyStatDto, OrbitDeductionBreakdownDto, ProjectDto,
-    ProjectMemoryEntryDto, ProjectMemoryListResponse, ProviderKeyStatDto, RenameApiKeyRequest,
-    ReorderProviderKeysRequest, TenantCreditsResponse, TenantDashboardResponse,
+    DeleteProjectMemoryKeyResponse, DeleteProjectResponse, DeleteTenantProviderKeyResponse,
+    ListProjectLogsResponse, ListProjectsResponse, ListTenantProviderKeysResponse,
+    MeterStorageRequest, MeterStorageResponse, ModelBillBreakdownDto, OrbitApiKeyStatDto,
+    OrbitDeductionBreakdownDto, ProjectDto, ProjectLogEntryDto, ProjectMemoryEntryDto,
+    ProjectMemoryListResponse, ProviderKeyStatDto, RenameApiKeyRequest, ReorderProviderKeysRequest,
+    RevealApiKeyResponse, RotateApiKeyRequest, TenantCreditsResponse, TenantDashboardResponse,
     TenantGuardrailsResponse, TenantProviderKeyMetaDto, TopupTenantCreditsRequest,
     TopupTenantCreditsResponse, UpdateNamedProviderKeyRequest, UpdateProjectRequest,
-    UpdateTenantGuardrailsRequest, UpsertTenantProviderKeyRequest, VerifyProviderKeyResponse,
+    UpdateTenantGuardrailsRequest, UpsertProjectMemoryRequest, UpsertTenantProviderKeyRequest,
+    VerifyProviderKeyResponse,
 };
 use orbit_state::{
     CreateNamedProviderKeyParams, CreateProjectParams, CreditLedgerEntry, StateError,
@@ -2138,11 +2140,14 @@ pub async fn list_tenant_project_memory_handler(
         .into_iter()
         .filter_map(|r| {
             let visible_key = r.key.strip_prefix(&prefix)?.to_string();
+            let value_preview = r.summary.clone();
             Some(ProjectMemoryEntryDto {
                 scope: r.scope.as_str().to_string(),
                 scope_id: r.scope_id,
                 key: visible_key,
                 summary: r.summary,
+                value_preview,
+                version: Some(r.version),
                 tags: r.tags,
                 updated_at: fmt_ts(r.updated_at),
             })
@@ -2155,6 +2160,199 @@ pub async fn list_tenant_project_memory_handler(
         slug: proj.slug,
         entries,
         total_count,
+    }))
+}
+
+/// `POST /v1/tenants/{tenant_id}/projects/{project_id}/memory`
+pub async fn upsert_tenant_project_memory_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertProjectMemoryRequest>,
+) -> Result<(StatusCode, Json<ProjectMemoryEntryDto>), ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let key_trimmed = req.key.trim();
+    if key_trimmed.is_empty()
+        || key_trimmed.len() > 128
+        || key_trimmed.contains('/')
+        || key_trimmed.contains("..")
+    {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: "memory key must be 1..=128 chars without '/' or '..'".to_string(),
+            }),
+            rid,
+        ));
+    }
+    let proj = state
+        .store
+        .get_tenant_project(&tid, &project_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+
+    let prefix = format!("proj:{}:", proj.slug);
+    let scoped_key = format!("{prefix}{key_trimmed}");
+    let now = state.ops.clock.now();
+    let scope_id = tid.as_str().to_string();
+
+    // Look up existing version for clean upsert inside proj:<slug>:
+    let existing = state
+        .store
+        .list_shared_state(
+            Some(orbit_core::StateScope::SharedProject),
+            Some(scope_id.clone()),
+            now,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .into_iter()
+        .find(|r| r.key == scoped_key);
+    let expected_version = existing.as_ref().map(|r| r.version).unwrap_or(0);
+
+    let mut tags = Vec::new();
+    if req.pinned.unwrap_or(false) {
+        tags.push("pinned".to_string());
+    }
+    tags.push(format!("project-{}", proj.slug));
+
+    let raw_preview = match &req.value {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let summary = {
+        let one_line = raw_preview.replace(['\r', '\n'], " ");
+        let t = one_line.trim();
+        if t.is_empty() {
+            None
+        } else if t.chars().count() > 160 {
+            let cut: String = t.chars().take(160).collect();
+            Some(format!("{cut}…"))
+        } else {
+            Some(t.to_string())
+        }
+    };
+    let value_preview = if raw_preview.chars().count() > 240 {
+        let trunc: String = raw_preview.chars().take(240).collect();
+        format!("{trunc}…")
+    } else {
+        raw_preview
+    };
+
+    let caller = orbit_state::StateCallerContext {
+        task_id: None,
+        attempt_epoch: None,
+        principals: vec!["operator".to_string(), principal.subject.clone()],
+    };
+    let saved = state
+        .store
+        .write_shared_state(orbit_state::WriteStateParams {
+            scope: orbit_core::StateScope::SharedProject,
+            scope_id: scope_id.clone(),
+            key: scoped_key,
+            value: req.value,
+            expected_version,
+            conflict_policy: Some(orbit_core::ConflictPolicy::RejectStale),
+            acl: None,
+            base_value: None,
+            ttl_seconds: None,
+            summary: summary.clone(),
+            tags: tags.clone(),
+            embedding: None,
+            embedding_model: None,
+            tenant_id: Some(tid),
+            caller,
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ProjectMemoryEntryDto {
+            scope: saved.scope.as_str().to_string(),
+            scope_id: saved.scope_id,
+            key: key_trimmed.to_string(),
+            summary: saved.summary,
+            value_preview: Some(value_preview),
+            version: Some(saved.version),
+            tags: saved.tags,
+            updated_at: fmt_ts(saved.updated_at),
+        }),
+    ))
+}
+
+/// `DELETE /v1/tenants/{tenant_id}/projects/{project_id}/memory/{key}`
+pub async fn delete_tenant_project_memory_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_id, mem_key)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<DeleteProjectMemoryKeyResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let proj = state
+        .store
+        .get_tenant_project(&tid, &project_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+
+    let prefix = format!("proj:{}:", proj.slug);
+    let target_key = format!("{prefix}{}", mem_key.trim());
+    let now = state.ops.clock.now();
+    let rows = state
+        .store
+        .list_shared_state(None, None, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    let caller = orbit_state::StateCallerContext {
+        task_id: None,
+        attempt_epoch: None,
+        principals: vec!["operator".to_string(), principal.subject.clone()],
+    };
+    let mut deleted = false;
+    for r in rows {
+        if r.key == target_key
+            && state
+                .store
+                .delete_shared_state(orbit_state::DeleteStateParams {
+                    scope: r.scope,
+                    scope_id: r.scope_id,
+                    key: r.key,
+                    expected_version: None,
+                    caller: caller.clone(),
+                    now,
+                })
+                .await
+                .is_ok()
+        {
+            deleted = true;
+        }
+    }
+
+    Ok(Json(DeleteProjectMemoryKeyResponse {
+        project_id: proj.project_id,
+        slug: proj.slug,
+        key: mem_key,
+        deleted,
     }))
 }
 
@@ -2239,9 +2437,64 @@ pub async fn delete_tenant_project_handler(
 ) -> Result<Json<DeleteProjectResponse>, ApiError> {
     let rid = req_id(&headers);
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let now = state.ops.clock.now();
+
+    // Load project first so we can revoke its scoped keys and wipe only its proj:<slug>: memory.
+    let proj = state
+        .store
+        .get_tenant_project(&tid, &project_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+
+    // 1. Revoke all api_keys scoped to this project immediately.
+    if let Ok(keys) = state.store.list_api_keys(&tid).await {
+        for k in keys {
+            if k.revoked_at.is_none()
+                && k.project_id
+                    .as_deref()
+                    .is_some_and(|pid| pid == proj.project_id || pid == proj.slug)
+            {
+                let _ = state.store.revoke_api_key(&tid, k.key_id, now).await;
+            }
+        }
+    }
+
+    // 2. Wipe only this project's isolated proj:<slug>: memory entries.
+    let prefix = format!("proj:{}:", proj.slug);
+    if let Ok(rows) = state.store.list_shared_state(None, None, now).await {
+        let caller = orbit_state::StateCallerContext {
+            task_id: None,
+            attempt_epoch: None,
+            principals: vec!["operator".to_string(), principal.subject.clone()],
+        };
+        for r in rows {
+            if r.key.starts_with(&prefix) {
+                let _ = state
+                    .store
+                    .delete_shared_state(orbit_state::DeleteStateParams {
+                        scope: r.scope,
+                        scope_id: r.scope_id,
+                        key: r.key,
+                        expected_version: None,
+                        caller: caller.clone(),
+                        now,
+                    })
+                    .await;
+            }
+        }
+    }
+
     let deleted = state
         .store
-        .delete_tenant_project(&tid, &project_id, query.force)
+        .delete_tenant_project(&tid, &proj.project_id, query.force)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
     if !deleted {
@@ -2253,7 +2506,7 @@ pub async fn delete_tenant_project_handler(
         ));
     }
     Ok(Json(DeleteProjectResponse {
-        project_id,
+        project_id: proj.project_id,
         deleted,
     }))
 }
@@ -2793,5 +3046,421 @@ pub async fn get_tenant_dashboard_handler(
         project_summaries,
         incident_feed,
         ledger: ledger_dtos,
+    }))
+}
+
+fn is_internal_portal_key_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower == "cloud-sdk-key" || lower == "orbit-cloud-portal-bff"
+}
+
+fn encrypt_api_key_blob(
+    master_key: &[u8; 32],
+    tenant_id: &TenantId,
+    key_id: Uuid,
+    plaintext: &str,
+) -> Result<Vec<u8>, CoreError> {
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&Uuid::new_v4().as_bytes()[..12]);
+    let ct = orbit_core::encrypt_tenant_secret_v2(
+        master_key,
+        &nonce,
+        tenant_id,
+        &key_id.to_string(),
+        "orbit_api_key",
+        plaintext,
+    )?;
+    let mut blob = Vec::with_capacity(12 + ct.len());
+    blob.extend_from_slice(&nonce);
+    blob.extend_from_slice(&ct);
+    Ok(blob)
+}
+
+fn decrypt_api_key_blob(
+    master_key: &[u8; 32],
+    tenant_id: &TenantId,
+    key_id: Uuid,
+    blob: &[u8],
+) -> Result<String, CoreError> {
+    if blob.len() <= 12 {
+        return Err(CoreError::InvalidInput {
+            reason: "corrupt encrypted API key blob".to_string(),
+        });
+    }
+    let mut nonce = [0u8; 12];
+    nonce.copy_from_slice(&blob[..12]);
+    let ct = &blob[12..];
+    orbit_core::decrypt_tenant_secret_v2(
+        master_key,
+        &nonce,
+        tenant_id,
+        &key_id.to_string(),
+        "orbit_api_key",
+        ct,
+    )
+}
+
+/// `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/reveal`
+/// Decrypts a tenant's retrievable API key in memory, emits an audit event, and returns it with `Cache-Control: no-store`.
+pub async fn reveal_tenant_api_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, key_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ManageTenant, rid)?;
+    let stored = state
+        .store
+        .get_api_key(&tid, key_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::NotFound(format!("api_key {key_id}")), rid)
+        })?;
+
+    if is_internal_portal_key_name(&stored.name) {
+        return Err(ApiError {
+            status: StatusCode::FORBIDDEN,
+            body: ApiErrorResponse::new(
+                "INTERNAL_KEY_PROTECTED",
+                "Internal portal system keys cannot be revealed.",
+                false,
+                rid,
+            ),
+        });
+    }
+    if stored.revoked_at.is_some() {
+        return Err(ApiError {
+            status: StatusCode::GONE,
+            body: ApiErrorResponse::new(
+                "API_KEY_REVOKED",
+                "Revoked API keys cannot be revealed.",
+                false,
+                rid,
+            ),
+        });
+    }
+    let Some(blob) = stored.encrypted_secret_blob.as_deref() else {
+        return Err(ApiError {
+            status: StatusCode::CONFLICT,
+            body: ApiErrorResponse::new(
+                "LEGACY_KEY_NOT_RETRIEVABLE",
+                "This legacy API key was minted before encrypted storage. Generate a replacement key to enable copy-on-demand.",
+                false,
+                rid,
+            ),
+        });
+    };
+    let master_key = state.ops.vault_master_key().ok_or_else(|| ApiError {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        body: ApiErrorResponse::new(
+            "VAULT_MASTER_KEY_MISSING",
+            "ORBIT_VAULT_MASTER_KEY is not configured.",
+            false,
+            rid,
+        ),
+    })?;
+    let api_key = decrypt_api_key_blob(&master_key, &tid, stored.key_id, blob)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let masked_key =
+        orbit_core::mask_orbit_api_key(&stored.key_prefix, stored.key_suffix.as_deref());
+    let now = state.ops.clock.now();
+    record_system_tenant_event(
+        &state,
+        &tid,
+        EventKind::ApiKeyIssued,
+        serde_json::json!({
+            "action": "api_key_revealed",
+            "key_id": stored.key_id,
+            "key_name": stored.name,
+            "project_id": stored.project_id,
+            "revealed_by": principal.subject,
+        }),
+        now,
+    )
+    .await;
+
+    let mut resp = Json(RevealApiKeyResponse {
+        key_id: stored.key_id,
+        api_key,
+        masked_key,
+    })
+    .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(resp)
+}
+
+/// `POST /v1/tenants/{tenant_id}/api-keys/{key_id}/rotate`
+/// Creates a fresh retrievable replacement key inheriting `project_id` and `roles`,
+/// optionally revoking the old key atomically (`revoke_old: true` by default).
+pub async fn rotate_tenant_api_key_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, key_id)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    Json(req): Json<RotateApiKeyRequest>,
+) -> Result<Response, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ManageTenant, rid)?;
+    let old = state
+        .store
+        .get_api_key(&tid, key_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::NotFound(format!("api_key {key_id}")), rid)
+        })?;
+
+    if is_internal_portal_key_name(&old.name) {
+        return Err(ApiError {
+            status: StatusCode::FORBIDDEN,
+            body: ApiErrorResponse::new(
+                "INTERNAL_KEY_PROTECTED",
+                "Internal portal system keys cannot be rotated.",
+                false,
+                rid,
+            ),
+        });
+    }
+
+    let now = state.ops.clock.now();
+    let new_name = match req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(n) => validate_key_display_name(n)
+            .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?,
+        None => {
+            let candidate = format!("{} (rotated)", old.name);
+            let truncated: String = candidate.chars().take(64).collect();
+            validate_key_display_name(&truncated)
+                .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?
+        }
+    };
+
+    let (plaintext_key, key_prefix, key_suffix, key_hash_sha256) =
+        crate::auth::generate_scoped_orbit_api_key(old.project_id.is_some());
+    let new_key_id = Uuid::new_v4();
+    let encrypted_secret_blob = state
+        .ops
+        .vault_master_key()
+        .and_then(|mk| encrypt_api_key_blob(&mk, &tid, new_key_id, &plaintext_key).ok());
+    let created = state
+        .store
+        .create_api_key(CreateApiKeyParams {
+            key_id: new_key_id,
+            tenant_id: tid.clone(),
+            name: new_name,
+            project_id: old.project_id.clone(),
+            key_prefix,
+            key_suffix: Some(key_suffix),
+            key_hash_sha256,
+            encrypted_secret_blob,
+            roles: old.roles.clone(),
+            expires_at: old.expires_at,
+            created_at: now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    if req.revoke_old {
+        let _ = state.store.revoke_api_key(&tid, old.key_id, now).await;
+    }
+    record_system_tenant_event(
+        &state,
+        &tid,
+        EventKind::ApiKeyIssued,
+        serde_json::json!({
+            "action": "api_key_rotated",
+            "old_key_id": old.key_id,
+            "new_key_id": created.key_id,
+            "revoke_old": req.revoke_old,
+            "project_id": created.project_id,
+            "rotated_by": principal.subject,
+        }),
+        now,
+    )
+    .await;
+
+    let mut resp = (
+        StatusCode::CREATED,
+        Json(CreateApiKeyResponse {
+            key: ops::stored_api_key_to_dto(created),
+            plaintext_key,
+        }),
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(resp)
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ProjectLogsQuery {
+    pub severity: Option<String>,
+    pub api_key_id: Option<String>,
+    pub search: Option<String>,
+    pub limit: Option<usize>,
+}
+
+/// `GET /v1/tenants/{tenant_id}/projects/{project_id}/logs`
+/// Returns strictly tenant- & project-scoped gateway/API-key logs with deterministic severity classification.
+pub async fn list_project_logs_handler(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id, project_ref)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectLogsQuery>,
+) -> Result<Json<ListProjectLogsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::ReadState, rid)?;
+    let proj = state
+        .store
+        .get_tenant_project(&tid, &project_ref)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_ref.clone(),
+                }),
+                rid,
+            )
+        })?;
+
+    let now = state.ops.clock.now();
+    let from_ts = now - time::Duration::days(30);
+    let usage_rows = state
+        .store
+        .list_gateway_usage_events(&tid, from_ts, now, Some(&proj.project_id))
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let key_names: std::collections::BTreeMap<String, String> = state
+        .store
+        .list_api_keys(&tid)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|k| (k.key_id.to_string(), k.name))
+        .collect();
+
+    let severity_filter = q
+        .severity
+        .as_deref()
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "all".to_string());
+    let key_filter = q
+        .api_key_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all");
+    let search_filter = q
+        .search
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let limit = q.limit.unwrap_or(100).clamp(1, 500);
+
+    let mut all_entries: Vec<ProjectLogEntryDto> = Vec::with_capacity(usage_rows.len());
+    let mut critical_count = 0usize;
+    let mut warning_count = 0usize;
+
+    for row in usage_rows {
+        let code_str = row.error_code.clone().unwrap_or_default();
+        let taint_tainted = code_str.to_ascii_uppercase().contains("TAINT")
+            || row.outcome.to_ascii_lowercase().contains("taint");
+        let severity = orbit_core::classify_project_log_severity(
+            &code_str,
+            Some(row.status_code),
+            taint_tainted,
+        )
+        .to_string();
+        if severity == "critical" {
+            critical_count += 1;
+        } else if severity == "warning" {
+            warning_count += 1;
+        }
+        let api_key_name = row
+            .api_key_id
+            .as_deref()
+            .and_then(|id| key_names.get(id).cloned());
+        let ts_str = row
+            .created_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        let message = if !code_str.is_empty() {
+            format!(
+                "{} on {} (HTTP {}) — {}",
+                code_str, row.model, row.status_code, row.outcome
+            )
+        } else {
+            format!(
+                "{} {} (HTTP {}, {}ms)",
+                row.provider, row.model, row.status_code, row.latency_ms
+            )
+        };
+        all_entries.push(ProjectLogEntryDto {
+            log_id: row.id,
+            timestamp: ts_str,
+            severity,
+            event_type: row.outcome.clone(),
+            code: row.error_code,
+            api_key_id: row.api_key_id,
+            api_key_name,
+            model: Some(row.model),
+            provider_key_name: row.provider_key_name,
+            http_status: Some(row.status_code),
+            latency_ms: row.latency_ms,
+            cost_nano_usd: row.orbit_fee_nano_usd,
+            message,
+            details: serde_json::json!({
+                "provider": row.provider,
+                "failover_attempts": row.failover_attempts,
+                "input_tokens": row.input_tokens,
+                "output_tokens": row.output_tokens,
+                "task_id": row.task_id,
+            }),
+        });
+    }
+
+    let filtered: Vec<ProjectLogEntryDto> = all_entries
+        .into_iter()
+        .filter(|e| severity_filter == "all" || e.severity == severity_filter)
+        .filter(|e| key_filter.is_none_or(|kf| e.api_key_id.as_deref() == Some(kf)))
+        .filter(|e| {
+            search_filter.as_ref().is_none_or(|sf| {
+                e.message.to_ascii_lowercase().contains(sf)
+                    || e.code
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(sf)
+                    || e.api_key_name
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(sf)
+                    || e.model
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(sf)
+            })
+        })
+        .take(limit)
+        .collect();
+
+    Ok(Json(ListProjectLogsResponse {
+        project_id: proj.project_id,
+        project_slug: proj.slug,
+        critical_count,
+        warning_count,
+        total_count: filtered.len(),
+        logs: filtered,
     }))
 }

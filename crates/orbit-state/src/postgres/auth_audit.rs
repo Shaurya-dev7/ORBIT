@@ -404,16 +404,18 @@ impl PostgresStore {
         let created_str = format_ts(params.created_at)?;
         sqlx::query(
             "INSERT INTO api_keys (
-                key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
-                roles_json, expires_at, revoked_at, created_at
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9)",
+                key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
+                encrypted_secret_blob, roles_json, expires_at, revoked_at, created_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL, $11)",
         )
         .bind(params.key_id.to_string())
         .bind(params.tenant_id.as_str())
         .bind(&params.name)
         .bind(&params.project_id)
         .bind(&params.key_prefix)
+        .bind(&params.key_suffix)
         .bind(&params.key_hash_sha256)
+        .bind(&params.encrypted_secret_blob)
         .bind(&roles_json)
         .bind(expires_str)
         .bind(&created_str)
@@ -426,7 +428,9 @@ impl PostgresStore {
             name: params.name,
             project_id: params.project_id,
             key_prefix: params.key_prefix,
+            key_suffix: params.key_suffix,
             key_hash_sha256: params.key_hash_sha256,
+            encrypted_secret_blob: params.encrypted_secret_blob,
             roles: params.roles,
             expires_at: params.expires_at,
             revoked_at: None,
@@ -436,13 +440,32 @@ impl PostgresStore {
         })
     }
 
+    pub(super) async fn get_api_key_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+    ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let row = sqlx::query(
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
+                    encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+             FROM api_keys WHERE tenant_id = $1 AND key_id = $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(key_id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        row.as_ref().map(row_to_pg_api_key).transpose()
+    }
+
     pub(super) async fn lookup_api_key_by_hash_impl(
         &self,
         key_hash_sha256: &str,
     ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
+                    encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_hash_sha256 = $1",
         )
         .bind(key_hash_sha256)
@@ -456,8 +479,8 @@ impl PostgresStore {
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
         let rows = sqlx::query(
-            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
+                    encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC",
         )
         .bind(tenant_id.as_str())
@@ -488,8 +511,8 @@ impl PostgresStore {
         }
         tx.commit().await?;
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
+                    encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_id = $1 AND tenant_id = $2",
         )
         .bind(key_id.to_string())
@@ -517,8 +540,8 @@ impl PostgresStore {
         }
         tx.commit().await?;
         let row = sqlx::query(
-            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_hash_sha256,
-                    roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
+            "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
+                    encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_id = $1 AND tenant_id = $2",
         )
         .bind(key_id.to_string())

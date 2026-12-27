@@ -457,6 +457,14 @@ impl OpsRuntimeState {
     }
 
     #[must_use]
+    pub fn vault_master_key(&self) -> Option<[u8; 32]> {
+        *self
+            .vault_master_key
+            .read()
+            .expect("vault_master_key lock poisoned")
+    }
+
+    #[must_use]
     pub fn with_vault_master_key(self, key: Option<[u8; 32]>) -> Self {
         *self
             .vault_master_key

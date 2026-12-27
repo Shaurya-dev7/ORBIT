@@ -39,9 +39,21 @@ pub async fn register_agent(
         created_at: now,
     };
 
+    let role_card = AgentRoleCard {
+        description: req.description,
+        skills: req.skills,
+        input_schema: req.input_schema,
+        output_schema: req.output_schema,
+    };
+
     state
         .store
         .register_agent(&spec)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
+        .store
+        .set_agent_role_card(spec.agent_id, &spec.version, &role_card)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
     if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
@@ -52,7 +64,10 @@ pub async fn register_agent(
             .map_err(|e| ApiError::from_state(e, rid))?;
     }
 
-    Ok((StatusCode::CREATED, Json(agent_to_dto(spec))))
+    Ok((
+        StatusCode::CREATED,
+        Json(agent_to_dto_with_card(spec, Some(role_card))),
+    ))
 }
 
 /// `GET /v1/agents`
@@ -70,9 +85,17 @@ pub async fn list_agents(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    Ok(Json(ListAgentsResponse {
-        agents: agents.into_iter().map(agent_to_dto).collect(),
-    }))
+    let mut out = Vec::with_capacity(agents.len());
+    for a in agents {
+        let card = state
+            .store
+            .get_agent_role_card(a.agent_id, &a.version)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        out.push(agent_to_dto_with_card(a, card));
+    }
+
+    Ok(Json(ListAgentsResponse { agents: out }))
 }
 
 /// `GET /v1/agents/{agent_id}`
@@ -113,9 +136,16 @@ pub async fn get_agent(
             ));
         }
     }
-    Ok(Json(ListAgentsResponse {
-        agents: agents.into_iter().map(agent_to_dto).collect(),
-    }))
+    let mut out = Vec::with_capacity(agents.len());
+    for a in agents {
+        let card = state
+            .store
+            .get_agent_role_card(a.agent_id, &a.version)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        out.push(agent_to_dto_with_card(a, card));
+    }
+    Ok(Json(ListAgentsResponse { agents: out }))
 }
 
 /// `POST /v1/tasks`
@@ -1286,6 +1316,10 @@ pub async fn worker_complete(
         .ok_or_else(|| {
             ApiError::from_state(StateError::NotFound(format!("task {task_id}")), rid)
         })?;
+
+    // Automatically inject upstream parent output & monotonic taint into any newly-ready DAG children.
+    let _ = inject_dag_child_contexts(&state, stored.record.workflow_id, now).await;
+
     Ok(Json(stored_task_to_dto(stored)))
 }
 

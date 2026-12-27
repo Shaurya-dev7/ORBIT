@@ -73,9 +73,9 @@ orbit replay &lt;TASK_ID&gt; --mode hybrid_fork --from-step 3</code></pre>
   </article>
 
   <article id="budgets" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.5rem;">4. Atomic <code>NanoUsd</code> Budgets &amp; 4-Tier Loop Self-Healing</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.5rem;">4. Optional Project Budgets, N-of-M Key Pinning &amp; Context Handoffs</h2>
     <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
-      Nested <strong>Fleet &rarr; Workflow &rarr; Agent/Task</strong> budgets reserve integer <code>NanoUsd</code> atomically prior to dispatch and settle on completion (<span class="mono">$0.00</span> overshoot across concurrent races). 4-tier loop healing injects live <span class="mono">&lt;system-reminder&gt;</span> steering (<span class="mono">orbit steer</span> / MCP <span class="mono">orbit_steer_task</span>) or escalates models cleanly within cap.
+      Project daily spend caps are strictly optional (<code>null</code> = <strong>Unlimited</strong>, clearable anytime). Nested <strong>Fleet &rarr; Workflow &rarr; Agent/Task</strong> budgets reserve integer <code>NanoUsd</code> atomically prior to dispatch (<span class="mono">$0.00</span> overshoot). Pin N-of-M workspace keys per project, route via <span class="mono">X-Orbit-Role</span> or <span class="mono">@key-alias/model</span>, and chain Key 1 &rarr; Key 2 calls with <span class="mono">x-orbit-run-id</span> / <span class="mono">X-Orbit-Context-From</span> (compact <span class="mono">&lt;orbit-handoff&gt;</span> injection, <span class="mono">orbit://artifact/&lt;sha256&gt;</span> offload &gt; 8 KiB, preserved KV-cache prefix, and monotonic taint carryover).
     </p>
   </article>
 

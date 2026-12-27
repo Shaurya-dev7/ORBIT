@@ -253,6 +253,7 @@ $env:ORBIT_DATA_DIR = $DataDir
 $env:ORBIT_VAULT_MASTER_KEY = $vaultMasterKey
 $env:ORBIT_BOOTSTRAP_ADMIN_KEY = $adminKey
 $env:ORBIT_REQUIRE_TENANT_BYOK = "1"
+$env:ORBIT_CLOUD_CREDITS_ENABLED = "1"
 $env:ORBIT_ENFORCE_CREDITS = "1"
 
 $orbitArgs = @("--auth-mode", "api_key")

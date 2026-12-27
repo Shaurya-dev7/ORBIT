@@ -1,6 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
+  ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Database,
   ShieldCheck,
@@ -14,12 +17,17 @@ import { ProviderKeysSection } from "./ProviderKeysSection";
 import type {
   ConsoleProject,
   ConsoleSummary,
+  ListProjectLogsResponse,
   NamedOrbitApiKey,
   NamedProviderKey,
   ParsedOrbitGatewayError,
   ProjectConnectKit,
+  ProjectLogEntry,
   RoleRouteTarget,
 } from "../lib/consoleApi";
+import { ProjectDetailView, type ProjectMemoryItem } from "./ProjectDetailView";
+import { ProjectKeysPanel } from "./ProjectKeysPanel";
+import { ProjectLogsPanel } from "./ProjectLogsPanel";
 import {
   ConsoleApiError,
   parseOrbitGatewayError,
@@ -117,6 +125,7 @@ export interface ConsoleViewProps {
       default_model: string | null;
       role_routes: Record<string, RoleRouteTarget>;
       allow_model_override: boolean;
+      status: "active" | "paused";
     }>,
   ) => Promise<void>;
   onDeleteProject: (projectId: string) => Promise<void>;
@@ -127,6 +136,15 @@ export interface ConsoleViewProps {
   }) => Promise<{ key: NamedOrbitApiKey; plaintext_key: string }>;
   onRenameOrbitKey: (keyId: string, name: string) => Promise<void>;
   onRevokeOrbitKey: (keyId: string) => Promise<void>;
+  onRevealOrbitKey?: (keyId: string) => Promise<{ key_id: string; api_key: string; masked_key: string }>;
+  onRotateOrbitKey?: (
+    keyId: string,
+    opts?: { revoke_old?: boolean; name?: string },
+  ) => Promise<{ key: NamedOrbitApiKey; plaintext_key: string }>;
+  onLoadProjectLogs?: (
+    projectId: string,
+    params?: { severity?: "all" | "critical" | "warning" | "info"; api_key_id?: string; search?: string; limit?: number },
+  ) => Promise<ListProjectLogsResponse>;
   onLoadConnectKit: (projectId: string) => Promise<ProjectConnectKit>;
   onLoadProjectMemory?: (projectId: string) => Promise<{
     project_id: string;
@@ -146,6 +164,14 @@ export interface ConsoleViewProps {
     slug: string;
     deleted_count: number;
   }>;
+  onUpsertProjectMemory?: (
+    projectId: string,
+    payload: { key: string; value: string; pinned?: boolean },
+  ) => Promise<ProjectMemoryItem>;
+  onDeleteProjectMemoryKey?: (
+    projectId: string,
+    key: string,
+  ) => Promise<{ project_id: string; slug: string; key: string; deleted: boolean }>;
   onOpenRecharge: () => void;
 }
 
@@ -167,14 +193,22 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   onCreateOrbitKey,
   onRenameOrbitKey,
   onRevokeOrbitKey,
-  onLoadConnectKit,
+  onRevealOrbitKey,
+  onRotateOrbitKey,
+  onLoadProjectLogs,
+  onLoadConnectKit: _onLoadConnectKit,
   onLoadProjectMemory,
   onClearProjectMemory,
+  onUpsertProjectMemory,
+  onDeleteProjectMemoryKey,
   onOpenRecharge,
 }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [gatewayError, setGatewayError] = useState<ParsedOrbitGatewayError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [activeDetailProjId, setActiveDetailProjId] = useState<string | null>(null);
+  const [activeDetailTab, setActiveDetailTab] = useState<"keys" | "memory" | "logs" | "settings">("keys");
+  const [showGlobalKeys, setShowGlobalKeys] = useState(false);
 
   const [editingOrbitKeyId, setEditingOrbitKeyId] = useState<string | null>(null);
   const [editingOrbitKeyName, setEditingOrbitKeyName] = useState("");
@@ -182,6 +216,18 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
   // Step 2: Project state (Budget defaults to Unlimited / null)
   const [showNewProj, setShowNewProj] = useState(false);
+
+  // Close Create Project form cleanly on Escape key.
+  useEffect(() => {
+    if (!showNewProj) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowNewProj(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showNewProj]);
   const [projName, setProjName] = useState("");
   const [projHasBudget, setProjHasBudget] = useState(false);
   const [projDailyUsd, setProjDailyUsd] = useState("");
@@ -218,18 +264,27 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
     }>
   >([]);
   const [memoryCountsByProjId, setMemoryCountsByProjId] = useState<Record<string, number>>({});
-  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [logsDrawerProj, setLogsDrawerProj] = useState<ConsoleProject | null>(null);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState<string | null>(null);
+  const [projectLogs, setProjectLogs] = useState<ProjectLogEntry[]>([]);
+  const [logsCriticalCount, setLogsCriticalCount] = useState(0);
+  const [logsWarningCount, setLogsWarningCount] = useState(0);
+  const [logsSeverity, setLogsSeverity] = useState<"all" | "critical" | "warning" | "info">("all");
+  const [logsKeyFilter, setLogsKeyFilter] = useState("all");
+  const [logsSearch, setLogsSearch] = useState("");
+  const [criticalCountByProjId, setCriticalCountByProjId] = useState<Record<string, number>>({});
+  const [keysDrawerProjId, setKeysDrawerProjId] = useState<string | null>(null);
+  const [selectedProjectId] = useState<string>("");
   const { pushToast } = useToast();
 
   // Step 3: ORBIT Key & Connect Kit
   const [orbitKeyName, setOrbitKeyName] = useState("Cursor Laptop");
   const [orbitKeyScope, setOrbitKeyScope] = useState<"locked" | "shared">("locked");
   const [orbitKeyProjId, setOrbitKeyProjId] = useState("");
-  const [mintedSecret, setMintedSecret] = useState<string | null>(null);
   const [mintedKeyScope, setMintedKeyScope] = useState<"locked" | "shared">("shared");
-  const [connectKit, setConnectKit] = useState<ProjectConnectKit | null>(null);
+  const [connectKit] = useState<ProjectConnectKit | null>(null);
   const [connectTab, setConnectTab] = useState<"ai_prompt" | "mcp" | "python" | "typescript" | "handoff">("ai_prompt");
-  const [includeRealKeyInCopy, setIncludeRealKeyInCopy] = useState(false);
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
 
   const providerKeys: NamedProviderKey[] = summary?.provider_keys ?? [];
@@ -354,6 +409,41 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
     }
   }
 
+  async function fetchProjectLogs(
+    proj: ConsoleProject,
+    sev: "all" | "critical" | "warning" | "info",
+    keyId: string,
+    search: string,
+  ) {
+    if (!onLoadProjectLogs) return;
+    setLogsLoading(true);
+    setLogsError(null);
+    try {
+      const res = await onLoadProjectLogs(proj.project_id, {
+        severity: sev,
+        api_key_id: keyId,
+        search,
+        limit: 100,
+      });
+      setProjectLogs(res.logs ?? []);
+      setLogsCriticalCount(res.critical_count ?? 0);
+      setLogsWarningCount(res.warning_count ?? 0);
+      setCriticalCountByProjId((prev) => ({ ...prev, [proj.project_id]: res.critical_count ?? 0 }));
+    } catch (err) {
+      setLogsError(err instanceof Error ? err.message : "Failed to load project logs");
+    } finally {
+      setLogsLoading(false);
+    }
+  }
+
+  async function openLogsDrawer(proj: ConsoleProject) {
+    setLogsDrawerProj(proj);
+    setLogsSeverity("all");
+    setLogsKeyFilter("all");
+    setLogsSearch("");
+    await fetchProjectLogs(proj, "all", "all", "");
+  }
+
   async function handleClearMemory() {
     if (!memoryDrawerProj || !onClearProjectMemory) return;
     setMemoryLoading(true);
@@ -383,33 +473,23 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
         ? orbitKeyProjId || projects[0]?.project_id || null
         : null;
     await runAction(async () => {
-      const res = await onCreateOrbitKey({
+      await onCreateOrbitKey({
         name: orbitKeyName.trim() || "My Agent Key",
         project_id: targetPid,
       });
-      setMintedSecret(res.plaintext_key);
       setMintedKeyScope(targetPid ? "locked" : "shared");
       setOrbitKeyName("");
-    });
-  }
-
-  async function handleSelectConnectProject(pid: string) {
-    setSelectedProjectId(pid);
-    if (!pid) {
-      setConnectKit(null);
-      return;
-    }
-    await runAction(async () => {
-      const kit = await onLoadConnectKit(pid);
-      setConnectKit(kit);
+      pushToast({
+        title: "Key created — click Copy Key anytime to copy the full secret",
+        variant: "success",
+      });
     });
   }
 
   function resolvePromptText(): string {
     const activeProj = projects.find((p) => p.project_id === selectedProjectId) ?? projects[0];
     const projSlug = activeProj?.slug ?? "my-project";
-    const keyToken =
-      includeRealKeyInCopy && mintedSecret ? mintedSecret : "$ORBIT_API_KEY";
+    const keyToken = "$ORBIT_API_KEY";
     const useSharedHeader = mintedKeyScope === "shared";
     const routingCfg = parseProjectRoutingConfig(activeProj?.routing_config_json);
     const configuredRoles = Object.keys(routingCfg.role_routes);
@@ -454,9 +534,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           ? `\n- Configured X-Orbit-Role routes: ${configuredRoles.join(", ")}`
           : "";
       const basePrompt = connectKit?.prompt
-        ? includeRealKeyInCopy && mintedSecret
-          ? connectKit.prompt.replace(/\$ORBIT_API_KEY/g, mintedSecret)
-          : connectKit.prompt
+        ? connectKit.prompt
         : `Connect this project to ORBIT so my AI agents never crash, loop, or overspend:\n- Base URL: ${apiBase}\n- API Key: ${keyToken}${useSharedHeader ? `\n- Header: X-Orbit-Project: ${projSlug}` : "\n- Key is locked to this project (no X-Orbit-Project header required)"}\nKeep all existing OpenAI/Anthropic SDK calls working with zero provider keys in client code.`;
       return `${basePrompt}${rolesBlock}\n- For multi-step Key 1 -> Key 2 handoffs, pass x-orbit-run-id from Call 1 into Call 2 via X-Orbit-Context-From.`;
     }
@@ -621,7 +699,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
         {(showNewProj || projects.length === 0) && (
           <form
             onSubmit={handleCreateProject}
+            data-testid="create-project-form"
             style={{
+              position: "relative",
               display: "grid",
               gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
               gap: "0.75rem",
@@ -631,6 +711,23 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               border: "1px solid #1F232D",
             }}
           >
+            {projects.length > 0 && (
+              <button
+                type="button"
+                className="btn"
+                aria-label="Close create project form"
+                onClick={() => setShowNewProj(false)}
+                style={{
+                  position: "absolute",
+                  top: "0.65rem",
+                  right: "0.65rem",
+                  minHeight: 28,
+                  padding: "0 0.45rem",
+                }}
+              >
+                <X size={14} />
+              </button>
+            )}
             <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.8rem" }}>
               Project Name *
               <input
@@ -739,7 +836,16 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               onAllowModelOverrideChange={setProjAllowModelOverride}
               validationError={projFormErrors.routing}
             />
-            <div style={{ display: "flex", alignItems: "flex-end" }}>
+            <div style={{ display: "flex", alignItems: "flex-end", gap: "0.5rem", flexWrap: "wrap" }}>
+              {projects.length > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setShowNewProj(false)}
+                >
+                  <ArrowLeft size={14} /> Back / Cancel
+                </button>
+              )}
               <button type="submit" className="btn btn-primary" disabled={busy}>
                 Create Project
               </button>
@@ -747,13 +853,98 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           </form>
         )}
 
-        {projects.length > 0 && (
+        {activeDetailProjId && projects.some((p) => p.project_id === activeDetailProjId) ? (
+          (() => {
+            const detailProj = projects.find((p) => p.project_id === activeDetailProjId)!;
+            const detailKeys = orbitKeys.filter((k) => k.project_id === detailProj.project_id);
+            const origin =
+              typeof window !== "undefined" ? window.location.origin : "https://api.orbit.dev";
+            return (
+              <ProjectDetailView
+                project={detailProj}
+                providerKeys={providerKeys}
+                projectKeys={detailKeys}
+                apiBaseUrl={`${origin}/api/v1`}
+                mcpUrl={`${origin}/api/mcp`}
+                criticalCount={criticalCountByProjId[detailProj.project_id] ?? 0}
+                initialTab={activeDetailTab}
+                busy={busy}
+                onBack={() => setActiveDetailProjId(null)}
+                onGenerateKey={async (pid, name) => {
+                  const res = await onCreateOrbitKey({ name, project_id: pid, roles: ["operator"] });
+                  pushToast({
+                    title: "Key created — click Copy Key anytime to copy the full secret",
+                    variant: "success",
+                  });
+                  return res;
+                }}
+                onRevealKey={async (kid) => {
+                  if (!onRevealOrbitKey) throw new Error("Key reveal not available");
+                  const r = await onRevealOrbitKey(kid);
+                  return r.api_key;
+                }}
+                onRevokeKey={onRevokeOrbitKey}
+                onRotateKey={async (kid) => {
+                  if (!onRotateOrbitKey) throw new Error("Key rotation not available");
+                  await onRotateOrbitKey(kid, { revoke_old: true });
+                }}
+                onLoadMemory={async (pid) => {
+                  if (!onLoadProjectMemory) return { entries: [], total_count: 0 };
+                  return onLoadProjectMemory(pid);
+                }}
+                onUpsertMemory={async (pid, payload) => {
+                  if (!onUpsertProjectMemory) throw new Error("Memory write not available");
+                  await onUpsertProjectMemory(pid, payload);
+                }}
+                onDeleteMemoryKey={async (pid, key) => {
+                  if (!onDeleteProjectMemoryKey) throw new Error("Memory delete not available");
+                  await onDeleteProjectMemoryKey(pid, key);
+                }}
+                onClearMemory={async (pid) => {
+                  if (!onClearProjectMemory) return;
+                  await onClearProjectMemory(pid);
+                }}
+                onLoadLogs={async (pid, params) => {
+                  if (!onLoadProjectLogs) {
+                    return { logs: [], critical_count: 0, warning_count: 0 };
+                  }
+                  const res = await onLoadProjectLogs(pid, {
+                    ...params,
+                    severity: params?.severity as "all" | "critical" | "warning" | "info" | undefined,
+                  });
+                  setCriticalCountByProjId((prev) => ({
+                    ...prev,
+                    [pid]: res.critical_count ?? 0,
+                  }));
+                  return res;
+                }}
+                onUpdateProject={async (pid, patch) => {
+                  await onUpdateProject(pid, patch);
+                }}
+                onDeleteProject={async (pid) => {
+                  await onDeleteProject(pid);
+                  setActiveDetailProjId(null);
+                }}
+                onNotify={(title, variant) => pushToast({ title, variant: variant ?? "success" })}
+              />
+            );
+          })()
+        ) : projects.length > 0 && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
             {projects.map((p) => {
               const memCount = memoryCountsByProjId[p.project_id];
               return (
               <div
                 key={p.project_id}
+                role="button"
+                tabIndex={0}
+                onClick={() => setActiveDetailProjId(p.project_id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setActiveDetailProjId(p.project_id);
+                  }
+                }}
                 style={{
                   padding: "0.85rem",
                   background: "#0C0E13",
@@ -762,13 +953,14 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   display: "flex",
                   flexDirection: "column",
                   gap: "0.5rem",
+                  cursor: "pointer",
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <div>
                     <div style={{ fontWeight: 600 }}>{p.name}</div>
                     <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-                      slug: {p.slug}
+                      slug: {p.slug} · <span style={{ color: "#E5A95C" }}>Open Project →</span>
                     </div>
                   </div>
                   <span
@@ -1005,9 +1197,32 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     type="button"
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }}
-                    onClick={() => handleSelectConnectProject(p.project_id)}
+                    onClick={() => setKeysDrawerProjId((cur) => (cur === p.project_id ? null : p.project_id))}
                   >
-                    Connect Code
+                    Keys &amp; Connect
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
+                    onClick={() => void openLogsDrawer(p)}
+                  >
+                    Logs
+                    {(criticalCountByProjId[p.project_id] ?? 0) > 0 && (
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: "0.66rem",
+                          padding: "0.08rem 0.38rem",
+                          borderRadius: "999px",
+                          background: "#EF4444",
+                          color: "#FFFFFF",
+                          fontWeight: 700,
+                        }}
+                      >
+                        {criticalCountByProjId[p.project_id]} Critical
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1054,31 +1269,105 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     type="button"
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }}
-                    onClick={() =>
-                      runAction(() =>
-                        onUpdateProject(p.project_id, { protection_enabled: !p.protection_enabled }),
-                      )
-                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void runAction(() =>
+                        onUpdateProject(p.project_id, {
+                          status: p.status === "paused" ? "active" : "paused",
+                        }),
+                      );
+                    }}
                   >
-                    {p.protection_enabled ? "Pause Guard" : "Enable Guard"}
+                    {p.status === "paused" ? "Resume Project" : "Pause Project"}
                   </button>
-                  {advancedMode && (
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ minHeight: 32, padding: "0 0.55rem", color: "#F87171" }}
-                      onClick={() => runAction(() => onDeleteProject(p.project_id))}
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{
+                      minHeight: 32,
+                      padding: "0 0.6rem",
+                      fontSize: "0.76rem",
+                      borderColor: "rgba(248, 113, 113, 0.4)",
+                      color: "#FCA5A5",
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveDetailTab("settings");
+                      setActiveDetailProjId(p.project_id);
+                    }}
+                  >
+                    <Trash2 size={13} /> Delete
+                  </button>
                 </div>
+                {keysDrawerProjId === p.project_id && (
+                  <ProjectKeysPanel
+                    project={p}
+                    keys={orbitKeys.filter((k) => k.project_id === p.project_id)}
+                    apiBaseUrl={`${typeof window !== "undefined" ? window.location.origin : "https://api.orbit.dev"}/v1`}
+                    mcpUrl={`${typeof window !== "undefined" ? window.location.origin : "https://app.orbitkernel.dev"}/api/mcp`}
+                    busy={busy}
+                    onGenerateKey={async (pid, name) => {
+                      const res = await onCreateOrbitKey({ name, project_id: pid, roles: ["operator"] });
+                      pushToast({
+                        title: "Key created — click Copy Key anytime to copy the full secret",
+                        variant: "success",
+                      });
+                      return res;
+                    }}
+                    onRevealKey={async (kid) => {
+                      if (!onRevealOrbitKey) throw new Error("Key reveal unavailable");
+                      const res = await onRevealOrbitKey(kid);
+                      return res.api_key;
+                    }}
+                    onRevokeKey={async (kid) => {
+                      await runAction(() => onRevokeOrbitKey(kid));
+                      pushToast({ title: "API key revoked", variant: "success" });
+                    }}
+                    onRotateKey={async (kid) => {
+                      if (!onRotateOrbitKey) return;
+                      await runAction(async () => {
+                        await onRotateOrbitKey(kid, { revoke_old: true });
+                        pushToast({ title: "Key rotated (old key revoked)", variant: "success" });
+                      });
+                    }}
+                    onNotify={(title, variant) => pushToast({ title, variant: variant ?? "success" })}
+                  />
+                )}
               </div>
               );
             })}
           </div>
         )}
       </section>
+
+      {logsDrawerProj && (
+        <ProjectLogsPanel
+          project={logsDrawerProj}
+          projectKeys={orbitKeys.filter((k) => k.project_id === logsDrawerProj.project_id)}
+          logs={projectLogs}
+          criticalCount={logsCriticalCount}
+          warningCount={logsWarningCount}
+          loading={logsLoading}
+          error={logsError}
+          severityFilter={logsSeverity}
+          apiKeyFilter={logsKeyFilter}
+          searchQuery={logsSearch}
+          onSeverityChange={(sev) => {
+            setLogsSeverity(sev);
+            void fetchProjectLogs(logsDrawerProj, sev, logsKeyFilter, logsSearch);
+          }}
+          onApiKeyFilterChange={(kid) => {
+            setLogsKeyFilter(kid);
+            void fetchProjectLogs(logsDrawerProj, logsSeverity, kid, logsSearch);
+          }}
+          onSearchChange={(q) => {
+            setLogsSearch(q);
+            void fetchProjectLogs(logsDrawerProj, logsSeverity, logsKeyFilter, q);
+          }}
+          onRefresh={() => void fetchProjectLogs(logsDrawerProj, logsSeverity, logsKeyFilter, logsSearch)}
+          onClose={() => setLogsDrawerProj(null)}
+        />
+      )}
 
       {memoryDrawerProj && (
         <div
@@ -1267,24 +1556,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           </div>
         </form>
 
-        {mintedSecret && (
-          <div
-            style={{
-              padding: "0.75rem 1rem",
-              background: "rgba(16,185,129,0.1)",
-              border: "1px solid rgba(16,185,129,0.35)",
-              borderRadius: "8px",
-              fontSize: "0.84rem",
-            }}
-          >
-            <div style={{ fontWeight: 600, color: "#10B981" }}>
-              Save this key now — it will not be shown again:
-            </div>
-            <code className="mono" style={{ display: "block", marginTop: "0.3rem", wordBreak: "break-all" }}>
-              {mintedSecret}
-            </code>
-          </div>
-        )}
+        {/* Raw plaintext keys are NEVER rendered in the DOM; use Copy Key via /reveal. */}
 
         {activeOrbitKeys.length === 0 ? (
           <div
@@ -1301,104 +1573,177 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
             <strong style={{ color: "#F4EAD5" }}>Mint ORBIT Key</strong>.
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
-            {activeOrbitKeys.map((ak) => {
+          (() => {
+            const projScopedKeys = activeOrbitKeys.filter((k) => Boolean(k.project_id));
+            const globalWsKeys = activeOrbitKeys.filter((k) => !k.project_id);
+            const renderKeyRow = (ak: NamedOrbitApiKey) => {
               const pinnedProj = ak.project_id
                 ? projects.find((p) => p.project_id === ak.project_id)
                 : null;
               return (
-              <div
-                key={ak.key_id}
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: "0.5rem",
-                  padding: "0.55rem 0.85rem",
-                  background: "#0C0E13",
-                  borderRadius: "6px",
-                  border: "1px solid #1F232D",
-                  fontSize: "0.82rem",
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-                  <strong>{ak.name}</strong>
-                  <span className="mono" style={{ color: "#8F99AD" }}>
-                    {ak.key_prefix}…
-                  </span>
-                  <span
-                    className="mono"
-                    style={{
-                      fontSize: "0.7rem",
-                      padding: "0.1rem 0.45rem",
-                      borderRadius: "999px",
-                      background: pinnedProj ? "rgba(229, 152, 75, 0.14)" : "rgba(244, 234, 213, 0.08)",
-                      border: pinnedProj
-                        ? "1px solid rgba(229, 152, 75, 0.38)"
-                        : "1px solid rgba(244, 234, 213, 0.14)",
-                      color: pinnedProj ? "#E5984B" : "#B0B8C9",
-                    }}
-                  >
-                    {pinnedProj ? `Locked: ${pinnedProj.slug}` : "Workspace-Wide"}
-                  </span>
-                </div>
-                <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
-                  {editingOrbitKeyId === ak.key_id ? (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        const trimmed = editingOrbitKeyName.trim();
-                        if (!trimmed) return;
-                        void runAction(async () => {
-                          await onRenameOrbitKey(ak.key_id, trimmed);
-                          setEditingOrbitKeyId(null);
-                        });
+                <div
+                  key={ak.key_id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "0.5rem",
+                    padding: "0.55rem 0.85rem",
+                    background: "#0C0E13",
+                    borderRadius: "6px",
+                    border: "1px solid #1F232D",
+                    fontSize: "0.82rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+                    <strong>{ak.name}</strong>
+                    <span className="mono" style={{ color: "#8F99AD" }}>
+                      {ak.masked_key || `${ak.key_prefix}••••••••`}
+                    </span>
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: "0.7rem",
+                        padding: "0.1rem 0.45rem",
+                        borderRadius: "999px",
+                        background: pinnedProj ? "rgba(229, 152, 75, 0.14)" : "rgba(244, 234, 213, 0.08)",
+                        border: pinnedProj
+                          ? "1px solid rgba(229, 152, 75, 0.38)"
+                          : "1px solid rgba(244, 234, 213, 0.14)",
+                        color: pinnedProj ? "#E5984B" : "#B0B8C9",
                       }}
-                      style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
                     >
-                      <input
-                        type="text"
-                        className="input"
-                        value={editingOrbitKeyName}
-                        onChange={(e) => setEditingOrbitKeyName(e.target.value)}
-                        aria-label="New access key name"
-                        style={{ minHeight: 30, width: 145, padding: "3px 8px", fontSize: 12 }}
-                        autoFocus
-                      />
-                      <button type="submit" className="btn btn-primary" style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem" }} disabled={busy}>
-                        Save
+                      {pinnedProj ? `Locked: ${pinnedProj.slug}` : "Workspace-Wide"}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
+                    {ak.retrievable && onRevealOrbitKey && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem" }}
+                        onClick={() =>
+                          runAction(async () => {
+                            const r = await onRevealOrbitKey(ak.key_id);
+                            await navigator.clipboard.writeText(r.api_key);
+                            pushToast({ title: "Full key copied", variant: "success" });
+                          })
+                        }
+                      >
+                        <Copy size={12} /> Copy Key
                       </button>
-                      <button type="button" className="btn" style={{ minHeight: 30, padding: "0 0.5rem", fontSize: "0.75rem" }} onClick={() => setEditingOrbitKeyId(null)}>
-                        Cancel
+                    )}
+                    {editingOrbitKeyId === ak.key_id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const trimmed = editingOrbitKeyName.trim();
+                          if (!trimmed) return;
+                          void runAction(async () => {
+                            await onRenameOrbitKey(ak.key_id, trimmed);
+                            setEditingOrbitKeyId(null);
+                          });
+                        }}
+                        style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                      >
+                        <input
+                          type="text"
+                          className="input"
+                          value={editingOrbitKeyName}
+                          onChange={(e) => setEditingOrbitKeyName(e.target.value)}
+                          aria-label="New access key name"
+                          style={{ minHeight: 30, width: 145, padding: "3px 8px", fontSize: 12 }}
+                          autoFocus
+                        />
+                        <button type="submit" className="btn btn-primary" style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem" }} disabled={busy}>
+                          Save
+                        </button>
+                        <button type="button" className="btn" style={{ minHeight: 30, padding: "0 0.5rem", fontSize: "0.75rem" }} onClick={() => setEditingOrbitKeyId(null)}>
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem" }}
+                        onClick={() => {
+                          setEditingOrbitKeyId(ak.key_id);
+                          setEditingOrbitKeyName(ak.name);
+                        }}
+                      >
+                        Rename
                       </button>
-                    </form>
-                  ) : (
+                    )}
                     <button
                       type="button"
                       className="btn"
-                      style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem" }}
-                      onClick={() => {
-                        setEditingOrbitKeyId(ak.key_id);
-                        setEditingOrbitKeyName(ak.name);
+                      style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem", color: "#F87171" }}
+                      onClick={() => runAction(() => onRevokeOrbitKey(ak.key_id))}
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                </div>
+              );
+            };
+            return (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
+                {projScopedKeys.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+                    {projScopedKeys.map(renderKeyRow)}
+                  </div>
+                )}
+                {globalWsKeys.length > 0 && (
+                  <div
+                    data-testid="global-keys-accordion"
+                    style={{
+                      border: "1px solid rgba(244, 234, 213, 0.12)",
+                      borderRadius: "8px",
+                      background: "#08090C",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={showGlobalKeys}
+                      onClick={() => setShowGlobalKeys((v) => !v)}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "0.65rem 0.85rem",
+                        background: "transparent",
+                        border: 0,
+                        color: "#B0B8C9",
+                        fontSize: "0.8rem",
+                        fontWeight: 600,
+                        cursor: "pointer",
                       }}
                     >
-                      Rename
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem" }}>
+                        {showGlobalKeys ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        Advanced: Global Workspace Keys (Multi-Project)
+                      </span>
+                      <span className="mono" style={{ fontSize: "0.72rem", color: "#8B95A5" }}>
+                        {globalWsKeys.length} {globalWsKeys.length === 1 ? "key" : "keys"}
+                      </span>
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem", color: "#F87171" }}
-                    onClick={() => runAction(() => onRevokeOrbitKey(ak.key_id))}
-                  >
-                    Revoke
-                  </button>
-                </div>
+                    {showGlobalKeys && (
+                      <div style={{ padding: "0 0.85rem 0.85rem", display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+                        <p style={{ margin: "0 0 0.25rem", fontSize: "0.75rem", color: "#E5A95C" }}>
+                          Global keys (<code>orb_ws_...</code>) require <code>X-Orbit-Project</code> and can access every project in this workspace.
+                        </p>
+                        {globalWsKeys.map(renderKeyRow)}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              );
-            })}
-          </div>
+            );
+          })()
         )}
 
         {revokedOrbitKeys.length > 0 && (
@@ -1494,16 +1839,6 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               ))}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
-              {mintedSecret && (
-                <label className="mono" style={{ fontSize: "0.72rem", display: "flex", alignItems: "center", gap: "0.35rem", color: "#B0B8C9" }}>
-                  <input
-                    type="checkbox"
-                    checked={includeRealKeyInCopy}
-                    onChange={(e) => setIncludeRealKeyInCopy(e.target.checked)}
-                  />
-                  Embed minted key
-                </label>
-              )}
               <button
                 type="button"
                 className="btn btn-primary"

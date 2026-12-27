@@ -36,6 +36,22 @@ ORBIT is a Rust-based userspace execution kernel (`orbitd`) that governs autonom
 
 ---
 
+## One-Command Website + Cloud Quickstart (`http://localhost:3000/`)
+
+```bash
+# Automatically installs missing site/ & cloud/ deps, starts orbitd (if Rust is installed),
+# Cloud Worker BFF, Cloud Vite (/app/), and B2B Astro (/) behind one origin, and opens your browser.
+npm run dev
+```
+
+- **B2B Site:** `http://localhost:3000/`
+- **Cloud Home:** `http://localhost:3000/app/`
+- **Cloud Login:** `http://localhost:3000/app/login`
+- **API Health:** `http://localhost:3000/api/health`
+- **Optional config:** Create `.env.local` and/or `cloud/.dev.vars` to enable Neon Auth and live provider keys. Fresh clones still boot cleanly with safe local dev defaults (`--no-open` skips auto-launching the browser).
+
+---
+
 ## 5-Minute Quickstart (`ORBIT Local`)
 
 ```bash

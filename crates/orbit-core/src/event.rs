@@ -102,6 +102,11 @@ pub enum EventKind {
     TenantCreditsCredited,
     TenantCreditsGraceEntered,
     TenantGuardrailsUpdated,
+    GoalSubmitted,
+    GoalShortCircuited,
+    GoalContextInjected,
+    GoalCompleted,
+    GoalFailed,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

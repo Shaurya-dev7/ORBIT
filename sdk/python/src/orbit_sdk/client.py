@@ -33,11 +33,14 @@ from orbit_sdk.models import (
     ExecutionMode,
     ExecutionPlanResponse,
     ExecutionResponse,
+    GoalExecutionMode,
+    GoalResponse,
     HealthResponse,
     InvokeToolBatchResponse,
     LeaseResponse,
     ListAgentsResponse,
     ListContextBundlesResponse,
+    ListGoalsResponse,
     ListPlansResponse,
     ListProvidersResponse,
     ListSteeringResponse,
@@ -171,6 +174,10 @@ class OrbitClient:
         capability_ceiling: list[CapabilityGrantDto] | None = None,
         default_budget: BudgetLimits | None = None,
         checkpoint_schema_version: int = 1,
+        description: str = "",
+        skills: list[str] | None = None,
+        input_schema: dict[str, Any] | None = None,
+        output_schema: dict[str, Any] | None = None,
     ) -> AgentResponse:
         req = RegisterAgentRequest(
             agent_id=agent_id,
@@ -181,6 +188,10 @@ class OrbitClient:
             capability_ceiling=capability_ceiling or [],
             default_budget=default_budget or BudgetLimits(),
             checkpoint_schema_version=checkpoint_schema_version,
+            description=description,
+            skills=skills or [],
+            input_schema=input_schema,
+            output_schema=output_schema,
         )
         resp = self._client.post("/v1/agents", json=req.model_dump(mode="json"))
         _raise_for_orbit_error(resp)
@@ -917,6 +928,46 @@ class OrbitClient:
         resp = self._client.get(f"/v1/plans/{plan_id}")
         _raise_for_orbit_error(resp)
         return ExecutionPlanResponse.model_validate(resp.json())
+
+    def run_goal(
+        self,
+        goal: str,
+        *,
+        mode: GoalExecutionMode | str = GoalExecutionMode.AUTO,
+        wait: bool = False,
+        timeout_ms: int = 120_000,
+        require_human_approval: bool = False,
+        budget_limits: BudgetLimits | None = None,
+        project_slug: str | None = None,
+    ) -> GoalResponse:
+        payload: dict[str, Any] = {
+            "goal": goal,
+            "mode": mode.value if isinstance(mode, GoalExecutionMode) else str(mode),
+            "wait": wait,
+            "timeout_ms": timeout_ms,
+            "require_human_approval": require_human_approval,
+        }
+        if budget_limits is not None:
+            payload["budget_limits"] = budget_limits.model_dump(
+                mode="json", exclude_none=True
+            )
+        if project_slug is not None:
+            payload["project_slug"] = project_slug
+        resp = self._client.post(
+            "/v1/goals", json=payload, timeout=max(self._timeout, 180.0)
+        )
+        _raise_for_orbit_error(resp)
+        return GoalResponse.model_validate(resp.json())
+
+    def get_goal(self, goal_id: UUID) -> GoalResponse:
+        resp = self._client.get(f"/v1/goals/{goal_id}")
+        _raise_for_orbit_error(resp)
+        return GoalResponse.model_validate(resp.json())
+
+    def list_goals(self, *, limit: int = 50) -> ListGoalsResponse:
+        resp = self._client.get("/v1/goals", params={"limit": limit})
+        _raise_for_orbit_error(resp)
+        return ListGoalsResponse.model_validate(resp.json())
 
     def approve_plan(self, plan_id: UUID) -> ExecutionPlanResponse:
         resp = self._client.post(f"/v1/plans/{plan_id}/approve")

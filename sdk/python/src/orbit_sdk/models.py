@@ -192,6 +192,10 @@ class RegisterAgentRequest(BaseModel):
     capability_ceiling: list[CapabilityGrantDto] = Field(default_factory=list)
     default_budget: BudgetLimits = Field(default_factory=BudgetLimits)
     checkpoint_schema_version: int = 1
+    description: str = ""
+    skills: list[str] = Field(default_factory=list)
+    input_schema: dict[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
 
 
 class AgentResponse(BaseModel):
@@ -203,6 +207,51 @@ class AgentResponse(BaseModel):
     checkpoint_schema_version: int
     status: AgentStatus
     created_at: datetime
+    description: str = ""
+    skills: list[str] = Field(default_factory=list)
+    input_schema: dict[str, Any] | None = None
+    output_schema: dict[str, Any] | None = None
+
+
+class GoalExecutionMode(StrEnum):
+    AUTO = "auto"
+    FORCE_SINGLE_AGENT = "force_single_agent"
+    FORCE_MULTI_AGENT = "force_multi_agent"
+
+
+class GoalStatus(StrEnum):
+    PENDING = "pending"
+    PLANNING = "planning"
+    RUNNING = "running"
+    VERIFYING = "verifying"
+    AWAITING_APPROVAL = "awaiting_approval"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class GoalResponse(BaseModel):
+    goal_id: UUID
+    tenant_id: str
+    project_id: str | None = None
+    goal: str
+    mode: GoalExecutionMode = GoalExecutionMode.AUTO
+    routing_decision: dict[str, Any]
+    status: GoalStatus
+    plan_id: UUID | None = None
+    workflow_id: UUID | None = None
+    root_task_id: UUID | None = None
+    verification_result: dict[str, Any] | None = None
+    final_output: Any | None = None
+    final_artifact_ref: str | None = None
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None
+
+
+class ListGoalsResponse(BaseModel):
+    goals: list[GoalResponse] = Field(default_factory=list)
 
 
 class ListAgentsResponse(BaseModel):

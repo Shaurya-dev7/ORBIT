@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { AccountLayout, type AccountNavKey } from "./components/AccountLayout";
 import type { PendingApprovalsData } from "./components/ApprovalsView";
+import { ApiKeysView } from "./components/ApiKeysView";
 import { ConnectOrbitPanel } from "./components/ConnectOrbitPanel";
 import { SectionSkeleton } from "./components/SectionSkeleton";
 import { TwoFactorCard } from "./components/TwoFactorCard";
@@ -295,10 +296,15 @@ interface BootstrapPayload {
 
 interface ApiKeyItem {
   key_id: string;
+  tenant_id?: string;
   name: string;
+  project_id?: string | null;
   key_prefix: string;
+  masked_key?: string;
+  retrievable?: boolean;
   roles: string[];
   revoked_at?: string | null;
+  last_used_at?: string | null;
   created_at: string;
 }
 
@@ -334,7 +340,6 @@ function AppInner() {
 
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
-  const [freshApiKey, setFreshApiKey] = useState<string | null>(null);
   const [showConnectStudio, setShowConnectStudio] = useState<boolean>(false);
   const [dailyCapUsd, setDailyCapUsd] = useState("25");
   const [loopHealing, setLoopHealing] = useState(true);
@@ -374,7 +379,6 @@ function AppInner() {
     sha256_digest: string;
   } | null>(null);
   const [auditBusy, setAuditBusy] = useState(false);
-  const [showRevokedApiKeys, setShowRevokedApiKeys] = useState(false);
   const [auditErr, setAuditErr] = useState<string | null>(null);
   const [copiedAuditDigest, setCopiedAuditDigest] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -1103,7 +1107,6 @@ function AppInner() {
     setBootstrap(null);
     setConsoleSummary(null);
     setDashboardData(null);
-    setFreshApiKey(null);
     setBootstrapErrorMsg(null);
     setErrorMsg(null);
     setStatusMsg(null);
@@ -1179,43 +1182,18 @@ function AppInner() {
     });
   };
 
-  const createApiKey = async () => {
-    await runWithLock("mint-orbit-api-key", async ({ idempotencyKey }) => {
-      setBusy(true);
-      setErrorMsg(null);
-      setStatusMsg(null);
-      try {
-        const res = await cloudFetch(
-          "/api/cloud/api-keys",
-          {
-            method: "POST",
-            body: JSON.stringify({ name: "orbit-api-key", roles: ["operator"] }),
-          },
-          idempotencyKey,
-        );
-        const data = (await res.json().catch(() => ({}))) as {
-          plaintext_key?: string;
-          raw_key?: string;
-          message?: string;
-        };
-        if (!res.ok) {
-          setErrorMsg(data.message ?? `Failed to generate API key (${res.status})`);
-          return;
-        }
-        const key = data.plaintext_key ?? data.raw_key ?? null;
-        if (key) {
-          setFreshApiKey(key);
-          setShowConnectStudio(true);
-        }
-        setStatusMsg("ORBIT API key minted.");
-        await Promise.all([loadPortal(), loadConsoleSummary()]);
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : "Failed to generate API key");
-      } finally {
-        setBusy(false);
-      }
+  const upsertCreatedKeyLocally = useCallback((createdKey: ApiKeyItem | undefined) => {
+    if (!createdKey?.key_id) return;
+    setApiKeys((prev) => [createdKey, ...prev.filter((k) => k.key_id !== createdKey.key_id)]);
+    setConsoleSummary((prev) => {
+      if (!prev) return prev;
+      const nextKeys = [
+        createdKey as ConsoleSummary["api_keys"][number],
+        ...prev.api_keys.filter((k) => k.key_id !== createdKey.key_id),
+      ];
+      return { ...prev, api_keys: nextKeys };
     });
-  };
+  }, []);
 
   const revokeApiKey = async (keyId: string) => {
     await runWithLock(`revoke-api-key-${keyId}`, async ({ idempotencyKey }) => {
@@ -1715,7 +1693,7 @@ function AppInner() {
   }
 
   const apiUrl = `${bootstrap?.orbit_api_base_url ?? "https://api.orbit.dev"}/v1`;
-  const sampleKey = freshApiKey ?? "orb_live_your_generated_key";
+  const sampleKey = "orb_live_your_generated_key";
   const snippet =
     sdkTab === "python"
       ? `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${apiUrl}",\n    api_key="${sampleKey}",\n)`
@@ -2355,8 +2333,20 @@ function AppInner() {
               await Promise.all([loadConsoleSummary(), loadPortal()]);
             }}
             onCreateProject={async (input) => {
-              await consoleApi.createProject(input);
-              await loadConsoleSummary();
+              const created = await consoleApi.createProject(input);
+              if (created?.project_id) {
+                try {
+                  const keyRes = await consoleApi.createOrbitApiKey({
+                    name: `${created.slug || input.slug}-default`,
+                    project_id: created.project_id,
+                    roles: ["operator"],
+                  });
+                  upsertCreatedKeyLocally(keyRes.key);
+                } catch {
+                  // Non-fatal: ProjectKeysPanel will retry or surface the error inside the project.
+                }
+              }
+              await Promise.all([loadConsoleSummary(), loadPortal()]);
             }}
             onUpdateProject={async (pid, patch) => {
               await consoleApi.updateProject(pid, patch);
@@ -2367,9 +2357,13 @@ function AppInner() {
               await loadConsoleSummary();
             }}
             onCreateOrbitKey={async (input) => {
-              const res = await consoleApi.createOrbitApiKey(input);
-              if (res.plaintext_key) setFreshApiKey(res.plaintext_key);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              const res = await consoleApi.createOrbitApiKey({
+                ...input,
+                roles: input.roles ?? ["operator"],
+              });
+              // Never store or render raw plaintext keys in DOM; update list immediately with masked metadata.
+              upsertCreatedKeyLocally(res.key);
+              void Promise.all([loadConsoleSummary(), loadPortal()]);
               return res;
             }}
             onRenameOrbitKey={async (kid, name) => {
@@ -2380,8 +2374,33 @@ function AppInner() {
               await consoleApi.revokeOrbitApiKey(kid);
               await Promise.all([loadConsoleSummary(), loadPortal()]);
             }}
+            onRevealOrbitKey={(kid) => consoleApi.revealApiKey(kid)}
+            onRotateOrbitKey={async (kid, opts) => {
+              const res = await consoleApi.rotateApiKey(kid, opts);
+              setApiKeys((prev) =>
+                prev.map((k) =>
+                  k.key_id === kid ? { ...k, revoked_at: new Date().toISOString() } : k,
+                ),
+              );
+              setConsoleSummary((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      api_keys: prev.api_keys.map((k) =>
+                        k.key_id === kid ? { ...k, revoked_at: new Date().toISOString() } : k,
+                      ),
+                    }
+                  : prev,
+              );
+              upsertCreatedKeyLocally(res.key);
+              void Promise.all([loadConsoleSummary(), loadPortal()]);
+              return res;
+            }}
+            onLoadProjectLogs={(pid, params) => consoleApi.listProjectLogs(pid, params)}
             onLoadConnectKit={(pid) => consoleApi.getConnectKit(pid)}
             onLoadProjectMemory={(pid) => consoleApi.listProjectMemory(pid)}
+            onUpsertProjectMemory={(pid, payload) => consoleApi.upsertProjectMemory(pid, payload)}
+            onDeleteProjectMemoryKey={(pid, key) => consoleApi.deleteProjectMemoryKey(pid, key)}
             onClearProjectMemory={(pid) => consoleApi.clearProjectMemory(pid)}
             onOpenRecharge={() => handleAccountNav("credits")}
           />
@@ -2404,8 +2423,8 @@ function AppInner() {
                   </div>
                   <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                     {apiKeys.filter((k) => !k.revoked_at).length === 0 ? (
-                      <button type="button" className="btn btn-primary" onClick={() => void createApiKey()} disabled={busy}>
-                        <KeyRound size={14} /> Generate API Key
+                      <button type="button" className="btn btn-primary" onClick={() => handleAccountNav("api-keys")} disabled={busy}>
+                        <KeyRound size={14} /> Generate Project API Key
                       </button>
                     ) : (
                       <button type="button" className="btn" onClick={() => setShowConnectStudio((v) => !v)}>
@@ -2441,8 +2460,7 @@ function AppInner() {
               apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
               portalOrigin={window.location.origin}
               siteBaseUrl={SITE_BASE}
-              freshApiKey={freshApiKey}
-              onDismissKey={() => setFreshApiKey(null)}
+              freshApiKey={null}
               onClose={() => setShowConnectStudio(false)}
             />
           ) : null}
@@ -2551,8 +2569,7 @@ function AppInner() {
             apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
             portalOrigin={window.location.origin}
             siteBaseUrl={SITE_BASE}
-            freshApiKey={freshApiKey}
-            onDismissKey={() => setFreshApiKey(null)}
+            freshApiKey={null}
             onClose={() => handleAccountNav("console")}
           />
         </div>
@@ -2802,117 +2819,62 @@ function AppInner() {
 
       {(accountNav === "api-keys" || accountNav === "members") && (
         <div style={{ display: "grid", gap: 20 }}>
-          <section className="console-surface" style={{ display: "grid", gap: 14 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
-              <div>
-                <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Tenant API Keys (<code>orb_...</code>)</h2>
-                <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
-                  Scoped bearer tokens for OpenAI-compatible inference and Streamable HTTP MCP.
-                </p>
-              </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button type="button" className="btn btn-sm" onClick={() => setShowConnectStudio((v) => !v)}>
-                  <Terminal size={13} /> {showConnectStudio ? "Hide MCP Studio" : "AI / MCP Setup Studio"}
-                </button>
-                <button type="button" className="btn btn-primary btn-sm" onClick={createApiKey} disabled={busy}>
-                  + Generate API Key
-                </button>
-              </div>
-            </div>
-            {showConnectStudio ? (
-              <ConnectOrbitPanel
-                apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
-                portalOrigin={window.location.origin}
-                siteBaseUrl={SITE_BASE}
-                freshApiKey={freshApiKey}
-                onDismissKey={() => setFreshApiKey(null)}
-                onClose={() => setShowConnectStudio(false)}
-              />
-            ) : null}
-            {freshApiKey ? (
-              <div className="console-banner-ok mono" style={{ overflowWrap: "anywhere" }}>
-                Copy now (shown once): {freshApiKey}
-              </div>
-            ) : null}
-            {(() => {
-              const activeList = apiKeys.filter((k) => !k.revoked_at);
-              const revokedList = apiKeys.filter((k) => Boolean(k.revoked_at));
-              return (
-                <>
-                  {activeList.length === 0 ? (
-                    <div style={{ fontSize: 13, color: "var(--ink-secondary)", padding: "8px 0" }}>
-                      No ORBIT access keys minted yet. Click <strong>+ Generate API Key</strong> above to create one.
-                    </div>
-                  ) : (
-                    <div className="table-wrap">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>Name</th>
-                            <th>Prefix</th>
-                            <th>Roles</th>
-                            <th>Status</th>
-                            <th>Action</th>
-                          </tr>
-                        </thead>
-                        <tbody className="mono">
-                          {activeList.map((k) => (
-                            <tr key={k.key_id}>
-                              <td>{k.name}</td>
-                              <td>{k.key_prefix}...</td>
-                              <td>{(k.roles ?? []).join(", ")}</td>
-                              <td>active</td>
-                              <td>
-                                <button type="button" className="btn btn-sm" onClick={() => revokeApiKey(k.key_id)} disabled={busy}>Revoke</button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                  {revokedList.length > 0 && (
-                    <div>
-                      <button
-                        type="button"
-                        className="mono"
-                        onClick={() => setShowRevokedApiKeys((v) => !v)}
-                        style={{
-                          background: "transparent",
-                          border: 0,
-                          padding: 0,
-                          color: "var(--ink-muted)",
-                          fontSize: 12,
-                          cursor: "pointer",
-                          textDecoration: "underline",
-                        }}
-                      >
-                        {showRevokedApiKeys
-                          ? `Hide revoked keys (${revokedList.length})`
-                          : `Show revoked keys (${revokedList.length})`}
-                      </button>
-                      {showRevokedApiKeys && (
-                        <div className="table-wrap" style={{ marginTop: 8, opacity: 0.7 }}>
-                          <table>
-                            <tbody className="mono">
-                              {revokedList.map((k) => (
-                                <tr key={k.key_id}>
-                                  <td>{k.name}</td>
-                                  <td>{k.key_prefix}...</td>
-                                  <td>{(k.roles ?? []).join(", ")}</td>
-                                  <td>revoked</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
+          <ApiKeysView
+            projects={consoleSummary?.projects ?? []}
+            apiKeys={(consoleSummary?.api_keys ?? apiKeys) as ConsoleSummary["api_keys"]}
+            busy={busy}
+            onCreateProjectKey={async ({ name, project_id }) => {
+              const res = await consoleApi.createOrbitApiKey({
+                name,
+                project_id,
+                roles: ["operator"],
+              });
+              upsertCreatedKeyLocally(res.key);
+              void Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onRevealKey={async (kid) => {
+              const r = await consoleApi.revealApiKey(kid);
+              return r.api_key;
+            }}
+            onRotateKey={async (kid) => {
+              const res = await consoleApi.rotateApiKey(kid, { revoke_old: true });
+              setApiKeys((prev) =>
+                prev.map((k) =>
+                  k.key_id === kid ? { ...k, revoked_at: new Date().toISOString() } : k,
+                ),
               );
-            })()}
-          </section>
+              setConsoleSummary((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      api_keys: prev.api_keys.map((k) =>
+                        k.key_id === kid ? { ...k, revoked_at: new Date().toISOString() } : k,
+                      ),
+                    }
+                  : prev,
+              );
+              upsertCreatedKeyLocally(res.key);
+              void Promise.all([loadConsoleSummary(), loadPortal()]);
+            }}
+            onRevokeKey={async (kid) => {
+              await revokeApiKey(kid);
+            }}
+            onOpenConnectStudio={() => setShowConnectStudio((v) => !v)}
+            onGoToProjects={() => handleAccountNav("console")}
+            onNotify={(title, variant) => {
+              setNotifIsErr(variant === "error");
+              setStatusMsg(title);
+            }}
+          />
+          {showConnectStudio ? (
+            <ConnectOrbitPanel
+              apiBaseUrl={bootstrap?.orbit_api_base_url ?? ""}
+              portalOrigin={window.location.origin}
+              siteBaseUrl={SITE_BASE}
+              freshApiKey={null}
+              onClose={() => setShowConnectStudio(false)}
+            />
+          ) : null}
 
           <section className="console-surface" style={{ display: "grid", gap: 12 }}>
             <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Team &amp; Organization Access</h2>

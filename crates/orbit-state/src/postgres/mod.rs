@@ -56,6 +56,7 @@ mod auth_audit;
 mod billing;
 mod cloud;
 mod coord;
+mod goals;
 mod planning;
 mod tasks;
 
@@ -2476,6 +2477,14 @@ impl StateStore for PostgresStore {
         self.lookup_api_key_by_hash_impl(key_hash_sha256).await
     }
 
+    async fn get_api_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key_id: Uuid,
+    ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
+        self.get_api_key_impl(tenant_id, key_id).await
+    }
+
     async fn list_api_keys(
         &self,
         tenant_id: &orbit_core::TenantId,
@@ -2785,6 +2794,57 @@ impl StateStore for PostgresStore {
 
     async fn purge_expired_gateway_runs(&self, now: OffsetDateTime) -> Result<u64, StateError> {
         self.purge_expired_gateway_runs_impl(now).await
+    }
+
+    async fn set_agent_role_card(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+        card: &orbit_core::AgentRoleCard,
+    ) -> Result<(), StateError> {
+        self.set_agent_role_card_impl(agent_id, version, card).await
+    }
+
+    async fn get_agent_role_card(
+        &self,
+        agent_id: AgentId,
+        version: &str,
+    ) -> Result<Option<orbit_core::AgentRoleCard>, StateError> {
+        self.get_agent_role_card_impl(agent_id, version).await
+    }
+
+    async fn create_goal(&self, goal: &orbit_core::GoalRecord) -> Result<(), StateError> {
+        self.create_goal_impl(goal).await
+    }
+
+    async fn get_goal(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        goal_id: orbit_core::GoalId,
+    ) -> Result<Option<orbit_core::GoalRecord>, StateError> {
+        self.get_goal_impl(tenant_id, goal_id).await
+    }
+
+    async fn update_goal(&self, goal: &orbit_core::GoalRecord) -> Result<(), StateError> {
+        self.update_goal_impl(goal).await
+    }
+
+    async fn list_goals(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: u32,
+    ) -> Result<Vec<orbit_core::GoalRecord>, StateError> {
+        self.list_goals_impl(tenant_id, limit).await
+    }
+
+    async fn inject_task_context_once(
+        &self,
+        task_id: TaskId,
+        context_value: serde_json::Value,
+        parent_taint: orbit_core::TaintState,
+    ) -> Result<bool, StateError> {
+        self.inject_task_context_once_impl(task_id, context_value, parent_taint)
+            .await
     }
 
     async fn purge_events_older_than(&self, cutoff: OffsetDateTime) -> Result<u64, StateError> {
@@ -3597,7 +3657,9 @@ pub(super) fn row_to_pg_api_key(
         name: r.try_get("name")?,
         project_id: r.try_get("project_id").ok().flatten(),
         key_prefix: r.try_get("key_prefix")?,
+        key_suffix: r.try_get("key_suffix").ok().flatten(),
         key_hash_sha256: r.try_get("key_hash_sha256")?,
+        encrypted_secret_blob: r.try_get("encrypted_secret_blob").ok().flatten(),
         roles: serde_json::from_str(&r.try_get::<String, _>("roles_json")?)?,
         expires_at: expires_str.as_deref().map(parse_ts).transpose()?,
         revoked_at: revoked_str.as_deref().map(parse_ts).transpose()?,

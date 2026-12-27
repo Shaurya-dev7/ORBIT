@@ -668,8 +668,12 @@ async function runBrowserAudit(routes) {
 
         const copyAiBtn = document.querySelector('#outcome-unknown .copy-ai-fix-btn');
         copyAiBtn.click();
-        await new Promise(r => setTimeout(r, 80));
-        const aiCopyLabel = copyAiBtn.textContent;
+        let aiCopyLabel = '';
+        for (let i = 0; i < 10; i++) {
+          await new Promise(r => setTimeout(r, 50));
+          aiCopyLabel = copyAiBtn.textContent.trim();
+          if (aiCopyLabel === 'Copied!') break;
+        }
 
         const mcpCat = document.querySelector('.err-cat-btn[data-cat="mcp"]');
         mcpCat.click();
@@ -684,7 +688,7 @@ async function runBrowserAudit(routes) {
     assert.ok(!errRes.filteredText.startsWith("Showing 0 "));
     assert.equal(errRes.aiCopyLabel, "Copied!");
     assert.equal(errRes.mcpPressed, "true");
-    assert.match(errRes.resetText, /Showing 53 of 53 errors/);
+    assert.match(errRes.resetText, /Showing 60 of 60 errors/);
 
     // 8. Test /blogs/ post code Copy button
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 1440, 900);

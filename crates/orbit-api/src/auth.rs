@@ -114,6 +114,30 @@ impl AuthConfig {
     }
 }
 
+/// Generates a new scoped `orb_proj_...` or `orb_ws_...` API key returning
+/// `(plaintext_key, key_prefix, key_suffix, key_hash_sha256)`.
+#[must_use]
+pub fn generate_scoped_orbit_api_key(is_project_locked: bool) -> (String, String, String, String) {
+    let tag = if is_project_locked {
+        "orb_proj_"
+    } else {
+        "orb_ws_"
+    };
+    let rand = Uuid::new_v4().simple().to_string();
+    let plaintext = format!("{tag}{rand}");
+    let prefix: String = plaintext.chars().take(tag.len() + 4).collect();
+    let suffix: String = rand
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    let hash = hash_api_key(&plaintext);
+    (plaintext, prefix, suffix, hash)
+}
+
 /// Generates a new `orb_...` API key returning `(plaintext_key, key_prefix, key_hash_sha256)`.
 #[must_use]
 pub fn generate_orbit_api_key() -> (String, String, String) {

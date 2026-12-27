@@ -2,11 +2,14 @@
   "name": "orbit-neon-root",
   "private": true,
   "scripts": {
+    "setup": "npm --prefix site install --no-audit --no-fund && npm --prefix cloud install --no-audit --no-fund",
     "dev": "node scripts/dev-unified.mjs",
     "preview:unified": "node scripts/dev-unified.mjs --preview",
     "build": "npm --prefix cloud run build",
     "build:web": "node scripts/build-unified.mjs",
-    "test": "npm --prefix cloud test"
+    "test": "npm --prefix cloud test",
+    "check:guardrails": "node scripts/check-guardrails.mjs",
+    "smoke:e2e": "node scripts/smoke-e2e.mjs"
   },
   "dependencies": {
     "@neon/config": "^1.18.2",

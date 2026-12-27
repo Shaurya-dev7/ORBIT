@@ -101,6 +101,11 @@ define_uuid_id!(
     VerificationId
 );
 
+define_uuid_id!(
+    /// Identifier of a one-command Smart Goal Runner execution.
+    GoalId
+);
+
 /// Monotonic fencing epoch assigned to each task execution attempt (`attempt_epoch`).
 ///
 /// Tasks start at `AttemptEpoch::ZERO` (`0`) upon admission (`Created -> Queued`)

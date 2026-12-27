@@ -1368,7 +1368,7 @@ pub async fn create_plan(
     let planner = require_planner(&state, rid)?;
     let now = OffsetDateTime::now_utc();
     let resp = planner
-        .create_plan(req, now)
+        .create_plan_for_tenant(req, &principal.tenant_id, now)
         .await
         .map_err(|e| ApiError::from_gateway(e, rid))?;
     if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
@@ -1496,7 +1496,7 @@ pub async fn replan_workflow(
     require_plan_access(&state, &principal, parsed_id, AuthAction::ManagePlan, rid).await?;
     let now = OffsetDateTime::now_utc();
     let resp = planner
-        .replan_workflow(parsed_id, req, now)
+        .replan_workflow_for_tenant(parsed_id, req, &principal.tenant_id, now)
         .await
         .map_err(|e| ApiError::from_gateway(e, rid))?;
     Ok(Json(resp))

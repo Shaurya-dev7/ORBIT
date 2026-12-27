@@ -8,10 +8,10 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use orbit_core::{
-    authorize_action, compute_audit_bundle_digest, select_model, AgentId, AgentSpec, AgentStatus,
-    AttemptEpoch, AuthAction, AuthPrincipal, BarrierId, BudgetLimits, CapabilityGrant,
-    CapabilitySet, CheckpointRecord, ContentDigest, CoreError, EffectId, EffectStatus,
-    EffectTransition, EventKind, ExecutionMode, GrantId, MessageId, ModelSpec, PlanId, Role,
+    authorize_action, compute_audit_bundle_digest, evaluate_goal_complexity, select_model, AgentId,
+    AgentRoleCard, AgentSpec, AgentStatus, AttemptEpoch, AuthAction, AuthPrincipal, BarrierId,
+    BudgetLimits, CapabilityGrant, CapabilitySet, CheckpointRecord, ContentDigest, CoreError,
+    EffectId, EffectStatus, EffectTransition, EventKind, ExecutionMode, GoalId, GoalRecord, GoalRoutingDecision, GoalStatus, GrantId, MessageId, ModelSpec, PlanId, Role,
     StateScope, StepKey, TaskId, TaskState, TaskTransitionTrigger, TenantId, TenantRecord,
     TenantStatus, ToolId, ToolSpec, VerificationId, WorkflowId, DEFAULT_TENANT_ID,
 };
@@ -25,17 +25,18 @@ use orbit_protocol::{
     BuildContextRequest, CancelTaskRequest, CheckpointDto, ContextBundleResponse,
     CreateApiKeyRequest, CreateApiKeyResponse, CreateBarrierRequest, CreatePlanRequest,
     CreateTenantRequest, DagEdgeDto, DashboardSummaryResponse, DeleteStateRequest, EffectResponse,
-    EventItemDto, ExecutionEventsResponse, ExecutionPlanResponse, ExecutionResponse,
+    EventItemDto, ExecutionEventsResponse, ExecutionPlanResponse, ExecutionResponse, GoalResponse,
     HealthResponse, InvokeToolRequest, InvokeToolResponse, LeaseResponse, ListAgentsResponse,
-    ListApiKeysResponse, ListContextBundlesResponse, ListEffectsResponse, ListPlansResponse,
-    ListTasksResponse, ListTenantsResponse, ListToolsResponse, ListVerificationsResponse,
-    ListWorkersResponse, MailboxMessageResponse, MetricsSnapshotResponse, ModelMetricsDto,
-    ModelResponse, NackMessageRequest, PendingApprovalsResponse, PublishTopicRequest,
-    PublishTopicResponse, PutStateRequest, ReceiveMailboxRequest, ReceiveMailboxResponse,
-    RegisterAgentRequest, RegisterModelRequest, RegisterToolRequest, ReleaseLeaseRequest,
-    RenewLeaseRequest, ReplayTaskRequest, ReplayTaskResponse, ResolveEffectRequest,
-    ResolvedEffectTarget, RouteModelRequest, RoutingDecisionResponse, RunVerificationRequest,
-    SearchStateRequest, SearchStateResponse, SendMailboxMessageRequest, SetModelHealthRequest,
+    ListApiKeysResponse, ListContextBundlesResponse, ListEffectsResponse, ListGoalsResponse,
+    ListPlansResponse, ListTasksResponse, ListTenantsResponse, ListToolsResponse,
+    ListVerificationsResponse, ListWorkersResponse, MailboxMessageResponse,
+    MetricsSnapshotResponse, ModelMetricsDto, ModelResponse, NackMessageRequest,
+    PendingApprovalsResponse, PublishTopicRequest, PublishTopicResponse, PutStateRequest,
+    ReceiveMailboxRequest, ReceiveMailboxResponse, RegisterAgentRequest, RegisterModelRequest,
+    RegisterToolRequest, ReleaseLeaseRequest, RenewLeaseRequest, ReplayTaskRequest,
+    ReplayTaskResponse, ResolveEffectRequest, ResolvedEffectTarget, RouteModelRequest,
+    RoutingDecisionResponse, RunGoalRequest, RunVerificationRequest, SearchStateRequest,
+    SearchStateResponse, SendMailboxMessageRequest, SetModelHealthRequest,
     SetSupervisionPolicyRequest, SpawnChildTaskRequest, StateConflictRecordDto, StateEntryResponse,
     StateSearchHitDto, StateSummaryDto, StateTxOp, StateTxRequest, StateTxResponse,
     StorageHealthDto, SubmitCheckpointRequest, SubmitDagRequest, SubmitDagResponse,
@@ -64,6 +65,7 @@ mod admin;
 mod cloud;
 mod coord;
 mod gateway;
+mod goals;
 mod mcp;
 mod ops;
 mod tasks;
@@ -72,6 +74,7 @@ pub use admin::*;
 pub use cloud::*;
 pub use coord::*;
 pub use gateway::*;
+pub use goals::*;
 pub use mcp::*;
 pub use ops::*;
 pub use tasks::*;
@@ -362,7 +365,11 @@ pub(super) fn req_id(headers: &HeaderMap) -> Option<Uuid> {
         .and_then(|s| Uuid::parse_str(s).ok())
 }
 
-pub(super) fn agent_to_dto(spec: AgentSpec) -> AgentResponse {
+pub(super) fn agent_to_dto_with_card(
+    spec: AgentSpec,
+    card: Option<AgentRoleCard>,
+) -> AgentResponse {
+    let card = card.unwrap_or_default();
     AgentResponse {
         agent_id: spec.agent_id,
         version: spec.version,
@@ -372,6 +379,10 @@ pub(super) fn agent_to_dto(spec: AgentSpec) -> AgentResponse {
         checkpoint_schema_version: spec.checkpoint_schema_version,
         status: spec.status,
         created_at: spec.created_at,
+        description: card.description,
+        skills: card.skills,
+        input_schema: card.input_schema,
+        output_schema: card.output_schema,
     }
 }
 

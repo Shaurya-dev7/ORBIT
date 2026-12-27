@@ -173,15 +173,21 @@ pub async fn get_metrics(
 // ── Phase 6 Step 6.1: Multi-Tenancy, API Keys & Audit Export Handlers ────────
 
 pub(super) fn stored_api_key_to_dto(k: StoredApiKey) -> ApiKeyDto {
+    let masked_key = orbit_core::mask_orbit_api_key(&k.key_prefix, k.key_suffix.as_deref());
+    let retrievable = k.encrypted_secret_blob.is_some();
     ApiKeyDto {
         key_id: k.key_id,
         tenant_id: k.tenant_id,
         name: k.name,
         project_id: k.project_id,
         key_prefix: k.key_prefix,
+        masked_key,
+        retrievable,
         roles: k.roles,
         expires_at: k.expires_at,
         revoked_at: k.revoked_at,
+        last_used_at: k.last_used_at,
+        total_requests: k.total_requests,
         created_at: k.created_at,
     }
 }
@@ -374,8 +380,28 @@ pub async fn create_api_key(
     let expires_at = req
         .expires_in_seconds
         .map(|s| now + time::Duration::seconds(s as i64));
-    let (plaintext_key, key_prefix, key_hash_sha256) = crate::auth::generate_orbit_api_key();
+    let (plaintext_key, key_prefix, key_suffix, key_hash_sha256) =
+        crate::auth::generate_scoped_orbit_api_key(resolved_project_id.is_some());
     let key_id = Uuid::new_v4();
+    let encrypted_secret_blob = state.ops.vault_master_key().and_then(|master_key| {
+        let mut nonce = [0u8; 12];
+        nonce.copy_from_slice(&Uuid::new_v4().as_bytes()[..12]);
+        orbit_core::encrypt_tenant_secret_v2(
+            &master_key,
+            &nonce,
+            &req.tenant_id,
+            &key_id.to_string(),
+            "orbit_api_key",
+            &plaintext_key,
+        )
+        .ok()
+        .map(|ct| {
+            let mut blob = Vec::with_capacity(12 + ct.len());
+            blob.extend_from_slice(&nonce);
+            blob.extend_from_slice(&ct);
+            blob
+        })
+    });
     let stored = state
         .store
         .create_api_key(CreateApiKeyParams {
@@ -384,7 +410,9 @@ pub async fn create_api_key(
             name: clean_name,
             project_id: resolved_project_id,
             key_prefix,
+            key_suffix: Some(key_suffix),
             key_hash_sha256,
+            encrypted_secret_blob,
             roles: req.roles,
             expires_at,
             created_at: now,

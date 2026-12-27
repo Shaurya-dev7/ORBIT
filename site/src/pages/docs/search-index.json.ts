@@ -54,6 +54,14 @@ const GUIDE_ENTRIES: DocsSearchEntry[] = [
     keywords: "local orbitd sqlite daemon self-hosted",
   },
   {
+    title: "Multi-Provider Routing, Optional Budgets & Key Handoffs",
+    section: "Quickstart",
+    category: "Guide",
+    url: "/docs/quickstart/#routing-handoffs",
+    summary: "Optional Unlimited project budgets, N-of-M key pinning, X-Orbit-Project, X-Orbit-Role, and X-Orbit-Context-From handoffs.",
+    keywords: "optional budget unlimited pinning role routing x-orbit-project x-orbit-role x-orbit-context-from handoff researcher coder gemini-4-neon gpt-6.2-sol groq",
+  },
+  {
     title: "Verify First Governed Run",
     section: "Quickstart",
     category: "Guide",

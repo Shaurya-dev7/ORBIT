@@ -25,6 +25,7 @@ fn request_timeout_for_path(path: &str) -> Duration {
         || path == "/v1/responses"
         || path == "/v1/embeddings"
         || path == "/v1/plans"
+        || path == "/v1/goals"
         || path == "/v1/verifications/run"
         || path == "/v1/tools/invoke"
         || path == "/v1/tools/batch"
@@ -126,6 +127,9 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("GET", "/v1/plans/{plan_id}"),
         ("POST", "/v1/plans/{plan_id}/approve"),
         ("POST", "/v1/plans/{plan_id}/replan"),
+        ("POST", "/v1/goals"),
+        ("GET", "/v1/goals"),
+        ("GET", "/v1/goals/{goal_id}"),
         ("POST", "/v1/context/build"),
         ("POST", "/v1/context/compact"),
         ("GET", "/v1/workflows/{workflow_id}/context-bundles"),
@@ -150,6 +154,8 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
             "/v1/tenants/{tenant_id}/provider-keys/{key_id}/verify",
         ),
         ("PATCH", "/v1/tenants/{tenant_id}/api-keys/{key_id}"),
+        ("POST", "/v1/tenants/{tenant_id}/api-keys/{key_id}/reveal"),
+        ("POST", "/v1/tenants/{tenant_id}/api-keys/{key_id}/rotate"),
         ("GET", "/v1/tenants/{tenant_id}/projects"),
         ("POST", "/v1/tenants/{tenant_id}/projects"),
         ("PATCH", "/v1/tenants/{tenant_id}/projects/{project_id}"),
@@ -159,9 +165,18 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
             "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
         ),
         (
+            "POST",
+            "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
+        ),
+        (
             "DELETE",
             "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
         ),
+        (
+            "DELETE",
+            "/v1/tenants/{tenant_id}/projects/{project_id}/memory/{key}",
+        ),
+        ("GET", "/v1/tenants/{tenant_id}/projects/{project_id}/logs"),
         ("GET", "/v1/tenants/{tenant_id}/dashboard"),
         ("GET", "/v1/tenant/credits"),
         ("GET", "/v1/tenant/guardrails"),
@@ -407,6 +422,11 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::create_plan).get(handlers::list_plans),
         )
         .route("/v1/plans/{plan_id}", get(handlers::get_plan))
+        .route(
+            "/v1/goals",
+            post(handlers::run_goal_handler).get(handlers::list_goals_handler),
+        )
+        .route("/v1/goals/{goal_id}", get(handlers::get_goal_handler))
         .route("/v1/plans/{plan_id}/approve", post(handlers::approve_plan))
         .route(
             "/v1/plans/{plan_id}/replan",
@@ -472,6 +492,14 @@ pub fn build_router(state: AppState) -> Router {
             axum::routing::patch(handlers::rename_tenant_api_key_handler),
         )
         .route(
+            "/v1/tenants/{tenant_id}/api-keys/{key_id}/reveal",
+            post(handlers::reveal_tenant_api_key_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/api-keys/{key_id}/rotate",
+            post(handlers::rotate_tenant_api_key_handler),
+        )
+        .route(
             "/v1/tenants/{tenant_id}/projects",
             get(handlers::list_tenant_projects_handler)
                 .post(handlers::create_tenant_project_handler),
@@ -484,7 +512,16 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/tenants/{tenant_id}/projects/{project_id}/memory",
             get(handlers::list_tenant_project_memory_handler)
+                .post(handlers::upsert_tenant_project_memory_handler)
                 .delete(handlers::clear_tenant_project_memory_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/projects/{project_id}/memory/{key}",
+            axum::routing::delete(handlers::delete_tenant_project_memory_key_handler),
+        )
+        .route(
+            "/v1/tenants/{tenant_id}/projects/{project_id}/logs",
+            get(handlers::list_project_logs_handler),
         )
         .route(
             "/v1/tenants/{tenant_id}/dashboard",

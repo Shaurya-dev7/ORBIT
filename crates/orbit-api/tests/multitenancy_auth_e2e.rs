@@ -132,6 +132,8 @@ async fn api_key_cross_tenant_isolation_rbac_revocation_and_suspension() {
             name: "admin".into(),
             project_id: None,
             key_prefix: admin_prefix,
+            key_suffix: None,
+            encrypted_secret_blob: None,
             key_hash_sha256: admin_hash,
             roles: vec![Role::Admin],
             expires_at: None,

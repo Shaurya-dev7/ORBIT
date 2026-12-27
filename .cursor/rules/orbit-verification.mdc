@@ -1,0 +1,13 @@
+---
+description: ORBIT verification & adversarial critic rules before finishing any change
+alwaysApply: true
+---
+
+# ORBIT Verification & Critic Checklist
+
+1. Never trust mocked frontend `fetch` tests alone for auth, routing, or key-creation flows.
+2. Whenever modifying `crates/orbit-api`, `cloud/worker`, or `cloud/src`:
+   - Run `npm run check:guardrails` and `npm run smoke:e2e`.
+   - If Playwright MCP is connected and local dev (`http://localhost:3000`) is running, open the actual changed page, execute the user flow end-to-end, assert `0` console errors, `0` unexpected `4xx/5xx` network requests, and `0` raw `orb_proj_` / `orb_ws_` secrets rendered in page text.
+3. Always search the entire repo for legacy/duplicate views (e.g., older routes in `cloud/src/App.tsx`) whenever replacing a UI component.
+4. Always test backend handlers under a non-`default` tenant (`AuthMode::ApiKey`), never only `AuthMode::Local`.

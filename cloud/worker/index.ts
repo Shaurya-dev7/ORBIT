@@ -782,6 +782,98 @@ async function handleCloudRequestInner(
     });
   }
 
+  if (path === "/api/v1" || path.startsWith("/api/v1/")) {
+    const subPath = path === "/api/v1" ? "" : path.slice("/api/v1".length);
+    if (subPath === "/admin" || subPath.startsWith("/admin/")) {
+      return errorResponse(
+        "ADMIN_ROUTE_FORBIDDEN",
+        "Admin routes are not exposed on the customer Cloud API.",
+        403,
+      );
+    }
+
+    const base = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
+    const targetUrl = `${base}/v1${subPath}${url.search}`;
+    const isHealth =
+      req.method === "GET" &&
+      (subPath === "/health" || subPath === "/health/live" || subPath === "/health/ready");
+
+    const forwardHeaders = new Headers();
+    const allowlist = [
+      "authorization",
+      "x-orbit-api-key",
+      "content-type",
+      "accept",
+      "x-orbit-project",
+      "x-orbit-role",
+      "x-orbit-context-from",
+      "x-orbit-task-id",
+      "x-orbit-attempt-epoch",
+      "idempotency-key",
+    ];
+    for (const h of allowlist) {
+      const val = req.headers.get(h);
+      if (val !== null) forwardHeaders.set(h, val);
+    }
+
+    if (!isHealth) {
+      const authHeader = req.headers.get("authorization") ?? "";
+      const bearer = authHeader.toLowerCase().startsWith("bearer ")
+        ? authHeader.slice(7).trim()
+        : "";
+      const apiKeyHeader = (req.headers.get("x-orbit-api-key") ?? "").trim();
+      const token = bearer || apiKeyHeader;
+      if (!token.startsWith("orb_")) {
+        return new Response(
+          JSON.stringify({
+            error: "ORBIT_API_KEY_REQUIRED",
+            code: "ORBIT_API_KEY_REQUIRED",
+            message: "Provide a valid Authorization: Bearer orb_... or X-Orbit-Api-Key header.",
+          }),
+          {
+            status: 401,
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "www-authenticate": 'Bearer realm="ORBIT"',
+              "cache-control": "private, no-store",
+              "x-robots-tag": "noindex, nofollow",
+            },
+          },
+        );
+      }
+      if (!forwardHeaders.has("authorization")) {
+        forwardHeaders.set("authorization", `Bearer ${token}`);
+      }
+    }
+
+    const hasBody = req.method !== "GET" && req.method !== "HEAD";
+    const bodyBuf = hasBody ? await req.arrayBuffer() : undefined;
+    const upstream = await fetchFn(targetUrl, {
+      method: req.method,
+      headers: forwardHeaders,
+      ...(hasBody ? { body: bodyBuf } : {}),
+    });
+
+    const respHeaders = new Headers();
+    const ct = upstream.headers.get("content-type");
+    if (ct) respHeaders.set("content-type", ct);
+    const cc = upstream.headers.get("cache-control");
+    if (cc) respHeaders.set("cache-control", cc);
+    const rid = upstream.headers.get("x-request-id");
+    if (rid) respHeaders.set("x-request-id", rid);
+    upstream.headers.forEach((value, key) => {
+      if (key.toLowerCase().startsWith("x-orbit-")) {
+        respHeaders.set(key, value);
+      }
+    });
+    respHeaders.set("x-robots-tag", "noindex, nofollow");
+
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: respHeaders,
+    });
+  }
+
   const authResult = await authenticateRequest(req, env, fetchFn);
   if (authResult instanceof Response) {
     return authResult;
@@ -1562,7 +1654,64 @@ async function handleCloudRequestInner(
 
   if (
     path.startsWith("/api/cloud/api-keys/") &&
+    path.endsWith("/reveal") &&
+    req.method === "POST"
+  ) {
+    const keyId = decodeURIComponent(
+      path.slice("/api/cloud/api-keys/".length, -"/reveal".length).trim(),
+    );
+    if (await isProtectedInternalKeyId(env, user, keyId, fetchFn)) {
+      return errorResponse(
+        "INTERNAL_KEY_PROTECTED",
+        "Internal portal system keys cannot be revealed.",
+        403,
+      );
+    }
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenants/${encodeURIComponent(user.tenantId)}/api-keys/${encodeURIComponent(keyId)}/reveal`,
+      { method: "POST" },
+      fetchFn,
+    );
+    const resp = jsonResponse(await r.json().catch(() => ({})), r.status);
+    resp.headers.set("cache-control", "no-store");
+    return resp;
+  }
+
+  if (
+    path.startsWith("/api/cloud/api-keys/") &&
+    path.endsWith("/rotate") &&
+    req.method === "POST"
+  ) {
+    const keyId = decodeURIComponent(
+      path.slice("/api/cloud/api-keys/".length, -"/rotate".length).trim(),
+    );
+    if (await isProtectedInternalKeyId(env, user, keyId, fetchFn)) {
+      return errorResponse(
+        "INTERNAL_KEY_PROTECTED",
+        "Internal portal system keys cannot be rotated.",
+        403,
+      );
+    }
+    const bodyText = await req.text();
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenants/${encodeURIComponent(user.tenantId)}/api-keys/${encodeURIComponent(keyId)}/rotate`,
+      { method: "POST", body: bodyText || JSON.stringify({ revoke_old: true }) },
+      fetchFn,
+    );
+    const resp = jsonResponse(await r.json().catch(() => ({})), r.status);
+    resp.headers.set("cache-control", "no-store");
+    return resp;
+  }
+
+  if (
+    path.startsWith("/api/cloud/api-keys/") &&
     !path.endsWith("/revoke") &&
+    !path.endsWith("/reveal") &&
+    !path.endsWith("/rotate") &&
     req.method === "PATCH"
   ) {
     const keyId = decodeURIComponent(path.slice("/api/cloud/api-keys/".length)).trim();
@@ -1740,6 +1889,20 @@ async function handleCloudRequestInner(
       });
     }
 
+    if (path.endsWith("/logs") && req.method === "GET") {
+      const projectId = decodeURIComponent(
+        path.slice("/api/cloud/projects/".length, -"/logs".length),
+      );
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}/logs${url.search}`,
+        { method: "GET" },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
+    }
+
     if (path.endsWith("/memory")) {
       const projectId = decodeURIComponent(
         path.slice("/api/cloud/projects/".length, -"/memory".length),
@@ -1754,6 +1917,30 @@ async function handleCloudRequestInner(
         );
         return jsonResponse(await r.json().catch(() => ({})), r.status);
       }
+      if (req.method === "POST") {
+        const bodyText = await req.text();
+        let parsed: Record<string, unknown>;
+        try {
+          parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+        } catch {
+          return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
+        }
+        const r = await orbitTenantFetch(
+          env,
+          user,
+          `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}/memory`,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              key: parsed.key,
+              value: parsed.value,
+              pinned: typeof parsed.pinned === "boolean" ? parsed.pinned : undefined,
+            }),
+          },
+          fetchFn,
+        );
+        return jsonResponse(await r.json().catch(() => ({})), r.status);
+      }
       if (req.method === "DELETE") {
         const r = await orbitTenantFetch(
           env,
@@ -1764,6 +1951,25 @@ async function handleCloudRequestInner(
         );
         return jsonResponse(await r.json().catch(() => ({})), r.status);
       }
+    }
+
+    const memKeyIdx = path.indexOf("/memory/");
+    if (memKeyIdx !== -1 && req.method === "DELETE") {
+      const projectId = decodeURIComponent(
+        path.slice("/api/cloud/projects/".length, memKeyIdx),
+      );
+      const memKey = decodeURIComponent(path.slice(memKeyIdx + "/memory/".length));
+      if (!memKey || memKey.includes("/") || memKey.includes("..")) {
+        return errorResponse("INVALID_INPUT", "Invalid memory key.", 400);
+      }
+      const r = await orbitTenantFetch(
+        env,
+        user,
+        `/v1/tenants/${encodeURIComponent(user.tenantId)}/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(memKey)}`,
+        { method: "DELETE" },
+        fetchFn,
+      );
+      return jsonResponse(await r.json().catch(() => ({})), r.status);
     }
 
     const projectId = decodeURIComponent(path.slice("/api/cloud/projects/".length));

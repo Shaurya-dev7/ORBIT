@@ -13,6 +13,10 @@ const extraGraphNodes = [
 
 const tocItems = [
   { id: "error-search-panel", label: "Filter & Search" },
+  { id: "PROVIDER_KEY_MISSING", label: "PROVIDER_KEY_MISSING" },
+  { id: "PROJECT_KEY_NOT_PINNED", label: "PROJECT_KEY_NOT_PINNED" },
+  { id: "ROLE_NOT_MAPPED", label: "ROLE_NOT_MAPPED" },
+  { id: "HANDOFF_RUN_NOT_FOUND", label: "HANDOFF_RUN_NOT_FOUND" },
   { id: "outcome-unknown", label: "OUTCOME_UNKNOWN" },
   { id: "stale-epoch", label: "STALE_EPOCH" },
   { id: "tenant-credits-exhausted", label: "TENANT_CREDITS_EXHAUSTED" },
@@ -23,9 +27,9 @@ const tocItems = [
 
 <DocsLayout
   title="Error Encyclopedia & AI Fixes — ORBIT"
-  description="Searchable catalog of 53 real ORBIT kernel, BYOK, billing, MCP, and proxy errors with plain-English explanations, human steps, and 1-click AI Fix Prompts."
+  description={`Searchable catalog of ${ORBIT_ERRORS.length} real ORBIT kernel, BYOK, routing, handoff, billing, and MCP errors with plain-English fixes and 1-click AI Fix Prompts.`}
   path="/docs/errors/"
-  breadcrumbCurrent="Errors (53 Codes)"
+  breadcrumbCurrent={`Errors (${ORBIT_ERRORS.length} Codes)`}
   tocItems={tocItems}
   breadcrumbs={[
     { name: "Home", path: "/" },
@@ -94,6 +98,7 @@ const tocItems = [
         style="display: grid; gap: 0.75rem;"
       >
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+          <span id={err.code} class="sr-only" aria-hidden="true"></span>
           <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
             <span class="mono" style="font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: var(--bg-trench); border: 1px solid var(--border-strong); color: var(--docs-accent);">
               HTTP {err.httpStatus}
@@ -102,6 +107,11 @@ const tocItems = [
             <span class="mono" style="font-size: 0.72rem; color: var(--docs-muted); text-transform: uppercase;">
               [{err.severity}]
             </span>
+            {err.zeroCharge && (
+              <span class="mono" style="font-size: 0.7rem; padding: 0.16rem 0.48rem; border-radius: 999px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #34d399;">
+                retryable: false · $0.00 charged / zero upstream call
+              </span>
+            )}
           </div>
           <button
             type="button"
