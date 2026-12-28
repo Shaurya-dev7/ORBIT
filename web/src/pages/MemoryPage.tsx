@@ -185,12 +185,14 @@ export default function MemoryPage() {
             <span className="font-mono tabular-nums">
               {result.total_hits} {result.total_hits === 1 ? "hit" : "hits"} for &ldquo;{result.query}&rdquo;
             </span>
-            {result.tainted_by_results && (
-              <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2 py-0.5 text-[11px] text-[#FBBF24]">
-                <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.5} />
-                Tainted results ({result.taint_sources.length} sources)
-              </span>
-            )}
+            {result.task_taint &&
+              Array.isArray((result.task_taint as { sources?: unknown[] }).sources) &&
+              ((result.task_taint as { sources?: unknown[] }).sources?.length ?? 0) > 0 && (
+                <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/30 bg-[#F59E0B]/10 px-2 py-0.5 text-[11px] text-[#FBBF24]">
+                  <ShieldAlert className="h-3.5 w-3.5" strokeWidth={1.5} />
+                  Tainted results ({(result.task_taint as { sources: unknown[] }).sources.length} sources)
+                </span>
+              )}
           </div>
 
           {result.hits.length === 0 ? (
@@ -201,7 +203,7 @@ export default function MemoryPage() {
           ) : (
             <div className="space-y-3">
               {result.hits.map((hit: StateSearchHitDto) => {
-                const rowId = `${hit.scope}:${hit.scope_id}:${hit.key}:${hit.version}`;
+                const rowId = `${hit.scope_kind}:${hit.scope_id}:${hit.key}:${hit.version}`;
                 const expanded = Boolean(expandedKeys[rowId]);
                 const tainted = isHitTainted(hit.taint_state);
                 return (
@@ -238,9 +240,6 @@ export default function MemoryPage() {
                       </div>
 
                       <div className="flex items-center gap-3 font-mono text-[11px] text-[#94A3B8] tabular-nums">
-                        {hit.bm25_score != null && (
-                          <span>BM25: {hit.bm25_score.toFixed(3)}</span>
-                        )}
                         {hit.vector_score != null && (
                           <span>Vec: {hit.vector_score.toFixed(3)}</span>
                         )}

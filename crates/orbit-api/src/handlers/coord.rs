@@ -336,7 +336,12 @@ pub async fn list_shared_state(
     };
     let rows = state
         .store
-        .list_shared_state(scope, effective_scope_id, OffsetDateTime::now_utc())
+        .list_shared_state_for_tenant(
+            &principal.tenant_id,
+            scope,
+            effective_scope_id,
+            OffsetDateTime::now_utc(),
+        )
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
     Ok(Json(
@@ -570,6 +575,7 @@ pub async fn get_shared_state(
             scope,
             scope_id: effective_scope_id,
             key: stored_key,
+            tenant_id: Some(principal.tenant_id.clone()),
             caller,
             now: OffsetDateTime::now_utc(),
         })
@@ -676,6 +682,7 @@ pub async fn delete_shared_state(
             scope_id: effective_scope_id,
             key: stored_key,
             expected_version,
+            tenant_id: Some(principal.tenant_id.clone()),
             caller,
             now: OffsetDateTime::now_utc(),
         })

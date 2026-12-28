@@ -173,29 +173,57 @@ impl SqliteStore {
     pub(super) async fn verify_admin_audit_log_impl(
         &self,
     ) -> Result<AdminAuditVerifyReport, StateError> {
-        let rows = sqlx::query(
-            "SELECT seq_id, entry_id, actor, actor_ip, action, target_tenant_id, target_resource, reason, before_json, after_json, prev_hash, entry_hash, created_at
-             FROM admin_audit_log
-             ORDER BY seq_id ASC",
-        )
-        .fetch_all(self.reader_pool())
-        .await?;
+        let mut last_seq_id: i64 = 0;
+        let mut total_entries: u64 = 0;
+        let mut prev_hash = ADMIN_AUDIT_GENESIS_HASH.to_string();
+        let mut first_broken_seq_id: Option<i64> = None;
 
-        let entries: Vec<AdminAuditEntry> = rows
-            .iter()
-            .map(row_to_admin_audit)
-            .collect::<Result<_, _>>()?;
-        let total_entries = entries.len() as u64;
-        let latest_hash = entries
-            .last()
-            .map(|e| e.entry_hash.clone())
-            .unwrap_or_else(|| ADMIN_AUDIT_GENESIS_HASH.to_string());
-        let first_broken_seq_id = find_first_broken_audit_seq_id(&entries);
+        loop {
+            let rows = sqlx::query(
+                "SELECT seq_id, entry_id, actor, actor_ip, action, target_tenant_id, target_resource, reason, before_json, after_json, prev_hash, entry_hash, created_at
+                 FROM admin_audit_log
+                 WHERE seq_id > ?1
+                 ORDER BY seq_id ASC
+                 LIMIT 1000",
+            )
+            .bind(last_seq_id)
+            .fetch_all(self.reader_pool())
+            .await?;
+
+            if rows.is_empty() {
+                break;
+            }
+            let batch_len = rows.len();
+            let entries: Vec<AdminAuditEntry> = rows
+                .iter()
+                .map(row_to_admin_audit)
+                .collect::<Result<_, _>>()?;
+            if let Some(last) = entries.last() {
+                last_seq_id = last.seq_id;
+            }
+            total_entries += entries.len() as u64;
+            if first_broken_seq_id.is_none() {
+                if let Some(first) = entries.first() {
+                    if first.prev_hash != prev_hash {
+                        first_broken_seq_id = Some(first.seq_id);
+                    }
+                }
+            }
+            if first_broken_seq_id.is_none() {
+                first_broken_seq_id = find_first_broken_audit_seq_id(&entries);
+            }
+            if let Some(last) = entries.last() {
+                prev_hash = last.entry_hash.clone();
+            }
+            if batch_len < 1000 {
+                break;
+            }
+        }
 
         Ok(AdminAuditVerifyReport {
             verified: first_broken_seq_id.is_none(),
             total_entries,
-            latest_hash,
+            latest_hash: prev_hash,
             first_broken_seq_id,
         })
     }

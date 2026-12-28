@@ -1313,9 +1313,17 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     "off" | "disabled" => {
                         cfg.enabled = false;
                     }
-                    "mask" => {
+                    "mask" | "redact" => {
                         cfg.enabled = true;
                         cfg.action = orbit_core::PiiAction::Mask;
+                    }
+                    "hash" => {
+                        cfg.enabled = true;
+                        cfg.action = orbit_core::PiiAction::Hash;
+                    }
+                    "tokenize" => {
+                        cfg.enabled = true;
+                        cfg.action = orbit_core::PiiAction::Tokenize;
                     }
                     "refuse" => {
                         cfg.enabled = true;
@@ -1326,7 +1334,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
             if let Some(ref preset) = guardrails.pii_preset {
                 cfg.preset = match preset.trim().to_ascii_lowercase().as_str() {
-                    "dpdp" => orbit_core::PiiRegionPreset::Dpdp,
+                    "dpdp" | "india_dpdp" => orbit_core::PiiRegionPreset::Dpdp,
                     "gdpr" => orbit_core::PiiRegionPreset::Gdpr,
                     "hipaa" => orbit_core::PiiRegionPreset::Hipaa,
                     "ccpa" => orbit_core::PiiRegionPreset::Ccpa,
@@ -2695,6 +2703,13 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         eff_cfg.context_window_tokens = reg_win;
                     }
                 }
+                let tools_overhead =
+                    crate::compaction::estimate_tools_schema_tokens(upstream_body.get("tools"));
+                let configured_window = eff_cfg.context_window_tokens.max(1);
+                eff_cfg.context_window_tokens = configured_window
+                    .saturating_sub(tools_overhead)
+                    .max(1)
+                    .min(configured_window);
                 let last_cache_ratio = self
                     .task_cache_stats
                     .lock()
@@ -2720,6 +2735,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             "messages".to_string(),
                             serde_json::Value::Array(compacted_msgs),
                         );
+                    }
+                    if let Ok(mut stats) = self.task_cache_stats.lock() {
+                        stats.remove(&req.task_id);
                     }
                     compaction_stage = Some(comp_resp.stage);
                     compaction_tokens_saved = comp_resp.tokens_saved;
@@ -3728,30 +3746,35 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
         }
 
+        let mut inbound_pii_err: Option<CoreError> = None;
         if pii_cfg.enabled && pii_cfg.scan_inbound {
-            if let Ok(counts) =
-                scan_completion_for_pii(&mut parsed_json, &pii_cfg, Some(&mut pii_vault))
-            {
-                let tot: usize = counts.values().sum();
-                if tot > 0 {
-                    pii_redacted_count += tot;
-                    let _ = self
-                        .store
-                        .record_event(RecordEventParams {
-                            ts: OffsetDateTime::now_utc(),
-                            workflow_id: wf_id,
-                            task_id: Some(req.task_id),
-                            attempt_epoch: Some(req.attempt_epoch),
-                            execution_mode: exec_mode,
-                            kind: EventKind::PiiRedacted,
-                            detail: serde_json::json!({
-                                "direction": "inbound",
-                                "action": pii_cfg.action,
-                                "redactions_by_entity": counts,
-                            }),
-                        })
-                        .await;
-                }
+            let counts =
+                match scan_completion_for_pii(&mut parsed_json, &pii_cfg, Some(&mut pii_vault)) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        inbound_pii_err = Some(e);
+                        std::collections::BTreeMap::new()
+                    }
+                };
+            let tot: usize = counts.values().sum();
+            if tot > 0 {
+                pii_redacted_count += tot;
+                let _ = self
+                    .store
+                    .record_event(RecordEventParams {
+                        ts: OffsetDateTime::now_utc(),
+                        workflow_id: wf_id,
+                        task_id: Some(req.task_id),
+                        attempt_epoch: Some(req.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::PiiRedacted,
+                        detail: serde_json::json!({
+                            "direction": "inbound",
+                            "action": pii_cfg.action,
+                            "redactions_by_entity": counts,
+                        }),
+                    })
+                    .await;
             }
         }
 
@@ -3806,6 +3829,27 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             let mut b = self.budget.lock().await;
             b.settle(res_id, actual_delta)?
         };
+
+        // Never expose, cache, or checkpoint blocked inbound PII; settle incurred cost first.
+        if let Some(pii_err) = inbound_pii_err {
+            let _ = self
+                .store
+                .record_event(RecordEventParams {
+                    ts: OffsetDateTime::now_utc(),
+                    workflow_id: wf_id,
+                    task_id: Some(req.task_id),
+                    attempt_epoch: Some(req.attempt_epoch),
+                    execution_mode: exec_mode,
+                    kind: EventKind::PiiRedacted,
+                    detail: serde_json::json!({
+                        "direction": "inbound",
+                        "action": pii_cfg.action,
+                        "blocked": true,
+                    }),
+                })
+                .await;
+            return Err(pii_err.into());
+        }
 
         let settle_now = OffsetDateTime::now_utc();
         let step_key_for_event = req.step_key.clone();
@@ -3913,11 +3957,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
             guard.insert(req.task_id, (cached_prompt_tokens, cache_hit_ratio));
         }
-        let sticky_provider_used = preferred_provider.as_deref() == Some(active_provider.as_str());
+        let sticky_provider_used = exclude_provider.is_none()
+            && preferred_provider.as_deref() == Some(active_provider.as_str());
         if let Some(ref aff_key) = affinity_key_opt {
             if let Ok(mut guard) = self.prefix_affinity.lock() {
                 if guard.len() >= 4096 && !guard.contains_key(aff_key) {
-                    guard.clear();
+                    if let Some(evict_key) = guard.keys().next().cloned() {
+                        guard.remove(&evict_key);
+                    }
                 }
                 guard.insert(aff_key.clone(), active_provider.clone());
             }
@@ -5031,41 +5078,75 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         eff_cfg.context_window_tokens = reg_win;
                     }
                 }
+                let tools_overhead =
+                    crate::compaction::estimate_tools_schema_tokens(upstream_body.get("tools"));
+                let configured_window = eff_cfg.context_window_tokens.max(1);
+                eff_cfg.context_window_tokens = configured_window
+                    .saturating_sub(tools_overhead)
+                    .max(1)
+                    .min(configured_window);
                 let last_cache_ratio = self
                     .task_cache_stats
                     .lock()
                     .ok()
                     .and_then(|m| m.get(&req.task_id).map(|(_, r)| *r));
-                if let Ok((comp_resp, compacted_msgs)) =
-                    crate::compaction::compact_messages_with_artifacts_and_cache(
-                        self.store.as_ref(),
-                        art_store.as_ref(),
-                        wf_id,
-                        req.task_id,
-                        req.attempt_epoch,
-                        exec_mode,
-                        &msgs,
-                        &eff_cfg,
-                        last_cache_ratio,
-                        now,
-                    )
-                    .await
+                match crate::compaction::compact_messages_with_artifacts_and_cache(
+                    self.store.as_ref(),
+                    art_store.as_ref(),
+                    wf_id,
+                    req.task_id,
+                    req.attempt_epoch,
+                    exec_mode,
+                    &msgs,
+                    &eff_cfg,
+                    last_cache_ratio,
+                    now,
+                )
+                .await
                 {
-                    if comp_resp.stage != "none" {
-                        if let Some(obj) = upstream_body.as_object_mut() {
-                            obj.insert(
-                                "messages".to_string(),
-                                serde_json::Value::Array(compacted_msgs),
-                            );
+                    Ok((comp_resp, compacted_msgs)) => {
+                        if comp_resp.stage != "none" {
+                            if let Some(obj) = upstream_body.as_object_mut() {
+                                obj.insert(
+                                    "messages".to_string(),
+                                    serde_json::Value::Array(compacted_msgs),
+                                );
+                            }
+                            if let Ok(mut stats) = self.task_cache_stats.lock() {
+                                stats.remove(&req.task_id);
+                            }
+                            compaction_tokens_saved = comp_resp.tokens_saved;
+                            compaction_stage = Some(comp_resp.stage);
                         }
-                        compaction_tokens_saved = comp_resp.tokens_saved;
-                        compaction_stage = Some(comp_resp.stage);
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            task_id = %req.task_id,
+                            error = %err,
+                            "streaming context compaction failed; continuing uncompacted"
+                        );
                     }
                 }
             }
         }
 
-        // Bidirectional PII Outbound Scan (Pre-Egress) for Streaming
+        let handoff_tenant_id = self
+            .store
+            .get_task_tenant(req.task_id)
+            .await?
+            .unwrap_or_default();
+        let (context_applied, context_taint) = self
+            .resolve_and_inject_handoff(
+                &handoff_tenant_id,
+                project_ctx.as_ref(),
+                &mut upstream_body,
+                req.task_id,
+                now,
+            )
+            .await?;
+
+        // Bidirectional PII Outbound Scan (Pre-Egress) for Streaming — runs AFTER handoff injection
+        // so any PII carried inside injected handoff context is scanned too.
         let tenant_id = self.resolve_task_tenant_id(req.task_id).await;
         let pii_cfg = self.effective_pii_policy_for_tenant(&tenant_id).await;
         let mut pii_vault_out = orbit_core::PiiTokenVault::new();
@@ -5098,21 +5179,6 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
             }
         }
-
-        let handoff_tenant_id = self
-            .store
-            .get_task_tenant(req.task_id)
-            .await?
-            .unwrap_or_default();
-        let (context_applied, context_taint) = self
-            .resolve_and_inject_handoff(
-                &handoff_tenant_id,
-                project_ctx.as_ref(),
-                &mut upstream_body,
-                req.task_id,
-                now,
-            )
-            .await?;
 
         // 5. Atomic Budget Pre-Reservation (INV-04)
         let req_bytes_len = serde_json::to_vec(&upstream_body)
@@ -5630,17 +5696,24 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                             }
                                         };
                                         if let Some(ref mut scrubber) = pii_scrubber {
-                                            if let Ok(clean_frames) = scrubber.push_bytes(
+                                            match scrubber.push_bytes(
                                                 &redacted_tail,
                                                 &pii_cfg_stream,
                                                 &mut pii_vault_in,
                                             ) {
-                                                for cf in clean_frames {
-                                                    acc.push_chunk(&cf);
-                                                    if tx.send(Ok(cf)).await.is_err() {
-                                                        stream_ok = false;
-                                                        break;
+                                                Ok(clean_frames) => {
+                                                    for cf in clean_frames {
+                                                        acc.push_chunk(&cf);
+                                                        if tx.send(Ok(cf)).await.is_err() {
+                                                            stream_ok = false;
+                                                            break;
+                                                        }
                                                     }
+                                                }
+                                                Err(e) => {
+                                                    let _ =
+                                                        tx.send(Err(GatewayError::Core(e))).await;
+                                                    stream_ok = false;
                                                 }
                                             }
                                         } else {
@@ -5990,7 +6063,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     if let Some(ref aff_key) = affinity_key_opt {
                         if let Ok(mut guard) = self.prefix_affinity.lock() {
                             if guard.len() >= 4096 && !guard.contains_key(aff_key) {
-                                guard.clear();
+                                if let Some(evict_key) = guard.keys().next().cloned() {
+                                    guard.remove(&evict_key);
+                                }
                             }
                             guard.insert(aff_key.clone(), active_provider_res.clone());
                         }
@@ -6379,6 +6454,22 @@ fn scan_messages_for_pii(
                 _ => {}
             }
         }
+        if let Some(tcs) = msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
+            for tc in tcs {
+                if let Some(args) = tc
+                    .pointer("/function/arguments")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                {
+                    let res =
+                        orbit_core::scan_and_transform_text(&args, cfg, vault.as_deref_mut())?;
+                    if res.total_redactions > 0 {
+                        tc["function"]["arguments"] =
+                            serde_json::Value::String(res.transformed_text);
+                        merge_pii_counts(&mut totals, res.redactions_by_entity);
+                    }
+                }
+            }
+        }
     }
     Ok(totals)
 }
@@ -6389,34 +6480,53 @@ fn scan_completion_for_pii(
     mut vault: Option<&mut orbit_core::PiiTokenVault>,
 ) -> Result<std::collections::BTreeMap<orbit_core::PiiEntityKind, usize>, CoreError> {
     let mut totals = std::collections::BTreeMap::new();
-    let Some(msg) = body
-        .get_mut("choices")
-        .and_then(|v| v.as_array_mut())
-        .and_then(|a| a.first_mut())
-        .and_then(|c| c.get_mut("message"))
-    else {
-        return Ok(totals);
-    };
-    for field in ["content", "reasoning_content", "reasoning", "thinking"] {
-        if let Some(s) = msg.get(field).and_then(|v| v.as_str()).map(str::to_string) {
-            let res = orbit_core::scan_and_transform_text(&s, cfg, vault.as_deref_mut())?;
-            if res.total_redactions > 0 {
-                msg[field] = serde_json::Value::String(res.transformed_text);
-                merge_pii_counts(&mut totals, res.redactions_by_entity);
+    if let Some(choices) = body.get_mut("choices").and_then(|v| v.as_array_mut()) {
+        for choice in choices {
+            let Some(msg) = choice.get_mut("message") else {
+                continue;
+            };
+            for field in ["content", "reasoning_content", "reasoning", "thinking"] {
+                if let Some(s) = msg.get(field).and_then(|v| v.as_str()).map(str::to_string) {
+                    let res = orbit_core::scan_and_transform_text(&s, cfg, vault.as_deref_mut())?;
+                    if res.total_redactions > 0 {
+                        msg[field] = serde_json::Value::String(res.transformed_text);
+                        merge_pii_counts(&mut totals, res.redactions_by_entity);
+                    }
+                }
+            }
+            if let Some(tcs) = msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
+                for tc in tcs {
+                    if let Some(args) = tc
+                        .pointer("/function/arguments")
+                        .and_then(|v| v.as_str().map(str::to_string))
+                    {
+                        let res =
+                            orbit_core::scan_and_transform_text(&args, cfg, vault.as_deref_mut())?;
+                        if res.total_redactions > 0 {
+                            tc["function"]["arguments"] =
+                                serde_json::Value::String(res.transformed_text);
+                            merge_pii_counts(&mut totals, res.redactions_by_entity);
+                        }
+                    }
+                }
             }
         }
     }
-    if let Some(tcs) = msg.get_mut("tool_calls").and_then(|v| v.as_array_mut()) {
-        for tc in tcs {
-            if let Some(args) = tc
-                .pointer("/function/arguments")
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-            {
-                let res = orbit_core::scan_and_transform_text(&args, cfg, vault.as_deref_mut())?;
-                if res.total_redactions > 0 {
-                    tc["function"]["arguments"] = serde_json::Value::String(res.transformed_text);
-                    merge_pii_counts(&mut totals, res.redactions_by_entity);
+    if let Some(outputs) = body.get_mut("output").and_then(|v| v.as_array_mut()) {
+        for item in outputs {
+            if let Some(content) = item.get_mut("content").and_then(|v| v.as_array_mut()) {
+                for part in content {
+                    if let Some(txt) = part
+                        .get("text")
+                        .and_then(|v| v.as_str().map(str::to_string))
+                    {
+                        let res =
+                            orbit_core::scan_and_transform_text(&txt, cfg, vault.as_deref_mut())?;
+                        if res.total_redactions > 0 {
+                            part["text"] = serde_json::Value::String(res.transformed_text);
+                            merge_pii_counts(&mut totals, res.redactions_by_entity);
+                        }
+                    }
                 }
             }
         }

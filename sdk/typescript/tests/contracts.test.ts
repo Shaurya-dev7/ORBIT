@@ -26,7 +26,7 @@ test("OrbitClient wire contracts match orbit-api router and handlers", async () 
           total_hits: 1,
           hits: [
             {
-              scope: "workflow",
+              scope_kind: "workflow",
               scope_id: "wf-1",
               key: "design_doc",
               version: 1,
@@ -34,14 +34,13 @@ test("OrbitClient wire contracts match orbit-api router and handlers", async () 
               tags: ["billing"],
               snippet: "...billing service...",
               score: 1.5,
-              offloaded: false,
+              byte_len: 120,
               artifact_ref: null,
               taint_state: { status: "clean" },
               updated_at: "2026-12-20T00:00:00Z",
             },
           ],
-          tainted_by_results: false,
-          taint_sources: [],
+          task_taint: null,
         }),
       );
       return;

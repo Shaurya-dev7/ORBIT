@@ -599,6 +599,13 @@ const extraGraphNodes = [
             }
             return;
           }
+          const errData = (await res.json().catch(() => ({}))) as { message?: string };
+          if (statusEl) {
+            statusEl.textContent = errData.message
+              ? `Submission failed (${res.status}): ${errData.message}`
+              : `Submission failed (HTTP ${res.status}). Please try again or email support.`;
+          }
+          return;
         } catch {
           // Fall through to mailto/clipboard fallback
         } finally {

@@ -515,7 +515,8 @@ impl SqliteStore {
         let rows = sqlx::query(
             "SELECT barrier_id, barrier_key, status, result_json
              FROM barriers WHERE owner_task_id = ?1 AND status != 'waiting'
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC
+             LIMIT 1000",
         )
         .bind(owner_task_id.as_uuid().to_string())
         .fetch_all(&self.reader_pool)
@@ -543,17 +544,32 @@ impl SqliteStore {
         let (_ns, _read_cap, _write_cap) =
             validate_state_key_and_namespace(params.scope, &params.scope_id, &params.key)?;
 
-        let row_opt = sqlx::query(
-            "SELECT scope_kind, scope_id, state_key, version, acl_json, conflict_policy,
-                    payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at
-             FROM shared_state
-             WHERE scope_kind = ?1 AND scope_id = ?2 AND state_key = ?3",
-        )
-        .bind(params.scope.as_str())
-        .bind(&params.scope_id)
-        .bind(&params.key)
-        .fetch_optional(&self.reader_pool)
-        .await?;
+        let row_opt = if let Some(ref tid) = params.tenant_id {
+            sqlx::query(
+                "SELECT scope_kind, scope_id, state_key, version, acl_json, conflict_policy,
+                        payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at
+                 FROM shared_state
+                 WHERE scope_kind = ?1 AND scope_id = ?2 AND state_key = ?3 AND tenant_id = ?4",
+            )
+            .bind(params.scope.as_str())
+            .bind(&params.scope_id)
+            .bind(&params.key)
+            .bind(tid.as_str())
+            .fetch_optional(&self.reader_pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT scope_kind, scope_id, state_key, version, acl_json, conflict_policy,
+                        payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at
+                 FROM shared_state
+                 WHERE scope_kind = ?1 AND scope_id = ?2 AND state_key = ?3",
+            )
+            .bind(params.scope.as_str())
+            .bind(&params.scope_id)
+            .bind(&params.key)
+            .fetch_optional(&self.reader_pool)
+            .await?
+        };
 
         let mut reader_principals: Vec<String> = params.caller.principals.clone();
         let mut caller_task: Option<StoredTask> = None;
@@ -648,13 +664,48 @@ impl SqliteStore {
              FROM shared_state
              WHERE (?1 IS NULL OR scope_kind = ?1)
                AND (?2 IS NULL OR scope_id = ?2)
-             ORDER BY scope_kind ASC, scope_id ASC, state_key ASC",
+             ORDER BY scope_kind ASC, scope_id ASC, state_key ASC
+             LIMIT 1000",
         )
         .bind(scope_str)
         .bind(scope_id)
         .fetch_all(&self.reader_pool)
         .await?;
 
+        Self::map_shared_state_summary_rows(rows, now)
+    }
+
+    pub(super) async fn list_shared_state_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
+        let scope_str = scope.map(|s| s.as_str().to_string());
+        let rows = sqlx::query(
+            "SELECT scope_kind, scope_id, state_key, version, conflict_policy,
+                    payload_ref_json, expires_at, updated_at, summary, tags_json
+             FROM shared_state
+             WHERE tenant_id = ?1
+               AND (?2 IS NULL OR scope_kind = ?2)
+               AND (?3 IS NULL OR scope_id = ?3)
+             ORDER BY scope_kind ASC, scope_id ASC, state_key ASC
+             LIMIT 1000",
+        )
+        .bind(tenant_id.as_str())
+        .bind(scope_str)
+        .bind(scope_id)
+        .fetch_all(&self.reader_pool)
+        .await?;
+
+        Self::map_shared_state_summary_rows(rows, now)
+    }
+
+    fn map_shared_state_summary_rows(
+        rows: Vec<SqliteRow>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
         let mut out = Vec::new();
         for r in rows {
             let exp_str: Option<String> = r.try_get("expires_at")?;
@@ -700,9 +751,12 @@ impl SqliteStore {
         let (_ns, _read_cap, _write_cap) =
             validate_state_key_and_namespace(params.scope, &params.scope_id, &params.key)?;
 
-        let existing_policy = self
-            .peek_state_policy(params.scope, &params.scope_id, &params.key)
-            .await?;
+        let existing_policy = if params.conflict_policy.is_some() {
+            None
+        } else {
+            self.peek_state_policy(params.scope, &params.scope_id, &params.key)
+                .await?
+        };
         let use_queue_lock = params.conflict_policy == Some(ConflictPolicy::SerializeQueue)
             || (params.conflict_policy.is_none()
                 && existing_policy == Some(ConflictPolicy::SerializeQueue));
@@ -805,6 +859,7 @@ impl SqliteStore {
             &params.scope_id,
             &params.key,
             params.expected_version,
+            params.tenant_id.as_ref(),
             &auth,
             params.now,
         )
@@ -942,6 +997,7 @@ impl SqliteStore {
                         scope_id,
                         key,
                         *expected_version,
+                        params.tenant_id.as_ref(),
                         &auth,
                         params.now,
                     )
@@ -986,7 +1042,8 @@ impl SqliteStore {
                AND (?2 IS NULL OR scope_kind = ?2)
                AND (?3 IS NULL OR scope_id = ?3)
                AND (?4 IS NULL OR state_key = ?4)
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC
+             LIMIT 10000",
         )
         .bind(wf_str)
         .bind(scope_str)
@@ -2465,7 +2522,8 @@ impl SqliteStore {
              WHERE status IN ('dead_lettered', 'expired')
                AND (?1 IS NULL OR workflow_id = ?1)
                AND (?2 IS NULL OR recipient_mailbox = ?2)
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC
+             LIMIT 1000",
         )
         .bind(wf_str)
         .bind(mailbox_id)

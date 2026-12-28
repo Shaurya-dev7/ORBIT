@@ -29,14 +29,20 @@ impl Drop for SharedEpochTicker {
 #[derive(Clone)]
 pub struct WasmSandboxExecutor {
     engine: Arc<Engine>,
+    permits: Arc<tokio::sync::Semaphore>,
     _ticker: Arc<SharedEpochTicker>,
 }
+
+/// Hard cap on untrusted Wasm module bytes before compilation inside `orbitd`.
+const MAX_WASM_MODULE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_WASM_CONCURRENT_EXECUTIONS: usize = 16;
 
 impl WasmSandboxExecutor {
     pub fn new() -> Result<Self, SandboxError> {
         let mut cfg = Config::new();
         cfg.consume_fuel(true);
         cfg.epoch_interruption(true);
+        cfg.max_wasm_stack(1024 * 1024);
         let engine = Arc::new(
             Engine::new(&cfg).map_err(|e| CoreError::SandboxUnavailable {
                 reason: format!("failed to initialize Wasmtime engine: {e}"),
@@ -53,6 +59,7 @@ impl WasmSandboxExecutor {
         });
         Ok(Self {
             engine,
+            permits: Arc::new(tokio::sync::Semaphore::new(MAX_WASM_CONCURRENT_EXECUTIONS)),
             _ticker: Arc::new(SharedEpochTicker {
                 stop,
                 handle: Some(handle),
@@ -79,6 +86,16 @@ impl WasmSandboxExecutor {
         let quota = &request.policy.quota;
         let max_fuel = quota.max_wasm_fuel.unwrap_or(DEFAULT_WASM_MAX_FUEL);
 
+        if wasm_bytes.len() > MAX_WASM_MODULE_BYTES {
+            return Err(CoreError::SandboxQuotaExceeded {
+                reason: format!(
+                    "Wasm module size {} exceeds MAX_WASM_MODULE_BYTES ({MAX_WASM_MODULE_BYTES})",
+                    wasm_bytes.len()
+                ),
+            }
+            .into());
+        }
+
         let module = Module::new(&self.engine, &wasm_bytes).map_err(|e| {
             CoreError::SandboxExecutionFailed {
                 reason: format!("invalid Wasm module: {e}"),
@@ -89,6 +106,7 @@ impl WasmSandboxExecutor {
             .memory_size(quota.max_memory_bytes as usize)
             .instances(1)
             .tables(2)
+            .table_elements(10_000)
             .memories(1)
             .build();
         let mut store: Store<StoreLimits> = Store::new(&self.engine, limits);
@@ -99,9 +117,9 @@ impl WasmSandboxExecutor {
                 reason: format!("failed to set Wasm fuel: {e}"),
             })?;
 
-        // Shared executor epoch ticker: 10ms per tick.
+        // Shared executor epoch ticker: 10ms per tick (+1 tick headroom avoids false 0ms trips).
         let tick_ms: u64 = 10;
-        let deadline_ticks = (quota.max_wall_time_ms / tick_ms).max(1);
+        let deadline_ticks = (quota.max_wall_time_ms / tick_ms).saturating_add(1);
         store.set_epoch_deadline(deadline_ticks);
         store.epoch_deadline_trap();
 
@@ -217,6 +235,11 @@ impl SandboxExecutor for WasmSandboxExecutor {
         &self,
         request: SandboxExecRequest,
     ) -> Result<SandboxExecResult, SandboxError> {
+        let _permit = self.permits.clone().acquire_owned().await.map_err(|_| {
+            CoreError::SandboxUnavailable {
+                reason: "Wasm sandbox concurrency semaphore closed".to_string(),
+            }
+        })?;
         let exec = self.clone();
         tokio::task::spawn_blocking(move || exec.execute_sync(request))
             .await

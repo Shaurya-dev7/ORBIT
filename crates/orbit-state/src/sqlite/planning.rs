@@ -633,7 +633,52 @@ impl SqliteStore {
         params: RecordVerificationParams,
     ) -> Result<StoredVerification, StateError> {
         let mut tx = self.begin_immediate().await?;
-        let verdict_str = enum_to_wire(&params.verdict)?;
+        let mut effective_verdict = params.verdict;
+        let mut effective_remediation_count = params.remediation_count;
+        if matches!(
+            effective_verdict,
+            orbit_core::VerificationVerdict::RemediateReplan
+                | orbit_core::VerificationVerdict::RetryTaskWithFeedback
+        ) {
+            let used: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM verifications
+                 WHERE workflow_id = ?1
+                   AND verdict IN ('remediate_replan', 'retry_task_with_feedback')
+                   AND ((?2 IS NULL AND plan_id IS NULL) OR plan_id = ?2)
+                   AND (verdict = 'remediate_replan' OR (?3 IS NULL AND task_id IS NULL) OR task_id = ?3)",
+            )
+            .bind(params.workflow_id.as_uuid().to_string())
+            .bind(params.plan_id.map(|p| p.as_uuid().to_string()))
+            .bind(params.task_id.map(|t| t.as_uuid().to_string()))
+            .fetch_one(&mut *tx)
+            .await?;
+            let used_u32 = used.max(0) as u32;
+            if used_u32 >= params.policy.max_remediations {
+                effective_verdict = orbit_core::VerificationVerdict::Failed;
+                effective_remediation_count = used_u32;
+            } else {
+                effective_remediation_count = used_u32 + 1;
+            }
+        }
+        let effective_detail = if effective_verdict != params.verdict {
+            let old_prefix = format!("verdict={:?}", params.verdict);
+            let new_prefix = format!("verdict={effective_verdict:?}");
+            if params.detail.starts_with(&old_prefix) {
+                format!(
+                    "{new_prefix}{} (max_remediations={} reached)",
+                    &params.detail[old_prefix.len()..],
+                    params.policy.max_remediations
+                )
+            } else {
+                format!(
+                    "{new_prefix}: {} (max_remediations={} reached)",
+                    params.detail, params.policy.max_remediations
+                )
+            }
+        } else {
+            params.detail
+        };
+        let verdict_str = enum_to_wire(&effective_verdict)?;
         let policy_json = serde_json::to_string(&params.policy)?;
         let outcomes_json = serde_json::to_string(&params.outcomes)?;
         let created_str = fmt_ts(params.created_at)?;
@@ -650,9 +695,9 @@ impl SqliteStore {
         .bind(&verdict_str)
         .bind(&policy_json)
         .bind(&outcomes_json)
-        .bind(i64::from(params.remediation_count))
+        .bind(i64::from(effective_remediation_count))
         .bind(&params.verifier_model_id)
-        .bind(&params.detail)
+        .bind(&effective_detail)
         .bind(&created_str)
         .execute(&mut *tx)
         .await?;
@@ -662,12 +707,12 @@ impl SqliteStore {
             workflow_id: params.workflow_id,
             plan_id: params.plan_id,
             task_id: params.task_id,
-            verdict: params.verdict,
+            verdict: effective_verdict,
             policy: params.policy,
             outcomes: params.outcomes,
-            remediation_count: params.remediation_count,
+            remediation_count: effective_remediation_count,
             verifier_model_id: params.verifier_model_id,
-            detail: params.detail,
+            detail: effective_detail,
             created_at: params.created_at,
         })
     }

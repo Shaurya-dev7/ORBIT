@@ -74,6 +74,7 @@ pub fn build_oci_run_args(
         "--init".to_string(),
         "--name".to_string(),
         container_name.to_string(),
+        "--ipc=none".to_string(),
         "--cap-drop=ALL".to_string(),
         "--security-opt=no-new-privileges:true".to_string(),
         "--user=65532:65532".to_string(),
@@ -103,17 +104,21 @@ pub fn build_oci_run_args(
         let cpus = (cpu_millis as f64) / 1000.0;
         args.push(format!("--cpus={cpus:.3}"));
     }
-    if let Some(pids) = policy.quota.max_pids {
-        args.push(format!("--pids-limit={pids}"));
-    }
+    let pids = policy.quota.max_pids.unwrap_or(64);
+    args.push(format!("--pids-limit={pids}"));
 
     for m in &spec.mounts {
+        let host_canon_str = match std::fs::canonicalize(&m.host_path) {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(_) => m.host_path.clone(),
+        };
         validate_container_mount_path(&m.host_path)?;
+        validate_container_mount_path(&host_canon_str)?;
         validate_container_mount_path(&m.container_path)?;
         if m.container_path.contains(':')
             || m.container_path.contains(',')
-            || m.host_path.contains(',')
-            || m.host_path.chars().any(|c| c.is_ascii_control())
+            || host_canon_str.contains(',')
+            || host_canon_str.chars().any(|c| c.is_ascii_control())
             || m.container_path.chars().any(|c| c.is_ascii_control())
         {
             return Err(CoreError::SandboxPolicyViolation {
@@ -122,10 +127,10 @@ pub fn build_oci_run_args(
             });
         }
         // Reject ':' in host_path except a leading Windows drive prefix like `C:\...`
-        let host_colon_ok = match m.host_path.find(':') {
+        let host_colon_ok = match host_canon_str.find(':') {
             None => true,
-            Some(1) if m.host_path.as_bytes()[0].is_ascii_alphabetic() => {
-                !m.host_path[2..].contains(':')
+            Some(1) if host_canon_str.as_bytes()[0].is_ascii_alphabetic() => {
+                !host_canon_str[2..].contains(':')
             }
             Some(_) => false,
         };
@@ -138,14 +143,16 @@ pub fn build_oci_run_args(
         args.push("--mount".to_string());
         args.push(format!(
             "type=bind,source={},target={}{ro_suffix}",
-            m.host_path, m.container_path
+            host_canon_str, m.container_path
         ));
     }
 
+    // Pass env var names only via `-e KEY` so values are inherited from child env,
+    // never leaked into host `/proc/<pid>/cmdline`.
     for allowed_key in &policy.allowed_env_keys {
-        if let Some(val) = spec.env.get(allowed_key) {
+        if spec.env.contains_key(allowed_key) {
             args.push("-e".to_string());
-            args.push(format!("{allowed_key}={val}"));
+            args.push(allowed_key.clone());
         }
     }
 
@@ -203,8 +210,12 @@ impl SandboxExecutor for OciContainerExecutor {
         request: SandboxExecRequest,
     ) -> Result<SandboxExecResult, SandboxError> {
         let mut effective_policy = request.policy.clone();
+        let allow_unsafe_runc = std::env::var("ORBIT_ALLOW_UNSAFE_RUNC")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
         if std::env::var("ORBIT_SANDBOX_STRICT_ISOLATION")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            || (std::env::var("ORBIT_ENV").is_ok_and(|v| v.eq_ignore_ascii_case("production"))
+                && !allow_unsafe_runc)
         {
             effective_policy.strict_kernel_isolation = true;
         }
@@ -228,6 +239,11 @@ impl SandboxExecutor for OciContainerExecutor {
         for key in ["PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "DOCKER_HOST"] {
             if let Ok(v) = std::env::var(key) {
                 cmd.env(key, v);
+            }
+        }
+        for allowed_key in &effective_policy.allowed_env_keys {
+            if let Some(val) = spec.env.get(allowed_key) {
+                cmd.env(allowed_key, val);
             }
         }
 

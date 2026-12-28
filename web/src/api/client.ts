@@ -103,6 +103,16 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     throw new ApiError(resp.status, code, message);
   }
 
+  if (resp.status === 204) {
+    return undefined as T;
+  }
+  if (typeof resp.text === "function") {
+    const text = await resp.text();
+    if (!text) {
+      return undefined as T;
+    }
+    return JSON.parse(text) as T;
+  }
   return (await resp.json()) as T;
 }
 

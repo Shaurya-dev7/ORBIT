@@ -92,6 +92,7 @@ impl<S: StateStore + ?Sized> ContextBuilderService<S> {
                     scope: bb_ref.scope,
                     scope_id: bb_ref.scope_id.clone(),
                     key: bb_ref.key.clone(),
+                    tenant_id: None,
                     caller: StateCallerContext {
                         task_id: Some(req.target_task_id),
                         attempt_epoch: None,

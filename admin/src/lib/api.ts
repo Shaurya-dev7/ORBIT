@@ -64,10 +64,17 @@ export class AdminApiClient {
       headers: this.headers(opts?.reason),
       body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
-    const data = (await res.json().catch(() => ({}))) as {
-      message?: string;
-      code?: string;
-    };
+    const text = await res.text();
+    let data: { message?: string; code?: string } = {};
+    if (text) {
+      try {
+        data = JSON.parse(text) as { message?: string; code?: string };
+      } catch {
+        if (res.ok) {
+          throw new Error(`Invalid JSON response from ${path} (${res.status})`);
+        }
+      }
+    }
     if (!res.ok) {
       throw new Error(
         data.message

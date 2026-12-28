@@ -609,3 +609,191 @@ async fn logical_state_grant_allows_project_locked_cas_race_and_keeps_isolation(
         "proj_b must not see proj_a's kyc.doc_1"
     );
 }
+
+#[tokio::test]
+async fn inbound_pii_refuse_returns_422_on_non_streaming_and_blocks_streaming_sse() {
+    use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let stream_hits_srv = Arc::clone(&stream_hits);
+    let mock_app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |Json(body): Json<Value>| {
+            let stream_hits_c = Arc::clone(&stream_hits_srv);
+            async move {
+                if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    stream_hits_c.fetch_add(1, Ordering::SeqCst);
+                    let sse = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Your SSN is \"}}]}\n\n\
+data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"123-45-6789.\"}}]}";
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(axum::body::Body::from(sse))
+                        .unwrap()
+                } else {
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            json!({
+                                "id": "chatcmpl-pii-test",
+                                "object": "chat.completion",
+                                "model": "mock-pii",
+                                "choices": [{
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "Your SSN is 123-45-6789."
+                                    },
+                                    "finish_reason": "stop"
+                                }],
+                                "usage": { "prompt_tokens": 5, "completion_tokens": 6, "total_tokens": 11 }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
+            }
+        }),
+    );
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_app).await;
+    });
+
+    let dir = TempDir::new().expect("tempdir");
+    let store: Arc<dyn StateStore> = Arc::new(
+        SqliteStore::connect(&dir.path().join("orbit_pii.db"), false)
+            .await
+            .expect("sqlite"),
+    );
+    let artifacts: Arc<dyn ArtifactStore> = Arc::new(LocalArtifactStore::new(dir.path()));
+    let now = OffsetDateTime::now_utc();
+    let master_key = [0x44u8; 32];
+    let gw_cfg = GatewayConfig {
+        upstream_url: format!("http://{mock_addr}/v1"),
+        provider_name: "openai".to_string(),
+        ..Default::default()
+    };
+    let gw = Arc::new(
+        LlmGateway::new(
+            Arc::clone(&store),
+            gw_cfg,
+            Arc::new(SecretVault::new()),
+            Arc::new(RateLimitShaper::new(RateLimitConfig::default())),
+            PricingTable::default(),
+        )
+        .expect("gw")
+        .with_vault_master_key(Some(master_key))
+        .with_artifacts(Arc::clone(&artifacts))
+        .with_require_tenant_byok(false)
+        .with_pii_policy(orbit_core::PiiPolicyConfig {
+            enabled: true,
+            preset: orbit_core::PiiRegionPreset::Hipaa,
+            action: orbit_core::PiiAction::Refuse,
+            scan_outbound: false,
+            scan_inbound: true,
+            ..Default::default()
+        }),
+    );
+    let sup_cfg = SupervisorConfig::new(
+        dir.path().join("mock-worker"),
+        default_ipc_address(dir.path(), Uuid::new_v4()),
+    );
+    let supervisor = Supervisor::new(Arc::clone(&store), sup_cfg);
+    let ops = Arc::new(
+        OpsRuntimeState::from_env(AuthMode::ApiKey)
+            .with_clock(Arc::new(VirtualClock::new(now)))
+            .with_vault_master_key(Some(master_key)),
+    );
+    let app_state = AppState {
+        store: Arc::clone(&store),
+        artifacts,
+        supervisor: supervisor.handle(),
+        gateway: Some(gw),
+        tool_gateway: None,
+        planner: None,
+        context_builder: None,
+        verifier: None,
+        api_key: None,
+        auth_config: AuthConfig {
+            mode: AuthMode::ApiKey,
+            oidc: OidcConfig::default(),
+            worker_secret: None,
+        },
+        ui_dir: None,
+        cors_origins: Vec::new(),
+        draining: Arc::new(AtomicBool::new(false)),
+        ops,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, build_router(app_state)).await;
+    });
+
+    let (_tid, key) = make_tenant_and_key(&store, "tenant_pii_refuse", None, 0).await;
+
+    // 1. Non-streaming inbound Refuse MUST return 422 PII_POLICY_BLOCKED (never 200 OK!)
+    let (st_ns, body_ns) = http_json(
+        &base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &key,
+        Some(json!({
+            "model": "openai:mock-pii",
+            "messages": [{"role": "user", "content": "Say hi."}],
+            "stream": false
+        })),
+    )
+    .await;
+    assert_eq!(st_ns, StatusCode::UNPROCESSABLE_ENTITY, "body={body_ns}");
+    assert_eq!(body_ns["code"], "PII_POLICY_BLOCKED");
+    assert!(!body_ns.to_string().contains("123-45-6789"));
+
+    // 2. Streaming SSE inbound Refuse MUST NOT leak raw SSN even on tail frame without trailing \n\n
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("{base_url}/v1/chat/completions"))
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {key}"))
+        .body(Full::new(Bytes::from(
+            json!({
+                "model": "openai:mock-pii",
+                "messages": [{"role": "user", "content": "Say hi."}],
+                "stream": true
+            })
+            .to_string(),
+        )))
+        .unwrap();
+    let resp = client.request(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    // Read frames incrementally and retain received bytes even if the stream errors on PII refusal.
+    let mut received = Vec::new();
+    let mut body = resp.into_body();
+    let mut _saw_err = false;
+    while let Some(frame_res) = body.frame().await {
+        match frame_res {
+            Ok(frame) => {
+                if let Ok(data) = frame.into_data() {
+                    received.extend_from_slice(&data);
+                }
+            }
+            Err(_) => {
+                _saw_err = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        stream_hits.load(Ordering::SeqCst) >= 1,
+        "streaming upstream mock must have been called"
+    );
+    let raw_sse = String::from_utf8_lossy(&received);
+    assert!(
+        !raw_sse.contains("123-45-6789"),
+        "streaming SSE leaked raw SSN: {raw_sse}"
+    );
+}

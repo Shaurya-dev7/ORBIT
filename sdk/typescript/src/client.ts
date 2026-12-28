@@ -116,7 +116,14 @@ export class OrbitClient {
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
     const text = await resp.text();
-    const parsed = text.length > 0 ? (JSON.parse(text) as unknown) : undefined;
+    let parsed: unknown = undefined;
+    if (text.length > 0) {
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = undefined;
+      }
+    }
     if (!resp.ok) {
       if (isApiErrorResponse(parsed)) {
         throw errorFromApi(parsed);
@@ -541,8 +548,8 @@ export class OrbitClient {
   async createApiKey(
     tenantId: string,
     req: { name: string; roles: string[]; expires_in_seconds?: number },
-  ): Promise<{ key: ApiKeyDto; raw_key: string }> {
-    return this.requestJson<{ key: ApiKeyDto; raw_key: string }>(
+  ): Promise<{ key: ApiKeyDto; plaintext_key: string }> {
+    return this.requestJson<{ key: ApiKeyDto; plaintext_key: string }>(
       "POST",
       "/v1/auth/keys",
       { tenant_id: tenantId, ...req },

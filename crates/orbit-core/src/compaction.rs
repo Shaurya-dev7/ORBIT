@@ -72,6 +72,10 @@ pub struct CompactionMessage {
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub has_tool_calls: bool,
+    /// Original serialized `tool_calls` JSON retained so Stage 2 archives never lose
+    /// function names or arguments when folding turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls_json: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
@@ -114,11 +118,25 @@ pub struct CompactionPlan {
     pub compacted_messages: Vec<CompactionMessage>,
 }
 
-/// Deterministic UTF-8-safe approximate token estimator: `ceil(chars / 4) + 4`.
+/// Deterministic UTF-8 byte-aware approximate token estimator.
+/// ASCII averages ~4 bytes/token; multi-byte scripts (CJK, Devanagari, emoji)
+/// conservatively charge ~1 token per non-ASCII character/byte-group to avoid
+/// 6x-8x underestimation before upstream `context_length_exceeded`.
 #[must_use]
 pub fn estimate_tokens_approx(text: &str) -> u64 {
-    let chars = text.chars().count() as u64;
-    chars.div_ceil(4).saturating_add(4)
+    let mut ascii_bytes = 0u64;
+    let mut non_ascii_chars = 0u64;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii_bytes += 1;
+        } else {
+            non_ascii_chars += 1;
+        }
+    }
+    ascii_bytes
+        .div_ceil(4)
+        .saturating_add(non_ascii_chars)
+        .saturating_add(4)
 }
 
 fn message_tokens(msg: &CompactionMessage) -> u64 {
@@ -131,7 +149,9 @@ fn total_tokens(messages: &[CompactionMessage]) -> u64 {
 }
 
 fn is_protected_middle(msg: &CompactionMessage) -> bool {
-    msg.pinned || msg.is_steering || msg.content.contains("<system-reminder>")
+    msg.pinned
+        || msg.is_steering
+        || (msg.role != CompactionRole::Tool && msg.content.contains("<system-reminder>"))
 }
 
 fn utf8_safe_preview(text: &str, max_chars: usize) -> String {
@@ -189,13 +209,21 @@ pub fn plan_context_compaction_with_cache_state(
             break;
         }
     }
+    // Never leave leading Tool messages in the tail without their owning Assistant(has_tool_calls).
+    while tail_start > prefix_preserved_count
+        && messages
+            .get(tail_start)
+            .is_some_and(|m| m.role == CompactionRole::Tool)
+    {
+        tail_start -= 1;
+    }
 
     let recent_preserved_count = messages.len().saturating_sub(tail_start);
 
     let window_tokens = cfg.context_window_tokens.max(1) as f64;
     let prompt_ratio = (original_estimated_tokens as f64) / window_tokens;
     let cache_is_warm = observed_cache_hit_ratio
-        .is_some_and(|r| r.is_finite() && r >= cfg.warm_cache_hit_ratio_threshold);
+        .is_some_and(|r| r.is_finite() && r >= cfg.warm_cache_hit_ratio_threshold && r <= 1.0);
     if cache_is_warm && prompt_ratio < cfg.warm_cache_defer_until_window_ratio {
         return CompactionPlan {
             stage: CompactionStage::None,
@@ -262,7 +290,10 @@ pub fn plan_context_compaction_with_cache_state(
             content_digest.as_str()
         );
         let old_tokens = message_tokens(msg);
-        let new_tokens = estimate_tokens_approx(&replacement_text);
+        let content_tokens = estimate_tokens_approx(&msg.content);
+        let non_content_tokens = old_tokens.saturating_sub(content_tokens);
+        let new_tokens =
+            estimate_tokens_approx(&replacement_text).saturating_add(non_content_tokens);
         if new_tokens >= old_tokens {
             continue;
         }
@@ -308,14 +339,36 @@ pub fn plan_context_compaction_with_cache_state(
         };
     }
 
-    // Stage 2: Structured working-state rollup for remaining non-protected middle turns.
-    let mut kept_protected: Vec<CompactionMessage> = Vec::new();
-    let mut foldable: Vec<CompactionMessage> = Vec::new();
-    for msg in working.iter().take(tail_start).skip(prefix_preserved_count) {
-        if is_protected_middle(msg) {
-            kept_protected.push(msg.clone());
+    // Stage 2: Structured working-state rollup over atomic spans so
+    // [Assistant(has_tool_calls), Tool...] pairs are never orphaned or reordered.
+    let middle = &working[prefix_preserved_count..tail_start];
+    let mut spans: Vec<(usize, usize, bool)> = Vec::new();
+    let mut i = 0usize;
+    while i < middle.len() {
+        let start = i;
+        let mut protected = is_protected_middle(&middle[i]);
+        if middle[i].role == CompactionRole::Assistant && middle[i].has_tool_calls {
+            i += 1;
+            while i < middle.len() && middle[i].role == CompactionRole::Tool {
+                if is_protected_middle(&middle[i]) {
+                    protected = true;
+                }
+                i += 1;
+            }
         } else {
-            foldable.push(msg.clone());
+            i += 1;
+        }
+        spans.push((start, i, protected));
+    }
+
+    let mut foldable: Vec<CompactionMessage> = Vec::new();
+    let mut span_is_foldable: Vec<bool> = Vec::with_capacity(spans.len());
+    for &(s, e, protected) in &spans {
+        if protected {
+            span_is_foldable.push(false);
+        } else {
+            span_is_foldable.push(true);
+            foldable.extend_from_slice(&middle[s..e]);
         }
     }
 
@@ -401,6 +454,7 @@ pub fn plan_context_compaction_with_cache_state(
                 content: replacement_text.clone(),
                 tool_call_id: None,
                 has_tool_calls: false,
+                tool_calls_json: None,
                 pinned: false,
                 is_steering: false,
                 estimated_tokens: Some(rollup_tokens),
@@ -415,12 +469,23 @@ pub fn plan_context_compaction_with_cache_state(
                 replacement_text,
             });
 
+            // Preserve chronological order: emit rollup at the position of the first folded span
+            // and keep every protected atomic span in its exact original order.
             let mut final_msgs = Vec::with_capacity(
-                prefix_preserved_count + 1 + kept_protected.len() + recent_preserved_count,
+                prefix_preserved_count + 1 + middle.len() + recent_preserved_count,
             );
             final_msgs.extend_from_slice(&working[..prefix_preserved_count]);
-            final_msgs.push(rollup_msg);
-            final_msgs.extend(kept_protected);
+            let mut emitted_rollup = false;
+            for ((s, e, _), is_fold) in spans.iter().zip(span_is_foldable.iter()) {
+                if *is_fold {
+                    if !emitted_rollup {
+                        final_msgs.push(rollup_msg.clone());
+                        emitted_rollup = true;
+                    }
+                } else {
+                    final_msgs.extend_from_slice(&middle[*s..*e]);
+                }
+            }
             final_msgs.extend_from_slice(&working[tail_start..]);
             working = final_msgs;
         }

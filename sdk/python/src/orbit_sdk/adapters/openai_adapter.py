@@ -48,6 +48,10 @@ def orbit_openai_client_kwargs(
     }
     if ctx.traceparent:
         headers["traceparent"] = ctx.traceparent
+    if routing_policy is not None:
+        headers["X-Orbit-Routing-Policy"] = json.dumps(routing_policy)
+    if cache_policy is not None:
+        headers["X-Orbit-Cache-Policy"] = json.dumps(cache_policy)
 
     token = getattr(ctx, "_task_token", None) or os.environ.get(
         "ORBIT_TASK_TOKEN", "orbit-managed"
@@ -320,6 +324,7 @@ class OrbitOpenAIClient:
     ) -> None:
         self._ctx = ctx
         self._base = _gateway_base_url(ctx, gateway_url)
+        self._async_http: httpx.AsyncClient | None = None
         self._token = getattr(ctx, "_task_token", None) or os.environ.get(
             "ORBIT_TASK_TOKEN", "orbit-managed"
         )
@@ -388,39 +393,43 @@ class _AsyncCompletions:
         if stream:
             return self._stream_async(headers, body)
 
-        async with httpx.AsyncClient(timeout=self._parent._timeout) as client:
-            resp = await client.post(
-                f"{self._parent._base}/v1/chat/completions",
-                headers=headers,
-                json=body,
-            )
+        client = getattr(self._parent, "_async_http", None)
+        if client is None:
+            client = httpx.AsyncClient(timeout=self._parent._timeout)
+            self._parent._async_http = client
+        resp = await client.post(
+            f"{self._parent._base}/v1/chat/completions",
+            headers=headers,
+            json=body,
+        )
         _raise_gateway_error(resp)
         return _parse_completion(resp.json(), resp.headers)
 
     async def _stream_async(
         self, headers: dict[str, str], body: dict[str, Any]
     ) -> AsyncIterator[OrbitChatCompletionChunk]:
-        async with (
-            httpx.AsyncClient(timeout=self._parent._timeout) as client,
-            client.stream(
-                "POST",
-                f"{self._parent._base}/v1/chat/completions",
-                headers=headers,
-                json=body,
-            ) as resp,
-        ):
-                if not resp.is_success:
-                    await resp.aread()
-                    _raise_gateway_error(resp)
-                resp_headers = resp.headers
-                async for line in resp.aiter_lines():
-                    if not line or line.startswith(":"):
-                        continue
-                    if line.startswith("data:"):
-                        payload = line[5:].strip()
-                        if payload == "[DONE]":
-                            break
-                        yield _parse_chunk(json.loads(payload), resp_headers)
+        client = getattr(self._parent, "_async_http", None)
+        if client is None:
+            client = httpx.AsyncClient(timeout=self._parent._timeout)
+            self._parent._async_http = client
+        async with client.stream(
+            "POST",
+            f"{self._parent._base}/v1/chat/completions",
+            headers=headers,
+            json=body,
+        ) as resp:
+            if not resp.is_success:
+                await resp.aread()
+                _raise_gateway_error(resp)
+            resp_headers = resp.headers
+            async for line in resp.aiter_lines():
+                if not line or line.startswith(":"):
+                    continue
+                if line.startswith("data:"):
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    yield _parse_chunk(json.loads(payload), resp_headers)
 
 
 class _AsyncChat:
@@ -443,6 +452,7 @@ class AsyncOrbitOpenAIClient:
     ) -> None:
         self._ctx = ctx
         self._base = _gateway_base_url(ctx, gateway_url)
+        self._async_http: httpx.AsyncClient | None = None
         self._token = getattr(ctx, "_task_token", None) or os.environ.get(
             "ORBIT_TASK_TOKEN", "orbit-managed"
         )

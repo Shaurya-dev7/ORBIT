@@ -66,9 +66,16 @@ pub fn parse_rate_limit_headers(
                             Some(secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS));
                     }
                 } else if let Ok(dt) = OffsetDateTime::parse(val, &Rfc2822) {
-                    let delta = (dt - now).whole_seconds().max(0) as u64;
-                    retry_sec_secs =
-                        Some(delta.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS));
+                    if dt > now {
+                        let diff_ms = (dt - now).whole_milliseconds();
+                        let secs = if diff_ms > 0 {
+                            (diff_ms as u64).div_ceil(1000)
+                        } else {
+                            1
+                        };
+                        retry_sec_secs =
+                            Some(secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS));
+                    }
                 }
             }
             "x-ratelimit-remaining-requests" | "anthropic-ratelimit-requests-remaining" => {
@@ -100,22 +107,30 @@ pub fn parse_rate_limit_headers(
                     } else {
                         epoch.saturating_sub(now_secs)
                     };
-                    let clamped = delta.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS);
-                    hint.reset_after_secs = Some(
-                        hint.reset_after_secs
-                            .map_or(clamped, |prev| prev.max(clamped)),
-                    );
+                    if delta > 0 {
+                        let clamped = delta.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS);
+                        hint.reset_after_secs = Some(
+                            hint.reset_after_secs
+                                .map_or(clamped, |prev| prev.max(clamped)),
+                        );
+                    }
                 }
             }
             "anthropic-ratelimit-requests-reset" | "anthropic-ratelimit-tokens-reset" => {
                 if let Ok(dt) = OffsetDateTime::parse(val, &Rfc3339) {
-                    let diff_ms = ((dt - now).whole_milliseconds()).max(0) as u64;
-                    let secs = diff_ms.div_ceil(1000);
-                    let clamped = secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS);
-                    hint.reset_after_secs = Some(
-                        hint.reset_after_secs
-                            .map_or(clamped, |prev| prev.max(clamped)),
-                    );
+                    if dt > now {
+                        let diff_ms = (dt - now).whole_milliseconds();
+                        let secs = if diff_ms > 0 {
+                            (diff_ms as u64).div_ceil(1000)
+                        } else {
+                            1
+                        };
+                        let clamped = secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS);
+                        hint.reset_after_secs = Some(
+                            hint.reset_after_secs
+                                .map_or(clamped, |prev| prev.max(clamped)),
+                        );
+                    }
                 }
             }
             _ => {}
@@ -137,6 +152,12 @@ fn parse_go_duration_ceil_secs(raw: &str) -> Option<u64> {
     let mut matched_any = false;
 
     while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
         let num_start = i;
         let mut saw_digit = false;
         let mut saw_dot = false;
@@ -344,6 +365,8 @@ pub struct ProviderHealthState {
     pub total_failures: u64,
     pub total_rate_limits: u64,
     pub last_updated_at: Option<OffsetDateTime>,
+    pub active_probe_token: Option<u64>,
+    pub next_probe_token: u64,
 }
 
 impl ProviderHealthState {
@@ -368,6 +391,8 @@ impl ProviderHealthState {
             total_failures: 0,
             total_rate_limits: 0,
             last_updated_at: None,
+            active_probe_token: None,
+            next_probe_token: 0,
         }
     }
 
@@ -389,34 +414,52 @@ impl ProviderHealthState {
 
     /// Attempts to acquire a dispatch permit, enforcing 1 concurrent canary probe in `HalfOpen`.
     pub fn try_acquire_dispatch(&mut self, now: OffsetDateTime) -> DispatchPermit {
+        self.try_acquire_dispatch_with_token(now).0
+    }
+
+    /// Acquires a dispatch permit and returns the monotonic probe ownership token when granted
+    /// `DispatchPermit::HalfOpenProbe`.
+    pub fn try_acquire_dispatch_with_token(
+        &mut self,
+        now: OffsetDateTime,
+    ) -> (DispatchPermit, Option<u64>) {
         match &self.circuit {
             CircuitState::Closed => {
                 self.in_flight = self.in_flight.saturating_add(1);
-                DispatchPermit::Allowed
+                (DispatchPermit::Allowed, None)
             }
             CircuitState::Open { cooldown_until, .. } => {
                 if now < *cooldown_until {
                     let rem = ((*cooldown_until - now).whole_seconds().max(1)) as u64;
-                    DispatchPermit::BlockedCooldown {
-                        retry_after_secs: rem,
-                    }
+                    (
+                        DispatchPermit::BlockedCooldown {
+                            retry_after_secs: rem,
+                        },
+                        None,
+                    )
                 } else {
+                    self.next_probe_token = self.next_probe_token.wrapping_add(1).max(1);
+                    let token = self.next_probe_token;
+                    self.active_probe_token = Some(token);
                     self.circuit = CircuitState::HalfOpen {
                         probe_in_flight: true,
                     };
                     self.in_flight = self.in_flight.saturating_add(1);
-                    DispatchPermit::HalfOpenProbe
+                    (DispatchPermit::HalfOpenProbe, Some(token))
                 }
             }
             CircuitState::HalfOpen { probe_in_flight } => {
                 if *probe_in_flight {
-                    DispatchPermit::BlockedProbeInFlight
+                    (DispatchPermit::BlockedProbeInFlight, None)
                 } else {
+                    self.next_probe_token = self.next_probe_token.wrapping_add(1).max(1);
+                    let token = self.next_probe_token;
+                    self.active_probe_token = Some(token);
                     self.circuit = CircuitState::HalfOpen {
                         probe_in_flight: true,
                     };
                     self.in_flight = self.in_flight.saturating_add(1);
-                    DispatchPermit::HalfOpenProbe
+                    (DispatchPermit::HalfOpenProbe, Some(token))
                 }
             }
         }
@@ -520,6 +563,7 @@ impl ProviderHealthState {
 
         if !matches!(self.circuit, CircuitState::Closed) {
             self.circuit = CircuitState::Closed;
+            self.active_probe_token = None;
             return Some(CircuitTransition {
                 provider_id: self.provider_id.clone(),
                 from: prev_eff,
@@ -540,11 +584,31 @@ impl ProviderHealthState {
         cfg: &ProviderHealthConfig,
         now: OffsetDateTime,
     ) -> Option<CircuitTransition> {
+        let token = self.active_probe_token;
+        self.record_failure_for_probe(token, err, headers, cfg, now)
+    }
+
+    /// Records an upstream failure, releasing a `HalfOpen` probe flag on `CallerFault` only if
+    /// `probe_token` matches the currently active canary probe owner.
+    pub fn record_failure_for_probe(
+        &mut self,
+        probe_token: Option<u64>,
+        err: UpstreamErrorKind,
+        headers: &ParsedRateLimitHint,
+        cfg: &ProviderHealthConfig,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
         self.in_flight = self.in_flight.saturating_sub(1);
         self.total_requests = self.total_requests.saturating_add(1);
         self.last_updated_at = Some(now);
 
         if !err.is_provider_fault() {
+            if probe_token.is_some() && probe_token == self.active_probe_token {
+                if let CircuitState::HalfOpen { probe_in_flight } = &mut self.circuit {
+                    *probe_in_flight = false;
+                }
+                self.active_probe_token = None;
+            }
             return None;
         }
 
@@ -627,10 +691,15 @@ impl ProviderHealthState {
     /// `(0.65 * ewma_ttft_ms + 0.35 * ewma_latency_ms) * (in_flight + 1) * (1 + 3 * error_rate)`.
     #[must_use]
     pub fn peak_ewma_score(&self) -> f64 {
+        self.peak_ewma_score_with_default(ProviderHealthConfig::default().default_latency_ms)
+    }
+
+    #[must_use]
+    pub fn peak_ewma_score_with_default(&self, default_latency_ms: f64) -> f64 {
         let lat = if self.ewma_latency_ms.is_finite() && self.ewma_latency_ms > 0.0 {
             self.ewma_latency_ms
         } else {
-            800.0
+            default_latency_ms.max(1.0)
         };
         let base_lat =
             if self.has_ttft_sample && self.ewma_ttft_ms.is_finite() && self.ewma_ttft_ms > 0.0 {
@@ -737,6 +806,35 @@ pub fn rank_candidates_with_affinity(
     sticky_bonus_factor: f64,
     max_sticky_in_flight: u32,
 ) -> RankedCandidates {
+    rank_candidates_with_affinity_and_default(
+        candidates,
+        health_map,
+        now,
+        preserve_tier_order,
+        preferred_provider,
+        sticky_bonus_factor,
+        max_sticky_in_flight,
+        ProviderHealthConfig::default().default_latency_ms,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn rank_candidates_with_affinity_and_default(
+    candidates: &[(usize, &str, ModelCostTier)],
+    health_map: &BTreeMap<String, ProviderHealthState>,
+    now: OffsetDateTime,
+    preserve_tier_order: bool,
+    preferred_provider: Option<&str>,
+    sticky_bonus_factor: f64,
+    max_sticky_in_flight: u32,
+    default_latency_ms: f64,
+) -> RankedCandidates {
+    let fallback_lat = if default_latency_ms.is_finite() && default_latency_ms > 0.0 {
+        default_latency_ms
+    } else {
+        ProviderHealthConfig::default().default_latency_ms
+    };
     let mut tier_order: Vec<ModelCostTier> = Vec::new();
     for (_, _, tier) in candidates {
         if !tier_order.contains(tier) {
@@ -778,7 +876,7 @@ pub fn rank_candidates_with_affinity(
             } else {
                 0
             };
-            let mut score = st.peak_ewma_score();
+            let mut score = st.peak_ewma_score_with_default(fallback_lat);
             if preferred_provider == Some(*provider_id)
                 && matches!(st.circuit, CircuitState::Closed)
                 && st.in_flight < max_sticky_in_flight
@@ -792,7 +890,7 @@ pub fn rank_candidates_with_affinity(
             } else {
                 0
             };
-            let mut score = ProviderHealthConfig::default().default_latency_ms;
+            let mut score = fallback_lat;
             if preferred_provider == Some(*provider_id) {
                 score *= bonus;
             }
@@ -834,13 +932,16 @@ impl ProviderHealthState {
         if cooldown_until <= now {
             return false;
         }
-        let parsed_reason = match reason.to_ascii_lowercase().as_str() {
+        let parsed_reason = serde_json::from_value::<UpstreamErrorKind>(serde_json::Value::String(
+            reason.to_string(),
+        ))
+        .unwrap_or_else(|_| match reason.to_ascii_lowercase().as_str() {
             "quota_exhausted" | "quotaexhausted" => UpstreamErrorKind::QuotaExhausted,
             "overloaded" => UpstreamErrorKind::Overloaded,
             "server_transient" | "servertransient" => UpstreamErrorKind::ServerTransient,
             "auth_failed" | "authfailed" => UpstreamErrorKind::AuthFailed,
             _ => UpstreamErrorKind::RateLimited,
-        };
+        });
         match &self.circuit {
             CircuitState::Open {
                 cooldown_until: existing,

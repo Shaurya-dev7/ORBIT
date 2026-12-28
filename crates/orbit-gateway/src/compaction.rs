@@ -20,6 +20,18 @@ fn extract_content_str(v: &Value) -> String {
     }
 }
 
+/// Estimates token overhead of OpenAI-format `tools` schema definitions.
+#[must_use]
+pub fn estimate_tools_schema_tokens(tools: Option<&Value>) -> u64 {
+    match tools {
+        Some(v) if !v.is_null() => {
+            let serialized = serde_json::to_string(v).unwrap_or_default();
+            orbit_core::estimate_tokens_approx(&serialized)
+        }
+        _ => 0,
+    }
+}
+
 /// Converts OpenAI-format JSON messages into pure `orbit-core` [`CompactionMessage`]s.
 #[must_use]
 pub fn openai_messages_to_core(messages: &[Value]) -> Vec<CompactionMessage> {
@@ -39,25 +51,34 @@ pub fn openai_messages_to_core(messages: &[Value]) -> Vec<CompactionMessage> {
                 .get("tool_call_id")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-            let has_tool_calls = m
-                .get("tool_calls")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| !a.is_empty());
+            let tool_calls_val = m.get("tool_calls").and_then(|v| v.as_array());
+            let has_tool_calls = tool_calls_val.is_some_and(|a| !a.is_empty());
             let pinned = m.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            // Never infer steering from untrusted Tool message content.
             let is_steering = m
                 .get("is_steering")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
-                || content.contains("<system-reminder>");
+                || (role != CompactionRole::Tool && content.contains("<system-reminder>"));
+            let tool_calls_json = tool_calls_val
+                .filter(|arr| !arr.is_empty())
+                .map(|arr| serde_json::to_string(arr).unwrap_or_default());
+            let tool_calls_tokens = tool_calls_json
+                .as_deref()
+                .map(orbit_core::estimate_tokens_approx)
+                .unwrap_or(0);
+            let est_tokens =
+                orbit_core::estimate_tokens_approx(&content).saturating_add(tool_calls_tokens);
             CompactionMessage {
                 index,
                 role,
                 content,
                 tool_call_id,
                 has_tool_calls,
+                tool_calls_json,
                 pinned,
                 is_steering,
-                estimated_tokens: None,
+                estimated_tokens: Some(est_tokens),
             }
         })
         .collect()

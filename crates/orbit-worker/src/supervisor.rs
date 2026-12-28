@@ -563,56 +563,55 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
             .remove(&task_id)
             .map(|t| t.worker_id);
         if let Some(wid) = wid_opt {
-            let mut wguard = self.workers.lock().await;
-            if let Some(w) = wguard.get_mut(&wid) {
-                w.active_tasks.remove(&task_id);
-                if !w.warm || w.active_tasks.is_empty() {
-                    if let Some(mut removed) = wguard.remove(&wid) {
-                        if let Some(ref mut c) = removed.child {
-                            let _ = c.kill().await;
-                            let _ = c.wait().await;
-                        }
+            let mut to_kill: Option<ManagedWorker> = None;
+            let mut siblings: Vec<TaskId> = Vec::new();
+            {
+                let mut wguard = self.workers.lock().await;
+                if let Some(w) = wguard.get_mut(&wid) {
+                    w.active_tasks.remove(&task_id);
+                    if !w.warm || w.active_tasks.is_empty() {
+                        to_kill = wguard.remove(&wid);
+                    } else if let Some(removed) = wguard.remove(&wid) {
+                        siblings = removed.active_tasks.keys().copied().collect();
+                        to_kill = Some(removed);
                     }
-                } else {
-                    // Forced kill of stuck OS process terminates remaining sibling tasks too
-                    if let Some(mut removed) = wguard.remove(&wid) {
-                        let siblings: Vec<TaskId> = removed.active_tasks.keys().copied().collect();
-                        if let Some(ref mut c) = removed.child {
-                            let _ = c.kill().await;
-                            let _ = c.wait().await;
-                        }
-                        drop(wguard);
-                        let mut aguard = self.active.lock().await;
-                        for stid in &siblings {
-                            aguard.remove(stid);
-                        }
-                        drop(aguard);
-                        for stid in siblings {
-                            if let Ok(Some(cur)) = self.store.get_task(stid).await {
-                                if cur.record.state == TaskState::Running {
-                                    let _ = self
-                                        .store
-                                        .transition_task(
-                                            stid,
-                                            TaskTransitionTrigger::RecoveryTriggered {
-                                                reason: "warm worker killed after sibling hang"
-                                                    .into(),
-                                            },
-                                            None,
-                                            self.clock.now(),
-                                        )
-                                        .await;
-                                    let _ = self
-                                        .store
-                                        .transition_task(
-                                            stid,
-                                            TaskTransitionTrigger::RecoveryReadyToRequeue,
-                                            None,
-                                            self.clock.now(),
-                                        )
-                                        .await;
-                                }
-                            }
+                }
+            }
+            if let Some(mut removed) = to_kill {
+                if let Some(ref mut c) = removed.child {
+                    let _ = c.kill().await;
+                    let _ = c.wait().await;
+                }
+            }
+            if !siblings.is_empty() {
+                let mut aguard = self.active.lock().await;
+                for stid in &siblings {
+                    aguard.remove(stid);
+                }
+                drop(aguard);
+                for stid in siblings {
+                    if let Ok(Some(cur)) = self.store.get_task(stid).await {
+                        if cur.record.state == TaskState::Running {
+                            let _ = self
+                                .store
+                                .transition_task(
+                                    stid,
+                                    TaskTransitionTrigger::RecoveryTriggered {
+                                        reason: "warm worker killed after sibling hang".into(),
+                                    },
+                                    None,
+                                    self.clock.now(),
+                                )
+                                .await;
+                            let _ = self
+                                .store
+                                .transition_task(
+                                    stid,
+                                    TaskTransitionTrigger::RecoveryReadyToRequeue,
+                                    None,
+                                    self.clock.now(),
+                                )
+                                .await;
                         }
                     }
                 }
@@ -785,7 +784,11 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             on_step_progress: None,
             remote_dispatcher: None,
             clock,
-            http_client: reqwest::Client::new(),
+            http_client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
         }
     }
 
@@ -957,8 +960,11 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
         tokio::time::sleep(Duration::from_millis(75)).await;
 
         self.active.lock().await.clear();
-        let mut wguard = self.workers.lock().await;
-        for (_, mut w) in wguard.drain() {
+        let drained: Vec<ManagedWorker> = {
+            let mut wguard = self.workers.lock().await;
+            wguard.drain().map(|(_, w)| w).collect()
+        };
+        for mut w in drained {
             if let Some(ref mut c) = w.child {
                 if let Ok(None) = c.try_wait() {
                     let _ = c.kill().await;
@@ -966,7 +972,6 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 }
             }
         }
-        drop(wguard);
         let _ = accept_task.await;
         Ok(())
     }
@@ -1666,17 +1671,15 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                         let env = make_dispatch_envelope(pending, now);
                         if tx.send(env).await.is_err() {
                             // Pipe closed concurrently; mark worker dead and recover its leased tasks
-                            let lost = {
-                                let mut wguard = self.workers.lock().await;
-                                if let Some(mut dead) = wguard.remove(&wid) {
-                                    if let Some(ref mut c) = dead.child {
-                                        let _ = c.kill().await;
-                                        let _ = c.wait().await;
-                                    }
-                                    dead.active_tasks.keys().copied().collect::<Vec<_>>()
-                                } else {
-                                    vec![task_id]
+                            let dead_opt = self.workers.lock().await.remove(&wid);
+                            let lost = if let Some(mut dead) = dead_opt {
+                                if let Some(ref mut c) = dead.child {
+                                    let _ = c.kill().await;
+                                    let _ = c.wait().await;
                                 }
+                                dead.active_tasks.keys().copied().collect::<Vec<_>>()
+                            } else {
+                                vec![task_id]
                             };
                             self.active.lock().await.retain(|t, _| !lost.contains(t));
                             for ltid in lost {
@@ -1767,12 +1770,14 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
         let mut offline_workers: Vec<(Uuid, String, u32, Vec<String>)> = Vec::new();
         let now_instant = std::time::Instant::now();
 
+        let mut stale_to_kill: Vec<tokio::process::Child> = Vec::new();
         {
             let mut wguard = self.workers.lock().await;
             let worker_ids: Vec<Uuid> = wguard.keys().copied().collect();
             for wid in worker_ids {
                 let mut remove_reason: Option<&'static str> = None;
                 let mut expected_clean_drain = false;
+                let mut kill_stale = false;
                 if let Some(worker) = wguard.get_mut(&wid) {
                     if let Some(ref mut c) = worker.child {
                         if let Ok(Some(status)) = c.try_wait() {
@@ -1787,8 +1792,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                         } else if now_instant.duration_since(worker.last_heartbeat)
                             > self.config.heartbeat_timeout
                         {
-                            let _ = c.kill().await;
-                            let _ = c.wait().await;
+                            kill_stale = true;
                             remove_reason = Some("worker heartbeat lease expired");
                         }
                     } else if now_instant.duration_since(worker.last_heartbeat)
@@ -1807,7 +1811,12 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                         ));
                     }
                 } else if let Some(reason) = remove_reason {
-                    if let Some(dead) = wguard.remove(&wid) {
+                    if let Some(mut dead) = wguard.remove(&wid) {
+                        if kill_stale {
+                            if let Some(c) = dead.child.take() {
+                                stale_to_kill.push(c);
+                            }
+                        }
                         offline_workers.push((
                             dead.worker_id,
                             dead.runtime_key,
@@ -1820,6 +1829,10 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                     }
                 }
             }
+        }
+        for mut c in stale_to_kill {
+            let _ = c.kill().await;
+            let _ = c.wait().await;
         }
 
         if !lost_tasks.is_empty() {

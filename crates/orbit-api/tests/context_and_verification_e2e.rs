@@ -1198,7 +1198,7 @@ async fn atomic_claims_cross_family_and_surgical_repair_e2e() {
                 "claim_text": "45/45 accuracy, 3.163s mean latency",
                 "span_quote": "45/45 accuracy with 3.163s mean latency",
                 "status": "supported",
-                "witness_source_id": "bench_summary",
+                "witness_source_id": "[SRC-01]",
                 "reason": "Matched bench_summary"
             },
             {
@@ -1206,7 +1206,7 @@ async fn atomic_claims_cross_family_and_surgical_repair_e2e() {
                 "claim_text": "68 priced models evaluated",
                 "span_quote": "68 priced models",
                 "status": "supported",
-                "witness_source_id": "bench_summary",
+                "witness_source_id": "[SRC-01]",
                 "reason": "Matched bench_summary"
             },
             {
@@ -1228,7 +1228,7 @@ async fn atomic_claims_cross_family_and_surgical_repair_e2e() {
                 "claim_text": "45/45 accuracy, 3.163s mean latency",
                 "span_quote": "45/45 accuracy with 3.163s mean latency",
                 "status": "supported",
-                "witness_source_id": "bench_summary",
+                "witness_source_id": "[SRC-01]",
                 "reason": "Matched bench_summary"
             },
             {
@@ -1236,7 +1236,7 @@ async fn atomic_claims_cross_family_and_surgical_repair_e2e() {
                 "claim_text": "68 priced models evaluated",
                 "span_quote": "68 priced models",
                 "status": "supported",
-                "witness_source_id": "bench_summary",
+                "witness_source_id": "[SRC-01]",
                 "reason": "Matched bench_summary"
             }
         ]
@@ -1473,7 +1473,7 @@ async fn atomic_claims_fails_over_across_cross_family_judge_candidates_on_429() 
             "claim_text": "Accuracy is 45/45",
             "span_quote": "45/45 accuracy",
             "status": "supported",
-            "witness_source_id": "bench_summary",
+            "witness_source_id": "[SRC-01]",
             "reason": "Verified in evidence"
         }]
     })

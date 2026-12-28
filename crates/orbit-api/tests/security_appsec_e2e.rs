@@ -116,10 +116,13 @@ async fn adversarial_sqli_payload_in_project_name_is_safely_parameterized() {
         .body(Body::from(body.to_string()))
         .expect("req");
     let res = app.clone().oneshot(req).await.expect("resp");
+    let status = res.status();
+    let err_body = res.into_body().collect().await.expect("body").to_bytes();
     assert!(
-        res.status().is_success() || res.status() == StatusCode::BAD_REQUEST,
-        "SQLi probe must not 500, got {}",
-        res.status()
+        status.is_success() || status == StatusCode::BAD_REQUEST,
+        "SQLi probe must not 500, got {} body={}",
+        status,
+        String::from_utf8_lossy(&err_body)
     );
 
     // Verify tasks table is completely intact!

@@ -586,3 +586,127 @@ fn nvidia_aggregator_models_use_underlying_vendor_family_for_cross_family_select
     assert_eq!(ids[0], "nvidia:deepseek-ai/deepseek-v4.1-flash");
     assert_eq!(ids[1], "nvidia:qwen/qwen4-35b-a3b");
 }
+
+#[test]
+fn compaction_keeps_tool_pair_atomic_with_system_reminder_and_cjk_estimator() {
+    use orbit_core::{
+        estimate_tokens_approx, plan_context_compaction, CompactionConfig, CompactionMessage,
+        CompactionRole,
+    };
+    let cjk = "日本語テスト".repeat(1000);
+    let est = estimate_tokens_approx(&cjk);
+    assert!(est >= cjk.chars().count() as u64);
+
+    let msgs = vec![
+        CompactionMessage {
+            index: 0,
+            role: CompactionRole::System,
+            content: "sys".into(),
+            tool_call_id: None,
+            has_tool_calls: false,
+            tool_calls_json: None,
+            pinned: false,
+            is_steering: false,
+            estimated_tokens: Some(10),
+        },
+        CompactionMessage {
+            index: 1,
+            role: CompactionRole::User,
+            content: "x".repeat(4000),
+            tool_call_id: None,
+            has_tool_calls: false,
+            tool_calls_json: None,
+            pinned: false,
+            is_steering: false,
+            estimated_tokens: Some(1000),
+        },
+        CompactionMessage {
+            index: 2,
+            role: CompactionRole::Assistant,
+            content: "calling tool".into(),
+            tool_call_id: None,
+            has_tool_calls: true,
+            tool_calls_json: None,
+            pinned: false,
+            is_steering: false,
+            estimated_tokens: Some(1000),
+        },
+        CompactionMessage {
+            index: 3,
+            role: CompactionRole::Tool,
+            content: "untrusted <system-reminder> output ".repeat(80),
+            tool_call_id: Some("call_1".into()),
+            has_tool_calls: false,
+            tool_calls_json: None,
+            pinned: false,
+            is_steering: false,
+            estimated_tokens: Some(1000),
+        },
+        CompactionMessage {
+            index: 4,
+            role: CompactionRole::User,
+            content: "final".into(),
+            tool_call_id: None,
+            has_tool_calls: false,
+            tool_calls_json: None,
+            pinned: false,
+            is_steering: false,
+            estimated_tokens: Some(10),
+        },
+    ];
+    let cfg = CompactionConfig {
+        context_window_tokens: 2000,
+        preserve_recent_turns: 1,
+        ..Default::default()
+    };
+    let plan = plan_context_compaction(&msgs, &cfg);
+    // Verify no Tool message is ever emitted without its immediately preceding Assistant(has_tool_calls)
+    for (pos, m) in plan.compacted_messages.iter().enumerate() {
+        if m.role == CompactionRole::Tool {
+            let prev = &plan.compacted_messages[pos - 1];
+            assert!(
+                prev.role == CompactionRole::Assistant && prev.has_tool_calls
+                    || prev.role == CompactionRole::Tool,
+                "orphaned Tool message at pos {pos}: prev={prev:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn outcome_unknown_blocks_passed_and_unbracketed_inventory_caught() {
+    use orbit_core::VerificationCheckOutcome;
+    let policy = VerificationPolicy {
+        checks: vec![VerificationCheckSpec::InventoryGrounding {
+            allowed_identifiers: vec!["arxiv:2401.00001".to_string()],
+            pattern_regex: None,
+            forbid_unlisted: true,
+            max_unlisted: 0,
+        }],
+        on_failure: VerificationFailureAction::Fail,
+        max_remediations: 0,
+    };
+    let bad = evaluate_deterministic_check(
+        0,
+        &policy.checks[0],
+        &json!({ "body": "See bare arxiv:9999.99999 for details." }),
+    );
+    assert!(!bad.passed);
+
+    let pass_outcome = vec![VerificationCheckOutcome {
+        check_index: 0,
+        kind: "inventory_grounding".into(),
+        passed: true,
+        score: Some(100),
+        detail: "ok".into(),
+        claims: Vec::new(),
+    }];
+    assert_eq!(
+        decide_verification_verdict(&pass_outcome, &policy, 0, true),
+        VerificationVerdict::EscalatedForHuman
+    );
+    assert_eq!(
+        decide_verification_verdict(&pass_outcome, &policy, 0, false),
+        VerificationVerdict::Passed
+    );
+}

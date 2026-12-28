@@ -78,7 +78,7 @@ const GUIDE_ENTRIES: DocsSearchEntry[] = [
     keywords: "python pip orbit-sdk openai client",
   },
   {
-    title: "TypeScript SDK (@orbit-ai/sdk)",
+    title: "TypeScript SDK (@orbit/sdk)",
     section: "SDKs & Integrations",
     category: "SDK",
     url: "/docs/quickstart/?sdk=typescript#sdk-tabs",

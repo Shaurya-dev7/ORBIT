@@ -64,7 +64,7 @@ beforeEach(() => {
           total_hits: 1,
           hits: [
             {
-              scope: "workflow",
+              scope_kind: "workflow",
               scope_id: "wf-1",
               key: "billing_arch",
               version: 2,
@@ -72,10 +72,9 @@ beforeEach(() => {
               tags: ["billing", "rrf"],
               snippet: "...hybrid rrf...",
               score: 0.0328,
-              bm25_score: 1.4,
+              byte_len: 256,
               vector_score: 0.94,
               match_mode: "hybrid_rrf",
-              offloaded: false,
               artifact_ref: null,
               hydrated_value: { service: "stripe-ledger", rrf_k: 60 },
               hydrated_truncated: false,
@@ -83,8 +82,7 @@ beforeEach(() => {
               updated_at: "2026-12-21T00:00:00Z",
             },
           ],
-          tainted_by_results: false,
-          taint_sources: [],
+          task_taint: null,
         }),
       });
     }

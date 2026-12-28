@@ -500,7 +500,60 @@ impl PostgresStore {
         &self,
         params: RecordVerificationParams,
     ) -> Result<StoredVerification, StateError> {
-        let verdict_str = serde_json::to_value(params.verdict)?
+        let mut tx = self.pool.begin().await?;
+        let wf_str = params.workflow_id.as_uuid().to_string();
+        let plan_str = params.plan_id.map(|p| p.as_uuid().to_string());
+        let task_str = params.task_id.map(|t| t.as_uuid().to_string());
+        let mut effective_verdict = params.verdict;
+        let mut effective_remediation_count = params.remediation_count;
+        if matches!(
+            effective_verdict,
+            orbit_core::VerificationVerdict::RemediateReplan
+                | orbit_core::VerificationVerdict::RetryTaskWithFeedback
+        ) {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(&wf_str)
+                .execute(&mut *tx)
+                .await?;
+            let used: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM verifications \
+                 WHERE workflow_id = $1 \
+                   AND verdict IN ('remediate_replan', 'retry_task_with_feedback') \
+                   AND (($2::text IS NULL AND plan_id IS NULL) OR plan_id = $2) \
+                   AND (verdict = 'remediate_replan' OR ($3::text IS NULL AND task_id IS NULL) OR task_id = $3)",
+            )
+            .bind(&wf_str)
+            .bind(&plan_str)
+            .bind(&task_str)
+            .fetch_one(&mut *tx)
+            .await?;
+            let used_u32 = used.max(0) as u32;
+            if used_u32 >= params.policy.max_remediations {
+                effective_verdict = orbit_core::VerificationVerdict::Failed;
+                effective_remediation_count = used_u32;
+            } else {
+                effective_remediation_count = used_u32 + 1;
+            }
+        }
+        let effective_detail = if effective_verdict != params.verdict {
+            let old_prefix = format!("verdict={:?}", params.verdict);
+            let new_prefix = format!("verdict={effective_verdict:?}");
+            if params.detail.starts_with(&old_prefix) {
+                format!(
+                    "{new_prefix}{} (max_remediations={} reached)",
+                    &params.detail[old_prefix.len()..],
+                    params.policy.max_remediations
+                )
+            } else {
+                format!(
+                    "{new_prefix}: {} (max_remediations={} reached)",
+                    params.detail, params.policy.max_remediations
+                )
+            }
+        } else {
+            params.detail
+        };
+        let verdict_str = serde_json::to_value(effective_verdict)?
             .as_str()
             .unwrap_or("failed")
             .to_string();
@@ -511,21 +564,32 @@ impl PostgresStore {
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         )
         .bind(params.verification_id.as_uuid().to_string())
-        .bind(params.workflow_id.as_uuid().to_string())
-        .bind(params.plan_id.map(|p| p.as_uuid().to_string()))
-        .bind(params.task_id.map(|t| t.as_uuid().to_string()))
+        .bind(&wf_str)
+        .bind(&plan_str)
+        .bind(&task_str)
         .bind(verdict_str)
         .bind(serde_json::to_string(&params.policy)?)
         .bind(serde_json::to_string(&params.outcomes)?)
-        .bind(params.remediation_count as i32)
+        .bind(effective_remediation_count as i32)
         .bind(&params.verifier_model_id)
-        .bind(&params.detail)
+        .bind(&effective_detail)
         .bind(format_ts(params.created_at)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        self.get_verification(params.verification_id)
-            .await?
-            .ok_or_else(|| StateError::NotFound("recorded verification missing".to_string()))
+        tx.commit().await?;
+        Ok(StoredVerification {
+            verification_id: params.verification_id,
+            workflow_id: params.workflow_id,
+            plan_id: params.plan_id,
+            task_id: params.task_id,
+            verdict: effective_verdict,
+            policy: params.policy,
+            outcomes: params.outcomes,
+            remediation_count: effective_remediation_count,
+            verifier_model_id: params.verifier_model_id,
+            detail: effective_detail,
+            created_at: params.created_at,
+        })
     }
 
     pub(super) async fn get_verification_impl(

@@ -188,8 +188,13 @@ async fn hardened_oci_args_and_optional_live_container() {
         "--memory-swap={}",
         ComputeQuota::default_container().max_memory_bytes
     )));
+    assert!(args.contains(&"--ipc=none".to_string()));
     assert!(args.contains(&"--pids-limit=64".to_string()));
-    assert!(args.contains(&"LOG_LEVEL=info".to_string()));
+    assert!(args.contains(&"LOG_LEVEL".to_string()));
+    assert!(
+        !args.iter().any(|a| a.contains("LOG_LEVEL=info")),
+        "env values must not leak into host argv"
+    );
     assert!(!args.iter().any(|a| a.contains("OPENAI_API_KEY")));
 
     // Rejects docker.sock mount

@@ -294,14 +294,26 @@ impl PostgresStore {
         params: ReadStateParams,
     ) -> Result<Option<StoredStateEntry>, StateError> {
         let scope_str = scope_to_str(params.scope);
-        let row = sqlx::query(
-            "SELECT * FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3",
-        )
-        .bind(scope_str)
-        .bind(&params.scope_id)
-        .bind(&params.key)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row = if let Some(ref tid) = params.tenant_id {
+            sqlx::query(
+                "SELECT * FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 AND tenant_id = $4",
+            )
+            .bind(scope_str)
+            .bind(&params.scope_id)
+            .bind(&params.key)
+            .bind(tid.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT * FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3",
+            )
+            .bind(scope_str)
+            .bind(&params.scope_id)
+            .bind(&params.key)
+            .fetch_optional(&self.pool)
+            .await?
+        };
         let Some(r) = row else {
             return Ok(None);
         };
@@ -377,7 +389,7 @@ impl PostgresStore {
             (Some(sc), Some(sid)) => {
                 sqlx::query(
                     "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
-                     FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 ORDER BY state_key ASC",
+                     FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 ORDER BY state_key ASC LIMIT 1000",
                 )
                 .bind(scope_to_str(sc))
                 .bind(sid)
@@ -387,12 +399,71 @@ impl PostgresStore {
             _ => {
                 sqlx::query(
                     "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
-                     FROM shared_state ORDER BY scope_kind ASC, scope_id ASC, state_key ASC",
+                     FROM shared_state ORDER BY scope_kind ASC, scope_id ASC, state_key ASC LIMIT 1000",
                 )
                 .fetch_all(&self.pool)
                 .await?
             }
         };
+        Self::map_pg_shared_state_summary_rows(rows, now)
+    }
+
+    pub(super) async fn list_shared_state_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
+        let rows = match (scope, scope_id) {
+            (Some(sc), Some(sid)) => {
+                sqlx::query(
+                    "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
+                     FROM shared_state WHERE tenant_id = $1 AND scope_kind = $2 AND scope_id = $3 ORDER BY state_key ASC LIMIT 1000",
+                )
+                .bind(tenant_id.as_str())
+                .bind(scope_to_str(sc))
+                .bind(sid)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            (Some(sc), None) => {
+                sqlx::query(
+                    "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
+                     FROM shared_state WHERE tenant_id = $1 AND scope_kind = $2 ORDER BY scope_id ASC, state_key ASC LIMIT 1000",
+                )
+                .bind(tenant_id.as_str())
+                .bind(scope_to_str(sc))
+                .fetch_all(&self.pool)
+                .await?
+            }
+            (None, Some(sid)) => {
+                sqlx::query(
+                    "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
+                     FROM shared_state WHERE tenant_id = $1 AND scope_id = $2 ORDER BY scope_kind ASC, state_key ASC LIMIT 1000",
+                )
+                .bind(tenant_id.as_str())
+                .bind(sid)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            (None, None) => {
+                sqlx::query(
+                    "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
+                     FROM shared_state WHERE tenant_id = $1 ORDER BY scope_kind ASC, scope_id ASC, state_key ASC LIMIT 1000",
+                )
+                .bind(tenant_id.as_str())
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
+        Self::map_pg_shared_state_summary_rows(rows, now)
+    }
+
+    fn map_pg_shared_state_summary_rows(
+        rows: Vec<sqlx::postgres::PgRow>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
         let mut out = Vec::new();
         for r in rows {
             let expires_at = r
@@ -468,15 +539,28 @@ impl PostgresStore {
         let scope_str = scope_to_str(params.scope);
         let mut tx = self.pool.begin().await?;
         if let Some(exp_ver) = params.expected_version {
-            let res = sqlx::query(
-                "DELETE FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 AND version = $4",
-            )
-            .bind(scope_str)
-            .bind(&params.scope_id)
-            .bind(&params.key)
-            .bind(exp_ver as i64)
-            .execute(&mut *tx)
-            .await?;
+            let res = if let Some(ref tid) = params.tenant_id {
+                sqlx::query(
+                    "DELETE FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 AND version = $4 AND tenant_id = $5",
+                )
+                .bind(scope_str)
+                .bind(&params.scope_id)
+                .bind(&params.key)
+                .bind(exp_ver as i64)
+                .bind(tid.as_str())
+                .execute(&mut *tx)
+                .await?
+            } else {
+                sqlx::query(
+                    "DELETE FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 AND version = $4",
+                )
+                .bind(scope_str)
+                .bind(&params.scope_id)
+                .bind(&params.key)
+                .bind(exp_ver as i64)
+                .execute(&mut *tx)
+                .await?
+            };
             if res.rows_affected() == 0 {
                 tx.rollback().await?;
                 return Err(StateError::Core(CoreError::ConflictStaleVersion {
@@ -484,6 +568,16 @@ impl PostgresStore {
                     actual: 0,
                 }));
             }
+        } else if let Some(ref tid) = params.tenant_id {
+            sqlx::query(
+                "DELETE FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 AND tenant_id = $4",
+            )
+            .bind(scope_str)
+            .bind(&params.scope_id)
+            .bind(&params.key)
+            .bind(tid.as_str())
+            .execute(&mut *tx)
+            .await?;
         } else {
             sqlx::query(
                 "DELETE FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3",

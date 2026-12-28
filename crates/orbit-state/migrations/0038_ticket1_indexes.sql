@@ -1,0 +1,3 @@
+-- Ticket 1: Eliminates full SCAN capability_grants on every PUT /v1/state/...
+CREATE INDEX IF NOT EXISTS idx_capability_grants_task
+    ON capability_grants(task_id);

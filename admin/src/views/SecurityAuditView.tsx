@@ -69,9 +69,13 @@ export const SecurityAuditView: React.FC<Props> = ({
   }, [load]);
 
   const runChainVerify = async () => {
-    const v = await api.get<AdminAuditVerifyResponse>("/api/admin/audit-log/verify");
-    setVerify(v);
-    onAuditVerified(v);
+    try {
+      const v = await api.get<AdminAuditVerifyResponse>("/api/admin/audit-log/verify");
+      setVerify(v);
+      onAuditVerified(v);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Audit chain verification failed");
+    }
   };
 
   return (
