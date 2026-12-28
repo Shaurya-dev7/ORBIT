@@ -606,6 +606,7 @@ fn extract_inventory_identifiers(
     inferred_prefixes: &[String],
 ) -> Vec<String> {
     let mut out = Vec::new();
+    let mut masked_spans: Vec<(usize, usize)> = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
@@ -613,8 +614,10 @@ fn extract_inventory_identifiers(
             if let Some(rel_end) = text[i + 1..].find(']') {
                 let inner = &text[i + 1..i + 1 + rel_end];
                 if let Some(canonical) = normalize_bracketed_prefixed_token(inner) {
+                    let span_end = i + 1 + rel_end + 1;
                     out.push(canonical);
-                    i += 1 + rel_end + 1;
+                    masked_spans.push((i, span_end));
+                    i = span_end;
                     continue;
                 }
             }
@@ -625,12 +628,13 @@ fn extract_inventory_identifiers(
     let mut prefixes: Vec<String> = inferred_prefixes.to_vec();
     if let Some(hint) = pattern_hint {
         // Pure zero-dep prefix extraction from regex/hint strings (e.g. "arxiv:\\d{4}\\.\\d{5}"
-        // or "arxiv:,doi:,sku:").
+        // or "iso3166:").
         for seg in hint.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
             if seg.len() >= 2
+                && seg.as_bytes()[0].is_ascii_alphabetic()
                 && seg
                     .chars()
-                    .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-')
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
             {
                 let p = seg.to_ascii_lowercase();
                 if !prefixes.contains(&p) {
@@ -641,7 +645,22 @@ fn extract_inventory_identifiers(
     }
 
     if !prefixes.is_empty() {
-        for word in text.split_whitespace() {
+        // Build text with accepted bracketed spans replaced by spaces so adjacent
+        // `[arxiv:2401.00001][arxiv:2402.00002]` citations do not merge in the bare scan.
+        let bare_text = if masked_spans.is_empty() {
+            text.to_string()
+        } else {
+            let mut buf = String::with_capacity(text.len());
+            let mut cur = 0usize;
+            for (s, e) in &masked_spans {
+                buf.push_str(&text[cur..*s]);
+                buf.push(' ');
+                cur = *e;
+            }
+            buf.push_str(&text[cur..]);
+            buf
+        };
+        for word in bare_text.split_whitespace() {
             let clean = word.trim_matches(|c: char| {
                 matches!(
                     c,

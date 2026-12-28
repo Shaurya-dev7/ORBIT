@@ -181,18 +181,39 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                         latest_surgical_repair = Some(match latest_surgical_repair {
                             None => sr,
                             Some(mut prev) => {
-                                for c in sr.preserve_claims {
-                                    if !prev.preserve_claims.contains(&c) {
-                                        prev.preserve_claims.push(c);
-                                    }
-                                }
+                                // Prefer repair classification when two atomic_claims checks disagree.
                                 for c in sr.repair_claims {
+                                    prev.preserve_claims.retain(|p| p != &c.claim_text);
                                     if !prev.repair_claims.contains(&c) {
                                         prev.repair_claims.push(c);
                                     }
                                 }
-                                prev.instructions =
-                                    format!("{}\n{}", prev.instructions, sr.instructions);
+                                for c in sr.preserve_claims {
+                                    if !prev.repair_claims.iter().any(|r| r.claim_text == c)
+                                        && !prev.preserve_claims.contains(&c)
+                                    {
+                                        prev.preserve_claims.push(c);
+                                    }
+                                }
+                                let mut lines = Vec::new();
+                                if !prev.preserve_claims.is_empty() {
+                                    lines.push(format!(
+                                        "PRESERVE these verified claims verbatim: {}",
+                                        prev.preserve_claims.join(" | ")
+                                    ));
+                                }
+                                if !prev.repair_claims.is_empty() {
+                                    let repair_texts: Vec<&str> = prev
+                                        .repair_claims
+                                        .iter()
+                                        .map(|r| r.claim_text.as_str())
+                                        .collect();
+                                    lines.push(format!(
+                                        "SURGICALLY FIX OR REMOVE only these unsupported/contradicted claims: {}",
+                                        repair_texts.join(" | ")
+                                    ));
+                                }
+                                prev.instructions = lines.join("\n");
                                 prev
                             }
                         });
@@ -1071,7 +1092,9 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                        let target_flat = target_output.to_string().to_ascii_lowercase();
+                        let mut decoded_texts = Vec::new();
+                        collect_decoded_strings(target_output, &mut decoded_texts);
+                        let target_flat = decoded_texts.join("\n").to_ascii_lowercase();
                         let total_claims = parsed.claims.len();
                         let mut verdicts: Vec<AtomicClaimVerdict> = parsed
                             .claims
@@ -1308,6 +1331,23 @@ fn summarize_outcomes(
         )
     } else {
         format!("verdict={verdict:?}: {}", failed.join("; "))
+    }
+}
+
+fn collect_decoded_strings(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => out.push(s.clone()),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_decoded_strings(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values() {
+                collect_decoded_strings(v, out);
+            }
+        }
+        _ => {}
     }
 }
 

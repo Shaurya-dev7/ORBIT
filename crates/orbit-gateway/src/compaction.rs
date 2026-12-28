@@ -60,11 +60,12 @@ pub fn openai_messages_to_core(messages: &[Value]) -> Vec<CompactionMessage> {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false)
                 || (role != CompactionRole::Tool && content.contains("<system-reminder>"));
-            let tool_calls_tokens = tool_calls_val
-                .map(|arr| {
-                    let s = serde_json::to_string(arr).unwrap_or_default();
-                    orbit_core::estimate_tokens_approx(&s)
-                })
+            let tool_calls_json = tool_calls_val
+                .filter(|arr| !arr.is_empty())
+                .map(|arr| serde_json::to_string(arr).unwrap_or_default());
+            let tool_calls_tokens = tool_calls_json
+                .as_deref()
+                .map(orbit_core::estimate_tokens_approx)
                 .unwrap_or(0);
             let est_tokens =
                 orbit_core::estimate_tokens_approx(&content).saturating_add(tool_calls_tokens);
@@ -74,6 +75,7 @@ pub fn openai_messages_to_core(messages: &[Value]) -> Vec<CompactionMessage> {
                 content,
                 tool_call_id,
                 has_tool_calls,
+                tool_calls_json,
                 pinned,
                 is_steering,
                 estimated_tokens: Some(est_tokens),

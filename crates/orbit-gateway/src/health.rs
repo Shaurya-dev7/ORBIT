@@ -199,7 +199,7 @@ impl ProviderHealthRegistry {
                     return Ok(DispatchGuard {
                         provider_id: provider_id.to_string(),
                         instance_id: self.instance_id.clone(),
-                        is_half_open_probe: false,
+                        probe_token: None,
                         cfg: self.cfg,
                         states: Arc::clone(&self.states),
                         publisher: pub_cb,
@@ -213,20 +213,20 @@ impl ProviderHealthRegistry {
         let entry = guard
             .entry(provider_id.to_string())
             .or_insert_with(|| ProviderHealthState::new(provider_id, &self.cfg));
-        match entry.try_acquire_dispatch(now) {
-            permit @ (DispatchPermit::Allowed | DispatchPermit::HalfOpenProbe) => {
+        match entry.try_acquire_dispatch_with_token(now) {
+            (DispatchPermit::Allowed | DispatchPermit::HalfOpenProbe, probe_token) => {
                 let pub_cb = self.publisher.read().ok().and_then(|g| g.clone());
                 Ok(DispatchGuard {
                     provider_id: provider_id.to_string(),
                     instance_id: self.instance_id.clone(),
-                    is_half_open_probe: permit == DispatchPermit::HalfOpenProbe,
+                    probe_token,
                     cfg: self.cfg,
                     states: Arc::clone(&self.states),
                     publisher: pub_cb,
                     finished: false,
                 })
             }
-            blocked => Err(blocked),
+            (blocked, _) => Err(blocked),
         }
     }
 
@@ -344,7 +344,7 @@ impl ProviderHealthRegistry {
 pub struct DispatchGuard {
     provider_id: String,
     instance_id: String,
-    is_half_open_probe: bool,
+    probe_token: Option<u64>,
     cfg: ProviderHealthConfig,
     states: Arc<RwLock<BTreeMap<String, ProviderHealthState>>>,
     publisher: Option<CooldownPublisher>,
@@ -434,7 +434,7 @@ impl DispatchGuard {
             let entry = guard
                 .entry(self.provider_id.clone())
                 .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
-            let tr = entry.record_failure(err, headers, &self.cfg, now);
+            let tr = entry.record_failure_for_probe(self.probe_token, err, headers, &self.cfg, now);
             let sig = Self::build_cooldown_signal(&self.instance_id, &self.provider_id, entry, &tr);
             (tr, sig)
         };
@@ -453,10 +453,11 @@ impl Drop for DispatchGuard {
         if let Ok(mut guard) = self.states.write() {
             if let Some(entry) = guard.get_mut(&self.provider_id) {
                 entry.in_flight = entry.in_flight.saturating_sub(1);
-                if self.is_half_open_probe {
+                if self.probe_token.is_some() && self.probe_token == entry.active_probe_token {
                     if let CircuitState::HalfOpen { probe_in_flight } = &mut entry.circuit {
                         *probe_in_flight = false;
                     }
+                    entry.active_probe_token = None;
                 }
             }
         }

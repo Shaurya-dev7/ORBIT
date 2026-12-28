@@ -660,6 +660,24 @@ impl SqliteStore {
                 effective_remediation_count = used_u32 + 1;
             }
         }
+        let effective_detail = if effective_verdict != params.verdict {
+            let old_prefix = format!("verdict={:?}", params.verdict);
+            let new_prefix = format!("verdict={effective_verdict:?}");
+            if params.detail.starts_with(&old_prefix) {
+                format!(
+                    "{new_prefix}{} (max_remediations={} reached)",
+                    &params.detail[old_prefix.len()..],
+                    params.policy.max_remediations
+                )
+            } else {
+                format!(
+                    "{new_prefix}: {} (max_remediations={} reached)",
+                    params.detail, params.policy.max_remediations
+                )
+            }
+        } else {
+            params.detail
+        };
         let verdict_str = enum_to_wire(&effective_verdict)?;
         let policy_json = serde_json::to_string(&params.policy)?;
         let outcomes_json = serde_json::to_string(&params.outcomes)?;
@@ -679,7 +697,7 @@ impl SqliteStore {
         .bind(&outcomes_json)
         .bind(i64::from(effective_remediation_count))
         .bind(&params.verifier_model_id)
-        .bind(&params.detail)
+        .bind(&effective_detail)
         .bind(&created_str)
         .execute(&mut *tx)
         .await?;
@@ -694,7 +712,7 @@ impl SqliteStore {
             outcomes: params.outcomes,
             remediation_count: effective_remediation_count,
             verifier_model_id: params.verifier_model_id,
-            detail: params.detail,
+            detail: effective_detail,
             created_at: params.created_at,
         })
     }

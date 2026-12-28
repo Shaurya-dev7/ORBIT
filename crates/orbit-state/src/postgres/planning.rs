@@ -535,6 +535,24 @@ impl PostgresStore {
                 effective_remediation_count = used_u32 + 1;
             }
         }
+        let effective_detail = if effective_verdict != params.verdict {
+            let old_prefix = format!("verdict={:?}", params.verdict);
+            let new_prefix = format!("verdict={effective_verdict:?}");
+            if params.detail.starts_with(&old_prefix) {
+                format!(
+                    "{new_prefix}{} (max_remediations={} reached)",
+                    &params.detail[old_prefix.len()..],
+                    params.policy.max_remediations
+                )
+            } else {
+                format!(
+                    "{new_prefix}: {} (max_remediations={} reached)",
+                    params.detail, params.policy.max_remediations
+                )
+            }
+        } else {
+            params.detail
+        };
         let verdict_str = serde_json::to_value(effective_verdict)?
             .as_str()
             .unwrap_or("failed")
@@ -554,7 +572,7 @@ impl PostgresStore {
         .bind(serde_json::to_string(&params.outcomes)?)
         .bind(effective_remediation_count as i32)
         .bind(&params.verifier_model_id)
-        .bind(&params.detail)
+        .bind(&effective_detail)
         .bind(format_ts(params.created_at)?)
         .execute(&mut *tx)
         .await?;
@@ -569,7 +587,7 @@ impl PostgresStore {
             outcomes: params.outcomes,
             remediation_count: effective_remediation_count,
             verifier_model_id: params.verifier_model_id,
-            detail: params.detail,
+            detail: effective_detail,
             created_at: params.created_at,
         })
     }

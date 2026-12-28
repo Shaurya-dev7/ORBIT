@@ -2705,10 +2705,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
                 let tools_overhead =
                     crate::compaction::estimate_tools_schema_tokens(upstream_body.get("tools"));
-                eff_cfg.context_window_tokens = eff_cfg
-                    .context_window_tokens
+                let configured_window = eff_cfg.context_window_tokens.max(1);
+                eff_cfg.context_window_tokens = configured_window
                     .saturating_sub(tools_overhead)
-                    .max(1024);
+                    .max(1)
+                    .min(configured_window);
                 let last_cache_ratio = self
                     .task_cache_stats
                     .lock()
@@ -3745,12 +3746,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
         }
 
+        let mut inbound_pii_err: Option<CoreError> = None;
         if pii_cfg.enabled && pii_cfg.scan_inbound {
             let counts =
                 match scan_completion_for_pii(&mut parsed_json, &pii_cfg, Some(&mut pii_vault)) {
                     Ok(c) => c,
                     Err(e) => {
-                        return Err(e.into());
+                        inbound_pii_err = Some(e);
+                        std::collections::BTreeMap::new()
                     }
                 };
             let tot: usize = counts.values().sum();
@@ -3826,6 +3829,27 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             let mut b = self.budget.lock().await;
             b.settle(res_id, actual_delta)?
         };
+
+        // Never expose, cache, or checkpoint blocked inbound PII; settle incurred cost first.
+        if let Some(pii_err) = inbound_pii_err {
+            let _ = self
+                .store
+                .record_event(RecordEventParams {
+                    ts: OffsetDateTime::now_utc(),
+                    workflow_id: wf_id,
+                    task_id: Some(req.task_id),
+                    attempt_epoch: Some(req.attempt_epoch),
+                    execution_mode: exec_mode,
+                    kind: EventKind::PiiRedacted,
+                    detail: serde_json::json!({
+                        "direction": "inbound",
+                        "action": pii_cfg.action,
+                        "blocked": true,
+                    }),
+                })
+                .await;
+            return Err(pii_err.into());
+        }
 
         let settle_now = OffsetDateTime::now_utc();
         let step_key_for_event = req.step_key.clone();
@@ -5056,10 +5080,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
                 let tools_overhead =
                     crate::compaction::estimate_tools_schema_tokens(upstream_body.get("tools"));
-                eff_cfg.context_window_tokens = eff_cfg
-                    .context_window_tokens
+                let configured_window = eff_cfg.context_window_tokens.max(1);
+                eff_cfg.context_window_tokens = configured_window
                     .saturating_sub(tools_overhead)
-                    .max(1024);
+                    .max(1)
+                    .min(configured_window);
                 let last_cache_ratio = self
                     .task_cache_stats
                     .lock()

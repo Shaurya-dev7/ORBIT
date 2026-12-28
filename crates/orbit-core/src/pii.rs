@@ -175,12 +175,14 @@ impl PiiTokenVault {
             return text.to_string();
         }
         // Single-pass scan prevents double-expansion if a raw value contains a token literal.
+        let max_tok_len = self.token_to_raw.keys().map(String::len).max().unwrap_or(0);
         let mut out = String::with_capacity(text.len());
         let mut cursor = 0usize;
         while let Some(rel) = text[cursor..].find("[PII_TOKEN_") {
             let start = cursor + rel;
             out.push_str(&text[cursor..start]);
-            if let Some(end_rel) = text[start..].find(']') {
+            let search_end = start.saturating_add(max_tok_len).min(text.len());
+            if let Some(end_rel) = text[start..search_end].find(']') {
                 let end = start + end_rel + 1;
                 let tok = &text[start..end];
                 if let Some(raw) = self.token_to_raw.get(tok) {
@@ -478,22 +480,7 @@ fn detect_pii_matches(text: &str, active: &[PiiEntityKind]) -> Vec<PiiMatch> {
                         digits.push(bytes[end] as char);
                         end += 1;
                         if (digits.len() == 12 || (13..=19).contains(&digits.len()))
-                            && (end == bytes.len()
-                                || matches!(
-                                    bytes[end],
-                                    b' ' | b'-'
-                                        | b','
-                                        | b'.'
-                                        | b';'
-                                        | b':'
-                                        | b')'
-                                        | b']'
-                                        | b'"'
-                                        | b'\''
-                                        | b'\n'
-                                        | b'\r'
-                                        | b'\t'
-                                ))
+                            && (is_word_boundary_right(bytes, end) || bytes[end] == b'-')
                         {
                             checkpoints.push((digits.len(), end));
                         }
@@ -507,10 +494,17 @@ fn detect_pii_matches(text: &str, active: &[PiiEntityKind]) -> Vec<PiiMatch> {
                     }
                 }
                 // Check longest valid Luhn card first, then 12-digit Verhoeff Aadhaar.
-                // Exclude numeric UUID tail segments (preceded by "<hex4>-").
-                let preceded_by_uuid_segment = i >= 5
+                // Exclude numeric UUID tail segments only when preceded by a full 8-4-4-4- prefix.
+                let preceded_by_uuid_segment = i >= 24
                     && bytes[i - 1] == b'-'
-                    && bytes[i - 5..i - 1].iter().all(u8::is_ascii_hexdigit);
+                    && bytes[i - 5..i - 1].iter().all(u8::is_ascii_hexdigit)
+                    && bytes[i - 6] == b'-'
+                    && bytes[i - 10..i - 6].iter().all(u8::is_ascii_hexdigit)
+                    && bytes[i - 11] == b'-'
+                    && bytes[i - 15..i - 11].iter().all(u8::is_ascii_hexdigit)
+                    && bytes[i - 16] == b'-'
+                    && bytes[i - 24..i - 16].iter().all(u8::is_ascii_hexdigit)
+                    && is_word_boundary_left(bytes, i - 24);
                 let mut found: Option<(usize, PiiEntityKind)> = None;
                 if has(PiiEntityKind::CreditCard) {
                     for &(dlen, cend) in checkpoints.iter().rev() {
@@ -560,10 +554,14 @@ fn detect_pii_matches(text: &str, active: &[PiiEntityKind]) -> Vec<PiiMatch> {
                 while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
                     end += 1;
                 }
-                let prev_lower = text[..i].trim_end().to_ascii_lowercase();
+                let prev_trimmed = text[..i].trim_end();
+                let prev_word = prev_trimmed
+                    .rsplit(|c: char| c.is_ascii_whitespace())
+                    .next()
+                    .unwrap_or("");
                 let is_version_prefix = (i > 0 && matches!(bytes[i - 1], b'v' | b'V'))
-                    || prev_lower.ends_with("version")
-                    || prev_lower.ends_with("ver");
+                    || prev_word.eq_ignore_ascii_case("version")
+                    || prev_word.eq_ignore_ascii_case("ver");
                 if !is_version_prefix && is_word_boundary_right(bytes, end) {
                     let candidate = &text[i..end];
                     let parts: Vec<&str> = candidate.split('.').collect();
@@ -618,12 +616,23 @@ fn detect_pii_matches(text: &str, active: &[PiiEntityKind]) -> Vec<PiiMatch> {
                     .len()
                     + i;
                 let cand = &text[i..trimmed_end];
-                let looks_like_iso_date = cand.len() >= 10
+                let looks_like_iso_date = if cand.len() >= 10
                     && cand.as_bytes()[..4].iter().all(u8::is_ascii_digit)
                     && cand.as_bytes().get(4) == Some(&b'-')
                     && cand.as_bytes()[5..7].iter().all(u8::is_ascii_digit)
                     && cand.as_bytes().get(7) == Some(&b'-')
-                    && cand.as_bytes()[8..10].iter().all(u8::is_ascii_digit);
+                    && cand.as_bytes()[8..10].iter().all(u8::is_ascii_digit)
+                {
+                    let month = cand[5..7].parse::<u8>().unwrap_or(0);
+                    let day = cand[8..10].parse::<u8>().unwrap_or(0);
+                    let valid_boundary = cand
+                        .as_bytes()
+                        .get(10)
+                        .is_none_or(|&b| matches!(b, b'T' | b't' | b' ' | b':'));
+                    (1..=12).contains(&month) && (1..=31).contains(&day) && valid_boundary
+                } else {
+                    false
+                };
                 if trimmed_end > i
                     && !looks_like_iso_date
                     && (10..=15).contains(&digits)
@@ -810,7 +819,33 @@ impl PiiStreamBuffer {
                 if self.tail.len() <= 256 {
                     return Ok((String::new(), BTreeMap::new()));
                 }
-                max_idx
+                // Walk backward from `max_idx` to avoid cutting inside an undetected entity
+                // (e.g. an email address, token, or digit sequence spanning `max_idx`).
+                let mut fallback = max_idx;
+                while fallback > 0 && !bytes[fallback - 1].is_ascii_whitespace() {
+                    fallback -= 1;
+                }
+                if fallback == 0 {
+                    // Single unbroken >256-byte token: split at max_idx.
+                    max_idx
+                } else if self.tail[fallback..].contains('@') {
+                    // Keep the whitespace-delimited span containing '@' intact in tail.
+                    let mut safe = fallback;
+                    while safe > 0 && bytes[safe - 1].is_ascii_whitespace() {
+                        safe -= 1;
+                    }
+                    while safe > 0 && !bytes[safe - 1].is_ascii_whitespace() {
+                        safe -= 1;
+                    }
+                    if safe == 0 {
+                        // Emit only pure non-entity prefix before the whitespace if any,
+                        // otherwise keep buffering until the token completes.
+                        return Ok((String::new(), BTreeMap::new()));
+                    }
+                    safe
+                } else {
+                    fallback
+                }
             }
         };
         if split_idx == 0 {

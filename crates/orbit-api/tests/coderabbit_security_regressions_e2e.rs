@@ -613,39 +613,46 @@ async fn logical_state_grant_allows_project_locked_cas_race_and_keeps_isolation(
 #[tokio::test]
 async fn inbound_pii_refuse_returns_422_on_non_streaming_and_blocks_streaming_sse() {
     use axum::{routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let stream_hits = Arc::new(AtomicUsize::new(0));
+    let stream_hits_srv = Arc::clone(&stream_hits);
     let mock_app = Router::new().route(
         "/v1/chat/completions",
-        post(|Json(body): Json<Value>| async move {
-            if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
-                let sse = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Your SSN is \"}}]}\n\n\
+        post(move |Json(body): Json<Value>| {
+            let stream_hits_c = Arc::clone(&stream_hits_srv);
+            async move {
+                if body.get("stream").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    stream_hits_c.fetch_add(1, Ordering::SeqCst);
+                    let sse = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Your SSN is \"}}]}\n\n\
 data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"123-45-6789.\"}}]}";
-                axum::response::Response::builder()
-                    .status(200)
-                    .header("content-type", "text/event-stream")
-                    .body(axum::body::Body::from(sse))
-                    .unwrap()
-            } else {
-                axum::response::Response::builder()
-                    .status(200)
-                    .header("content-type", "application/json")
-                    .body(axum::body::Body::from(
-                        json!({
-                            "id": "chatcmpl-pii-test",
-                            "object": "chat.completion",
-                            "model": "mock-pii",
-                            "choices": [{
-                                "index": 0,
-                                "message": {
-                                    "role": "assistant",
-                                    "content": "Your SSN is 123-45-6789."
-                                },
-                                "finish_reason": "stop"
-                            }],
-                            "usage": { "prompt_tokens": 5, "completion_tokens": 6, "total_tokens": 11 }
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap()
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(axum::body::Body::from(sse))
+                        .unwrap()
+                } else {
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            json!({
+                                "id": "chatcmpl-pii-test",
+                                "object": "chat.completion",
+                                "model": "mock-pii",
+                                "choices": [{
+                                    "index": 0,
+                                    "message": {
+                                        "role": "assistant",
+                                        "content": "Your SSN is 123-45-6789."
+                                    },
+                                    "finish_reason": "stop"
+                                }],
+                                "usage": { "prompt_tokens": 5, "completion_tokens": 6, "total_tokens": 11 }
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap()
+                }
             }
         }),
     );
@@ -762,12 +769,31 @@ data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\
         )))
         .unwrap();
     let resp = client.request(req).await.unwrap();
-    if let Ok(collected) = resp.into_body().collect().await {
-        let bytes = collected.to_bytes();
-        let raw_sse = String::from_utf8_lossy(&bytes);
-        assert!(
-            !raw_sse.contains("123-45-6789"),
-            "streaming SSE leaked raw SSN: {raw_sse}"
-        );
+    assert_eq!(resp.status(), StatusCode::OK);
+    // Read frames incrementally and retain received bytes even if the stream errors on PII refusal.
+    let mut received = Vec::new();
+    let mut body = resp.into_body();
+    let mut _saw_err = false;
+    while let Some(frame_res) = body.frame().await {
+        match frame_res {
+            Ok(frame) => {
+                if let Ok(data) = frame.into_data() {
+                    received.extend_from_slice(&data);
+                }
+            }
+            Err(_) => {
+                _saw_err = true;
+                break;
+            }
+        }
     }
+    assert!(
+        stream_hits.load(Ordering::SeqCst) >= 1,
+        "streaming upstream mock must have been called"
+    );
+    let raw_sse = String::from_utf8_lossy(&received);
+    assert!(
+        !raw_sse.contains("123-45-6789"),
+        "streaming SSE leaked raw SSN: {raw_sse}"
+    );
 }

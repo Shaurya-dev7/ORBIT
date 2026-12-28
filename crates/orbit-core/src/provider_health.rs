@@ -66,11 +66,15 @@ pub fn parse_rate_limit_headers(
                             Some(secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS));
                     }
                 } else if let Ok(dt) = OffsetDateTime::parse(val, &Rfc2822) {
-                    let delta = (dt - now).whole_seconds();
-                    if delta > 0 {
-                        let d = delta as u64;
+                    if dt > now {
+                        let diff_ms = (dt - now).whole_milliseconds();
+                        let secs = if diff_ms > 0 {
+                            (diff_ms as u64).div_ceil(1000)
+                        } else {
+                            1
+                        };
                         retry_sec_secs =
-                            Some(d.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS));
+                            Some(secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS));
                     }
                 }
             }
@@ -114,9 +118,13 @@ pub fn parse_rate_limit_headers(
             }
             "anthropic-ratelimit-requests-reset" | "anthropic-ratelimit-tokens-reset" => {
                 if let Ok(dt) = OffsetDateTime::parse(val, &Rfc3339) {
-                    let diff_ms = (dt - now).whole_milliseconds();
-                    if diff_ms > 0 {
-                        let secs = (diff_ms as u64).div_ceil(1000);
+                    if dt > now {
+                        let diff_ms = (dt - now).whole_milliseconds();
+                        let secs = if diff_ms > 0 {
+                            (diff_ms as u64).div_ceil(1000)
+                        } else {
+                            1
+                        };
                         let clamped = secs.clamp(MIN_COOLDOWN_HINT_SECS, MAX_COOLDOWN_HINT_SECS);
                         hint.reset_after_secs = Some(
                             hint.reset_after_secs
@@ -357,6 +365,8 @@ pub struct ProviderHealthState {
     pub total_failures: u64,
     pub total_rate_limits: u64,
     pub last_updated_at: Option<OffsetDateTime>,
+    pub active_probe_token: Option<u64>,
+    pub next_probe_token: u64,
 }
 
 impl ProviderHealthState {
@@ -381,6 +391,8 @@ impl ProviderHealthState {
             total_failures: 0,
             total_rate_limits: 0,
             last_updated_at: None,
+            active_probe_token: None,
+            next_probe_token: 0,
         }
     }
 
@@ -402,34 +414,52 @@ impl ProviderHealthState {
 
     /// Attempts to acquire a dispatch permit, enforcing 1 concurrent canary probe in `HalfOpen`.
     pub fn try_acquire_dispatch(&mut self, now: OffsetDateTime) -> DispatchPermit {
+        self.try_acquire_dispatch_with_token(now).0
+    }
+
+    /// Acquires a dispatch permit and returns the monotonic probe ownership token when granted
+    /// `DispatchPermit::HalfOpenProbe`.
+    pub fn try_acquire_dispatch_with_token(
+        &mut self,
+        now: OffsetDateTime,
+    ) -> (DispatchPermit, Option<u64>) {
         match &self.circuit {
             CircuitState::Closed => {
                 self.in_flight = self.in_flight.saturating_add(1);
-                DispatchPermit::Allowed
+                (DispatchPermit::Allowed, None)
             }
             CircuitState::Open { cooldown_until, .. } => {
                 if now < *cooldown_until {
                     let rem = ((*cooldown_until - now).whole_seconds().max(1)) as u64;
-                    DispatchPermit::BlockedCooldown {
-                        retry_after_secs: rem,
-                    }
+                    (
+                        DispatchPermit::BlockedCooldown {
+                            retry_after_secs: rem,
+                        },
+                        None,
+                    )
                 } else {
+                    self.next_probe_token = self.next_probe_token.wrapping_add(1).max(1);
+                    let token = self.next_probe_token;
+                    self.active_probe_token = Some(token);
                     self.circuit = CircuitState::HalfOpen {
                         probe_in_flight: true,
                     };
                     self.in_flight = self.in_flight.saturating_add(1);
-                    DispatchPermit::HalfOpenProbe
+                    (DispatchPermit::HalfOpenProbe, Some(token))
                 }
             }
             CircuitState::HalfOpen { probe_in_flight } => {
                 if *probe_in_flight {
-                    DispatchPermit::BlockedProbeInFlight
+                    (DispatchPermit::BlockedProbeInFlight, None)
                 } else {
+                    self.next_probe_token = self.next_probe_token.wrapping_add(1).max(1);
+                    let token = self.next_probe_token;
+                    self.active_probe_token = Some(token);
                     self.circuit = CircuitState::HalfOpen {
                         probe_in_flight: true,
                     };
                     self.in_flight = self.in_flight.saturating_add(1);
-                    DispatchPermit::HalfOpenProbe
+                    (DispatchPermit::HalfOpenProbe, Some(token))
                 }
             }
         }
@@ -533,6 +563,7 @@ impl ProviderHealthState {
 
         if !matches!(self.circuit, CircuitState::Closed) {
             self.circuit = CircuitState::Closed;
+            self.active_probe_token = None;
             return Some(CircuitTransition {
                 provider_id: self.provider_id.clone(),
                 from: prev_eff,
@@ -553,13 +584,30 @@ impl ProviderHealthState {
         cfg: &ProviderHealthConfig,
         now: OffsetDateTime,
     ) -> Option<CircuitTransition> {
+        let token = self.active_probe_token;
+        self.record_failure_for_probe(token, err, headers, cfg, now)
+    }
+
+    /// Records an upstream failure, releasing a `HalfOpen` probe flag on `CallerFault` only if
+    /// `probe_token` matches the currently active canary probe owner.
+    pub fn record_failure_for_probe(
+        &mut self,
+        probe_token: Option<u64>,
+        err: UpstreamErrorKind,
+        headers: &ParsedRateLimitHint,
+        cfg: &ProviderHealthConfig,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
         self.in_flight = self.in_flight.saturating_sub(1);
         self.total_requests = self.total_requests.saturating_add(1);
         self.last_updated_at = Some(now);
 
         if !err.is_provider_fault() {
-            if let CircuitState::HalfOpen { probe_in_flight } = &mut self.circuit {
-                *probe_in_flight = false;
+            if probe_token.is_some() && probe_token == self.active_probe_token {
+                if let CircuitState::HalfOpen { probe_in_flight } = &mut self.circuit {
+                    *probe_in_flight = false;
+                }
+                self.active_probe_token = None;
             }
             return None;
         }

@@ -72,6 +72,10 @@ pub struct CompactionMessage {
     pub tool_call_id: Option<String>,
     #[serde(default)]
     pub has_tool_calls: bool,
+    /// Original serialized `tool_calls` JSON retained so Stage 2 archives never lose
+    /// function names or arguments when folding turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls_json: Option<String>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
@@ -286,7 +290,10 @@ pub fn plan_context_compaction_with_cache_state(
             content_digest.as_str()
         );
         let old_tokens = message_tokens(msg);
-        let new_tokens = estimate_tokens_approx(&replacement_text);
+        let content_tokens = estimate_tokens_approx(&msg.content);
+        let non_content_tokens = old_tokens.saturating_sub(content_tokens);
+        let new_tokens =
+            estimate_tokens_approx(&replacement_text).saturating_add(non_content_tokens);
         if new_tokens >= old_tokens {
             continue;
         }
@@ -447,6 +454,7 @@ pub fn plan_context_compaction_with_cache_state(
                 content: replacement_text.clone(),
                 tool_call_id: None,
                 has_tool_calls: false,
+                tool_calls_json: None,
                 pinned: false,
                 is_steering: false,
                 estimated_tokens: Some(rollup_tokens),
