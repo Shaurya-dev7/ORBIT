@@ -850,20 +850,38 @@ impl PostgresStore {
                 continue;
             }
             if let Some((_, _, _, _, _, ref caps)) = reader_task_info {
-                if let Ok((ns, _, _)) = validate_state_key_and_namespace(scope, &scope_id, &key) {
-                    if let Ok(cap) =
+                let direct_ok = validate_state_key_and_namespace(scope, &scope_id, &key)
+                    .ok()
+                    .and_then(|(ns, _, _)| {
                         orbit_core::Capability::state_read(&ns, orbit_core::WildcardPolicy::Deny)
-                    {
-                        if !matches!(
+                            .ok()
+                    })
+                    .is_some_and(|cap| {
+                        matches!(
                             caps.authorize(&cap, params.now),
                             orbit_core::AuthorizationDecision::Allowed { .. }
-                        ) {
-                            continue;
-                        }
-                    } else {
-                        continue;
-                    }
-                } else {
+                        )
+                    });
+                let logical_ok = !direct_ok
+                    && key
+                        .strip_prefix("proj:")
+                        .and_then(|r| r.find(':').map(|i| &r[i + 1..]))
+                        .filter(|l| !l.is_empty())
+                        .and_then(|l| validate_state_key_and_namespace(scope, &scope_id, l).ok())
+                        .and_then(|(ns, _, _)| {
+                            orbit_core::Capability::state_read(
+                                &ns,
+                                orbit_core::WildcardPolicy::Deny,
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|cap| {
+                            matches!(
+                                caps.authorize(&cap, params.now),
+                                orbit_core::AuthorizationDecision::Allowed { .. }
+                            )
+                        });
+                if !direct_ok && !logical_ok {
                     continue;
                 }
             }

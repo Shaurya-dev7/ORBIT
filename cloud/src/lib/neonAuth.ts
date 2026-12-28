@@ -155,9 +155,15 @@ async function runBootstrapAuthSession(
     sessionDiag = `get-session network error: ${err instanceof Error ? err.message : "unknown"}`;
   }
 
+  // Avoid spurious 401 calls to /api/neon-auth/token when /get-session confirms no active session.
+  const hasHeaderJwt = Boolean(headerJwt && headerJwt.includes("."));
+  if (!sessionUser && !hasHeaderJwt && !verifier && !hasCallbackParams) {
+    return { status: "unauthenticated" };
+  }
+
   const token =
-    (headerJwt && headerJwt.includes(".") ? headerJwt : null) ||
-    (await fetchJwtFromTokenEndpoint(base)) ||
+    (hasHeaderJwt ? headerJwt : null) ||
+    (sessionUser ? await fetchJwtFromTokenEndpoint(base) : null) ||
     (typeof window !== "undefined" ? localStorage.getItem("orbit_cloud_jwt") : null);
 
   if (token && (sessionUser || !hasCallbackParams)) {
@@ -262,6 +268,77 @@ export async function startSocialSignIn(
   window.location.href = data.url;
 }
 
+export class EmailVerificationRequiredError extends Error {
+  readonly email: string;
+  constructor(email: string, message?: string) {
+    super(message ?? "Email verification code required.");
+    this.name = "EmailVerificationRequiredError";
+    this.email = email;
+  }
+}
+
+export async function verifyEmailOtp(
+  authBaseUrl: string,
+  email: string,
+  otp: string,
+  password?: string,
+): Promise<NeonAuthResult> {
+  const base = resolveClientAuthBase(authBaseUrl);
+  const trimmedEmail = email.trim();
+  const res = await fetch(`${base}/email-otp/verify-email`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: trimmedEmail, otp: otp.trim() }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    token?: string;
+    user?: { id?: string; email?: string; name?: string; image?: string };
+    message?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.message ?? data.error ?? `Verification failed (${res.status})`);
+  }
+  const headerJwt = res.headers.get("set-auth-jwt");
+  let token =
+    headerJwt ||
+    (await fetchJwtFromTokenEndpoint(base)) ||
+    (typeof data.token === "string" && data.token.includes(".") ? data.token : null);
+  if (!token && password) {
+    return signInWithEmail(authBaseUrl, trimmedEmail, password);
+  }
+  if (!token) {
+    throw new Error("Email verified! Please click Sign In With Email to continue.");
+  }
+  const emailVal = data.user?.email ?? trimmedEmail;
+  return {
+    token,
+    email: emailVal,
+    user: {
+      id: data.user?.id,
+      email: emailVal,
+      name: data.user?.name,
+      image: data.user?.image,
+      provider: "email",
+    },
+  };
+}
+
+export async function resendVerificationOtp(authBaseUrl: string, email: string): Promise<void> {
+  const base = resolveClientAuthBase(authBaseUrl);
+  const res = await fetch(`${base}/email-otp/send-verification-otp`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: email.trim(), type: "email-verification" }),
+  });
+  if (!res.ok) {
+    const detail = await readErrorDetail(res);
+    throw new Error(detail ? `Could not resend code: ${detail}` : `Could not resend code (${res.status})`);
+  }
+}
+
 export async function signInWithEmail(
   authBaseUrl: string,
   email: string,
@@ -278,8 +355,16 @@ export async function signInWithEmail(
     token?: string;
     user?: { id?: string; email?: string; name?: string; image?: string };
     message?: string;
+    code?: string;
   };
   if (!res.ok) {
+    const msg = (data.message ?? "").toLowerCase();
+    if (
+      res.status === 403 &&
+      (msg.includes("verif") || data.code === "EMAIL_NOT_VERIFIED")
+    ) {
+      throw new EmailVerificationRequiredError(email.trim(), data.message);
+    }
     throw new Error(data.message ?? `Sign-in failed (${res.status})`);
   }
   const headerJwt = res.headers.get("set-auth-jwt");
@@ -321,7 +406,7 @@ export async function signUpWithEmail(
   });
   const data = (await res.json().catch(() => ({}))) as {
     token?: string;
-    user?: { id?: string; email?: string; name?: string; image?: string };
+    user?: { id?: string; email?: string; name?: string; image?: string; emailVerified?: boolean };
     message?: string;
   };
   if (!res.ok) {
@@ -333,7 +418,11 @@ export async function signUpWithEmail(
     (await fetchJwtFromTokenEndpoint(base)) ||
     (typeof data.token === "string" && data.token.includes(".") ? data.token : null);
   if (!token) {
-    throw new Error("Account created, but could not retrieve JWT from Neon Auth (/token).");
+    // Neon Auth creates unverified accounts without issuing a JWT until the email OTP is verified.
+    throw new EmailVerificationRequiredError(
+      trimmedEmail,
+      `We sent a verification code to ${trimmedEmail}. Enter it below to finish creating your account.`,
+    );
   }
   const emailVal = data.user?.email ?? trimmedEmail;
   return {

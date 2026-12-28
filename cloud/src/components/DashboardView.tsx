@@ -128,6 +128,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
+      <h1 className="sr-only">Dashboard</h1>
       {/* Global Filter Bar */}
       <div
         className="card"

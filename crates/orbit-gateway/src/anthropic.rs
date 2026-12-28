@@ -289,6 +289,252 @@ pub fn anthropic_to_openai_response(anthropic_json: &Value, requested_model: &st
     })
 }
 
+/// Converts an inbound Anthropic `/v1/messages` request JSON body into an OpenAI-compatible
+/// `/v1/chat/completions` JSON body so it can reuse ORBIT's unified syscall pipeline.
+#[must_use]
+pub fn anthropic_to_openai_request(body: &Value) -> Value {
+    let mut out = Map::new();
+    if let Some(model) = body.get("model") {
+        out.insert("model".to_string(), model.clone());
+    }
+    if let Some(max_tokens) = body.get("max_tokens") {
+        out.insert("max_tokens".to_string(), max_tokens.clone());
+    }
+    if let Some(stream) = body.get("stream") {
+        out.insert("stream".to_string(), stream.clone());
+    }
+    if let Some(temp) = body.get("temperature").filter(|v| !v.is_null()) {
+        out.insert("temperature".to_string(), temp.clone());
+    }
+    if let Some(top_p) = body.get("top_p").filter(|v| !v.is_null()) {
+        out.insert("top_p".to_string(), top_p.clone());
+    }
+    if let Some(stop) = body.get("stop_sequences") {
+        out.insert("stop".to_string(), stop.clone());
+    }
+    if let Some(step_key) = body.get("step_key") {
+        out.insert("step_key".to_string(), step_key.clone());
+    }
+
+    let mut messages: Vec<Value> = Vec::new();
+    if let Some(sys) = body.get("system") {
+        if let Some(sys_text) = extract_text_content(Some(sys)) {
+            if !sys_text.is_empty() {
+                messages.push(json!({ "role": "system", "content": sys_text }));
+            }
+        }
+    }
+
+    if let Some(arr) = body.get("messages").and_then(Value::as_array) {
+        for msg in arr {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+            match msg.get("content") {
+                Some(Value::String(s)) => {
+                    messages.push(json!({ "role": role, "content": s }));
+                }
+                Some(Value::Array(blocks)) if role == "assistant" => {
+                    let mut text_parts: Vec<String> = Vec::new();
+                    let mut tool_calls: Vec<Value> = Vec::new();
+                    for b in blocks {
+                        match b.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                    text_parts.push(t.to_string());
+                                }
+                            }
+                            Some("tool_use") => {
+                                let id = b.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+                                let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
+                                let args =
+                                    serde_json::to_string(b.get("input").unwrap_or(&json!({})))
+                                        .unwrap_or_else(|_| "{}".to_string());
+                                tool_calls.push(json!({
+                                    "id": id,
+                                    "type": "function",
+                                    "function": { "name": name, "arguments": args },
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let mut m = Map::new();
+                    m.insert("role".to_string(), Value::String("assistant".to_string()));
+                    if text_parts.is_empty() && !tool_calls.is_empty() {
+                        m.insert("content".to_string(), Value::Null);
+                    } else {
+                        m.insert("content".to_string(), Value::String(text_parts.join("\n")));
+                    }
+                    if !tool_calls.is_empty() {
+                        m.insert("tool_calls".to_string(), Value::Array(tool_calls));
+                    }
+                    messages.push(Value::Object(m));
+                }
+                Some(Value::Array(blocks)) => {
+                    let mut text_parts: Vec<String> = Vec::new();
+                    for b in blocks {
+                        match b.get("type").and_then(Value::as_str) {
+                            Some("tool_result") => {
+                                let tc_id = b
+                                    .get("tool_use_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool_call");
+                                let content_str = match b.get("content") {
+                                    Some(Value::String(s)) => s.clone(),
+                                    Some(other) => extract_text_content(Some(other))
+                                        .unwrap_or_else(|| {
+                                            serde_json::to_string(other).unwrap_or_default()
+                                        }),
+                                    None => String::new(),
+                                };
+                                messages.push(json!({
+                                    "role": "tool",
+                                    "tool_call_id": tc_id,
+                                    "content": content_str,
+                                }));
+                            }
+                            Some("text") => {
+                                if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                    text_parts.push(t.to_string());
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if !text_parts.is_empty() {
+                        messages.push(json!({
+                            "role": role,
+                            "content": text_parts.join("\n"),
+                        }));
+                    }
+                }
+                _ => {
+                    messages.push(json!({ "role": role, "content": "" }));
+                }
+            }
+        }
+    }
+    out.insert("messages".to_string(), Value::Array(messages));
+
+    if let Some(tools) = body.get("tools").and_then(Value::as_array) {
+        let translated: Vec<Value> = tools
+            .iter()
+            .filter_map(|t| {
+                let name = t.get("name")?.as_str()?;
+                let mut func = Map::new();
+                func.insert("name".to_string(), Value::String(name.to_string()));
+                if let Some(desc) = t.get("description") {
+                    func.insert("description".to_string(), desc.clone());
+                }
+                func.insert(
+                    "parameters".to_string(),
+                    t.get("input_schema")
+                        .cloned()
+                        .unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                );
+                Some(json!({
+                    "type": "function",
+                    "function": Value::Object(func),
+                }))
+            })
+            .collect();
+        if !translated.is_empty() {
+            out.insert("tools".to_string(), Value::Array(translated));
+        }
+    }
+
+    Value::Object(out)
+}
+
+/// Converts an OpenAI `/v1/chat/completions` JSON response into an Anthropic
+/// `/v1/messages` JSON response.
+#[must_use]
+pub fn openai_to_anthropic_response(openai_json: &Value, requested_model: &str) -> Value {
+    let raw_id = openai_json
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("msg_orbit");
+    let id = if raw_id.starts_with("msg_") {
+        raw_id.to_string()
+    } else {
+        format!("msg_{}", raw_id.trim_start_matches("chatcmpl-"))
+    };
+    let model = openai_json
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or(requested_model);
+
+    let choice = openai_json.pointer("/choices/0");
+    let message = choice.and_then(|c| c.get("message"));
+    let mut content: Vec<Value> = Vec::new();
+
+    if let Some(text) = message
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_str)
+    {
+        if !text.is_empty() {
+            content.push(json!({ "type": "text", "text": text }));
+        }
+    }
+    if let Some(tool_calls) = message
+        .and_then(|m| m.get("tool_calls"))
+        .and_then(Value::as_array)
+    {
+        for tc in tool_calls {
+            let tc_id = tc.get("id").and_then(Value::as_str).unwrap_or("toolu_0");
+            let func = tc.get("function").unwrap_or(tc);
+            let name = func.get("name").and_then(Value::as_str).unwrap_or("tool");
+            let input = match func.get("arguments") {
+                Some(Value::String(s)) => {
+                    serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({}))
+                }
+                Some(v @ Value::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+            content.push(json!({
+                "type": "tool_use",
+                "id": tc_id,
+                "name": name,
+                "input": input,
+            }));
+        }
+    }
+    if content.is_empty() {
+        content.push(json!({ "type": "text", "text": "" }));
+    }
+
+    let stop_reason = match choice
+        .and_then(|c| c.get("finish_reason"))
+        .and_then(Value::as_str)
+    {
+        Some("length") => "max_tokens",
+        Some("tool_calls") => "tool_use",
+        _ => "end_turn",
+    };
+
+    let input_tokens = openai_json
+        .pointer("/usage/prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = openai_json
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    json!({
+        "id": id,
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": content,
+        "stop_reason": stop_reason,
+        "stop_sequence": Value::Null,
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        }
+    })
+}
+
 fn extract_text_content(content: Option<&Value>) -> Option<String> {
     match content? {
         Value::String(s) => Some(s.clone()),

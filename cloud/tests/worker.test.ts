@@ -20,6 +20,7 @@ async function signHmacHex(secret: string, body: string): Promise<string> {
 }
 
 const BASE_ENV: CloudEnv = {
+  APP_ENV: "local",
   ORBIT_API_BASE_URL: "http://orbitd.local:8080",
   ORBIT_ADMIN_API_KEY: "orb_admin_test",
   DODO_WEBHOOK_SECRET: "dodo_sec_123",
@@ -775,7 +776,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "sec@acme.io", "content-type": "application/json" },
-        body: JSON.stringify({ name: "ci-key" }),
+        body: JSON.stringify({ name: "ci-key", project_id: "proj_ci_1" }),
       }),
       emailEnv,
       mockFetch,
@@ -977,7 +978,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "alice2@acme.io", "content-type": "application/json" },
-        body: JSON.stringify({ name: "alice-key", tenant_id: "u_spoofed_victim" }),
+        body: JSON.stringify({ name: "alice-key", tenant_id: "u_spoofed_victim", project_id: "proj_a" }),
       }),
       BASE_ENV,
       multiUserFetch,
@@ -986,7 +987,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "bob2@acme.io", "content-type": "application/json" },
-        body: JSON.stringify({ name: "bob-key", tenant_id: "u_spoofed_victim" }),
+        body: JSON.stringify({ name: "bob-key", tenant_id: "u_spoofed_victim", project_id: "proj_b" }),
       }),
       BASE_ENV,
       multiUserFetch,
@@ -1376,7 +1377,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "ops@acme.io", "content-type": "application/json" },
-        body: JSON.stringify({ name: "opt-out" }),
+        body: JSON.stringify({ name: "opt-out", project_id: "proj_ops_1" }),
       }),
       opsEnv,
       mockFetch,
@@ -2101,8 +2102,8 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(cfg.role_routes.researcher.provider_key_id).toBe("k1");
     expect(cfg.role_routes.coder.provider_key_id).toBe("k2");
 
-    // 3. POST /api/cloud/api-keys forwards both null (shared) and project_id (locked)
-    await handleCloudRequest(
+    // 3. POST /api/cloud/api-keys strictly rejects null project_id (400) and forwards locked project_id
+    const sharedRes = await handleCloudRequest(
       new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
         headers: { "x-orbit-dev-user": "p3@acme.io", "content-type": "application/json" },
@@ -2111,6 +2112,8 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       BASE_ENV,
       p3Fetch,
     );
+    expect(sharedRes.status).toBe(400);
+    expect(((await sharedRes.json()) as { error?: string }).error).toBe("PROJECT_ID_REQUIRED");
     await handleCloudRequest(
       new Request("http://127.0.0.1/api/cloud/api-keys", {
         method: "POST",
@@ -2123,7 +2126,7 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     const userKeyCalls = captured.filter(
       (c) => c.url.endsWith("/v1/auth/keys") && c.method === "POST" && c.body?.name !== "orbit-cloud-portal-bff",
     );
-    expect(userKeyCalls.find((c) => c.body?.name === "shared-key")?.body?.project_id).toBeNull();
+    expect(userKeyCalls.find((c) => c.body?.name === "shared-key")).toBeUndefined();
     expect(userKeyCalls.find((c) => c.body?.name === "locked-key")?.body?.project_id).toBe("proj_1");
 
     // 4. GET /api/cloud/gateway-runs and /:runId forward query params cleanly
@@ -2373,6 +2376,12 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
           headers: { "content-type": "application/json" },
         });
       }
+      if (url.endsWith("/v1/auth/keys")) {
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_mock_routing" }), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (url.endsWith("/v1/chat/completions")) {
         return new Response(JSON.stringify({ id: "chatcmpl_test" }), {
           status: 200,
@@ -2434,6 +2443,10 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
           "x-orbit-context-from": "run_prev",
           "x-orbit-project": "researching",
           "x-orbit-role": "researcher",
+          "x-orbit-task-id": "11111111-1111-1111-1111-111111111111",
+          "x-orbit-attempt-epoch": "2",
+          "x-orbit-step-key": "chaos_step_1_llm",
+          "x-orbit-priority": "high",
         },
         body: JSON.stringify({ model: "nvidia/llama-3.3-70b-instruct", messages: [] }),
       }),
@@ -2449,8 +2462,72 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(last.headers.get("x-orbit-context-from")).toBe("run_prev");
     expect(last.headers.get("x-orbit-project")).toBe("researching");
     expect(last.headers.get("x-orbit-role")).toBe("researcher");
+    expect(last.headers.get("x-orbit-task-id")).toBe("11111111-1111-1111-1111-111111111111");
+    expect(last.headers.get("x-orbit-attempt-epoch")).toBe("2");
+    expect(last.headers.get("x-orbit-step-key")).toBe("chaos_step_1_llm");
+    expect(last.headers.get("x-orbit-priority")).toBe("high");
 
-    // 5. /api/v1/admin/* strictly blocked with 403
+    // 5. Anthropic SDK POST /api/v1/messages with x-api-key: orb_proj_... forwards cleanly
+    const msgRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": "orb_proj_anthropic123456",
+          "anthropic-version": "2023-06-01",
+          "anthropic-beta": "prompt-caching-2024-07-31",
+        },
+        body: JSON.stringify({ model: "claude-sonnet-4", max_tokens: 64, messages: [] }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(msgRes.status).toBe(200);
+    const msgLast = captured[captured.length - 1];
+    expect(msgLast.url).toBe("http://orbitd.local:8080/v1/messages");
+    expect(msgLast.headers.get("x-api-key")).toBe("orb_proj_anthropic123456");
+    expect(msgLast.headers.get("anthropic-version")).toBe("2023-06-01");
+    expect(msgLast.headers.get("anthropic-beta")).toBe("prompt-caching-2024-07-31");
+
+    // 6. POST /api/cloud/projects forwards routing_mode and routing_config intact to orbitd
+    const createProjRes = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/projects", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-orbit-dev-user": "routing@example.com",
+        },
+        body: JSON.stringify({
+          name: "Dual Role",
+          slug: "dual-role",
+          routing_mode: "advanced_role_routing",
+          routing_config: {
+            allow_model_override: true,
+            role_routes: {
+              triage: { key_id: "pvk_123", default_model: "openrouter/free" },
+            },
+          },
+        }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(createProjRes.status).toBe(200);
+    const projCall = captured.find((c) => c.url.endsWith("/projects"));
+    expect(projCall).toBeDefined();
+    const sentProjBody = JSON.parse(String(projCall?.body ?? "{}")) as {
+      routing_mode?: string;
+      routing_config_json?: string;
+    };
+    expect(sentProjBody.routing_mode).toBe("advanced_role_routing");
+    expect(JSON.parse(sentProjBody.routing_config_json ?? "{}")).toEqual({
+      allow_model_override: true,
+      role_routes: {
+        triage: { key_id: "pvk_123", default_model: "openrouter/free" },
+      },
+    });
+
+    // 7. /api/v1/admin/* strictly blocked with 403
     const adminRes = await handleCloudRequest(
       new Request("http://127.0.0.1/api/v1/admin/tenants", {
         method: "GET",
@@ -2460,5 +2537,208 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
       mockFetch,
     );
     expect(adminRes.status).toBe(403);
+  });
+
+  it("HI-03: internal key guard fails closed when key listing returns 500 or throws", async () => {
+    const failingFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/v1/auth/keys?tenant_id=")) {
+        return new Response("boom", { status: 500 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    };
+    const res = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys/00000000-0000-0000-0000-000000000001/reveal", {
+        method: "POST",
+        headers: { authorization: "Bearer test-dev-jwt" },
+      }),
+      BASE_ENV,
+      failingFetch,
+    );
+    expect([401, 403, 503]).toContain(res.status);
+  });
+
+  it("MD-09: checkout handlers return 502 when upstream order persistence fails", async () => {
+    const { handleCreateDodoSession } = await import("../worker/checkout");
+    const envWithDodo = {
+      ...BASE_ENV,
+      DODO_API_KEY: "test-dodo-key",
+      DODO_PRODUCT_STARTER_25: "prod_test_25",
+    };
+    const failOrderFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/v1/admin/platform-settings")) {
+        return new Response(JSON.stringify({ dodo_enabled: true }), { status: 200 });
+      }
+      if (url.includes("/checkouts")) {
+        return new Response(
+          JSON.stringify({ session_id: "sess_123", checkout_url: "https://test.dodopayments.com/c/123" }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/v1/admin/billing/orders")) {
+        return new Response(JSON.stringify({ error: "db down" }), { status: 500 });
+      }
+      return new Response("ok", { status: 200 });
+    };
+    const res = await handleCreateDodoSession(
+      new Request("http://127.0.0.1/api/cloud/checkout/dodo", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pack_id: "starter_25" }),
+      }),
+      envWithDodo,
+      { tenantId: "u_test", email: "test@orbit.local", sub: "sub_1" },
+      failOrderFetch,
+    );
+    expect(res.status).toBe(502);
+    const body = (await res.json()) as { code?: string };
+    expect(body.code).toBe("ORDER_PERSIST_FAILED");
+  });
+
+  it("MD-08: webhook rejects missing timestamp in deployed env even without APP_ENV", async () => {
+    const prodLikeEnv = {
+      ...BASE_ENV,
+      APP_ENV: undefined,
+      ORBIT_API_BASE_URL: "https://api.orbitkernel.dev",
+      DODO_WEBHOOK_SECRET: "whsec_test_123",
+    };
+    const res = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/webhooks/dodo", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "webhook-signature": "v1=deadbeef",
+        },
+        body: JSON.stringify({ type: "payment.succeeded", data: {} }),
+      }),
+      prodLikeEnv,
+      async () => new Response("ok", { status: 200 }),
+    );
+    expect([400, 401]).toContain(res.status);
+  });
+
+  it("allows localhost:3000 Origin for /api/neon-auth/* in local dev and blocks evil origins with 403", async () => {
+    const devEnv: CloudEnv = {
+      ...BASE_ENV,
+      APP_ENV: "local",
+      NEON_AUTH_BASE_URL: "https://neon-auth.example.com",
+    };
+    const mockFetch: typeof fetch = async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
+    const allowed = await handleCloudRequest(
+      new Request("http://127.0.0.1:8787/api/neon-auth/sign-in/email", {
+        method: "POST",
+        headers: {
+          origin: "http://localhost:3000",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ email: "dev@orbitkernel.dev", password: "password123" }),
+      }),
+      devEnv,
+      mockFetch,
+    );
+    expect(allowed.status).toBe(200);
+
+    const blocked = await handleCloudRequest(
+      new Request("http://127.0.0.1:8787/api/neon-auth/sign-in/email", {
+        method: "POST",
+        headers: {
+          origin: "https://evil.example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ email: "dev@orbitkernel.dev", password: "password123" }),
+      }),
+      devEnv,
+      mockFetch,
+    );
+    expect(blocked.status).toBe(403);
+    expect(((await blocked.json()) as { error?: string }).error).toBe("CSRF_ORIGIN_MISMATCH");
+  });
+
+  it("rejects POST /api/cloud/api-keys without project_id with 400 PROJECT_ID_REQUIRED", async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_test" }), { status: 201 });
+      }
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const res = await handleCloudRequest(
+      new Request("http://127.0.0.1/api/cloud/api-keys", {
+        method: "POST",
+        headers: { "x-orbit-dev-user": "projreq@acme.io", "content-type": "application/json" },
+        body: JSON.stringify({ name: "global-attempt" }),
+      }),
+      BASE_ENV,
+      mockFetch,
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error?: string };
+    expect(body.error).toBe("PROJECT_ID_REQUIRED");
+  });
+
+  it("allows multi-tab burst on POST /api/cloud/bootstrap while still rate-limiting floods with 429", async () => {
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/v1/auth/keys") && init?.method === "POST") {
+        return new Response(JSON.stringify({ plaintext_key: "orb_bff_boot" }), { status: 201 });
+      }
+      if (url.includes("/v1/admin/tenants")) {
+        return new Response(
+          JSON.stringify({ tenants: [{ tenant_id: "u_boot_test", status: "active" }] }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/v1/tenant/credits")) {
+        return new Response(JSON.stringify({ balance_nano_usd: 1_000_000_000 }), { status: 200 });
+      }
+      if (url.endsWith("/v1/tenant/guardrails")) {
+        return new Response(JSON.stringify({}), { status: 200 });
+      }
+      if (url.endsWith("/v1/tenant/profile")) {
+        return new Response(JSON.stringify({ onboarding_completed: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // First 35 burst bootstrap calls succeed (previously 429'd after 30 in shared strict bucket)
+    for (let i = 0; i < 35; i++) {
+      const res = await handleCloudRequest(
+        new Request("http://127.0.0.1/api/cloud/bootstrap", {
+          method: "POST",
+          headers: { "x-orbit-dev-user": "burst@acme.io", "content-type": "application/json" },
+        }),
+        BASE_ENV,
+        mockFetch,
+      );
+      expect(res.status, `bootstrap call #${i + 1} should succeed`).toBe(200);
+    }
+
+    // Excessive flood beyond 90/60s still triggers 429 Too Many Requests
+    let saw429 = false;
+    for (let i = 35; i < 95; i++) {
+      const res = await handleCloudRequest(
+        new Request("http://127.0.0.1/api/cloud/bootstrap", {
+          method: "POST",
+          headers: { "x-orbit-dev-user": "burst@acme.io", "content-type": "application/json" },
+        }),
+        BASE_ENV,
+        mockFetch,
+      );
+      if (res.status === 429) {
+        saw429 = true;
+        break;
+      }
+    }
+    expect(saw429).toBe(true);
   });
 });

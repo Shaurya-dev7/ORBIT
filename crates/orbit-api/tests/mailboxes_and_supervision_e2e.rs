@@ -280,6 +280,10 @@ async fn register_mock_agent(client: &HttpClient, base: &str, exp: OffsetDateTim
         ],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let (status, _) = http_raw(
         client,

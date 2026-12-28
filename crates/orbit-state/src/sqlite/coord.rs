@@ -540,7 +540,7 @@ impl SqliteStore {
         &self,
         params: ReadStateParams,
     ) -> Result<Option<StoredStateEntry>, StateError> {
-        let (_ns, read_cap, _write_cap) =
+        let (_ns, _read_cap, _write_cap) =
             validate_state_key_and_namespace(params.scope, &params.scope_id, &params.key)?;
 
         let row_opt = sqlx::query(
@@ -566,12 +566,14 @@ impl SqliteStore {
                 task.record.verify_epoch(epoch)?;
             }
             let grants = self.list_capability_grants(tid).await?;
-            match grants.authorize(&read_cap, params.now) {
-                AuthorizationDecision::Allowed { .. } => {}
-                AuthorizationDecision::Denied { code, reason } => {
-                    return Err(map_cap_denial(&code, reason).into());
-                }
-            }
+            authorize_state_cap_with_logical_fallback(
+                &grants,
+                params.scope,
+                &params.scope_id,
+                &params.key,
+                false,
+                params.now,
+            )?;
             reader_principals.push(tid.to_string());
             reader_principals.push(task.record.agent_id.to_string());
             caller_task = Some(task);
@@ -1172,21 +1174,18 @@ impl SqliteStore {
             if authorize_state_read_any(&acl, &principal_refs).is_err() {
                 continue;
             }
-            if auth.task.is_some() {
-                if let Ok((ns, _, _)) = validate_state_key_and_namespace(scope, &scope_id, &key) {
-                    if let Ok(cap) = Capability::state_read(&ns, orbit_core::WildcardPolicy::Deny) {
-                        if !matches!(
-                            auth.grants.authorize(&cap, params.now),
-                            orbit_core::AuthorizationDecision::Allowed { .. }
-                        ) {
-                            continue;
-                        }
-                    } else {
-                        continue;
-                    }
-                } else {
-                    continue;
-                }
+            if auth.task.is_some()
+                && authorize_state_cap_with_logical_fallback(
+                    &auth.grants,
+                    scope,
+                    &scope_id,
+                    &key,
+                    false,
+                    params.now,
+                )
+                .is_err()
+            {
+                continue;
             }
 
             let payload_ref: PayloadRef =

@@ -18,9 +18,9 @@ export const GET: APIRoute = () => {
 ## Canonical Pages
 - [Home](${origin}/): Architecture overview, 6 kernel invariants (\`INV-01\`–\`INV-06\`), and quickstart SDKs.
 - [Developer Docs](${origin}/docs/): Overview & capability map across ORBIT v1.0.0.
-- [5-Min Quickstart & MCP](${origin}/docs/quickstart/): Cloud onboarding, unique orb_... key minting, N-of-M key pinning, Key 1 -> Key 2 context handoffs, and Streamable HTTP MCP setup.
-- [Architecture Reference](${origin}/docs/capabilities/): 24-provider gateway, crash recovery, hybrid memory, PII Shield, and sandboxes.
-- [Error Encyclopedia](${origin}/docs/errors/): Searchable ${ORBIT_ERRORS.length}-error troubleshooting catalog (incl. \`TENANT_BYOK_REQUIRED\`, \`PROVIDER_KEY_MISSING\`, \`PROJECT_KEY_NOT_PINNED\`, \`PROJECT_SCOPE_MISMATCH\`, \`ROLE_NOT_MAPPED\`, \`HANDOFF_RUN_NOT_FOUND\`, \`HANDOFF_SCOPE_MISMATCH\`, \`HANDOFF_EXPIRED\`) with AI Fix Prompts.
+- [5-Min Quickstart & MCP](${origin}/docs/quickstart/): Cloud onboarding, project-locked \`orb_proj_...\` keys, Smart Goal Runner (\`POST /v1/goals\` & \`orbit run-goal\`), N-of-M key pinning, Key 1 -> Key 2 context handoffs, and Streamable HTTP MCP setup.
+- [Architecture Reference](${origin}/docs/capabilities/): 24-provider gateway, Smart Goal Runner & DAG \`_orbit_context\` injection, project logs, crash recovery, hybrid memory, PII Shield, and sandboxes.
+- [Error Encyclopedia](${origin}/docs/errors/): Searchable ${ORBIT_ERRORS.length}-error troubleshooting catalog (incl. \`TENANT_BYOK_REQUIRED\`, \`PROVIDER_KEY_MISSING\`, \`PROJECT_KEY_NOT_PINNED\`, \`PROJECT_SCOPE_MISMATCH\`, \`ROLE_NOT_MAPPED\`, \`VELOCITY_WATCHDOG_TRIPPED\`, \`PLANNER_UNAVAILABLE\`, \`API_KEY_REVOKED\`) with AI Fix Prompts.
 - [Machine Error Index](${origin}/docs/errors.json): Structured JSON error catalog for coding assistants and MCP tools.
 - [Engineering Blogs](${origin}/blogs/): ${BLOG_POSTS.length} technical deep dives on \`OUTCOME_UNKNOWN\` crash safety, 4-tier semantic loop healing, \`NanoUsd\` budgets, and zero-trust security.
 ${blogLines}

@@ -1,5 +1,6 @@
 ---
 import { CLOUD_PORTAL_URL } from "../config/site";
+import { ORBIT_ERRORS } from "../data/errors";
 
 const mcpEndpoint = `${CLOUD_PORTAL_URL.replace(/\/+$/, "")}/api/mcp`;
 const mcpCommand = `claude mcp add --transport http orbit ${mcpEndpoint} --header "Authorization: Bearer $ORBIT_API_KEY"`;
@@ -65,7 +66,7 @@ const quickAnswers = [
 
     <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.55rem 0.9rem; border-top: 1px solid var(--docs-border); background: var(--docs-rail); font-size: 0.74rem; color: var(--docs-muted);">
       <span class="mono">Up / Down to select &middot; Enter to open &middot; Esc to close</span>
-      <a href="/docs/errors/" class="mono" style="color: var(--docs-accent); text-decoration: underline;">All 53 Errors</a>
+      <a href="/docs/errors/" class="mono" style="color: var(--docs-accent); text-decoration: underline;">All {ORBIT_ERRORS.length} Errors</a>
     </div>
   </div>
 </div>

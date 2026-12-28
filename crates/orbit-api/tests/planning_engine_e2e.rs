@@ -603,7 +603,13 @@ async fn planner_routing_modes_automatic_fixed_and_fallback() {
     })
     .to_string();
 
-    let harness = TestHarness::start(vec![ok_plan.clone(), ok_plan.clone(), ok_plan]).await;
+    let harness = TestHarness::start(vec![
+        ok_plan.clone(),
+        ok_plan.clone(),
+        ok_plan.clone(),
+        ok_plan,
+    ])
+    .await;
     let now = OffsetDateTime::now_utc();
     harness
         .store
@@ -703,6 +709,37 @@ async fn planner_routing_modes_automatic_fixed_and_fallback() {
     assert_eq!(s_fixed, StatusCode::CREATED, "b_fixed={b_fixed}");
     let p_fixed: ExecutionPlanResponse = serde_json::from_value(b_fixed).unwrap();
     assert_eq!(p_fixed.plan.planner_model_id, "pinned-planner");
+
+    // 2b. Explicit planner_config.planner_model_id overrides Automatic routing
+    let (s_explicit, b_explicit) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/plans",
+        Some(
+            serde_json::to_value(&CreatePlanRequest {
+                goal: "explicit planner_model_id route".into(),
+                workflow_id: None,
+                planner_config: PlannerConfig {
+                    planner_model_id: Some("pinned-planner".to_string()),
+                    routing_mode: RoutingMode::Automatic {
+                        required_capabilities: vec![ModelCapability::Reasoning],
+                        min_context_tokens: 8000,
+                        max_cost_tier: None,
+                        prefer: RoutingPreference::LowestCost,
+                    },
+                    ..Default::default()
+                },
+                capability_ceiling: vec![],
+                available_agent_ids: None,
+                auto_execute: false,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_explicit, StatusCode::CREATED, "b_explicit={b_explicit}");
+    let p_explicit: ExecutionPlanResponse = serde_json::from_value(b_explicit).unwrap();
+    assert_eq!(p_explicit.plan.planner_model_id, "pinned-planner");
 
     // 3. Fallback (down-primary unavailable -> falls back to pinned-planner)
     let (s_fb, b_fb) = send_req(

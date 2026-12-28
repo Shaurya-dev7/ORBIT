@@ -2254,6 +2254,8 @@ pub struct ProjectDto {
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_config_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_config: Option<serde_json::Value>,
     pub status: String,
     pub created_at: String,
     pub updated_at: String,
@@ -2331,6 +2333,8 @@ pub struct CreateProjectRequest {
     pub default_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_config_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_config: Option<serde_json::Value>,
 }
 
 /// `PATCH /v1/tenants/{tenant_id}/projects/{project_id}` request.
@@ -2379,6 +2383,12 @@ pub struct UpdateProjectRequest {
         deserialize_with = "deserialize_double_option"
     )]
     pub routing_config_json: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub routing_config: Option<Option<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
 }

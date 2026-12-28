@@ -262,11 +262,12 @@ impl PostgresStore {
         parent_taint: TaintState,
     ) -> Result<bool, StateError> {
         let mut tx = self.begin_system_tx().await?;
-        let row =
-            sqlx::query("SELECT input_json, taint_state_json FROM tasks WHERE task_id = $1 FOR UPDATE")
-                .bind(task_id.as_uuid().to_string())
-                .fetch_optional(&mut *tx)
-                .await?;
+        let row = sqlx::query(
+            "SELECT input_json, taint_state_json FROM tasks WHERE task_id = $1 FOR UPDATE",
+        )
+        .bind(task_id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
         let Some(r) = row else {
             tx.commit().await?;
             return Ok(false);

@@ -23,6 +23,8 @@ fn request_timeout_for_path(path: &str) -> Duration {
     let is_long_route = path == "/v1/llm/chat/completions"
         || path == "/v1/chat/completions"
         || path == "/v1/responses"
+        || path == "/v1/messages"
+        || path == "/v1/llm/messages"
         || path == "/v1/embeddings"
         || path == "/v1/plans"
         || path == "/v1/goals"
@@ -81,6 +83,8 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/llm/chat/completions"),
         ("POST", "/v1/chat/completions"),
         ("POST", "/v1/responses"),
+        ("POST", "/v1/messages"),
+        ("POST", "/v1/llm/messages"),
         ("POST", "/v1/embeddings"),
         ("GET", "/v1/gateway/runs"),
         ("GET", "/v1/gateway/runs/{run_id}"),
@@ -337,6 +341,8 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/chat/completions", post(handlers::llm_chat_completions))
         .route("/v1/responses", post(handlers::llm_responses))
+        .route("/v1/messages", post(handlers::llm_anthropic_messages))
+        .route("/v1/llm/messages", post(handlers::llm_anthropic_messages))
         .route("/v1/embeddings", post(handlers::llm_embeddings))
         .route("/v1/gateway/runs", get(handlers::list_gateway_runs_handler))
         .route(
@@ -796,6 +802,8 @@ async fn auth_and_trace_middleware(
             "/v1/chat/completions"
                 | "/v1/llm/chat/completions"
                 | "/v1/responses"
+                | "/v1/messages"
+                | "/v1/llm/messages"
                 | "/v1/embeddings"
                 | "/v1/tools/invoke"
                 | "/v1/tools/search"

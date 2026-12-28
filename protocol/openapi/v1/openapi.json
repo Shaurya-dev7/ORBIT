@@ -1862,6 +1862,78 @@
         }
       }
     },
+    "/v1/messages": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Anthropic Messages API translator over ORBIT LlmGateway",
+        "security": [
+          {
+            "TaskTokenAuth": []
+          },
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Anthropic Messages response"
+          },
+          "402": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProvidersCoolingDownResponse"
+          }
+        }
+      }
+    },
+    "/v1/llm/messages": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Anthropic Messages API translator alias over ORBIT LlmGateway",
+        "security": [
+          {
+            "TaskTokenAuth": []
+          },
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Anthropic Messages response"
+          },
+          "402": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "503": {
+            "$ref": "#/components/responses/ProvidersCoolingDownResponse"
+          }
+        }
+      }
+    },
     "/v1/responses": {
       "post": {
         "tags": [

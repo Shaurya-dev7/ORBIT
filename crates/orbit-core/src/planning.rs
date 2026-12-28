@@ -45,6 +45,9 @@ pub struct PlannerConfig {
     pub require_human_approval: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_limit_nano_usd: Option<u64>,
+    /// Optional explicit model ID to invoke for planning/replanning (overrides automatic routing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner_model_id: Option<String>,
 }
 
 fn default_planner_routing_mode() -> RoutingMode {
@@ -72,6 +75,7 @@ impl Default for PlannerConfig {
             max_replans: default_max_replans(),
             require_human_approval: false,
             budget_limit_nano_usd: None,
+            planner_model_id: None,
         }
     }
 }

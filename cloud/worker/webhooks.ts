@@ -1,4 +1,5 @@
 import { sendPaymentReceiptEmail } from "./email";
+import { detectOrbitEnv } from "./flags";
 import { getPlatformSettings } from "./settings";
 import { CloudEnv, errorResponse, jsonResponse } from "./types";
 
@@ -57,7 +58,7 @@ function checkWebhookTimestamp(
   const rawTs = headerTs ?? bodyTs;
 
   if (rawTs === undefined || rawTs === null || rawTs === "") {
-    if (env.APP_ENV === "production") {
+    if (detectOrbitEnv(env) === "production") {
       return { ok: false, reason: "Missing webhook timestamp" };
     }
     return { ok: true };
@@ -189,8 +190,16 @@ async function recordWebhookDelivery(
       headers,
       body: JSON.stringify(delivery),
     });
-  } catch {
+  } catch (err) {
     // Best-effort audit logging: never fail webhook delivery response on log write errors
+    console.error(
+      JSON.stringify({
+        event: "webhook_delivery_audit_failed",
+        provider: delivery.provider,
+        external_ref: delivery.external_ref,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 }
 
@@ -278,8 +287,16 @@ async function issueInvoiceForPayment(
         });
       }
     }
-  } catch {
+  } catch (err) {
     // Best-effort invoice issuance; admin webhook replay also reconciles idempotently
+    console.error(
+      JSON.stringify({
+        event: "webhook_invoice_issue_failed",
+        provider: params.provider,
+        external_ref: params.external_ref,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 }
 

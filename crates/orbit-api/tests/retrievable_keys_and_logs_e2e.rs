@@ -660,3 +660,193 @@ async fn project_memory_crud_and_delete_revokes_keys_and_isolates_memory() {
         Some("You are Beta assistant.")
     );
 }
+
+#[tokio::test]
+async fn spoofed_project_scope_mismatch_is_logged_as_critical_in_project_logs() {
+    let rig = setup_rig().await;
+    let auth_a = [("x-api-key", rig.tenant_a_key.as_str())];
+
+    let (st_p, _, proj) = send_req(
+        &rig.base_url,
+        Method::POST,
+        &format!("/v1/tenants/{}/projects", rig.tenant_a),
+        &auth_a,
+        Some(json!({ "name": "Real Project", "slug": "real-proj" })),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::CREATED, "create proj: {proj}");
+    let project_id = proj["project_id"].as_str().unwrap().to_string();
+
+    let (st_k, _, k_resp) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/auth/keys",
+        &auth_a,
+        Some(json!({
+            "tenant_id": rig.tenant_a,
+            "name": "Locked Audit Key",
+            "project_id": project_id,
+            "roles": ["operator"]
+        })),
+    )
+    .await;
+    assert_eq!(st_k, StatusCode::CREATED, "create key: {k_resp}");
+    let key_id = k_resp["key"]["key_id"].as_str().unwrap().to_string();
+    let raw_key = k_resp["plaintext_key"].as_str().unwrap().to_string();
+
+    // Send spoofed X-Orbit-Project header with project-locked orb_proj_ key
+    let (st_spoof, _, spoof_body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &format!("Bearer {raw_key}")),
+            ("x-orbit-project", "wrong-slug"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "spoof attempt"}]
+        })),
+    )
+    .await;
+    assert_eq!(st_spoof, StatusCode::FORBIDDEN, "spoof: {spoof_body}");
+    assert_eq!(spoof_body["error"]["code"], "PROJECT_SCOPE_MISMATCH");
+
+    // Verify CRITICAL entry is persisted under the key's REAL project_id with api_key_id populated
+    let (st_logs, _, logs_body) = send_req(
+        &rig.base_url,
+        Method::GET,
+        &format!(
+            "/v1/tenants/{}/projects/{project_id}/logs?severity=critical",
+            rig.tenant_a
+        ),
+        &auth_a,
+        None,
+    )
+    .await;
+    assert_eq!(st_logs, StatusCode::OK, "logs: {logs_body}");
+    assert!(
+        logs_body["critical_count"].as_u64().unwrap_or(0) >= 1,
+        "expected critical_count >= 1: {logs_body}"
+    );
+    let logs = logs_body["logs"].as_array().expect("logs array");
+    assert!(
+        logs.iter()
+            .any(|l| l["code"] == "PROJECT_SCOPE_MISMATCH" && l["api_key_id"] == key_id),
+        "expected PROJECT_SCOPE_MISMATCH attributed to real api_key_id: {logs_body}"
+    );
+}
+
+#[tokio::test]
+async fn project_budget_exhausted_402_is_logged_in_project_logs() {
+    let rig = setup_rig().await;
+    let auth_a = [("x-api-key", rig.tenant_a_key.as_str())];
+
+    let (st_p, _, proj) = send_req(
+        &rig.base_url,
+        Method::POST,
+        &format!("/v1/tenants/{}/projects", rig.tenant_a),
+        &auth_a,
+        Some(json!({
+            "name": "Tight Cap Project",
+            "slug": "tight-cap",
+            "daily_budget_nano_usd": 1
+        })),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::CREATED, "create proj: {proj}");
+    let project_id = proj["project_id"].as_str().unwrap().to_string();
+
+    let (st_k, _, k_resp) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/auth/keys",
+        &auth_a,
+        Some(json!({
+            "tenant_id": rig.tenant_a,
+            "name": "Tight Cap Key",
+            "project_id": project_id,
+            "roles": ["operator"]
+        })),
+    )
+    .await;
+    assert_eq!(st_k, StatusCode::CREATED, "create key: {k_resp}");
+    let key_id = k_resp["key"]["key_id"].as_str().unwrap().to_string();
+    let raw_key = k_resp["plaintext_key"].as_str().unwrap().to_string();
+
+    // Non-streaming /v1/chat/completions hits 402 PROJECT_BUDGET_EXHAUSTED
+    let (st_chat, _, chat_body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[("authorization", &format!("Bearer {raw_key}"))],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "messages": [{"role": "user", "content": "over budget chat"}]
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_chat,
+        StatusCode::PAYMENT_REQUIRED,
+        "expected 402 on chat: {chat_body}"
+    );
+    assert_eq!(
+        chat_body["error"]["code"]
+            .as_str()
+            .or_else(|| chat_body["code"].as_str()),
+        Some("PROJECT_BUDGET_EXHAUSTED"),
+        "unexpected 402 chat body: {chat_body}"
+    );
+
+    // Streaming /v1/responses also hits 402 PROJECT_BUDGET_EXHAUSTED
+    let (st_resp, _, resp_body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/responses",
+        &[("authorization", &format!("Bearer {raw_key}"))],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "stream": true,
+            "input": "over budget responses stream"
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_resp,
+        StatusCode::PAYMENT_REQUIRED,
+        "expected 402 on responses stream: {resp_body}"
+    );
+    assert_eq!(
+        resp_body["error"]["code"]
+            .as_str()
+            .or_else(|| resp_body["code"].as_str()),
+        Some("PROJECT_BUDGET_EXHAUSTED"),
+        "unexpected 402 responses body: {resp_body}"
+    );
+
+    // Verify both zero-cost 402 rejections appear in GET /projects/{id}/logs
+    let (st_logs, _, logs_body) = send_req(
+        &rig.base_url,
+        Method::GET,
+        &format!("/v1/tenants/{}/projects/{project_id}/logs", rig.tenant_a),
+        &auth_a,
+        None,
+    )
+    .await;
+    assert_eq!(st_logs, StatusCode::OK, "logs: {logs_body}");
+    let logs = logs_body["logs"].as_array().expect("logs array");
+    let matching: Vec<_> = logs
+        .iter()
+        .filter(|l| {
+            l["code"] == "PROJECT_BUDGET_EXHAUSTED"
+                && l["http_status"].as_u64() == Some(402)
+                && l["cost_nano_usd"].as_u64() == Some(0)
+                && l["api_key_id"] == key_id
+        })
+        .collect();
+    assert!(
+        matching.len() >= 2,
+        "expected >= 2 zero-cost 402 PROJECT_BUDGET_EXHAUSTED log entries attributed to api_key_id, got: {logs_body}"
+    );
+}

@@ -277,6 +277,10 @@ async fn bench_03_50_agent_concurrent_cas_state_race() {
         ],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let (st, _): (StatusCode, serde_json::Value) = http_json(
         &client,
@@ -462,6 +466,10 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
         ],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let (st, _): (StatusCode, serde_json::Value) = http_json(
         &client,

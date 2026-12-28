@@ -158,7 +158,7 @@ export async function handleVerifyRazorpayCheckout(
     return errorResponse("INVALID_SIGNATURE", "Invalid Razorpay checkout signature", 401);
   }
 
-  await fetchFn(
+  const patchRes = await fetchFn(
     `${base}/v1/admin/billing/orders/${encodeURIComponent(storedOrder.order_id)}`,
     {
       method: "PATCH",
@@ -169,6 +169,13 @@ export async function handleVerifyRazorpayCheckout(
       }),
     },
   );
+  if (!patchRes.ok) {
+    return errorResponse(
+      "ORDER_UPDATE_FAILED",
+      `Failed to mark Razorpay order verified (${patchRes.status})`,
+      502,
+    );
+  }
 
   return jsonResponse({
     verified: true,
@@ -250,7 +257,7 @@ export async function handleCreateDodoSession(
 
   const expectedNanoUsd = Number(BigInt(pack.amount_cents) * 10_000_000n);
   const base = env.ORBIT_API_BASE_URL.replace(/\/+$/, "");
-  await fetchFn(`${base}/v1/admin/billing/orders`, {
+  const persistResp = await fetchFn(`${base}/v1/admin/billing/orders`, {
     method: "POST",
     headers: adminHeaders(env),
     body: JSON.stringify({
@@ -263,6 +270,13 @@ export async function handleCreateDodoSession(
       expected_nano_usd: expectedNanoUsd,
     }),
   });
+  if (!persistResp.ok) {
+    return errorResponse(
+      "ORDER_PERSIST_FAILED",
+      `Failed to persist Dodo checkout order (${persistResp.status})`,
+      502,
+    );
+  }
 
   return jsonResponse({
     session_id: dodoBody.session_id,

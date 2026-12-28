@@ -54,14 +54,15 @@ Legal Entity: ${LEGAL_ENTITY_NAME} (${LEGAL_JURISDICTION})
 - 6 Tenant-Scoped Tools: orbit_workspace_status, orbit_list_tasks, orbit_get_task_trace, orbit_steer_task, orbit_search_memory, orbit_diagnose_error.
 - Resources: orbit://docs/quickstart, orbit://docs/errors.
 
-## 7. Routing, Optional Budgets & Key 1 -> Key 2 Context Handoff Headers
+## 7. Routing, Optional Budgets, Smart Goal Runner & Context Handoffs
 - Optional Project Budgets: Project daily spend caps default to \`null\` (Unlimited) and can be cleared anytime while prepaid credit wallets and loop circuit breakers remain active.
-- Locked vs Shared Keys: Project-locked \`orb_...\` keys bind strictly to 1 project (zero headers); Shared Workspace Keys pass \`X-Orbit-Project: <slug>\`.
+- Project-Locked Keys (\`orb_proj_...\`) vs Global Workspace Keys (\`orb_ws_...\`): Project-locked keys are the safe default (encrypted at rest, half-hidden on screen, copy-on-demand via \`/reveal\`, zero extra headers, strict \`403 PROJECT_SCOPE_MISMATCH\` isolation); Global Workspace Keys pass \`X-Orbit-Project: <slug>\`.
+- Smart Goal Runner (\`POST /v1/goals\`, \`GET /v1/goals\`, \`GET /v1/goals/{goal_id}\`, \`orbit run-goal\`): Specialist agents carry optional Role Cards (\`description\`, \`skills\`, \`input_schema\`, \`output_schema\`). Complexity Short-Circuit routes single-domain goals to \`SingleAgentFastPath\` (zero planner overhead) and multi-domain goals to \`MultiAgentDag\` with idempotent \`_orbit_context\` edge injection (>8 KiB artifact offload + monotonic \`TaintState::join()\`).
 - N-of-M Key Pinning & Role Routing: Pin N of M workspace keys per project and target keys via \`X-Orbit-Role: researcher / coder\` or \`@key-alias/model\`.
-- Key 1 -> Key 2 Context Handoff: Read \`x-orbit-run-id\` from Call 1 and send \`X-Orbit-Context-From: <run_id>\` on Call 2 (compact \`<orbit-handoff>\` injection, \`orbit://artifact/<sha256>\` offload > 8 KiB, preserved KV-cache prefix, and monotonic taint carryover). In Managed DAG mode (\`orbit-sdk\`), use \`auto_inject_parent_context=True\` and read \`ctx.parent_handoff\`.
+- Key 1 -> Key 2 Context Handoff: Read \`x-orbit-run-id\` from Call 1 and send \`X-Orbit-Context-From: <run_id>\` on Call 2 (compact \`<orbit-handoff>\` injection, \`orbit://artifact/<sha256>\` offload > 8 KiB, preserved KV-cache prefix, and monotonic taint carryover). Project logs are scoped via \`GET /v1/tenants/{tenant_id}/projects/{project_id}/logs\`.
 
 ## 8. Complete Error Code Quick-Fix Table (${ORBIT_ERRORS.length} Errors)
-${ORBIT_ERRORS.map((err) => `- ${err.code} (HTTP ${err.httpStatus}): ${err.plainEnglish} Fix: ${err.humanFixSteps[0] ?? ""} [${origin}/docs/errors/#${err.code}]`).join("\n")}
+${ORBIT_ERRORS.map((err) => `- ${err.code} (HTTP ${err.httpStatus}): ${err.plainEnglish} Fix: ${err.humanFixSteps[0] ?? ""} [${origin}/docs/errors/#${err.id}]`).join("\n")}
 `;
 
   return new Response(body, {

@@ -21,6 +21,7 @@ async function signHmacHex(secret: string, body: string): Promise<string> {
 }
 
 const BASE_ENV: CloudEnv = {
+  APP_ENV: "local",
   ORBIT_API_BASE_URL: "http://orbitd.local:8080",
   ORBIT_ADMIN_API_KEY: "orb_admin_test",
   DODO_WEBHOOK_SECRET: "dodo_sec_edge",
@@ -115,7 +116,7 @@ describe("ORBIT Cloud Console BFF Edge Cases", () => {
           "x-orbit-dev-user": "attacker@example.com",
           "content-type": "application/json",
         },
-        body: JSON.stringify({ tenant_id: "victim_tenant", name: "Safe Key" }),
+        body: JSON.stringify({ tenant_id: "victim_tenant", name: "Safe Key", project_id: "proj_edge_1" }),
       }),
       BASE_ENV,
       mockFetch,

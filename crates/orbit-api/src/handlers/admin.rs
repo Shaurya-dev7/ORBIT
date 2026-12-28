@@ -1240,7 +1240,12 @@ pub async fn admin_steer_task(
         .get_task_tenant(task_id)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?
-        .unwrap_or_else(TenantId::default_tenant);
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("tenant mapping for task {task_id}")),
+                rid,
+            )
+        })?;
     let now = state.ops.clock.now();
 
     let dir = state
@@ -1326,7 +1331,12 @@ pub async fn admin_cancel_task(
         .get_task_tenant(task_id)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?
-        .unwrap_or_else(TenantId::default_tenant);
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("tenant mapping for task {task_id}")),
+                rid,
+            )
+        })?;
     let now = state.ops.clock.now();
 
     state
@@ -1378,7 +1388,7 @@ pub async fn admin_list_providers(
 
     let stored_providers = state
         .store
-        .list_providers(Some(&TenantId::default_tenant()))
+        .list_providers(None)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 

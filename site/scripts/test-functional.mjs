@@ -684,11 +684,17 @@ async function runBrowserAudit(routes) {
         return { filteredText, aiCopyLabel, mcpPressed, resetText };
       })()`,
     );
+    const errorsJson = JSON.parse(
+      fs.readFileSync(path.join(DIST_DIR, "docs", "errors.json"), "utf8"),
+    );
     assert.match(errRes.filteredText, /Showing \d+ of \d+ errors/);
     assert.ok(!errRes.filteredText.startsWith("Showing 0 "));
     assert.equal(errRes.aiCopyLabel, "Copied!");
     assert.equal(errRes.mcpPressed, "true");
-    assert.match(errRes.resetText, /Showing 60 of 60 errors/);
+    assert.equal(
+      errRes.resetText.trim(),
+      `Showing ${errorsJson.error_count} of ${errorsJson.error_count} errors`,
+    );
 
     // 8. Test /blogs/ post code Copy button
     await navigateAndCheck(cdp, sessionId, `${baseUrl}/blogs/crash-safe-agents-outcome-unknown/`, 1440, 900);

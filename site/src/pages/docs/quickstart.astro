@@ -30,6 +30,7 @@ const tocItems = [
   { id: "mcp-setup", label: "Streamable HTTP MCP" },
   { id: "mcp-tools", label: "6 Live MCP Tools" },
   { id: "routing-handoffs", label: "Routing & Key Handoffs" },
+  { id: "smart-goal-runner", label: "Smart Goal Runner" },
   { id: "verify-run", label: "Verify First Run" },
 ];
 ---
@@ -74,7 +75,7 @@ OPENAI_API_KEY=$ORBIT_API_KEY</code></pre>
       <li><strong>Sign Up &amp; Complete Onboarding:</strong> Sign into <a href={CLOUD_PORTAL_URL} style="text-decoration: underline;">ORBIT Cloud Portal</a>, select Individual or Organization, and accept DPDP Rule 3 consent.</li>
       <li><strong>Save Your BYOK Provider Key:</strong> Add OpenAI, Anthropic, NVIDIA NIM, Gemini, or Groq keys (encrypted with AES-256-GCM per-tenant AAD; raw keys never leave kernel memory).</li>
       <li><strong>Top Up Prepaid Credits:</strong> Add a pack ($25+ USD via Dodo or &#8377;2,000+ INR via Razorpay). Idle agents cost $0.00.</li>
-      <li><strong>Mint Your Unique <code>orb_...</code> Key:</strong> Click <em>Generate My Unique ORBIT API Key</em> (plaintext shown once in memory).</li>
+      <li><strong>Mint Your Project-Locked Key (<code>orb_proj_...</code>):</strong> Safe default inside <em>Projects &rarr; Keys &amp; Connect</em>. Keys are stored encrypted at rest (half-hidden on screen, copy-on-demand via <code>/reveal</code>), require zero <code>X-Orbit-Project</code> header, and cannot touch sibling projects (<code>403 PROJECT_SCOPE_MISMATCH</code>). Advanced <strong>Global Workspace Keys (<code>orb_ws_...</code>)</strong> live under Advanced for multi-project callers.</li>
     </ol>
   </section>
 
@@ -258,8 +259,40 @@ const c2 = await orbit.chat.completions.create(
 );</code></pre>
   </section>
 
+  <section id="smart-goal-runner" class="panel-surface" style="display: grid; gap: 0.9rem;">
+    <h2 style="font-size: 1.25rem; margin: 0;">8. One-Command Smart Goal Runner (<code>POST /v1/goals</code> &amp; <code>orbit run-goal</code>)</h2>
+    <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
+      Register specialist agents with structured <strong>Role Cards</strong> (<code>description</code>, <code>skills</code>, <code>input_schema</code>), then hand ORBIT a single goal. Our deterministic <strong>Complexity Short-Circuit</strong> routes single-domain tasks straight to <code>SingleAgentFastPath</code> (zero planner LLM overhead) and escalates multi-domain/multi-stage goals to a validated <code>MultiAgentDag</code> with automatic <code>_orbit_context</code> handoffs.
+    </p>
+    <pre class="mono" style="margin: 0; padding: 0.9rem 1rem; font-size: 0.8rem; overflow-x: auto;"><code># CLI (auto-short-circuits simple goals; wait up to 120s)
+orbit run-goal "Write a python fibonacci script" --mode auto --wait
+orbit goals list
+orbit goals show &lt;GOAL_ID&gt;</code></pre>
+    <pre class="mono" style="margin: 0; padding: 0.9rem 1rem; font-size: 0.8rem; overflow-x: auto;"><code># Python SDK: Register Role Card + Run Goal
+from uuid import uuid4
+from orbit_sdk import GoalExecutionMode, OrbitClient
+
+with OrbitClient(base_url="{API_BASE_URL}", api_key=os.environ["ORBIT_API_KEY"]) as client:
+    client.register_agent(
+        agent_id=uuid4(),
+        version="1.0.0",
+        name="coder",
+        runtime="python",
+        entrypoint="coder:run",
+        description="Writes clean Python utilities and unit tests",
+        skills=["python", "coding"],
+        input_schema=&#123;"type": "object", "properties": &#123;"goal": &#123;"type": "string"&#125;&#125;&#125;,
+    )
+    goal = client.run_goal(
+        "Write a python fibonacci script",
+        mode=GoalExecutionMode.AUTO,
+        wait=True,
+    )
+    print(goal.routing_decision["kind"], goal.status, goal.final_output)</code></pre>
+  </section>
+
   <section id="verify-run" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">8. Verify Your First Run</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">9. Verify Your First Run</h2>
     <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
       Click <strong>Run Governed Test Call</strong> in <a href={CLOUD_PORTAL_URL} style="text-decoration: underline;">ORBIT Cloud Portal</a> or call <code>orbit_workspace_status</code> from Claude/Cursor to verify BYOK key health, active PII guardrails, and exact NanoUsd balance deduction.
     </p>

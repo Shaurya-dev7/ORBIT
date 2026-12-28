@@ -69,14 +69,32 @@ async function isProtectedInternalKeyId(
       { method: "GET" },
       fetchFn,
     );
-    if (!listRes.ok) return false;
+    if (!listRes.ok) {
+      console.error(
+        JSON.stringify({
+          event: "internal_key_guard_fail_closed",
+          tenant_id: user.tenantId,
+          key_id: keyId,
+          status: listRes.status,
+        }),
+      );
+      return true;
+    }
     const data = (await listRes.json().catch(() => ({}))) as {
       keys?: Array<{ key_id?: string; name?: string }>;
     };
     const match = (data.keys ?? []).find((k) => k.key_id === keyId);
     return isInternalOrbitKey(match);
-  } catch {
-    return false;
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "internal_key_guard_error_fail_closed",
+        tenant_id: user.tenantId,
+        key_id: keyId,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
+    return true;
   }
 }
 
@@ -116,7 +134,7 @@ async function ensureTenantAndBffKey(
   }
 
   const mintPromise = (async () => {
-    await orbitAdminFetch(
+    const createTenantRes = await orbitAdminFetch(
       env,
       "/v1/tenants",
       {
@@ -128,6 +146,15 @@ async function ensureTenantAndBffKey(
       },
       fetchFn,
     );
+    if (!createTenantRes.ok && createTenantRes.status !== 409) {
+      console.error(
+        JSON.stringify({
+          event: "ensure_tenant_create_failed",
+          tenant_id: user.tenantId,
+          status: createTenantRes.status,
+        }),
+      );
+    }
 
     const keyResp = await orbitAdminFetch(
       env,
@@ -299,11 +326,31 @@ async function handleNeonAuthProxy(
     const reqOrigin = req.headers.get("origin")?.trim();
     if (reqOrigin) {
       const allowedOrigins = new Set([url.origin]);
-      if (env.CLOUD_PUBLIC_URL) {
-        try {
-          allowedOrigins.add(new URL(env.CLOUD_PUBLIC_URL).origin);
-        } catch {
-          // ignore malformed CLOUD_PUBLIC_URL
+      const envMap = env as unknown as Record<string, string | undefined>;
+      for (const configured of [
+        env.CLOUD_PUBLIC_URL,
+        envMap.APP_ORIGIN,
+        envMap.CLOUD_APP_URL,
+        envMap.SITE_URL,
+      ]) {
+        if (configured) {
+          try {
+            allowedOrigins.add(new URL(configured).origin);
+          } catch {
+            // ignore malformed configured origin
+          }
+        }
+      }
+      if (detectOrbitEnv(env) !== "production") {
+        for (const devOrigin of [
+          "http://localhost:3000",
+          "http://127.0.0.1:3000",
+          "http://localhost:5173",
+          "http://127.0.0.1:5173",
+          "http://localhost:8787",
+          "http://127.0.0.1:8787",
+        ]) {
+          allowedOrigins.add(devOrigin);
         }
       }
       if (!allowedOrigins.has(reqOrigin)) {
@@ -778,6 +825,8 @@ async function handleCloudRequestInner(
       status: upstream.status,
       headers: {
         "content-type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
+        "cache-control": "private, no-store",
+        "x-robots-tag": "noindex, nofollow",
       },
     });
   }
@@ -809,7 +858,12 @@ async function handleCloudRequestInner(
       "x-orbit-context-from",
       "x-orbit-task-id",
       "x-orbit-attempt-epoch",
+      "x-orbit-step-key",
+      "x-orbit-priority",
       "idempotency-key",
+      "anthropic-version",
+      "anthropic-beta",
+      "x-api-key",
     ];
     for (const h of allowlist) {
       const val = req.headers.get(h);
@@ -822,7 +876,8 @@ async function handleCloudRequestInner(
         ? authHeader.slice(7).trim()
         : "";
       const apiKeyHeader = (req.headers.get("x-orbit-api-key") ?? "").trim();
-      const token = bearer || apiKeyHeader;
+      const anthropicKeyHeader = (req.headers.get("x-api-key") ?? "").trim();
+      const token = bearer || apiKeyHeader || anthropicKeyHeader;
       if (!token.startsWith("orb_")) {
         return new Response(
           JSON.stringify({
@@ -848,11 +903,23 @@ async function handleCloudRequestInner(
 
     const hasBody = req.method !== "GET" && req.method !== "HEAD";
     const bodyBuf = hasBody ? await req.arrayBuffer() : undefined;
-    const upstream = await fetchFn(targetUrl, {
-      method: req.method,
-      headers: forwardHeaders,
-      ...(hasBody ? { body: bodyBuf } : {}),
-    });
+    let upstream: Response;
+    try {
+      upstream = await fetchFn(targetUrl, {
+        method: req.method,
+        headers: forwardHeaders,
+        ...(hasBody ? { body: bodyBuf } : {}),
+        ...(typeof AbortSignal.timeout === "function"
+          ? { signal: AbortSignal.timeout(120_000) }
+          : {}),
+      });
+    } catch (err) {
+      return errorResponse(
+        "UPSTREAM_UNREACHABLE",
+        `Failed to reach ORBIT kernel: ${err instanceof Error ? err.message : String(err)}`,
+        502,
+      );
+    }
 
     const respHeaders = new Headers();
     const ct = upstream.headers.get("content-type");
@@ -881,11 +948,11 @@ async function handleCloudRequestInner(
   let user = authResult;
   const isStrictCloudRoute =
     path.startsWith("/api/cloud/checkout/") ||
-    path === "/api/cloud/api-keys" ||
-    path === "/api/cloud/bootstrap";
+    path === "/api/cloud/api-keys";
+  const isBootstrapRoute = path === "/api/cloud/bootstrap" && req.method === "POST";
   const cloudRate = checkRateLimit(
-    `cloud:${isStrictCloudRoute ? "strict" : "std"}:${user.tenantId}`,
-    isStrictCloudRoute ? 30 : 120,
+    `cloud:${isBootstrapRoute ? "bootstrap" : isStrictCloudRoute ? "strict" : "std"}:${user.tenantId}`,
+    isBootstrapRoute ? 90 : isStrictCloudRoute ? 30 : 120,
     60_000,
   );
   if (!cloudRate.allowed) {
@@ -950,7 +1017,7 @@ async function handleCloudRequestInner(
 
     await ensureTenantAndBffKey(env, user, fetchFn);
     if (isNewTenant && settings.starter_grant_nano_usd > 0) {
-      await orbitAdminFetch(
+      const topupRes = await orbitAdminFetch(
         env,
         `/v1/tenants/${encodeURIComponent(user.tenantId)}/credits/topup`,
         {
@@ -965,6 +1032,15 @@ async function handleCloudRequestInner(
         },
         fetchFn,
       );
+      if (!topupRes.ok && topupRes.status !== 409) {
+        console.error(
+          JSON.stringify({
+            event: "starter_grant_topup_failed",
+            tenant_id: user.tenantId,
+            status: topupRes.status,
+          }),
+        );
+      }
     }
 
     const [creditsResp, keysResp, guardResp, profileResp] = await Promise.all([
@@ -1611,16 +1687,21 @@ async function handleCloudRequestInner(
       } catch {
         return errorResponse("INVALID_JSON", "Malformed JSON request body.", 400);
       }
+      const trimmedPid =
+        typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
+      if (!trimmedPid) {
+        return errorResponse(
+          "PROJECT_ID_REQUIRED",
+          "API keys must be scoped to a specific project.",
+          400,
+        );
+      }
       const createKeyBody: Record<string, unknown> = {
         tenant_id: user.tenantId,
         name: parsed.name ?? "portal-key",
         roles: parsed.roles ?? ["operator"],
+        project_id: trimmedPid,
       };
-      if (parsed.project_id === null || typeof parsed.project_id === "string") {
-        const trimmedPid =
-          typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
-        createKeyBody.project_id = trimmedPid ? trimmedPid : null;
-      }
       const r = await orbitAdminFetch(
         env,
         "/v1/auth/keys",
@@ -1797,6 +1878,10 @@ async function handleCloudRequestInner(
     }
     if (typeof raw.routing_config_json === "string" || raw.routing_config_json === null) {
       out.routing_config_json = raw.routing_config_json;
+    } else if (raw.routing_config === null) {
+      out.routing_config_json = null;
+    } else if (raw.routing_config && typeof raw.routing_config === "object") {
+      out.routing_config_json = JSON.stringify(raw.routing_config);
     } else if ("role_routes" in raw || "allow_model_override" in raw) {
       const cfg: Record<string, unknown> = {
         role_routes:

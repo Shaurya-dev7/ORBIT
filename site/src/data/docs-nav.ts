@@ -1,3 +1,5 @@
+import { ORBIT_ERRORS } from "./errors";
+
 export interface DocsTreeLink {
   label: string;
   href: string;
@@ -97,7 +99,7 @@ export const DOCS_TREE_GROUPS: DocsTreeGroup[] = [
     label: "Troubleshooting & Errors",
     defaultOpen: false,
     items: [
-      { label: "Error Encyclopedia (53 Codes)", href: "/docs/errors/" },
+      { label: `Error Encyclopedia (${ORBIT_ERRORS.length} Codes)`, href: "/docs/errors/" },
       { label: "Auth & Onboarding Errors", href: "/docs/errors/?cat=auth" },
       { label: "BYOK & Provider Errors", href: "/docs/errors/?cat=byok" },
       { label: "Credits & Budget Errors", href: "/docs/errors/?cat=billing" },

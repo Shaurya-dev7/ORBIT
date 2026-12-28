@@ -20,6 +20,7 @@ async function signHmacHex(secret: string, body: string): Promise<string> {
 }
 
 const BASE_ENV: CloudEnv = {
+  APP_ENV: "local",
   ORBIT_API_BASE_URL: "http://orbitd.local:8080",
   ORBIT_ADMIN_API_KEY: "orb_admin_stress",
   DODO_WEBHOOK_SECRET: "dodo_sec_stress",

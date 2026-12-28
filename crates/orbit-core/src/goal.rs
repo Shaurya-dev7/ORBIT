@@ -164,11 +164,14 @@ pub fn evaluate_goal_complexity(
         score
     };
 
-    // Match explicit "write a python / rust / js" style hints cleanly against coding skills
-    let best_match = active
+    // Rank agents by skill/name/description score.
+    let mut scored: Vec<(usize, &(AgentSpec, AgentRoleCard))> = active
         .iter()
-        .max_by_key(|entry| score_agent(entry))
-        .expect("non-empty active list");
+        .map(|entry| (score_agent(entry), *entry))
+        .collect();
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let top_score = scored[0].0;
+    let best_match = scored[0].1;
 
     match mode {
         GoalExecutionMode::ForceSingleAgent => {
@@ -193,7 +196,7 @@ pub fn evaluate_goal_complexity(
     }
 
     // Count distinct agents with positive skill matches
-    let matched_agents: usize = active.iter().filter(|e| score_agent(e) > 0).count();
+    let matched_agents: usize = scored.iter().filter(|(s, _)| *s > 0).count();
     let multi_stage_connectors = [
         " then ",
         " after that ",
@@ -208,10 +211,39 @@ pub fn evaluate_goal_complexity(
     ];
     let has_multi_stage = multi_stage_connectors.iter().any(|c| lower.contains(c));
 
-    if matched_agents >= 2 || (has_multi_stage && matched_agents >= 1) {
+    // When a goal has no multi-stage connector and either one specialist clearly outscores
+    // the runner-up or all top-scoring agents share the exact same skill set (duplicate agents),
+    // take the single-agent fast path instead of unnecessarily escalating to a DAG.
+    let second_score = scored.get(1).map(|(s, _)| *s).unwrap_or(0);
+    let canonical_skills = |card: &AgentRoleCard| -> Vec<String> {
+        let mut s: Vec<String> = card
+            .skills
+            .iter()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .filter(|k| !k.is_empty())
+            .collect();
+        s.sort();
+        s.dedup();
+        s
+    };
+    let top_skills = canonical_skills(&best_match.1);
+    let tied_same_skills = scored
+        .iter()
+        .filter(|(s, _)| *s == top_score && top_score > 0)
+        .all(|(_, entry)| canonical_skills(&entry.1) == top_skills);
+
+    if has_multi_stage && matched_agents >= 1 {
         return GoalRoutingDecision::MultiAgentDag {
             reason: format!(
                 "multi-domain/multi-stage goal matched {matched_agents} specialist agents (multi_stage={has_multi_stage})"
+            ),
+        };
+    }
+
+    if matched_agents >= 2 && top_score == second_score && !tied_same_skills {
+        return GoalRoutingDecision::MultiAgentDag {
+            reason: format!(
+                "multi-domain goal tied {matched_agents} distinct specialist agents (multi_stage=false)"
             ),
         };
     }
@@ -262,6 +294,29 @@ mod tests {
         let dec = evaluate_goal_complexity(
             "Write a Python fizzbuzz function",
             &[researcher, coder],
+            GoalExecutionMode::Auto,
+        );
+        match dec {
+            GoalRoutingDecision::SingleAgentFastPath { agent_id, .. } => {
+                assert_eq!(agent_id, coder_id);
+            }
+            other => panic!("expected SingleAgentFastPath, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clear_top_specialist_short_circuits_despite_secondary_keyword_match() {
+        let kyc_researcher = mk_agent("kyc_researcher", &["research", "kyc"], "KYC researcher");
+        let coder = mk_agent(
+            "coder",
+            &["coding", "python", "function", "format"],
+            "Python coding engineer",
+        );
+        let coder_id = coder.0.agent_id;
+
+        let dec = evaluate_goal_complexity(
+            "Write a Python function to check a KYC account format",
+            &[kyc_researcher, coder],
             GoalExecutionMode::Auto,
         );
         match dec {

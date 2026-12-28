@@ -311,6 +311,10 @@ async fn main() {
         capability_ceiling: agent_caps.clone(),
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let res = http
         .post(format!("{base_url}/v1/agents"))

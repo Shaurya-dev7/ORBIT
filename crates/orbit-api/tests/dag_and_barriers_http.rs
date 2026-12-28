@@ -176,6 +176,10 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         capability_ceiling: ceiling,
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let (st, _): (StatusCode, serde_json::Value) = http_json(
         &client,

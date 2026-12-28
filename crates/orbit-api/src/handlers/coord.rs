@@ -277,6 +277,22 @@ pub(crate) fn apply_project_key_prefix(prefix: Option<&str>, key: &str) -> Strin
     }
 }
 
+/// Normalizes `scope_id` for `StateScope::SharedProject` when a project context is active
+/// so agent blackboard calls share the exact same tenant-isolated storage seam as
+/// `/v1/tenants/{tenant_id}/projects/{project_id}/memory` (`CR-01`).
+pub(crate) fn normalize_shared_project_scope_id(
+    scope: StateScope,
+    scope_id: String,
+    prefix: Option<&str>,
+    tenant_id: &TenantId,
+) -> String {
+    if scope == StateScope::SharedProject && prefix.is_some() {
+        tenant_id.as_str().to_string()
+    } else {
+        scope_id
+    }
+}
+
 pub(crate) fn strip_project_key_prefix(prefix: Option<&str>, key: &str) -> Option<String> {
     match prefix {
         Some(p) => key.strip_prefix(p).map(ToString::to_string),
@@ -306,9 +322,21 @@ pub async fn list_shared_state(
         .map(StateScope::parse)
         .transpose()
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let effective_scope_id = match (scope, q.scope_id) {
+        (Some(s), Some(sid)) => Some(normalize_shared_project_scope_id(
+            s,
+            sid,
+            prefix.as_deref(),
+            &principal.tenant_id,
+        )),
+        (Some(StateScope::SharedProject), None) if prefix.is_some() => {
+            Some(principal.tenant_id.as_str().to_string())
+        }
+        (_, sid) => sid,
+    };
     let rows = state
         .store
-        .list_shared_state(scope, q.scope_id, OffsetDateTime::now_utc())
+        .list_shared_state(scope, effective_scope_id, OffsetDateTime::now_utc())
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
     Ok(Json(
@@ -405,13 +433,25 @@ pub async fn search_shared_state(
         .max_hydrated_bytes
         .unwrap_or(orbit_core::DEFAULT_STATE_HYDRATE_BYTES)
         .clamp(64, orbit_core::MAX_STATE_HYDRATE_BYTES);
+    let effective_scope_id = match (scope_kind, req.scope_id) {
+        (Some(s), Some(sid)) => Some(normalize_shared_project_scope_id(
+            s,
+            sid,
+            prefix.as_deref(),
+            &principal.tenant_id,
+        )),
+        (Some(StateScope::SharedProject), None) if prefix.is_some() => {
+            Some(principal.tenant_id.as_str().to_string())
+        }
+        (_, sid) => sid,
+    };
     let res = state
         .store
         .search_shared_state(SearchSharedStateParams {
             tenant_id: principal.tenant_id.clone(),
             query: req.query,
             scope_kind,
-            scope_id: req.scope_id,
+            scope_id: effective_scope_id,
             tags: req.tags,
             limit: req.limit.unwrap_or(orbit_core::DEFAULT_STATE_SEARCH_LIMIT),
             include_snippet: req.include_snippet.unwrap_or(true),
@@ -505,8 +545,14 @@ pub async fn get_shared_state(
     let stored_key = apply_project_key_prefix(prefix.as_deref(), &key);
     let scope = StateScope::parse(&scope_kind)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let effective_scope_id = normalize_shared_project_scope_id(
+        scope,
+        scope_id.clone(),
+        prefix.as_deref(),
+        &principal.tenant_id,
+    );
     if scope == StateScope::Workflow {
-        if let Ok(wf_uuid) = Uuid::parse_str(&scope_id) {
+        if let Ok(wf_uuid) = Uuid::parse_str(&effective_scope_id) {
             require_workflow_access(
                 &state,
                 &principal,
@@ -522,7 +568,7 @@ pub async fn get_shared_state(
         .store
         .read_shared_state(ReadStateParams {
             scope,
-            scope_id: scope_id.clone(),
+            scope_id: effective_scope_id,
             key: stored_key,
             caller,
             now: OffsetDateTime::now_utc(),
@@ -558,6 +604,8 @@ pub async fn put_shared_state(
     let stored_key = apply_project_key_prefix(prefix.as_deref(), &key);
     let scope = StateScope::parse(&scope_kind)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let effective_scope_id =
+        normalize_shared_project_scope_id(scope, scope_id, prefix.as_deref(), &principal.tenant_id);
     let (tid, _epoch, caller) = extract_required_task_caller(&headers, rid)?;
     require_task_access(
         &state,
@@ -571,7 +619,7 @@ pub async fn put_shared_state(
         .store
         .write_shared_state(WriteStateParams {
             scope,
-            scope_id,
+            scope_id: effective_scope_id,
             key: stored_key,
             value: req.value,
             expected_version: req.expected_version,
@@ -609,6 +657,8 @@ pub async fn delete_shared_state(
     let stored_key = apply_project_key_prefix(prefix.as_deref(), &key);
     let scope = StateScope::parse(&scope_kind)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let effective_scope_id =
+        normalize_shared_project_scope_id(scope, scope_id, prefix.as_deref(), &principal.tenant_id);
     let (tid, _epoch, caller) = extract_required_task_caller(&headers, rid)?;
     require_task_access(
         &state,
@@ -623,7 +673,7 @@ pub async fn delete_shared_state(
         .store
         .delete_shared_state(DeleteStateParams {
             scope,
-            scope_id,
+            scope_id: effective_scope_id,
             key: stored_key,
             expected_version,
             caller,
@@ -670,7 +720,12 @@ pub async fn commit_state_tx(
                 tags,
             } => StateTxOperation::Put {
                 scope,
-                scope_id,
+                scope_id: normalize_shared_project_scope_id(
+                    scope,
+                    scope_id,
+                    prefix.as_deref(),
+                    &principal.tenant_id,
+                ),
                 key: apply_project_key_prefix(prefix.as_deref(), &key),
                 value,
                 expected_version,
@@ -688,7 +743,12 @@ pub async fn commit_state_tx(
                 expected_version,
             } => StateTxOperation::Delete {
                 scope,
-                scope_id,
+                scope_id: normalize_shared_project_scope_id(
+                    scope,
+                    scope_id,
+                    prefix.as_deref(),
+                    &principal.tenant_id,
+                ),
                 key: apply_project_key_prefix(prefix.as_deref(), &key),
                 expected_version,
             },

@@ -84,7 +84,7 @@ if (fs.existsSync(rssPath)) {
   }
 }
 
-// Validate docs/errors.json & Phase P1/P2 exact uppercase anchor IDs
+// Validate docs/errors.json & Phase P1/P2/Step 3 exact uppercase anchor IDs
 const REQUIRED_P1_P2_ERROR_CODES = [
   "TENANT_BYOK_REQUIRED",
   "PROVIDER_KEY_MISSING",
@@ -94,18 +94,23 @@ const REQUIRED_P1_P2_ERROR_CODES = [
   "HANDOFF_RUN_NOT_FOUND",
   "HANDOFF_SCOPE_MISMATCH",
   "HANDOFF_EXPIRED",
+  "VELOCITY_WATCHDOG_TRIPPED",
+  "API_KEY_REVOKED",
+  "PLANNER_UNAVAILABLE",
+  "MUTATING_TOOL_NOT_ALLOWED_IN_BATCH",
+  "BUDGET_EXCEEDED",
 ];
 const errorsJsonPath = path.join(distDir, "docs", "errors.json");
 if (fs.existsSync(errorsJsonPath)) {
   try {
     const parsed = JSON.parse(fs.readFileSync(errorsJsonPath, "utf8"));
-    if (typeof parsed.error_count !== "number" || parsed.error_count < 60) {
-      fail(`docs/errors.json error_count must be >= 60, got ${parsed.error_count}`);
+    if (typeof parsed.error_count !== "number" || parsed.error_count !== (parsed.errors || []).length || parsed.error_count < 75) {
+      fail(`docs/errors.json error_count must match errors.length and be >= 75, got ${parsed.error_count}`);
     }
     const codeSet = new Set((parsed.errors || []).map((x) => x.code));
     for (const code of REQUIRED_P1_P2_ERROR_CODES) {
       if (!codeSet.has(code)) {
-        fail(`docs/errors.json missing required P1/P2 error code: ${code}`);
+        fail(`docs/errors.json missing required error code: ${code}`);
       }
     }
   } catch (err) {
@@ -119,6 +124,9 @@ if (fs.existsSync(errorsHtmlPath)) {
     if (!errorsHtml.includes(`id="${code}"`)) {
       fail(`docs/errors/index.html missing exact anchor id="${code}"`);
     }
+  }
+  if (/\b53\s+(?:real\s+)?codes|\b53\s+error/i.test(errorsHtml)) {
+    fail("docs/errors/index.html still contains stale hardcoded '53' error count");
   }
 }
 

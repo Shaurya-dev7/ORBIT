@@ -1113,6 +1113,87 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         let _ = self.store.save_gateway_run(&rec).await;
     }
 
+    /// Recovers the persisted `run_id` (and routing metadata) associated with a committed
+    /// `LlmResponse` checkpoint so `$0.00` `X-Orbit-Step-Key` replays preserve multi-step
+    /// `X-Orbit-Context-From` lineage across crashes and epochs.
+    async fn lookup_checkpoint_run_metadata(
+        &self,
+        source_task_id: TaskId,
+        step_key: &StepKey,
+    ) -> (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Vec<String>,
+        orbit_core::TaintState,
+    ) {
+        let tenant_id = self.resolve_task_tenant_id(source_task_id).await;
+        let mut run_id = None;
+        let mut selected_model = None;
+        let mut selected_provider = None;
+        let mut key_name = None;
+        if let Ok(events) = self.store.list_events_for_task(source_task_id).await {
+            for ev in events.into_iter().rev() {
+                if ev.kind != EventKind::CheckpointCommitted {
+                    continue;
+                }
+                let Ok(detail) = serde_json::from_str::<serde_json::Value>(&ev.detail_json) else {
+                    continue;
+                };
+                if detail.get("step_key").and_then(|v| v.as_str()) == Some(step_key.as_str()) {
+                    if let Some(rid) = detail
+                        .get("run_id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        run_id = Some(rid.to_string());
+                        selected_model = detail
+                            .get("selected_model")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        selected_provider = detail
+                            .get("selected_provider")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        key_name = detail
+                            .get("key_name")
+                            .and_then(|v| v.as_str())
+                            .map(str::to_string);
+                        break;
+                    }
+                }
+            }
+        }
+        let (parent_runs, taint) = if let Some(ref rid) = run_id {
+            match self.store.get_gateway_run(&tenant_id, rid).await {
+                Ok(Some(rec)) => {
+                    if selected_model.is_none() {
+                        selected_model = Some(rec.selected_model);
+                    }
+                    if selected_provider.is_none() {
+                        selected_provider = Some(rec.selected_provider);
+                    }
+                    if key_name.is_none() {
+                        key_name = rec.selected_key_name;
+                    }
+                    (rec.parent_run_ids, rec.taint_state)
+                }
+                _ => (Vec::new(), orbit_core::TaintState::Clean),
+            }
+        } else {
+            (Vec::new(), orbit_core::TaintState::Clean)
+        };
+        (
+            run_id,
+            selected_model,
+            selected_provider,
+            key_name,
+            parent_runs,
+            taint,
+        )
+    }
+
     async fn resolve_provider_secret_for_tenant(
         &self,
         tenant_id: &orbit_core::TenantId,
@@ -1131,11 +1212,63 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .require_tenant_byok
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            return Err(GatewayError::Core(orbit_core::CoreError::PermissionDenied {
-                action: format!(
-                    "byok_key_required: tenant '{tenant_id}' must configure a BYOK API key for provider '{provider}'"
-                ),
-            }));
+            let existing_keys = self
+                .store
+                .list_tenant_provider_keys(tenant_id)
+                .await
+                .unwrap_or_default();
+            let mut available_providers: Vec<String> = existing_keys
+                .iter()
+                .filter(|k| k.enabled)
+                .map(|k| k.provider.clone())
+                .collect();
+            available_providers.sort();
+            available_providers.dedup();
+            let available_key_names: Vec<String> = existing_keys
+                .iter()
+                .filter(|k| k.enabled)
+                .map(|k| k.name.clone())
+                .collect();
+            let (code, message) = if available_providers.is_empty() {
+                (
+                    orbit_core::GatewayRouteFailureCode::TenantByokRequired,
+                    format!(
+                        "No enabled BYOK provider keys are configured in this workspace for provider '{provider}'. No upstream call was made ($0.00 charged)."
+                    ),
+                )
+            } else {
+                (
+                    orbit_core::GatewayRouteFailureCode::ProviderKeyMissing,
+                    format!(
+                        "Requested provider '{provider}' has no active BYOK key in this workspace (active providers: [{}]). No upstream call was made ($0.00 charged).",
+                        available_providers.join(", ")
+                    ),
+                )
+            };
+            let failure = orbit_core::GatewayRouteFailure {
+                code,
+                param: "model".to_string(),
+                message,
+                requested_model: provider.to_string(),
+                resolved_provider: provider.to_string(),
+                project: None,
+                available_providers,
+                available_key_names,
+                pinned_key_names: Vec::new(),
+                configured_roles: Vec::new(),
+                suggested_fixes: vec![
+                    format!(
+                        "Add and verify an active BYOK API key for provider '{provider}' in ORBIT Cloud Console -> Provider keys."
+                    ),
+                    "Or choose a model served by one of your active providers.".to_string(),
+                ],
+            };
+            return Err(GatewayError::Configuration {
+                status: failure.code.http_status(),
+                body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                    &failure,
+                )),
+            });
         }
         Ok(self.vault.get(provider).map(zeroize::Zeroizing::new))
     }
@@ -1625,8 +1758,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 output_nano_usd_per_1m: m.output_nano_usd_per_token.saturating_mul(1_000_000),
             });
 
-        // 2. Capability Check
-        let cap = Capability::llm(&model, WildcardPolicy::Deny)?;
+        // 2. Capability Check (strip @<alias>/ shorthand before validating capability string)
+        let cap_model = orbit_core::parse_key_alias_model(&model)
+            .map(|(_, upstream)| upstream)
+            .unwrap_or_else(|| model.clone());
+        let cap = Capability::llm(&cap_model, WildcardPolicy::Deny)?;
         let decision = cap_set.authorize(&cap, now);
         if !decision.is_allowed() {
             self.store
@@ -1747,11 +1883,21 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             created_at: now,
                         })
                         .await;
+                    let (
+                        replayed_run_id,
+                        rep_model,
+                        rep_provider,
+                        rep_key_name,
+                        rep_parents,
+                        rep_taint,
+                    ) = self
+                        .lookup_checkpoint_run_metadata(source_id, step_key)
+                        .await;
                     return Ok(LlmProxyResponse {
                         body: cached_json,
                         replayed: true,
                         cache_hit: false,
-                        selected_model: model.clone(),
+                        selected_model: rep_model.unwrap_or_else(|| model.clone()),
                         fallback_used: false,
                         execution_mode: exec_mode,
                         cost_nano_usd: NanoUsd::ZERO,
@@ -1762,17 +1908,17 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         cached_prompt_tokens: 0,
                         sticky_provider_used: false,
                         pii_redacted_count: 0,
-                        provider_used: None,
-                        key_name_used: None,
+                        provider_used: rep_provider,
+                        key_name_used: rep_key_name,
                         key_id_used: None,
                         failover_attempts: 0,
                         input_tokens: 0,
                         output_tokens: 0,
                         tokens_exact: false,
                         latency_ms: 0,
-                        run_id: None,
-                        context_applied: Vec::new(),
-                        context_taint: orbit_core::TaintState::Clean,
+                        run_id: replayed_run_id,
+                        context_applied: rep_parents,
+                        context_taint: rep_taint,
                     });
                 }
                 return Err(CoreError::ReplayRecordingMissing {
@@ -1794,11 +1940,21 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             cp.validate_for_resume(cp.schema_version, &observed)?;
                             let cached_json: serde_json::Value =
                                 serde_json::from_str(body).map_err(StateError::Serialization)?;
+                            let (
+                                replayed_run_id,
+                                rep_model,
+                                rep_provider,
+                                rep_key_name,
+                                rep_parents,
+                                rep_taint,
+                            ) = self
+                                .lookup_checkpoint_run_metadata(req.task_id, step_key)
+                                .await;
                             return Ok(LlmProxyResponse {
                                 body: cached_json,
                                 replayed: true,
                                 cache_hit: false,
-                                selected_model: model.clone(),
+                                selected_model: rep_model.unwrap_or_else(|| model.clone()),
                                 fallback_used: false,
                                 execution_mode: exec_mode,
                                 cost_nano_usd: NanoUsd::ZERO,
@@ -1809,17 +1965,17 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cached_prompt_tokens: 0,
                                 sticky_provider_used: false,
                                 pii_redacted_count: 0,
-                                provider_used: None,
-                                key_name_used: None,
+                                provider_used: rep_provider,
+                                key_name_used: rep_key_name,
                                 key_id_used: None,
                                 failover_attempts: 0,
                                 input_tokens: 0,
                                 output_tokens: 0,
                                 tokens_exact: false,
                                 latency_ms: 0,
-                                run_id: None,
-                                context_applied: Vec::new(),
-                                context_taint: orbit_core::TaintState::Clean,
+                                run_id: replayed_run_id,
+                                context_applied: rep_parents,
+                                context_taint: rep_taint,
                             });
                         }
                     }
@@ -1940,11 +2096,21 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     created_at: now,
                                 })
                                 .await;
+                            let (
+                                replayed_run_id,
+                                rep_model,
+                                rep_provider,
+                                rep_key_name,
+                                rep_parents,
+                                rep_taint,
+                            ) = self
+                                .lookup_checkpoint_run_metadata(req.task_id, step_key)
+                                .await;
                             return Ok(LlmProxyResponse {
                                 body: cached_json,
                                 replayed: true,
                                 cache_hit: false,
-                                selected_model: model.clone(),
+                                selected_model: rep_model.unwrap_or_else(|| model.clone()),
                                 fallback_used: false,
                                 execution_mode: exec_mode,
                                 cost_nano_usd: NanoUsd::ZERO,
@@ -1955,17 +2121,17 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cached_prompt_tokens: 0,
                                 sticky_provider_used: false,
                                 pii_redacted_count: 0,
-                                provider_used: None,
-                                key_name_used: None,
+                                provider_used: rep_provider,
+                                key_name_used: rep_key_name,
                                 key_id_used: None,
                                 failover_attempts: 0,
                                 input_tokens: 0,
                                 output_tokens: 0,
                                 tokens_exact: false,
                                 latency_ms: 0,
-                                run_id: None,
-                                context_applied: Vec::new(),
-                                context_taint: orbit_core::TaintState::Clean,
+                                run_id: replayed_run_id,
+                                context_applied: rep_parents,
+                                context_taint: rep_taint,
                             });
                         }
                     }
@@ -3642,6 +3808,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
 
         let settle_now = OffsetDateTime::now_utc();
+        let step_key_for_event = req.step_key.clone();
         let checkpoint = if let Some(step_key) = req.step_key {
             let canonical_body =
                 serde_json::to_string(&parsed_json).map_err(StateError::Serialization)?;
@@ -3775,6 +3942,28 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             settle_now_handoff,
         )
         .await;
+        if let Some(ref sk) = step_key_for_event {
+            let _ = self
+                .store
+                .record_event(RecordEventParams {
+                    ts: settle_now_handoff,
+                    workflow_id: wf_id,
+                    task_id: Some(req.task_id),
+                    attempt_epoch: Some(req.attempt_epoch),
+                    execution_mode: exec_mode,
+                    kind: EventKind::CheckpointCommitted,
+                    detail: serde_json::json!({
+                        "step_key": sk,
+                        "run_id": run_id,
+                        "selected_model": active_model,
+                        "selected_provider": selected_provider_used
+                            .as_deref()
+                            .unwrap_or(active_provider.as_str()),
+                        "key_name": selected_key_name,
+                    }),
+                })
+                .await;
+        }
 
         Ok(LlmProxyResponse {
             body: parsed_json,
@@ -4534,8 +4723,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .unwrap_or_else(|| self.config.provider_name.clone());
         let decision_fallback_used = routing_decision.as_ref().is_some_and(|d| d.fallback_used);
 
-        // 2. Capability Authorization (INV-06)
-        let needed_cap = Capability::llm(&model, WildcardPolicy::Deny)?;
+        // 2. Capability Authorization (INV-06; strip @<alias>/ shorthand before validating)
+        let cap_model = orbit_core::parse_key_alias_model(&model)
+            .map(|(_, upstream)| upstream)
+            .unwrap_or_else(|| model.clone());
+        let needed_cap = Capability::llm(&cap_model, WildcardPolicy::Deny)?;
         let cap_decision = cap_set.authorize(&needed_cap, now);
         if !cap_decision.is_allowed() {
             self.store
@@ -4679,12 +4871,22 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     created_at: now,
                                 })
                                 .await;
+                            let (
+                                replayed_run_id,
+                                rep_model,
+                                rep_provider,
+                                _rep_key_name,
+                                rep_parents,
+                                rep_taint,
+                            ) = self
+                                .lookup_checkpoint_run_metadata(req.task_id, step_key)
+                                .await;
                             return Ok(LlmStreamResponse {
                                 rx,
                                 replayed: true,
                                 cache_hit: false,
-                                selected_model: model,
-                                selected_provider,
+                                selected_model: rep_model.unwrap_or(model),
+                                selected_provider: rep_provider.unwrap_or(selected_provider),
                                 fallback_used: false,
                                 execution_mode: exec_mode,
                                 steered: false,
@@ -4693,9 +4895,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cached_prompt_tokens: 0,
                                 sticky_provider_used: false,
                                 pii_redacted_count: 0,
-                                run_id: None,
-                                context_applied: Vec::new(),
-                                context_taint: orbit_core::TaintState::Clean,
+                                run_id: replayed_run_id,
+                                context_applied: rep_parents,
+                                context_taint: rep_taint,
                             });
                         }
                     }
@@ -4966,6 +5168,96 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .map(|d| d.candidate_chain.clone())
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| vec![model.clone()]);
+
+        // Enforce unified project routing, key pinning, role routing, and @alias/ resolution
+        // BEFORE any upstream HTTP/SSE request on streaming calls (parity with non-streaming).
+        let mut active_stream_model = model.clone();
+        let mut stream_named_secret: Option<(String, zeroize::Zeroizing<String>)> = None;
+        let all_named_keys = self
+            .store
+            .list_tenant_provider_keys_encrypted(&tenant_id)
+            .await
+            .unwrap_or_default();
+        if !all_named_keys.is_empty()
+            || project_ctx
+                .as_ref()
+                .and_then(|c| c.project.as_ref())
+                .is_some()
+        {
+            let ws_key_meta: Vec<orbit_core::TenantProviderKey> = all_named_keys
+                .iter()
+                .map(|k| orbit_core::TenantProviderKey {
+                    key_id: k.key_id.clone(),
+                    tenant_id: k.tenant_id.clone(),
+                    name: k.name.clone(),
+                    provider: k.provider.clone(),
+                    key_hint: k.key_hint.clone(),
+                    key_version: i64::from(k.key_version),
+                    priority_rank: k.priority_rank,
+                    enabled: k.enabled,
+                    role_tags: k.role_tags.clone(),
+                    starting_balance_nano_usd: None,
+                    provider_reported_remaining_nano_usd: None,
+                    last_health_status: k.last_health_status.clone(),
+                    last_health_checked_at: k.last_health_checked_at,
+                    last_health_http_status: k.last_health_http_status,
+                    last_health_message: k.last_health_message.clone(),
+                    created_at: k.created_at,
+                    updated_at: k.updated_at,
+                })
+                .collect();
+            let primary_model = candidate_chain
+                .first()
+                .cloned()
+                .unwrap_or_else(|| active_stream_model.clone());
+            let probe_model_name = orbit_core::parse_key_alias_model(&primary_model)
+                .map(|(_, m)| m)
+                .unwrap_or_else(|| primary_model.clone());
+            let reg_model_probe = catalog_models
+                .iter()
+                .find(|m| m.model_id == probe_model_name);
+            let (inferred_provider, _) =
+                resolve_provider_and_model(&probe_model_name, reg_model_probe, &providers);
+            let route = match orbit_core::resolve_project_route(
+                project_ctx.as_ref().and_then(|c| c.project.as_ref()),
+                &ws_key_meta,
+                &primary_model,
+                &inferred_provider,
+                project_ctx.as_ref().and_then(|c| c.role_header.as_deref()),
+            ) {
+                Ok(r) => r,
+                Err(failure) => {
+                    res_guard.disarm();
+                    self.release_and_audit(
+                        res_id,
+                        wf_id,
+                        req.task_id,
+                        req.attempt_epoch,
+                        exec_mode,
+                        failure.code.as_str(),
+                    )
+                    .await;
+                    return Err(GatewayError::Configuration {
+                        status: failure.code.http_status(),
+                        body: Box::new(orbit_protocol::GatewayErrorResponse::from_route_failure(
+                            &failure,
+                        )),
+                    });
+                }
+            };
+            active_stream_model = route.final_model.clone();
+            if let Some(first_kid) = route.ordered_key_ids.first() {
+                if let Some(enc_key) = all_named_keys.iter().find(|k| &k.key_id == first_kid) {
+                    let decrypted_secret = self.decrypt_named_provider_key(enc_key).await?;
+                    stream_named_secret = Some((enc_key.provider.clone(), decrypted_secret));
+                }
+            }
+        }
+        let candidate_chain: Vec<String> = if active_stream_model != model {
+            vec![active_stream_model.clone()]
+        } else {
+            candidate_chain
+        };
         let rank_inputs: Vec<(usize, String, orbit_core::ModelCostTier)> = candidate_chain
             .iter()
             .enumerate()
@@ -5113,9 +5405,23 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             for (hk, hv) in &cand_headers {
                 http_req = http_req.header(hk.as_str(), hv.as_str());
             }
-            http_req = self
-                .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
-                .await?;
+            http_req = if let Some((ref np, ref ns)) = stream_named_secret {
+                if *np == cand_provider {
+                    match &cand_auth {
+                        ProviderAuthScheme::Bearer => http_req.bearer_auth(ns.as_str()),
+                        ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                            http_req.header(header_name.as_str(), ns.as_str())
+                        }
+                        ProviderAuthScheme::None => http_req,
+                    }
+                } else {
+                    self.apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
+                        .await?
+                }
+            } else {
+                self.apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
+                    .await?
+            };
 
             match http_req.send().await {
                 Ok(mut resp) if resp.status().is_success() => {
@@ -5180,17 +5486,19 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     let task_id = self.task_id;
                                     let epoch = self.epoch;
                                     let exec_mode = self.exec_mode;
-                                    tokio::spawn(async move {
-                                        gw.release_and_audit(
-                                            res_id,
-                                            wf_id,
-                                            task_id,
-                                            epoch,
-                                            exec_mode,
-                                            "stream aborted or dropped before completion",
-                                        )
-                                        .await;
-                                    });
+                                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                                        handle.spawn(async move {
+                                            gw.release_and_audit(
+                                                res_id,
+                                                wf_id,
+                                                task_id,
+                                                epoch,
+                                                exec_mode,
+                                                "stream aborted or dropped before completion",
+                                            )
+                                            .await;
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -5223,6 +5531,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             } else {
                                 None
                             };
+                        let mut secret_frame_buf: Vec<u8> = Vec::new();
 
                         loop {
                             let next_chunk = tokio::select! {
@@ -5238,7 +5547,20 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                         if let Some(ref mut tr) = anth_trans {
                                             tr.push_chunk(&bytes)
                                         } else {
-                                            vec![bytes]
+                                            secret_frame_buf.extend_from_slice(&bytes);
+                                            let mut assembled = Vec::new();
+                                            while let Some((end_idx, sep_len)) =
+                                                crate::streaming::find_sse_frame_boundary(
+                                                    &secret_frame_buf,
+                                                )
+                                            {
+                                                let end = end_idx + sep_len;
+                                                assembled.push(bytes::Bytes::copy_from_slice(
+                                                    &secret_frame_buf[..end],
+                                                ));
+                                                secret_frame_buf.drain(..end);
+                                            }
+                                            assembled
                                         };
                                     for frame in frames {
                                         let redacted_bytes = {
@@ -5296,6 +5618,38 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     }
                                 }
                                 Ok(None) => {
+                                    if !secret_frame_buf.is_empty() {
+                                        let tail_raw = std::mem::take(&mut secret_frame_buf);
+                                        let redacted_tail = {
+                                            let s = String::from_utf8_lossy(&tail_raw);
+                                            let r = gw.vault.redact(&s);
+                                            if r.len() == s.len() && r == s {
+                                                bytes::Bytes::from(tail_raw)
+                                            } else {
+                                                bytes::Bytes::from(r)
+                                            }
+                                        };
+                                        if let Some(ref mut scrubber) = pii_scrubber {
+                                            if let Ok(clean_frames) = scrubber.push_bytes(
+                                                &redacted_tail,
+                                                &pii_cfg_stream,
+                                                &mut pii_vault_in,
+                                            ) {
+                                                for cf in clean_frames {
+                                                    acc.push_chunk(&cf);
+                                                    if tx.send(Ok(cf)).await.is_err() {
+                                                        stream_ok = false;
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            acc.push_chunk(&redacted_tail);
+                                            if tx.send(Ok(redacted_tail)).await.is_err() {
+                                                stream_ok = false;
+                                            }
+                                        }
+                                    }
                                     if let Some(ref mut tr) = anth_trans {
                                         for frame in tr.finish() {
                                             let redacted_bytes = {
@@ -5513,6 +5867,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         };
                         budget_guard.settled = true;
 
+                        let step_key_for_event = step_key_clone.clone();
                         let checkpoint = step_key_clone.and_then(|sk| {
                             let canonical_body = serde_json::to_string(&parsed_json).ok()?;
                             let digest = ContentDigest::new(hex::encode(Sha256::digest(
@@ -5579,7 +5934,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
 
                         let stream_text = extract_assistant_text(&parsed_json);
                         gw.persist_gateway_run_handoff(
-                            run_id_clone,
+                            run_id_clone.clone(),
                             &tenant_id_clone,
                             req.task_id,
                             project_ctx_clone.as_ref(),
@@ -5592,6 +5947,25 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             settle_now,
                         )
                         .await;
+                        if let Some(ref sk) = step_key_for_event {
+                            let _ = gw
+                                .store
+                                .record_event(RecordEventParams {
+                                    ts: settle_now,
+                                    workflow_id: wf_id,
+                                    task_id: Some(req.task_id),
+                                    attempt_epoch: Some(req.attempt_epoch),
+                                    execution_mode: exec_mode,
+                                    kind: EventKind::CheckpointCommitted,
+                                    detail: serde_json::json!({
+                                        "step_key": sk,
+                                        "run_id": run_id_clone,
+                                        "selected_model": active_model,
+                                        "selected_provider": active_provider,
+                                    }),
+                                })
+                                .await;
+                        }
 
                         if let Some(ck) = cache_key_clone {
                             let _ = gw
@@ -6023,7 +6397,7 @@ fn scan_completion_for_pii(
     else {
         return Ok(totals);
     };
-    for field in ["content", "reasoning_content"] {
+    for field in ["content", "reasoning_content", "reasoning", "thinking"] {
         if let Some(s) = msg.get(field).and_then(|v| v.as_str()).map(str::to_string) {
             let res = orbit_core::scan_and_transform_text(&s, cfg, vault.as_deref_mut())?;
             if res.total_redactions > 0 {
@@ -6054,6 +6428,8 @@ struct SsePiiScrubber {
     model: String,
     raw_buf: Vec<u8>,
     pii_buf: orbit_core::PiiStreamBuffer,
+    reasoning_bufs: std::collections::BTreeMap<String, orbit_core::PiiStreamBuffer>,
+    tool_arg_bufs: std::collections::BTreeMap<usize, orbit_core::PiiStreamBuffer>,
     redactions: std::collections::BTreeMap<orbit_core::PiiEntityKind, usize>,
     done_emitted: bool,
 }
@@ -6064,9 +6440,76 @@ impl SsePiiScrubber {
             model: model.to_string(),
             raw_buf: Vec::new(),
             pii_buf: orbit_core::PiiStreamBuffer::new(),
+            reasoning_bufs: std::collections::BTreeMap::new(),
+            tool_arg_bufs: std::collections::BTreeMap::new(),
             redactions: std::collections::BTreeMap::new(),
             done_emitted: false,
         }
+    }
+
+    fn flush_all_pending(
+        &mut self,
+        cfg: &orbit_core::PiiPolicyConfig,
+        vault: &mut orbit_core::PiiTokenVault,
+        frame_id: &str,
+        out: &mut Vec<bytes::Bytes>,
+    ) -> Result<(), CoreError> {
+        let (tail_txt, counts) = self.pii_buf.flush(cfg, Some(vault))?;
+        merge_pii_counts(&mut self.redactions, counts);
+        if !tail_txt.is_empty() {
+            let tail_frame = serde_json::json!({
+                "id": frame_id,
+                "object": "chat.completion.chunk",
+                "model": self.model,
+                "choices": [{"index": 0, "delta": {"content": tail_txt}}],
+            });
+            out.push(bytes::Bytes::from(format!("data: {tail_frame}\n\n")));
+        }
+
+        let r_keys: Vec<String> = self.reasoning_bufs.keys().cloned().collect();
+        for key in r_keys {
+            if let Some(buf) = self.reasoning_bufs.get_mut(&key) {
+                let (tail_r, r_counts) = buf.flush(cfg, Some(vault))?;
+                merge_pii_counts(&mut self.redactions, r_counts);
+                if !tail_r.is_empty() {
+                    let mut delta = serde_json::Map::new();
+                    delta.insert(key, serde_json::Value::String(tail_r));
+                    let tail_frame = serde_json::json!({
+                        "id": frame_id,
+                        "object": "chat.completion.chunk",
+                        "model": self.model,
+                        "choices": [{"index": 0, "delta": delta}],
+                    });
+                    out.push(bytes::Bytes::from(format!("data: {tail_frame}\n\n")));
+                }
+            }
+        }
+
+        let t_keys: Vec<usize> = self.tool_arg_bufs.keys().copied().collect();
+        for idx in t_keys {
+            if let Some(buf) = self.tool_arg_bufs.get_mut(&idx) {
+                let (tail_args, t_counts) = buf.flush(cfg, Some(vault))?;
+                merge_pii_counts(&mut self.redactions, t_counts);
+                if !tail_args.is_empty() {
+                    let tail_frame = serde_json::json!({
+                        "id": frame_id,
+                        "object": "chat.completion.chunk",
+                        "model": self.model,
+                        "choices": [{
+                            "index": 0,
+                            "delta": {
+                                "tool_calls": [{
+                                    "index": idx,
+                                    "function": { "arguments": tail_args }
+                                }]
+                            }
+                        }],
+                    });
+                    out.push(bytes::Bytes::from(format!("data: {tail_frame}\n\n")));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn push_bytes(
@@ -6099,17 +6542,7 @@ impl SsePiiScrubber {
             self.raw_buf.clear();
             self.process_frame(&rem, cfg, vault, &mut out)?;
         }
-        let (tail_txt, counts) = self.pii_buf.flush(cfg, Some(vault))?;
-        merge_pii_counts(&mut self.redactions, counts);
-        if !tail_txt.is_empty() {
-            let frame = serde_json::json!({
-                "id": "chatcmpl-pii-tail",
-                "object": "chat.completion.chunk",
-                "model": self.model,
-                "choices": [{"index": 0, "delta": {"content": tail_txt}}],
-            });
-            out.push(bytes::Bytes::from(format!("data: {frame}\n\n")));
-        }
+        self.flush_all_pending(cfg, vault, "chatcmpl-pii-tail", &mut out)?;
         if !self.done_emitted {
             self.done_emitted = true;
             out.push(bytes::Bytes::from_static(b"data: [DONE]\n\n"));
@@ -6137,17 +6570,7 @@ impl SsePiiScrubber {
         let data = data_lines.join("\n");
         let trimmed = data.trim();
         if trimmed == "[DONE]" {
-            let (tail_txt, counts) = self.pii_buf.flush(cfg, Some(vault))?;
-            merge_pii_counts(&mut self.redactions, counts);
-            if !tail_txt.is_empty() {
-                let tail_frame = serde_json::json!({
-                    "id": "chatcmpl-pii-flush",
-                    "object": "chat.completion.chunk",
-                    "model": self.model,
-                    "choices": [{"index": 0, "delta": {"content": tail_txt}}],
-                });
-                out.push(bytes::Bytes::from(format!("data: {tail_frame}\n\n")));
-            }
+            self.flush_all_pending(cfg, vault, "chatcmpl-pii-flush", out)?;
             self.done_emitted = true;
             out.push(bytes::Bytes::from_static(b"data: [DONE]\n\n"));
             return Ok(());
@@ -6160,6 +6583,10 @@ impl SsePiiScrubber {
         let has_finish_reason = val
             .pointer("/choices/0/finish_reason")
             .is_some_and(|v| !v.is_null());
+        let has_usage = val.get("usage").is_some_and(|v| !v.is_null());
+
+        let mut buffered_only = false;
+        let mut emitted_any_delta = false;
 
         if let Some(content) = val
             .pointer("/choices/0/delta/content")
@@ -6169,51 +6596,87 @@ impl SsePiiScrubber {
             let (safe, counts) = self.pii_buf.push_chunk(&content, cfg, Some(vault))?;
             merge_pii_counts(&mut self.redactions, counts);
             if safe.is_empty() && !has_finish_reason {
-                return Ok(());
+                buffered_only = true;
+                if let Some(delta_obj) = val
+                    .pointer_mut("/choices/0/delta")
+                    .and_then(|v| v.as_object_mut())
+                {
+                    delta_obj.remove("content");
+                }
+            } else {
+                val["choices"][0]["delta"]["content"] = serde_json::Value::String(safe);
+                emitted_any_delta = true;
             }
-            val["choices"][0]["delta"]["content"] = serde_json::Value::String(safe);
         }
 
-        if let Some(reasoning) = val
-            .pointer("/choices/0/delta/reasoning_content")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-        {
-            let res = orbit_core::scan_and_transform_text(&reasoning, cfg, Some(vault))?;
-            merge_pii_counts(&mut self.redactions, res.redactions_by_entity);
-            val["choices"][0]["delta"]["reasoning_content"] =
-                serde_json::Value::String(res.transformed_text);
+        for rfield in ["reasoning_content", "reasoning", "thinking"] {
+            if let Some(reasoning) = val
+                .pointer(&format!("/choices/0/delta/{rfield}"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+            {
+                let buf = self.reasoning_bufs.entry(rfield.to_string()).or_default();
+                let (safe, counts) = buf.push_chunk(&reasoning, cfg, Some(vault))?;
+                merge_pii_counts(&mut self.redactions, counts);
+                if safe.is_empty() && !has_finish_reason {
+                    buffered_only = true;
+                    if let Some(delta_obj) = val
+                        .pointer_mut("/choices/0/delta")
+                        .and_then(|v| v.as_object_mut())
+                    {
+                        delta_obj.remove(rfield);
+                    }
+                } else {
+                    val["choices"][0]["delta"][rfield] = serde_json::Value::String(safe);
+                    emitted_any_delta = true;
+                }
+            }
         }
 
         if let Some(tool_calls) = val
             .pointer_mut("/choices/0/delta/tool_calls")
             .and_then(|v| v.as_array_mut())
         {
-            for tc in tool_calls.iter_mut() {
+            let mut keep_any_tc = false;
+            for (pos, tc) in tool_calls.iter_mut().enumerate() {
+                let tc_idx = tc
+                    .get("index")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(pos);
                 if let Some(args) = tc
                     .pointer("/function/arguments")
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
                 {
-                    let res = orbit_core::scan_and_transform_text(&args, cfg, Some(vault))?;
-                    merge_pii_counts(&mut self.redactions, res.redactions_by_entity);
-                    tc["function"]["arguments"] = serde_json::Value::String(res.transformed_text);
+                    let buf = self.tool_arg_bufs.entry(tc_idx).or_default();
+                    let (safe, counts) = buf.push_chunk(&args, cfg, Some(vault))?;
+                    merge_pii_counts(&mut self.redactions, counts);
+                    if safe.is_empty() && !has_finish_reason {
+                        buffered_only = true;
+                        if let Some(fn_obj) = tc.get_mut("function").and_then(|v| v.as_object_mut())
+                        {
+                            fn_obj.remove("arguments");
+                        }
+                    } else {
+                        tc["function"]["arguments"] = serde_json::Value::String(safe);
+                        keep_any_tc = true;
+                    }
+                } else {
+                    keep_any_tc = true;
                 }
+            }
+            if keep_any_tc {
+                emitted_any_delta = true;
             }
         }
 
         if has_finish_reason {
-            let (tail_txt, counts) = self.pii_buf.flush(cfg, Some(vault))?;
-            merge_pii_counts(&mut self.redactions, counts);
-            if !tail_txt.is_empty() {
-                let tail_frame = serde_json::json!({
-                    "id": "chatcmpl-pii-flush",
-                    "object": "chat.completion.chunk",
-                    "model": self.model,
-                    "choices": [{"index": 0, "delta": {"content": tail_txt}}],
-                });
-                out.push(bytes::Bytes::from(format!("data: {tail_frame}\n\n")));
-            }
+            self.flush_all_pending(cfg, vault, "chatcmpl-pii-flush", out)?;
+        }
+
+        if buffered_only && !emitted_any_delta && !has_finish_reason && !has_usage {
+            return Ok(());
         }
 
         out.push(bytes::Bytes::from(format!("data: {val}\n\n")));
@@ -6290,4 +6753,81 @@ fn extract_assistant_text(body: &serde_json::Value) -> String {
         return arr;
     }
     String::new()
+}
+
+#[cfg(test)]
+mod coderabbit_audit_tests {
+    use super::*;
+
+    #[test]
+    fn hi04_md04_sse_pii_scrubber_buffers_reasoning_and_preserves_same_frame_usage() {
+        let cfg = orbit_core::PiiPolicyConfig {
+            enabled: true,
+            scan_outbound: true,
+            scan_inbound: true,
+            ..Default::default()
+        };
+        let mut vault = orbit_core::PiiTokenVault::default();
+        let mut scrubber = SsePiiScrubber::new("test-model");
+
+        // Split an email address across two delta.reasoning_content frames while
+        // delta.content is short (buffered) and usage is present in the frame.
+        let f1 = "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\",\"reasoning_content\":\"alice@\"}}],\"usage\":{\"total_tokens\":5}}\n\n";
+        let f2 = "data: {\"id\":\"1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"example.com done\",\"content\":\" there\"},\"finish_reason\":\"stop\"}]}\n\n";
+        let mut out = scrubber
+            .push_bytes(f1.as_bytes(), &cfg, &mut vault)
+            .expect("f1");
+        // Same-frame usage MUST NOT be dropped when delta.content is buffered!
+        assert!(
+            out.iter()
+                .any(|b| String::from_utf8_lossy(b).contains("\"total_tokens\":5")),
+            "expected usage frame to be preserved even while content buffered"
+        );
+        out.extend(
+            scrubber
+                .push_bytes(f2.as_bytes(), &cfg, &mut vault)
+                .expect("f2"),
+        );
+        out.extend(scrubber.finish(&cfg, &mut vault).expect("finish"));
+        let joined = out
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .collect::<String>();
+        assert!(
+            !joined.contains("alice@example.com"),
+            "split email inside reasoning_content must be redacted: {joined}"
+        );
+    }
+
+    #[test]
+    fn md05_scan_completion_for_pii_covers_reasoning_and_thinking() {
+        let cfg = orbit_core::PiiPolicyConfig {
+            enabled: true,
+            scan_outbound: true,
+            scan_inbound: true,
+            ..Default::default()
+        };
+        for field in ["reasoning", "thinking"] {
+            let mut body = serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        field: "Contact bob@acme.in now"
+                    }
+                }]
+            });
+            let counts = scan_completion_for_pii(&mut body, &cfg, None).expect("scan");
+            assert!(
+                !counts.is_empty(),
+                "expected PII redaction count for field {field}"
+            );
+            let txt = body["choices"][0]["message"][field].as_str().unwrap();
+            assert!(
+                !txt.contains("bob@acme.in"),
+                "expected email redacted in {field}, got {txt}"
+            );
+        }
+    }
 }

@@ -388,6 +388,7 @@ function AppInner() {
   const [coldRetrySecs, setColdRetrySecs] = useState<number>(6);
   const [profileDirty, setProfileDirty] = useState(false);
   const [pendingNavTarget, setPendingNavTarget] = useState<string | null>(null);
+  const [showSignOutConfirm, setShowSignOutConfirm] = useState(false);
   const { runWithLock } = useActionLock();
   const runUndoable = useUndoableAction();
   const { pushToast } = useToast();
@@ -402,6 +403,7 @@ function AppInner() {
   const approvalsSeqRef = useRef(0);
   const runsAbortRef = useRef<AbortController | null>(null);
   const runsSeqRef = useRef(0);
+  const sseResyncTimerRef = useRef<number | null>(null);
   const scrollPositionsRef = useRef<Map<string, number>>(new Map());
 
   const navigateApp = useCallback((subpath: string, replace = false) => {
@@ -634,7 +636,7 @@ function AppInner() {
     }
   }, [authState, consoleApi]);
 
-  const loadDashboard = useCallback(async () => {
+  const loadDashboard = useCallback(async (bustCache = false) => {
     if (authState !== "authenticated") return;
     dashAbortRef.current?.abort();
     const ac = new AbortController();
@@ -649,6 +651,7 @@ function AppInner() {
           from: dashRange === "custom" && dashCustomFrom ? `${dashCustomFrom}T00:00:00Z` : undefined,
           to: dashRange === "custom" && dashCustomTo ? `${dashCustomTo}T23:59:59Z` : undefined,
           project_id: dashProjectId,
+          bustCache,
         },
         ac.signal,
       );
@@ -728,10 +731,25 @@ function AppInner() {
     workspaceTenant: activeWorkspace,
     neonAuthBaseUrl: neonAuthUrl || "/api/neon-auth",
     onResync: () => {
-      void loadApprovals();
-      void loadWorkflows();
+      if (sseResyncTimerRef.current !== null) {
+        window.clearTimeout(sseResyncTimerRef.current);
+      }
+      sseResyncTimerRef.current = window.setTimeout(() => {
+        sseResyncTimerRef.current = null;
+        void loadApprovals();
+        void loadWorkflows();
+      }, 450);
     },
   });
+
+  useEffect(() => {
+    return () => {
+      if (sseResyncTimerRef.current !== null) {
+        window.clearTimeout(sseResyncTimerRef.current);
+        sseResyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadGatewayRuns = useCallback(
     async (projectId: string = gatewayRunsProjectFilter) => {
@@ -1088,6 +1106,10 @@ function AppInner() {
     dashAbortRef.current?.abort();
     approvalsAbortRef.current?.abort();
     runsAbortRef.current?.abort();
+    if (sseResyncTimerRef.current !== null) {
+      window.clearTimeout(sseResyncTimerRef.current);
+      sseResyncTimerRef.current = null;
+    }
     if (neonAuthUrl) {
       void signOutNeon(neonAuthUrl);
     }
@@ -1802,7 +1824,7 @@ function AppInner() {
           </div>
         ) : null}
         <Suspense fallback={<SectionSkeleton />}>
-        {(accountNav === "profile" || accountNav === "general") && bootstrap && (
+        {accountNav === "profile" && bootstrap && (
           <ProfileSettingsView
             onDirtyChange={setProfileDirty}
             initial={{
@@ -1839,6 +1861,90 @@ function AppInner() {
           />
         )}
 
+        {accountNav === "general" && bootstrap && (
+          <div style={{ display: "grid", gap: 20 }}>
+            <div>
+              <div className="acct-eyebrow">WORKSPACE</div>
+              <h1 className="acct-display-title">GENERAL</h1>
+              <p className="acct-subtitle">
+                Workspace metadata, tenant boundary, compliance preset, and workspace switcher.
+              </p>
+            </div>
+            <section className="acct-card">
+              <div className="acct-card-header">
+                <h2 className="acct-card-title">WORKSPACE METADATA</h2>
+                <button
+                  type="button"
+                  className="acct-hairline-btn"
+                  onClick={() => handleAccountNav("profile")}
+                >
+                  EDIT IN PROFILE
+                </button>
+              </div>
+              <div className="acct-kv-list">
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">WORKSPACE NAME</div>
+                  <div className="acct-kv-value">{bootstrap.profile?.workspace_name || "Personal Workspace"}</div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">WORKSPACE SLUG</div>
+                  <div className="acct-kv-value mono">{bootstrap.profile?.workspace_slug || "—"}</div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">TENANT BOUNDARY</div>
+                  <div className="acct-kv-value mono">{bootstrap.tenant_id}</div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">ACCOUNT TYPE</div>
+                  <div className="acct-kv-value" style={{ textTransform: "capitalize" }}>
+                    {bootstrap.profile?.account_type ?? "individual"}
+                  </div>
+                </div>
+                <div className="acct-kv-row">
+                  <div className="acct-kv-label">COMPLIANCE PRESET</div>
+                  <div className="acct-kv-value mono">{bootstrap.profile?.compliance_preset ?? "dpdp"}</div>
+                </div>
+              </div>
+            </section>
+            {workspaces.length > 0 && (
+              <section className="acct-card">
+                <div className="acct-card-header">
+                  <h2 className="acct-card-title">WORKSPACE SWITCHER ({workspaces.length})</h2>
+                </div>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {workspaces.map((ws) => (
+                    <div
+                      key={ws.tenant_id}
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        padding: "8px 0",
+                        borderBottom: "1px solid var(--border-hairline)",
+                      }}
+                    >
+                      <span className="mono" style={{ fontSize: 13 }}>
+                        {ws.tenant_id} · {ws.role}{ws.is_personal ? " (personal)" : ""}
+                      </span>
+                      <button
+                        type="button"
+                        className="acct-hairline-btn"
+                        disabled={ws.tenant_id === activeWorkspace}
+                        onClick={() => {
+                          setActiveWorkspace(ws.tenant_id);
+                          void loadPortal();
+                        }}
+                      >
+                        {ws.tenant_id === activeWorkspace ? "ACTIVE" : "SWITCH"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+
         {accountNav === "security" && bootstrap && (
           <div style={{ display: "grid", gap: 20 }}>
             <div>
@@ -1851,7 +1957,7 @@ function AppInner() {
             <section className="acct-card">
               <div className="acct-card-header">
                 <h2 className="acct-card-title">SESSION &amp; AUTHENTICATION</h2>
-                <button type="button" className="acct-hairline-btn" onClick={handleSignOut}>
+                <button type="button" className="acct-hairline-btn" onClick={() => setShowSignOutConfirm(true)}>
                   SIGN OUT
                 </button>
               </div>
@@ -2258,7 +2364,7 @@ function AppInner() {
           }}
           projectId={dashProjectId}
           onProjectChange={setDashProjectId}
-          onRefresh={() => void loadDashboard()}
+          onRefresh={() => void loadDashboard(true)}
           onOpenRecharge={() => handleAccountNav("credits")}
           onVerifyKey={async (kid) => {
             await consoleApi.verifyProviderKey(kid);
@@ -2308,33 +2414,40 @@ function AppInner() {
             inrPerUsd={92.83}
             onAddProviderKey={async (input) => {
               const created = await consoleApi.addProviderKey(input);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
               return created;
             }}
             onRenameProviderKey={async (kid, name) => {
               await consoleApi.renameProviderKey(kid, name);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onToggleProviderKey={async (kid, enabled) => {
               await consoleApi.toggleProviderKey(kid, enabled);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onDeleteProviderKey={async (kid) => {
               await consoleApi.deleteProviderKey(kid);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onVerifyProviderKey={async (kid) => {
               const verified = await consoleApi.verifyProviderKey(kid);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
               return verified;
             }}
             onReorderProviderKeys={async (ids) => {
               await consoleApi.reorderProviderKeys(ids);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onCreateProject={async (input) => {
               const created = await consoleApi.createProject(input);
               if (created?.project_id) {
+                setConsoleSummary((prev) => {
+                  if (!prev) return prev;
+                  const exists = prev.projects.some((p) => p.project_id === created.project_id);
+                  return exists
+                    ? prev
+                    : { ...prev, projects: [created, ...prev.projects] };
+                });
                 try {
                   const keyRes = await consoleApi.createOrbitApiKey({
                     name: `${created.slug || input.slug}-default`,
@@ -2342,11 +2455,17 @@ function AppInner() {
                     roles: ["operator"],
                   });
                   upsertCreatedKeyLocally(keyRes.key);
-                } catch {
-                  // Non-fatal: ProjectKeysPanel will retry or surface the error inside the project.
+                } catch (err) {
+                  pushToast({
+                    variant: "error",
+                    title:
+                      err instanceof Error
+                        ? `Project created, but auto-key creation failed: ${err.message}`
+                        : "Project created, but default API key could not be auto-generated.",
+                  });
                 }
               }
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onUpdateProject={async (pid, patch) => {
               await consoleApi.updateProject(pid, patch);
@@ -2363,16 +2482,16 @@ function AppInner() {
               });
               // Never store or render raw plaintext keys in DOM; update list immediately with masked metadata.
               upsertCreatedKeyLocally(res.key);
-              void Promise.all([loadConsoleSummary(), loadPortal()]);
+              void loadConsoleSummary();
               return res;
             }}
             onRenameOrbitKey={async (kid, name) => {
               await consoleApi.renameOrbitApiKey(kid, name);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onRevokeOrbitKey={async (kid) => {
               await consoleApi.revokeOrbitApiKey(kid);
-              await Promise.all([loadConsoleSummary(), loadPortal()]);
+              await loadConsoleSummary();
             }}
             onRevealOrbitKey={(kid) => consoleApi.revealApiKey(kid)}
             onRotateOrbitKey={async (kid, opts) => {
@@ -2393,7 +2512,7 @@ function AppInner() {
                   : prev,
               );
               upsertCreatedKeyLocally(res.key);
-              void Promise.all([loadConsoleSummary(), loadPortal()]);
+              void loadConsoleSummary();
               return res;
             }}
             onLoadProjectLogs={(pid, params) => consoleApi.listProjectLogs(pid, params)}
@@ -2637,8 +2756,15 @@ function AppInner() {
         </section>
       )}
 
-      {(accountNav === "credits" || accountNav === "billing") && (
+      {accountNav === "credits" && (
         <div style={{ display: "grid", gap: 20 }}>
+          <div>
+            <div className="acct-eyebrow">BILLING &amp; TEAM</div>
+            <h1 className="acct-display-title">USAGE CREDITS</h1>
+            <p className="acct-subtitle">
+              Prepaid balance, instant Razorpay (INR) and Dodo (USD) top-ups, and credit deduction ledger.
+            </p>
+          </div>
           <SpotlightCard className="console-surface" spotlightColor="rgba(229, 152, 75, 0.14)">
             <div style={{ display: "grid", gap: 16 }}>
               <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 14, alignItems: "flex-start" }}>
@@ -2725,10 +2851,67 @@ function AppInner() {
 
           <section className="console-surface" style={{ display: "grid", gap: 12 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Invoices &amp; Tax Receipts ({invoices.length})</h2>
-              <button type="button" className="btn btn-sm" onClick={openSampleKycInvoice}>
-                Preview Sample Invoice
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Credit Ledger</h2>
+              <button type="button" className="btn btn-sm" onClick={() => handleAccountNav("billing")}>
+                View Invoices &amp; Plan
               </button>
+            </div>
+            {(bootstrap?.credits?.ledger ?? []).length === 0 ? (
+              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
+                No ledger entries recorded yet.
+              </div>
+            ) : (
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Kind</th>
+                      <th>Amount</th>
+                      <th>Balance After</th>
+                      <th>Description</th>
+                      <th>Created</th>
+                    </tr>
+                  </thead>
+                  <tbody className="mono">
+                    {(bootstrap?.credits?.ledger ?? []).map((row) => (
+                      <tr key={row.entry_id}>
+                        <td>{row.kind}</td>
+                        <td style={{ color: row.amount_nano_usd >= 0 ? "var(--status-ok)" : "var(--accent-sunrise)", fontWeight: 600 }}>
+                          {formatUsd(row.amount_nano_usd)}
+                        </td>
+                        <td>{formatUsd(row.balance_after_nano_usd)}</td>
+                        <td style={{ fontFamily: "var(--font-sans)" }}>{row.description}</td>
+                        <td style={{ color: "var(--ink-secondary)" }}>{row.created_at}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {accountNav === "billing" && (
+        <div style={{ display: "grid", gap: 20 }}>
+          <div>
+            <div className="acct-eyebrow">BILLING &amp; TEAM</div>
+            <h1 className="acct-display-title">PLAN &amp; BILLING</h1>
+            <p className="acct-subtitle">
+              Invoices, GST tax receipts, and transparent metered rate card.
+            </p>
+          </div>
+          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Invoices &amp; Tax Receipts ({invoices.length})</h2>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button type="button" className="btn btn-sm" onClick={() => handleAccountNav("credits")}>
+                  Recharge Credits
+                </button>
+                <button type="button" className="btn btn-sm" onClick={openSampleKycInvoice}>
+                  Preview Sample Invoice
+                </button>
+              </div>
             </div>
             {invoices.length === 0 ? (
               <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
@@ -2768,42 +2951,6 @@ function AppInner() {
             )}
           </section>
 
-          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
-            <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Credit Ledger</h2>
-            {(bootstrap?.credits?.ledger ?? []).length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                No ledger entries recorded yet.
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Kind</th>
-                      <th>Amount</th>
-                      <th>Balance After</th>
-                      <th>Description</th>
-                      <th>Created</th>
-                    </tr>
-                  </thead>
-                  <tbody className="mono">
-                    {(bootstrap?.credits?.ledger ?? []).map((row) => (
-                      <tr key={row.entry_id}>
-                        <td>{row.kind}</td>
-                        <td style={{ color: row.amount_nano_usd >= 0 ? "var(--status-ok)" : "var(--accent-sunrise)", fontWeight: 600 }}>
-                          {formatUsd(row.amount_nano_usd)}
-                        </td>
-                        <td>{formatUsd(row.balance_after_nano_usd)}</td>
-                        <td style={{ fontFamily: "var(--font-sans)" }}>{row.description}</td>
-                        <td style={{ color: "var(--ink-secondary)" }}>{row.created_at}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
           <section className="console-surface" style={{ display: "grid", gap: 10 }}>
             <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Metered Rate Card</h2>
             <div className="mono" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 10, fontSize: 12.5, color: "var(--ink-secondary)" }}>
@@ -2817,7 +2964,7 @@ function AppInner() {
         </div>
       )}
 
-      {(accountNav === "api-keys" || accountNav === "members") && (
+      {accountNav === "api-keys" && (
         <div style={{ display: "grid", gap: 20 }}>
           <ApiKeysView
             projects={consoleSummary?.projects ?? []}
@@ -2830,7 +2977,7 @@ function AppInner() {
                 roles: ["operator"],
               });
               upsertCreatedKeyLocally(res.key);
-              void Promise.all([loadConsoleSummary(), loadPortal()]);
+              void loadConsoleSummary();
             }}
             onRevealKey={async (kid) => {
               const r = await consoleApi.revealApiKey(kid);
@@ -2854,7 +3001,7 @@ function AppInner() {
                   : prev,
               );
               upsertCreatedKeyLocally(res.key);
-              void Promise.all([loadConsoleSummary(), loadPortal()]);
+              void loadConsoleSummary();
             }}
             onRevokeKey={async (kid) => {
               await revokeApiKey(kid);
@@ -2875,7 +3022,18 @@ function AppInner() {
               onClose={() => setShowConnectStudio(false)}
             />
           ) : null}
+        </div>
+      )}
 
+      {accountNav === "members" && (
+        <div style={{ display: "grid", gap: 20 }}>
+          <div>
+            <div className="acct-eyebrow">BILLING &amp; TEAM</div>
+            <h1 className="acct-display-title">MEMBERS</h1>
+            <p className="acct-subtitle">
+              Organization team access, role assignments, and pending invitations.
+            </p>
+          </div>
           <section className="console-surface" style={{ display: "grid", gap: 12 }}>
             <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Team &amp; Organization Access</h2>
             {teamMsg ? (
@@ -2951,6 +3109,57 @@ function AppInner() {
       )}
         </Suspense>
       </AccountLayout>
+
+      {showSignOutConfirm ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="signout-confirm-title"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 80,
+            background: "rgba(5, 7, 11, 0.78)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: 16,
+          }}
+          onClick={() => setShowSignOutConfirm(false)}
+        >
+          <div
+            className="acct-card"
+            style={{ width: "min(420px, 100%)", display: "grid", gap: 14 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="signout-confirm-title" className="acct-card-title" style={{ margin: 0 }}>
+              Confirm Sign Out
+            </h2>
+            <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-secondary)" }}>
+              Are you sure you want to sign out of {bootstrap?.email ?? "this session"}? You can sign back in anytime.
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button
+                type="button"
+                className="acct-hairline-btn"
+                onClick={() => setShowSignOutConfirm(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  setShowSignOutConfirm(false);
+                  void handleSignOut();
+                }}
+              >
+                Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {pendingNavTarget !== null ? (
         <div

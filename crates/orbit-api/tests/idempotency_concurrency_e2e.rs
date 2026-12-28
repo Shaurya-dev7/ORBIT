@@ -71,6 +71,10 @@ async fn concurrent_identical_idempotency_key_creates_strictly_one_task() {
         capability_ceiling: vec![],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let reg_res = app
         .clone()

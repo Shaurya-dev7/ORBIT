@@ -276,9 +276,20 @@ async function main() {
 
   let orbitdStartedOrHealthy = false;
   if (!(await isHealthy(`http://127.0.0.1:${ORBITD_PORT}/v1/health`))) {
+    const envBin = process.env.ORBITD_BIN ? path.resolve(process.env.ORBITD_BIN) : null;
     const relBin = path.join(root, "target", "release", isWin ? "orbitd.exe" : "orbitd");
     const dbgBin = path.join(root, "target", "debug", isWin ? "orbitd.exe" : "orbitd");
-    let bin = fs.existsSync(relBin) ? relBin : fs.existsSync(dbgBin) ? dbgBin : null;
+    let bin =
+      envBin && fs.existsSync(envBin)
+        ? envBin
+        : fs.existsSync(relBin)
+          ? relBin
+          : fs.existsSync(dbgBin)
+            ? dbgBin
+            : null;
+    if (envBin && !fs.existsSync(envBin)) {
+      console.warn(`[orbitd] WARNING: ORBITD_BIN=${envBin} does not exist; falling back.`);
+    }
     if (!bin && hasCommand("cargo")) {
       console.log("[orbitd] No binary found yet — building `cargo build --bin orbitd`...");
       execSync("cargo build --bin orbitd", { cwd: root, stdio: "inherit" });
@@ -289,6 +300,8 @@ async function main() {
         "[orbitd] WARNING: Rust/cargo not found and no orbitd binary exists. Starting site/, cloud/, and BFF without orbitd (install Rust to enable live kernel API calls).",
       );
     } else {
+      const binStat = fs.statSync(bin);
+      console.log(`[orbitd] Using ${bin} (mtime: ${binStat.mtime.toISOString()})`);
       const dataDir = path.join(root, "target", "local_self_test");
       fs.mkdirSync(dataDir, { recursive: true });
       const vaultKeyFile = path.join(dataDir, ".vault_master_key");
@@ -307,6 +320,8 @@ async function main() {
           ORBIT_REQUIRE_TENANT_BYOK: "1",
           ORBIT_CLOUD_CREDITS_ENABLED: "1",
           ORBIT_ENFORCE_CREDITS: "1",
+          ORBIT_MAX_CONCURRENCY:
+            process.env.ORBIT_MAX_CONCURRENCY || devEnv.ORBIT_MAX_CONCURRENCY || "16",
           ORBIT_VAULT_MASTER_KEY: vaultMasterKey,
           ORBIT_API_KEY: devEnv.ORBIT_ADMIN_API_KEY || "orb_dev_local_admin",
           ORBIT_BOOTSTRAP_ADMIN_KEY: devEnv.ORBIT_ADMIN_API_KEY || "orb_dev_local_admin",

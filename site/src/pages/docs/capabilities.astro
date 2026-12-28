@@ -15,6 +15,7 @@ const tocItems = [
   { id: "recovery", label: "Crash Recovery & Replay" },
   { id: "effects", label: "OUTCOME_UNKNOWN Effects" },
   { id: "budgets", label: "Atomic NanoUsd Budgets" },
+  { id: "smart-goals", label: "Smart Goal Runner" },
   { id: "memory", label: "1-RTT Hybrid Memory" },
   { id: "security", label: "Zero-Trust PII Shield" },
   { id: "cli", label: "CLI (orbit) Commands" },
@@ -79,15 +80,25 @@ orbit replay &lt;TASK_ID&gt; --mode hybrid_fork --from-step 3</code></pre>
     </p>
   </article>
 
+  <article id="smart-goals" class="panel-surface">
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.5rem;">5. Smart Goal Runner (<code>/v1/goals</code>), Role Cards &amp; DAG Edge Context Injection</h2>
+    <ul style="margin: 0; padding-left: 1.2rem; color: var(--docs-prose); font-size: 0.9375rem; display: grid; gap: 0.4rem;">
+      <li><strong>Agent Role Cards:</strong> Optional <code>description</code>, <code>skills</code>, <code>input_schema</code>, and <code>output_schema</code> stored on every agent blueprint and fed to both the planner and complexity classifier.</li>
+      <li><strong>Complexity Short-Circuit:</strong> <code>POST /v1/goals</code> (<code>--mode auto|single|multi</code>) skips planner LLM calls via <code>SingleAgentFastPath</code> for single-domain tasks and escalates multi-domain/multi-stage goals to a validated <code>MultiAgentDag</code>.</li>
+      <li><strong>Automatic DAG Edge Context Injection (<code>_orbit_context</code>):</strong> When upstream parent tasks complete, ORBIT idempotently injects their outputs into child tasks once, offloads payloads <code>&gt; 8 KiB</code> to content-addressed artifacts (digest + preview), and carries over monotonic <code>TaintState::join()</code>.</li>
+      <li><strong>Multi-Parent Gateway Handoffs &amp; Project Logs:</strong> Chain drop-in LLM calls via <code>X-Orbit-Context-From: &lt;run_1&gt;,&lt;run_2&gt;</code> and inspect strictly tenant/project-scoped API-key logs with severity classification via <code>GET /v1/tenants/&#123;tenant_id&#125;/projects/&#123;project_id&#125;/logs</code>.</li>
+    </ul>
+  </article>
+
   <article id="memory" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.5rem;">5. 1-RTT Hybrid Memory &amp; 126-Task Swarm Scheduling</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.5rem;">6. 1-RTT Hybrid Memory &amp; 126-Task Swarm Scheduling</h2>
     <p style="margin: 0; color: var(--docs-prose); font-size: 0.9375rem;">
       <span class="mono">POST /v1/state/search</span> fuses SQLite FTS5 / PostgreSQL <span class="mono">tsvector</span> BM25 with vector Reciprocal Rank Fusion (<span class="mono">hydrate_top_k</span>) in 1 round-trip, reversible context compaction offloads to <span class="mono">orbit://artifact/&lt;sha256&gt;</span>, and DRR fair-share queueing schedules 126 concurrent tasks inside 39.18 MB RSS.
     </p>
   </article>
 
   <article id="security" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">6. Zero-Trust Security, PII Shield &amp; Sandboxes</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">7. Zero-Trust Security, PII Shield &amp; Sandboxes</h2>
     <ul style="margin: 0; padding-left: 1.2rem; color: var(--docs-prose); font-size: 0.9375rem; display: grid; gap: 0.45rem;">
       <li><strong>PII Presets:</strong> Bidirectional SSE redaction (<span class="mono">DPDP</span>, <span class="mono">GDPR</span>, <span class="mono">HIPAA</span>, <span class="mono">CCPA</span>) emitting <span class="mono">[AADHAAR_REDACTED]</span>, <span class="mono">[PAN_REDACTED]</span>, <span class="mono">[CARD_REDACTED]</span>, <span class="mono">[EMAIL_REDACTED]</span>.</li>
       <li><strong>CaMeL QuarantinedReader &amp; Bound Params:</strong> Extracts typed facts from untrusted inputs while cryptographically freezing sensitive tool arguments.</li>
@@ -97,12 +108,13 @@ orbit replay &lt;TASK_ID&gt; --mode hybrid_fork --from-step 3</code></pre>
   </article>
 
   <article id="cli" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.65rem;">7. Operator CLI (<code>orbit</code>) Commands</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.65rem;">8. Operator CLI (<code>orbit</code>) Commands</h2>
     <div class="table-wrap">
       <table class="table-swiss">
         <thead><tr><th>Command</th><th>Function</th></tr></thead>
         <tbody>
           <tr><td class="mono" style="font-weight: 600;">orbit up / run</td><td>Start local <code>orbitd</code> daemon or submit a task DAG.</td></tr>
+          <tr><td class="mono" style="font-weight: 600;">orbit run-goal / goals</td><td>Run a Smart Goal (<code>--mode auto|single|multi --wait</code>) or list/show goal status.</td></tr>
           <tr><td class="mono" style="font-weight: 600;">orbit status / trace</td><td>Inspect daemon health and causal step/cost journal.</td></tr>
           <tr><td class="mono" style="font-weight: 600;">orbit top / steer</td><td>Live TUI fleet monitor and out-of-band <code>&lt;system-reminder&gt;</code> steering.</td></tr>
           <tr><td class="mono" style="font-weight: 600;">orbit replay / approve</td><td>Deterministic recorded replay or human <code>OUTCOME_UNKNOWN</code> resolution.</td></tr>
@@ -112,7 +124,7 @@ orbit replay &lt;TASK_ID&gt; --mode hybrid_fork --from-step 3</code></pre>
   </article>
 
   <article id="enterprise" class="panel-surface">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">8. Self-Hosted Enterprise VPC</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.55rem;">9. Self-Hosted Enterprise VPC</h2>
     <p style="margin: 0 0 0.75rem; color: var(--docs-prose); font-size: 0.9375rem;">
       Deploy ORBIT completely inside your own AWS, GCP, or on-prem VPC backed by PostgreSQL 17 RLS, S3/RustFS artifact storage, and zero-phone-home offline Ed25519 commercial licensing (<code>orbitd --features commercial</code>).
     </p>
@@ -120,7 +132,7 @@ orbit replay &lt;TASK_ID&gt; --mode hybrid_fork --from-step 3</code></pre>
   </article>
 
   <section id="boundaries">
-    <h2 style="font-size: 1.25rem; margin: 0 0 0.85rem;">9. Honest Engineering Boundaries</h2>
+    <h2 style="font-size: 1.25rem; margin: 0 0 0.85rem;">10. Honest Engineering Boundaries</h2>
     <div class="table-wrap">
       <table class="table-swiss">
         <thead>

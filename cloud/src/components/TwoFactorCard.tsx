@@ -180,6 +180,7 @@ export function TwoFactorCard({
               Confirm password to begin TOTP setup
               <input
                 type="password"
+                autoComplete="new-password"
                 className="acct-input"
                 placeholder="Account password"
                 value={password}
@@ -318,6 +319,7 @@ export function TwoFactorCard({
               <form onSubmit={disableTwoFactor} style={{ display: "grid", gap: 10, maxWidth: 420 }} noValidate>
                 <input
                   type="password"
+                  autoComplete="new-password"
                   className="acct-input"
                   placeholder="Confirm password to disable 2FA"
                   value={password}

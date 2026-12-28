@@ -238,6 +238,28 @@ impl SandboxExecutor for OciContainerExecutor {
         let mut child = cmd.spawn().map_err(|e| CoreError::SandboxUnavailable {
             reason: format!("failed to spawn OCI runtime '{}': {e}", self.runtime_bin),
         })?;
+        struct ContainerCleanupGuard {
+            runtime_bin: String,
+            container_name: String,
+            armed: bool,
+        }
+        impl Drop for ContainerCleanupGuard {
+            fn drop(&mut self) {
+                if !self.armed {
+                    return;
+                }
+                let _ = std::process::Command::new(&self.runtime_bin)
+                    .args(["rm", "-f", &self.container_name])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+        }
+        let mut cleanup_guard = ContainerCleanupGuard {
+            runtime_bin: self.runtime_bin.clone(),
+            container_name: container_name.clone(),
+            armed: true,
+        };
         let mut child_stdout = child.stdout.take();
         let mut child_stderr = child.stderr.take();
 
@@ -257,6 +279,7 @@ impl SandboxExecutor for OciContainerExecutor {
         });
 
         let wait_res = tokio::time::timeout(timeout, child.wait()).await;
+        cleanup_guard.armed = false;
         let wall_time_ms = started.elapsed().as_millis() as u64;
 
         match wait_res {

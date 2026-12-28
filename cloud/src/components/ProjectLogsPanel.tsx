@@ -61,15 +61,31 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                 height: "100%",
                 background: "#0E1117",
                 borderLeft: "1px solid rgba(244, 234, 213, 0.14)",
-                padding: "1.2rem",
                 display: "flex",
                 flexDirection: "column",
-                gap: "0.85rem",
-                overflowY: "auto",
+                overflow: "hidden",
               }
         }
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+        <div
+          style={
+            inline
+              ? { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }
+              : {
+                  position: "sticky",
+                  top: 0,
+                  zIndex: 2,
+                  flexShrink: 0,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "0.5rem",
+                  padding: "1.1rem 1.2rem 0.85rem",
+                  background: "#0E1117",
+                  borderBottom: "1px solid rgba(244, 234, 213, 0.1)",
+                }
+          }
+        >
           <div>
             <h3 style={{ margin: 0, fontSize: "1.02rem", color: "#F4EAD5" }}>
               Project Logs · {project.name}
@@ -79,11 +95,26 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
             </div>
           </div>
           {!inline && (
-            <button type="button" className="btn" aria-label="Close project logs" style={{ minHeight: 32, padding: "0 0.5rem" }} onClick={onClose}>
+            <button type="button" className="btn" aria-label="Close project logs" style={{ minHeight: 32, padding: "0 0.5rem", flexShrink: 0 }} onClick={onClose}>
               <X size={15} />
             </button>
           )}
         </div>
+
+        <div
+          style={
+            inline
+              ? { display: "flex", flexDirection: "column", gap: "0.85rem" }
+              : {
+                  flex: 1,
+                  overflowY: "auto",
+                  padding: "0.85rem 1.2rem 1.2rem",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "0.85rem",
+                }
+          }
+        >
 
         {/* Filter Bar */}
         <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
@@ -316,6 +347,7 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
             })}
           </div>
         )}
+        </div>
       </div>
   );
 

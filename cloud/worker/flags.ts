@@ -63,6 +63,7 @@ export const FEATURE_FLAG_REGISTRY: readonly FeatureFlagDefinition[] = [
 
 export function detectOrbitEnv(env: Partial<CloudEnv>): OrbitEnvName {
   const raw = (env.APP_ENV || "").toLowerCase().trim();
+  if (raw === "local" || raw === "test") return "local";
   if (raw === "staging") return "staging";
   if (raw === "production" || raw === "prod") return "production";
   if (env.ORBIT_API_BASE_URL && !env.ORBIT_API_BASE_URL.includes("127.0.0.1")) {

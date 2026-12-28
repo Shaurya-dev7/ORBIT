@@ -649,6 +649,7 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
         from?: string;
         to?: string;
         project_id?: string;
+        bustCache?: boolean;
       },
       signal?: AbortSignal,
     ): Promise<TenantDashboardData> {
@@ -659,8 +660,15 @@ export function createConsoleApi(getHeaders: HeadersProvider, opts?: ConsoleApiO
       if (params?.project_id && params.project_id !== "all") {
         qs.set("project_id", params.project_id);
       }
+      if (params?.bustCache) {
+        qs.set("_t", String(Date.now()));
+      }
       const suffix = qs.toString() ? `?${qs.toString()}` : "";
-      const res = await consoleFetch(`/api/cloud/dashboard${suffix}`, { method: "GET", signal });
+      const res = await consoleFetch(`/api/cloud/dashboard${suffix}`, {
+        method: "GET",
+        cache: params?.bustCache ? "no-store" : undefined,
+        signal,
+      });
       return parseJsonOrThrow<TenantDashboardData>(res);
     },
 

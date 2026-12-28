@@ -275,14 +275,14 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   const [logsSearch, setLogsSearch] = useState("");
   const [criticalCountByProjId, setCriticalCountByProjId] = useState<Record<string, number>>({});
   const [keysDrawerProjId, setKeysDrawerProjId] = useState<string | null>(null);
+  const [projectSearch, setProjectSearch] = useState("");
   const [selectedProjectId] = useState<string>("");
   const { pushToast } = useToast();
 
   // Step 3: ORBIT Key & Connect Kit
   const [orbitKeyName, setOrbitKeyName] = useState("Cursor Laptop");
-  const [orbitKeyScope, setOrbitKeyScope] = useState<"locked" | "shared">("locked");
   const [orbitKeyProjId, setOrbitKeyProjId] = useState("");
-  const [mintedKeyScope, setMintedKeyScope] = useState<"locked" | "shared">("shared");
+  const [mintedKeyScope, setMintedKeyScope] = useState<"locked" | "shared">("locked");
   const [connectKit] = useState<ProjectConnectKit | null>(null);
   const [connectTab, setConnectTab] = useState<"ai_prompt" | "mcp" | "python" | "typescript" | "handoff">("ai_prompt");
   const [copiedLabel, setCopiedLabel] = useState<string | null>(null);
@@ -468,16 +468,20 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
   async function handleMintOrbitKey(e: React.FormEvent) {
     e.preventDefault();
-    const targetPid =
-      orbitKeyScope === "locked"
-        ? orbitKeyProjId || projects[0]?.project_id || null
-        : null;
+    const targetPid = orbitKeyProjId || projects[0]?.project_id || null;
+    if (!targetPid) {
+      pushToast({
+        title: "Create a project first — API keys must be scoped to a project.",
+        variant: "error",
+      });
+      return;
+    }
     await runAction(async () => {
       await onCreateOrbitKey({
         name: orbitKeyName.trim() || "My Agent Key",
         project_id: targetPid,
       });
-      setMintedKeyScope(targetPid ? "locked" : "shared");
+      setMintedKeyScope("locked");
       setOrbitKeyName("");
       pushToast({
         title: "Key created — click Copy Key anytime to copy the full secret",
@@ -929,9 +933,33 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               />
             );
           })()
-        ) : projects.length > 0 && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
-            {projects.map((p) => {
+        ) : projects.length > 0 && (() => {
+          const q = projectSearch.trim().toLowerCase();
+          const filteredProjects = q
+            ? projects.filter(
+                (p) =>
+                  p.name.toLowerCase().includes(q) ||
+                  p.slug.toLowerCase().includes(q),
+              )
+            : projects;
+          return (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+            <input
+              type="search"
+              className="input"
+              aria-label="Filter projects by name or slug"
+              placeholder="Filter projects by name or slug..."
+              value={projectSearch}
+              onChange={(e) => setProjectSearch(e.target.value)}
+              style={{ maxWidth: 340, minHeight: 36, fontSize: "0.84rem" }}
+            />
+            {filteredProjects.length === 0 ? (
+              <div style={{ padding: "0.9rem", borderRadius: "8px", border: "1px dashed #2A2F3D", color: "#8F99AD", fontSize: "0.84rem" }}>
+                No projects match "{projectSearch}".
+              </div>
+            ) : (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: "0.75rem" }}>
+            {filteredProjects.map((p) => {
               const memCount = memoryCountsByProjId[p.project_id];
               return (
               <div
@@ -1336,8 +1364,11 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               </div>
               );
             })}
+            </div>
+            )}
           </div>
-        )}
+          );
+        })()}
       </section>
 
       {logsDrawerProj && (
@@ -1509,7 +1540,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               className="input"
               style={{ maxWidth: 260 }}
             />
-            {projects.length > 0 && orbitKeyScope === "locked" && (
+            {projects.length > 0 && (
               <select
                 aria-label="Project for locked API key"
                 value={orbitKeyProjId || projects[0]?.project_id || ""}
@@ -1528,31 +1559,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               Mint ORBIT Key
             </button>
           </div>
-          <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", fontSize: "0.78rem", color: "#D1D5DB" }}>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-              <input
-                type="radio"
-                name="orbit-key-scope"
-                checked={orbitKeyScope === "locked"}
-                onChange={() => {
-                  setOrbitKeyScope("locked");
-                  setMintedKeyScope("locked");
-                }}
-              />
-              Project-Locked Key (Recommended)
-            </label>
-            <label style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", cursor: "pointer" }}>
-              <input
-                type="radio"
-                name="orbit-key-scope"
-                checked={orbitKeyScope === "shared"}
-                onChange={() => {
-                  setOrbitKeyScope("shared");
-                  setMintedKeyScope("shared");
-                }}
-              />
-              Shared Workspace Key (use <code className="mono">X-Orbit-Project</code>)
-            </label>
+          <div style={{ fontSize: "0.76rem", color: "#8B95A5" }}>
+            All ORBIT API keys are strictly locked to a single project (<code className="mono">orb_proj_...</code>).
           </div>
         </form>
 

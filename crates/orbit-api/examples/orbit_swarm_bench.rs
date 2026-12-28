@@ -344,6 +344,10 @@ async fn main() {
         ],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let reg_res = http
         .post(format!("{base}/v1/agents"))

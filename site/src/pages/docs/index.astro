@@ -2,6 +2,7 @@
 import DocsLayout from "../../components/DocsLayout.astro";
 import { CLOUD_PORTAL_URL, SITE_URL } from "../../config/site";
 import { DOCS_SDK_TILES } from "../../data/docs-nav";
+import { ORBIT_ERRORS } from "../../data/errors";
 
 const extraGraphNodes = [
   {
@@ -67,7 +68,7 @@ const extraGraphNodes = [
           <span class="docs-arrow" aria-hidden="true">&rarr;</span>
         </a>
         <a id="docs-home-errors-cta" href="/docs/errors/" class="docs-cta-secondary" data-astro-prefetch>
-          Browse 53 Error Fixes
+          Browse {ORBIT_ERRORS.length} Error Fixes
         </a>
       </div>
     </div>

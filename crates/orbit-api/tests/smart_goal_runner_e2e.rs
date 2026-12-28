@@ -217,8 +217,14 @@ async fn smart_goal_short_circuit_and_cross_tenant_isolation() {
     );
 
     // Role card round-trips on GET /v1/agents.
-    let (st, list_agents) =
-        http_json(&h.base_url, Method::GET, "/v1/agents", &h.tenant_a_key, None).await;
+    let (st, list_agents) = http_json(
+        &h.base_url,
+        Method::GET,
+        "/v1/agents",
+        &h.tenant_a_key,
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         list_agents["agents"][0]["skills"],
@@ -388,13 +394,7 @@ async fn dag_edge_auto_context_injection_offloads_large_output_and_is_idempotent
         )
         .await
         .expect("dispatch research");
-    let res_task = h
-        .state
-        .store
-        .get_task(research_tid)
-        .await
-        .unwrap()
-        .unwrap();
+    let res_task = h.state.store.get_task(research_tid).await.unwrap().unwrap();
     h.state
         .store
         .complete_task_fenced(

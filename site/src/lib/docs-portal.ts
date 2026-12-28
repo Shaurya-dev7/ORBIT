@@ -201,7 +201,7 @@ export function initDocsPortal(): void {
       const fallbackLink = document.createElement("a");
       fallbackLink.href = "/docs/errors/";
       fallbackLink.className = "docs-cta-secondary";
-      fallbackLink.textContent = "Browse all 53 Error Codes ->";
+      fallbackLink.textContent = "Browse all Error Codes ->";
 
       empty.appendChild(msg);
       empty.appendChild(fallbackLink);

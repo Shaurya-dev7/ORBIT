@@ -40,78 +40,10 @@ async fn resolve_task_or_dropin_context(
     }
 
     let tid_str = principal.tenant_id.as_str();
-    let mut task_id =
-        TaskId::from_uuid(deterministic_uuid(&format!("orbit-dropin-task:{tid_str}")));
-    let mut needs_fresh = false;
-    if let Some(existing) = state
-        .store
-        .get_task(task_id)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        let now = state.ops.clock.now();
-        let mut cur_state = existing.record.state;
-        let mut cur_epoch = existing.record.attempt_epoch;
-        if cur_state == TaskState::Paused {
-            if let Ok(rec) = state
-                .store
-                .transition_task(
-                    task_id,
-                    orbit_core::TaskTransitionTrigger::ResumedFromPause,
-                    Some(cur_epoch),
-                    now,
-                )
-                .await
-            {
-                cur_state = rec.state;
-                cur_epoch = rec.attempt_epoch;
-            } else {
-                needs_fresh = true;
-            }
-        }
-        if !needs_fresh && cur_state == TaskState::Created {
-            if state
-                .store
-                .transition_task(
-                    task_id,
-                    orbit_core::TaskTransitionTrigger::Admitted,
-                    Some(cur_epoch),
-                    now,
-                )
-                .await
-                .is_ok()
-            {
-                cur_state = TaskState::Queued;
-            } else {
-                needs_fresh = true;
-            }
-        }
-        if !needs_fresh && cur_state == TaskState::Queued {
-            if let Ok(rec) = state
-                .store
-                .transition_task(
-                    task_id,
-                    orbit_core::TaskTransitionTrigger::Dispatched,
-                    Some(cur_epoch),
-                    now,
-                )
-                .await
-            {
-                cur_state = rec.state;
-                cur_epoch = rec.attempt_epoch;
-            } else {
-                needs_fresh = true;
-            }
-        }
-        if !needs_fresh && cur_state == TaskState::Running {
-            return Ok((task_id, cur_epoch, true));
-        }
-        // Recovering or terminal carrier task from a prior run: allocate a fresh active carrier.
-        needs_fresh = true;
-    }
-    if needs_fresh {
-        task_id = TaskId::from_uuid(Uuid::new_v4());
-    }
+    // Allocate a unique synthetic carrier task per bare drop-in request so concurrent
+    // calls (and streaming + non-streaming bursts) NEVER race on a shared task's
+    // attempt_epoch (eliminating HTTP 409 STALE_EPOCH under concurrent cold bursts).
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
 
     let now = state.ops.clock.now();
     let agent_id = AgentId::from_uuid(deterministic_uuid(&format!("orbit-dropin-agent:{tid_str}")));
@@ -168,7 +100,21 @@ async fn resolve_task_or_dropin_context(
     };
     let req_digest = ContentDigest::new(digest_hex)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let _ = state
+    let mut task_caps = CapabilitySet::new();
+    task_caps
+        .insert(CapabilityGrant {
+            id: GrantId::from_uuid(Uuid::new_v4()),
+            capability: orbit_core::Capability::Llm {
+                model: "*".to_string(),
+            },
+            // Short 1h TTL guarantees task_grant.expires_at <= agent_ceiling.expires_at
+            // even for already-persisted drop-in agents registered days earlier (INV-06).
+            expires_at: now + time::Duration::hours(1),
+            revoked: false,
+            bound_params: std::collections::BTreeMap::new(),
+        })
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    state
         .store
         .submit_task(SubmitTaskParams {
             task_id,
@@ -179,13 +125,14 @@ async fn resolve_task_or_dropin_context(
             idempotency_key: idem,
             request_digest: req_digest,
             input_json: serde_json::json!({"dropin": true}),
-            requested_caps: ceiling,
+            requested_caps: task_caps,
             budget_limits: dropin_budget,
             deadline_at: None,
             required_tags: vec![],
             now,
         })
-        .await;
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
     if tid_str != DEFAULT_TENANT_ID {
         let _ = state
             .store
@@ -214,7 +161,142 @@ async fn resolve_task_or_dropin_context(
     Ok((task_id, rec.attempt_epoch, true))
 }
 
+/// RAII finalizer for synthetic bare drop-in carrier tasks.
+///
+/// Bare drop-in calls allocate a unique synthetic `TaskId` in `Running` so concurrent
+/// requests never race on `attempt_epoch`. This guard guarantees the synthetic task
+/// always transitions out of `Running` (`Completed` on success, `Failed` on error,
+/// early return, or stream client disconnect) so it can never leak a concurrency slot
+/// against `max_global_concurrency` / `max_tenant_concurrency`.
+struct DropinTaskGuard {
+    state: AppState,
+    task_id: TaskId,
+    attempt_epoch: AttemptEpoch,
+    active: bool,
+}
+
+impl DropinTaskGuard {
+    fn new(state: AppState, task_id: TaskId, attempt_epoch: AttemptEpoch, is_dropin: bool) -> Self {
+        Self {
+            state,
+            task_id,
+            attempt_epoch,
+            active: is_dropin,
+        }
+    }
+
+    async fn complete(mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let now = self.state.ops.clock.now();
+        let _ = self
+            .state
+            .store
+            .transition_task(
+                self.task_id,
+                orbit_core::TaskTransitionTrigger::Completed,
+                Some(self.attempt_epoch),
+                now,
+            )
+            .await;
+    }
+
+    async fn fail(mut self, reason: impl Into<String>) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let now = self.state.ops.clock.now();
+        let _ = self
+            .state
+            .store
+            .transition_task(
+                self.task_id,
+                orbit_core::TaskTransitionTrigger::Failed {
+                    reason: reason.into(),
+                },
+                Some(self.attempt_epoch),
+                now,
+            )
+            .await;
+    }
+}
+
+impl Drop for DropinTaskGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let state = self.state.clone();
+        let task_id = self.task_id;
+        let attempt_epoch = self.attempt_epoch;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let now = state.ops.clock.now();
+                let _ = state
+                    .store
+                    .transition_task(
+                        task_id,
+                        orbit_core::TaskTransitionTrigger::Failed {
+                            reason: "dropin_dropped".to_string(),
+                        },
+                        Some(attempt_epoch),
+                        now,
+                    )
+                    .await;
+            });
+        }
+    }
+}
+
 /// Resolves the active project for a gateway request, enforcing locked `orb_...` key scope.
+async fn record_project_fail_fast_event(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    project_id: Option<String>,
+    model: &str,
+    status_code: i32,
+    error_code: &str,
+    outcome: &str,
+) {
+    let api_key_id = principal
+        .subject
+        .strip_prefix("key:")
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .map(|u| u.to_string());
+    let _ = state
+        .store
+        .record_gateway_usage_event(orbit_state::RecordGatewayUsageEventParams {
+            id: format!("gwu_{}", Uuid::new_v4().simple()),
+            tenant_id: principal.tenant_id.clone(),
+            project_id,
+            api_key_id,
+            provider_key_id: None,
+            provider_key_name: None,
+            provider: "orbit".to_string(),
+            model: model.to_string(),
+            status_code,
+            outcome: outcome.to_string(),
+            failover_attempts: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            cached_tokens: 0,
+            tokens_exact: true,
+            estimated_provider_cost_nano_usd: 0,
+            orbit_fee_nano_usd: 0,
+            saved_nano_usd: 0,
+            latency_ms: 0,
+            task_id: None,
+            attempt_epoch: None,
+            error_code: Some(error_code.to_string()),
+            created_at: state.ops.clock.now(),
+        })
+        .await;
+}
+
 async fn resolve_gateway_project(
     state: &AppState,
     principal: &AuthPrincipal,
@@ -282,6 +364,16 @@ async fn resolve_gateway_project(
                         "Or use a shared workspace ORBIT API key.".to_string(),
                     ],
                 };
+                record_project_fail_fast_event(
+                    state,
+                    principal,
+                    Some(locked_proj.project_id.clone()),
+                    &failure.requested_model,
+                    403,
+                    "PROJECT_SCOPE_MISMATCH",
+                    "blocked_config",
+                )
+                .await;
                 return Err(ApiError::from_gateway(
                     GatewayError::Configuration {
                         status: 403,
@@ -443,6 +535,78 @@ fn apply_project_default_model(
     }
 }
 
+async fn refund_on_fail_fast(
+    state: &AppState,
+    tenant_id: &TenantId,
+    credit_debit: &orbit_state::CreditDebitResult,
+    status_code: u16,
+) -> bool {
+    let is_fail_fast = matches!(status_code, 400 | 403 | 404 | 409 | 410);
+    if !is_fail_fast {
+        return false;
+    }
+    let charged = credit_debit
+        .entry
+        .as_ref()
+        .map(|entry| entry.amount_nano_usd.abs())
+        .unwrap_or(0);
+    if charged > 0 {
+        let refund_ref = format!("refund:fail_fast:{}", Uuid::new_v4().simple());
+        let _ = state
+            .store
+            .credit_tenant_balance_idempotent(
+                tenant_id,
+                orbit_core::CreditLedgerKind::Refund,
+                charged,
+                Some(&refund_ref),
+                "Refund fail-fast gateway rejection ($0.00 charged)",
+                None,
+                state.ops.clock.now(),
+            )
+            .await;
+    }
+    true
+}
+
+async fn refund_on_replay(
+    state: &AppState,
+    tenant_id: &TenantId,
+    resolved_project: Option<&orbit_core::ProjectRecord>,
+    credit_debit: &mut orbit_state::CreditDebitResult,
+    call_cost: i64,
+) {
+    let now = state.ops.clock.now();
+    if let Some(proj) = resolved_project {
+        let _ = state
+            .store
+            .settle_project_daily_budget(tenant_id, &proj.project_id, call_cost, 0, now)
+            .await;
+    }
+    let charged = credit_debit
+        .entry
+        .as_ref()
+        .map(|entry| entry.amount_nano_usd.abs())
+        .unwrap_or(0);
+    if charged > 0 {
+        let refund_ref = format!("refund:replay:{}", Uuid::new_v4().simple());
+        if let Ok(topup) = state
+            .store
+            .credit_tenant_balance_idempotent(
+                tenant_id,
+                orbit_core::CreditLedgerKind::Refund,
+                charged,
+                Some(&refund_ref),
+                "Refund replayed LLM checkpoint ($0.00 charged)",
+                None,
+                now,
+            )
+            .await
+        {
+            credit_debit.account = topup.account;
+        }
+    }
+}
+
 /// `POST /v1/llm/chat/completions` — OpenAI-compatible mandatory LLM syscall gateway.
 pub async fn llm_chat_completions(
     State(state): State<AppState>,
@@ -477,25 +641,70 @@ pub async fn llm_chat_completions(
             .credit_pricing_snapshot()
             .cost_for(orbit_core::MeteredOperation::GatewayCall);
         let now = state.ops.clock.now();
-        let _ = state
+        if let Err(e) = state
             .store
             .reserve_project_daily_budget(&principal.tenant_id, &proj.project_id, call_cost, now)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
+        {
+            let api_err = ApiError::from_state(e, rid);
+            let req_model_early = body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            record_project_fail_fast_event(
+                &state,
+                &principal,
+                Some(proj.project_id.clone()),
+                req_model_early,
+                i32::from(api_err.status.as_u16()),
+                &api_err.body.code,
+                if api_err.status == StatusCode::PAYMENT_REQUIRED {
+                    "blocked_budget"
+                } else {
+                    "blocked_config"
+                },
+            )
+            .await;
+            return Err(api_err);
+        }
     }
 
     let call_cost = state
         .ops
         .credit_pricing_snapshot()
         .cost_for(orbit_core::MeteredOperation::GatewayCall);
-    let credit_debit = enforce_and_debit_credits(
+    let mut credit_debit = match enforce_and_debit_credits(
         &state,
         &principal.tenant_id,
         orbit_core::MeteredOperation::GatewayCall,
         "POST /v1/chat/completions",
         rid,
     )
-    .await?;
+    .await
+    {
+        Ok(debit) => debit,
+        Err(api_err) => {
+            let req_model_early = body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            record_project_fail_fast_event(
+                &state,
+                &principal,
+                resolved_project.as_ref().map(|p| p.project_id.clone()),
+                req_model_early,
+                i32::from(api_err.status.as_u16()),
+                &api_err.body.code,
+                if api_err.status == StatusCode::PAYMENT_REQUIRED {
+                    "blocked_budget"
+                } else {
+                    "blocked_config"
+                },
+            )
+            .await;
+            return Err(api_err);
+        }
+    };
 
     let api_key_id_opt = principal
         .subject
@@ -514,15 +723,24 @@ pub async fn llm_chat_completions(
         .unwrap_or("unknown")
         .to_string();
 
-    let gw = state.gateway.as_ref().ok_or_else(|| {
-        ApiError::from_state(
+    let Some(gw) = state.gateway.as_ref() else {
+        let api_err = ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
             rid,
+        );
+        let _ = refund_on_fail_fast(
+            &state,
+            &principal.tenant_id,
+            &credit_debit,
+            api_err.status.as_u16(),
         )
-    })?;
+        .await;
+        return Err(api_err);
+    };
 
     let (task_id, attempt_epoch, is_dropin) =
         resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
+    let dropin_guard = DropinTaskGuard::new(state.clone(), task_id, attempt_epoch, is_dropin);
 
     let project_ctx = if is_dropin
         || resolved_project.is_some()
@@ -547,6 +765,7 @@ pub async fn llm_chat_completions(
     let step_key = headers
         .get("x-orbit-step-key")
         .and_then(|v| v.to_str().ok())
+        .or_else(|| body.get("step_key").and_then(|v| v.as_str()))
         .map(StepKey::new)
         .transpose()
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
@@ -559,7 +778,7 @@ pub async fn llm_chat_completions(
 
     let wants_stream = body.get("stream").and_then(|v| v.as_bool()) == Some(true);
     if wants_stream {
-        let stream_res = gw
+        let stream_res = match gw
             .chat_completions_stream_with_project(
                 LlmProxyRequest {
                     task_id,
@@ -571,11 +790,62 @@ pub async fn llm_chat_completions(
                 project_ctx,
             )
             .await
-            .map_err(|e| ApiError::from_gateway(e, rid))?;
+        {
+            Ok(res) => res,
+            Err(e) => {
+                let api_err = ApiError::from_gateway(e, rid);
+                let is_ff = refund_on_fail_fast(
+                    &state,
+                    &principal.tenant_id,
+                    &credit_debit,
+                    api_err.status.as_u16(),
+                )
+                .await;
+                record_project_fail_fast_event(
+                    &state,
+                    &principal,
+                    resolved_project.as_ref().map(|p| p.project_id.clone()),
+                    &req_model_label,
+                    i32::from(api_err.status.as_u16()),
+                    &api_err.body.code,
+                    if is_ff {
+                        "blocked_config"
+                    } else {
+                        "upstream_error"
+                    },
+                )
+                .await;
+                dropin_guard.fail(api_err.body.code.clone()).await;
+                return Err(api_err);
+            }
+        };
 
-        use tokio_stream::StreamExt;
-        let byte_stream = tokio_stream::wrappers::ReceiverStream::new(stream_res.rx)
-            .map(|res| res.map_err(std::io::Error::other));
+        let mut upstream_rx = stream_res.rx;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(32);
+        tokio::spawn(async move {
+            let mut failed_reason: Option<String> = None;
+            while let Some(item) = upstream_rx.recv().await {
+                match item {
+                    Ok(bytes) => {
+                        if tx.send(Ok(bytes)).await.is_err() {
+                            failed_reason = Some("dropin_client_disconnected".to_string());
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        failed_reason = Some(format!("dropin_stream_error: {err}"));
+                        let _ = tx.send(Err(std::io::Error::other(err))).await;
+                        break;
+                    }
+                }
+            }
+            if let Some(reason) = failed_reason {
+                dropin_guard.fail(reason).await;
+            } else {
+                dropin_guard.complete().await;
+            }
+        });
+        let byte_stream = tokio_stream::wrappers::ReceiverStream::new(rx);
         let mut resp = Response::new(axum::body::Body::from_stream(byte_stream));
         *resp.status_mut() = StatusCode::OK;
         resp.headers_mut().insert(
@@ -590,6 +860,16 @@ pub async fn llm_chat_completions(
             axum::http::HeaderValue::from_str(if stream_res.replayed { "true" } else { "false" })
         {
             resp.headers_mut().insert("x-orbit-replayed", val);
+        }
+        if stream_res.replayed {
+            refund_on_replay(
+                &state,
+                &principal.tenant_id,
+                resolved_project.as_ref(),
+                &mut credit_debit,
+                call_cost,
+            )
+            .await;
         }
         stamp_handoff_headers(
             &mut resp,
@@ -611,18 +891,17 @@ pub async fn llm_chat_completions(
         }) {
             resp.headers_mut().insert("x-orbit-fallback-used", val);
         }
+        if let Some(ref proj) = resolved_project {
+            if let Ok(val) = axum::http::HeaderValue::from_str(&proj.slug) {
+                resp.headers_mut().insert("x-orbit-project", val);
+            }
+        }
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
             resp.headers_mut().insert("x-orbit-selected-model", val);
         }
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_provider) {
             resp.headers_mut().insert("x-orbit-provider", val);
         }
-        stamp_handoff_headers(
-            &mut resp,
-            stream_res.run_id.as_deref(),
-            &stream_res.context_applied,
-            &stream_res.context_taint,
-        );
         let mode_str = match stream_res.execution_mode {
             ExecutionMode::Live => "live",
             ExecutionMode::RecordedReplay => "recorded_replay",
@@ -678,7 +957,19 @@ pub async fn llm_chat_completions(
         .await
     {
         Ok(res) => {
-            let outcome = if res.failover_attempts > 0 {
+            if res.replayed {
+                refund_on_replay(
+                    &state,
+                    &principal.tenant_id,
+                    resolved_project.as_ref(),
+                    &mut credit_debit,
+                    call_cost,
+                )
+                .await;
+            }
+            let outcome = if res.replayed {
+                "replayed"
+            } else if res.failover_attempts > 0 {
                 "failover_recovered"
             } else {
                 "succeeded"
@@ -712,8 +1003,8 @@ pub async fn llm_chat_completions(
                     output_tokens: res.output_tokens as i64,
                     cached_tokens: res.cached_prompt_tokens as i64,
                     tokens_exact: res.tokens_exact,
-                    estimated_provider_cost_nano_usd: est_cost,
-                    orbit_fee_nano_usd: call_cost,
+                    estimated_provider_cost_nano_usd: if res.replayed { 0 } else { est_cost },
+                    orbit_fee_nano_usd: if res.replayed { 0 } else { call_cost },
                     saved_nano_usd: saved,
                     latency_ms: res.latency_ms as i64,
                     task_id: Some(task_id.as_uuid().to_string()),
@@ -727,29 +1018,13 @@ pub async fn llm_chat_completions(
         Err(e) => {
             let api_err = ApiError::from_gateway(e, rid);
             let st_code = i32::from(api_err.status.as_u16());
-            let is_fail_fast = matches!(st_code, 400 | 403 | 404 | 410);
-            if is_fail_fast {
-                let charged = credit_debit
-                    .entry
-                    .as_ref()
-                    .map(|entry| entry.amount_nano_usd.abs())
-                    .unwrap_or(0);
-                if charged > 0 {
-                    let refund_ref = format!("refund:fail_fast:{}", Uuid::new_v4().simple());
-                    let _ = state
-                        .store
-                        .credit_tenant_balance_idempotent(
-                            &principal.tenant_id,
-                            orbit_core::CreditLedgerKind::Refund,
-                            charged,
-                            Some(&refund_ref),
-                            "Refund fail-fast gateway rejection ($0.00 charged)",
-                            None,
-                            state.ops.clock.now(),
-                        )
-                        .await;
-                }
-            }
+            let is_fail_fast = refund_on_fail_fast(
+                &state,
+                &principal.tenant_id,
+                &credit_debit,
+                api_err.status.as_u16(),
+            )
+            .await;
             let outcome = if st_code == 429 {
                 "rate_limited"
             } else if st_code == 402 {
@@ -787,10 +1062,12 @@ pub async fn llm_chat_completions(
                     created_at: state.ops.clock.now(),
                 })
                 .await;
+            dropin_guard.fail(api_err.body.code.clone()).await;
             return Err(api_err);
         }
     };
 
+    dropin_guard.complete().await;
     let mut resp = Json(proxy_res.body).into_response();
     if let Some(ref proj) = resolved_project {
         if let Ok(val) = axum::http::HeaderValue::from_str(&proj.slug) {
@@ -922,31 +1199,89 @@ pub async fn llm_responses(
     } else {
         None
     };
+    let call_cost = state
+        .ops
+        .credit_pricing_snapshot()
+        .cost_for(orbit_core::MeteredOperation::GatewayCall);
     if let Some(ref proj) = resolved_project {
         let now = state.ops.clock.now();
-        let _ = state
+        if let Err(e) = state
             .store
-            .reserve_project_daily_budget(&principal.tenant_id, &proj.project_id, 0, now)
+            .reserve_project_daily_budget(&principal.tenant_id, &proj.project_id, call_cost, now)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
+        {
+            let api_err = ApiError::from_state(e, rid);
+            let req_model_early = body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            record_project_fail_fast_event(
+                &state,
+                &principal,
+                Some(proj.project_id.clone()),
+                req_model_early,
+                i32::from(api_err.status.as_u16()),
+                &api_err.body.code,
+                if api_err.status == StatusCode::PAYMENT_REQUIRED {
+                    "blocked_budget"
+                } else {
+                    "blocked_config"
+                },
+            )
+            .await;
+            return Err(api_err);
+        }
     }
-    let credit_debit = enforce_and_debit_credits(
+    let mut credit_debit = match enforce_and_debit_credits(
         &state,
         &principal.tenant_id,
         orbit_core::MeteredOperation::GatewayCall,
         "POST /v1/responses",
         rid,
     )
-    .await?;
-    let gw = state.gateway.as_ref().ok_or_else(|| {
-        ApiError::from_state(
+    .await
+    {
+        Ok(debit) => debit,
+        Err(api_err) => {
+            let req_model_early = body
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
+            record_project_fail_fast_event(
+                &state,
+                &principal,
+                resolved_project.as_ref().map(|p| p.project_id.clone()),
+                req_model_early,
+                i32::from(api_err.status.as_u16()),
+                &api_err.body.code,
+                if api_err.status == StatusCode::PAYMENT_REQUIRED {
+                    "blocked_budget"
+                } else {
+                    "blocked_config"
+                },
+            )
+            .await;
+            return Err(api_err);
+        }
+    };
+    let Some(gw) = state.gateway.as_ref() else {
+        let api_err = ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
             rid,
+        );
+        let _ = refund_on_fail_fast(
+            &state,
+            &principal.tenant_id,
+            &credit_debit,
+            api_err.status.as_u16(),
         )
-    })?;
+        .await;
+        return Err(api_err);
+    };
 
     let (task_id, attempt_epoch, is_dropin) =
         resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
+    let dropin_guard = DropinTaskGuard::new(state.clone(), task_id, attempt_epoch, is_dropin);
     let step_key = headers
         .get("x-orbit-step-key")
         .and_then(|v| v.to_str().ok())
@@ -990,7 +1325,7 @@ pub async fn llm_responses(
     };
 
     if wants_stream {
-        let stream_res = gw
+        let stream_res = match gw
             .chat_completions_stream_with_project(
                 LlmProxyRequest {
                     task_id,
@@ -1002,7 +1337,37 @@ pub async fn llm_responses(
                 project_ctx.clone(),
             )
             .await
-            .map_err(|e| ApiError::from_gateway(e, rid))?;
+        {
+            Ok(res) => res,
+            Err(e) => {
+                let api_err = ApiError::from_gateway(e, rid);
+                let is_ff = refund_on_fail_fast(
+                    &state,
+                    &principal.tenant_id,
+                    &credit_debit,
+                    api_err.status.as_u16(),
+                )
+                .await;
+                record_project_fail_fast_event(
+                    &state,
+                    &principal,
+                    resolved_project.as_ref().map(|p| p.project_id.clone()),
+                    body.get("model")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("unknown"),
+                    i32::from(api_err.status.as_u16()),
+                    &api_err.body.code,
+                    if is_ff {
+                        "blocked_config"
+                    } else {
+                        "upstream_error"
+                    },
+                )
+                .await;
+                dropin_guard.fail(api_err.body.code.clone()).await;
+                return Err(api_err);
+            }
+        };
 
         let mut upstream_rx = stream_res.rx;
         let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(32);
@@ -1010,6 +1375,7 @@ pub async fn llm_responses(
         tokio::spawn(async move {
             let mut buf = String::new();
             let mut seq: u64 = 0;
+            let mut failed_reason: Option<String> = None;
             while let Some(item) = upstream_rx.recv().await {
                 match item {
                     Ok(bytes) => {
@@ -1037,6 +1403,7 @@ pub async fn llm_responses(
                                         let sse = format!("event: {ev_name}\ndata: {ev_json}\n\n");
                                         if tx.send(Ok(axum::body::Bytes::from(sse))).await.is_err()
                                         {
+                                            dropin_guard.fail("dropin_client_disconnected").await;
                                             return;
                                         }
                                     }
@@ -1045,10 +1412,16 @@ pub async fn llm_responses(
                         }
                     }
                     Err(err) => {
+                        failed_reason = Some(format!("dropin_stream_error: {err}"));
                         let _ = tx.send(Err(std::io::Error::other(err.to_string()))).await;
-                        return;
+                        break;
                     }
                 }
+            }
+            if let Some(reason) = failed_reason {
+                dropin_guard.fail(reason).await;
+            } else {
+                dropin_guard.complete().await;
             }
         });
 
@@ -1063,10 +1436,31 @@ pub async fn llm_responses(
             header::CACHE_CONTROL,
             axum::http::HeaderValue::from_static("no-cache"),
         );
+        if let Some(ref proj) = resolved_project {
+            if let Ok(val) = axum::http::HeaderValue::from_str(&proj.slug) {
+                resp.headers_mut().insert("x-orbit-project", val);
+            }
+        }
+        if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
+            resp.headers_mut().insert("x-orbit-selected-model", val);
+        }
+        if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_provider) {
+            resp.headers_mut().insert("x-orbit-provider", val);
+        }
         if let Ok(val) =
             axum::http::HeaderValue::from_str(if stream_res.replayed { "true" } else { "false" })
         {
             resp.headers_mut().insert("x-orbit-replayed", val);
+        }
+        if stream_res.replayed {
+            refund_on_replay(
+                &state,
+                &principal.tenant_id,
+                resolved_project.as_ref(),
+                &mut credit_debit,
+                call_cost,
+            )
+            .await;
         }
         stamp_handoff_headers(
             &mut resp,
@@ -1077,7 +1471,7 @@ pub async fn llm_responses(
         return Ok(resp);
     }
 
-    let proxy_res = gw
+    let proxy_res = match gw
         .chat_completions_with_project(
             LlmProxyRequest {
                 task_id,
@@ -1089,8 +1483,51 @@ pub async fn llm_responses(
             project_ctx,
         )
         .await
-        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    {
+        Ok(res) => res,
+        Err(e) => {
+            let api_err = ApiError::from_gateway(e, rid);
+            let is_ff = refund_on_fail_fast(
+                &state,
+                &principal.tenant_id,
+                &credit_debit,
+                api_err.status.as_u16(),
+            )
+            .await;
+            record_project_fail_fast_event(
+                &state,
+                &principal,
+                resolved_project.as_ref().map(|p| p.project_id.clone()),
+                body.get("model")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown"),
+                i32::from(api_err.status.as_u16()),
+                &api_err.body.code,
+                if api_err.status == StatusCode::PAYMENT_REQUIRED {
+                    "blocked_budget"
+                } else if is_ff {
+                    "blocked_config"
+                } else {
+                    "upstream_error"
+                },
+            )
+            .await;
+            dropin_guard.fail(api_err.body.code.clone()).await;
+            return Err(api_err);
+        }
+    };
 
+    dropin_guard.complete().await;
+    if proxy_res.replayed {
+        refund_on_replay(
+            &state,
+            &principal.tenant_id,
+            resolved_project.as_ref(),
+            &mut credit_debit,
+            call_cost,
+        )
+        .await;
+    }
     let responses_body = orbit_core::chat_response_to_responses_body(
         &proxy_res.body,
         &response_id,
@@ -1132,6 +1569,64 @@ pub async fn llm_responses(
     Ok(apply_credit_headers_to_response(resp, &credit_debit))
 }
 
+/// `POST /v1/messages` (and alias `POST /v1/llm/messages`) — Inbound Anthropic Messages API
+/// translator routed through ORBIT's unified `llm_chat_completions` pipeline so auth, project
+/// scoping, key pinning, `X-Orbit-Role`, credit debit/fail-fast refund, `X-Orbit-Step-Key`
+/// replay, and `x-orbit-*` headers stay 100% identical.
+pub async fn llm_anthropic_messages(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> Result<Response, ApiError> {
+    let requested_model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let wants_stream = body.get("stream").and_then(|v| v.as_bool()) == Some(true);
+    let openai_body = orbit_gateway::anthropic::anthropic_to_openai_request(&body);
+
+    let resp = llm_chat_completions(
+        State(state),
+        Extension(principal),
+        headers,
+        Json(openai_body),
+    )
+    .await?;
+
+    if wants_stream {
+        return Ok(resp);
+    }
+
+    let (parts, resp_body) = resp.into_parts();
+    let bytes = axum::body::to_bytes(resp_body, 16 * 1024 * 1024)
+        .await
+        .map_err(|e| ApiError {
+            status: StatusCode::BAD_GATEWAY,
+            body: orbit_protocol::ApiErrorResponse {
+                code: "INTERNAL_ERROR".to_string(),
+                message: format!("failed to read translated gateway response: {e}"),
+                retryable: false,
+                request_id: None,
+                details: None,
+            },
+        })?;
+    let openai_json: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| ApiError::from_state(StateError::Serialization(e), None))?;
+    let anthropic_json =
+        orbit_gateway::anthropic::openai_to_anthropic_response(&openai_json, &requested_model);
+
+    let mut out = Json(anthropic_json).into_response();
+    *out.status_mut() = parts.status;
+    for (k, v) in parts.headers.iter() {
+        if k != header::CONTENT_LENGTH && k != header::CONTENT_TYPE {
+            out.headers_mut().insert(k.clone(), v.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// `POST /v1/embeddings` — Governed OpenAI-compatible embeddings pass-through.
 pub async fn llm_embeddings(
     State(state): State<AppState>,
@@ -1155,15 +1650,24 @@ pub async fn llm_embeddings(
         rid,
     )
     .await?;
-    let gw = state.gateway.as_ref().ok_or_else(|| {
-        ApiError::from_state(
+    let Some(gw) = state.gateway.as_ref() else {
+        let api_err = ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
             rid,
+        );
+        let _ = refund_on_fail_fast(
+            &state,
+            &principal.tenant_id,
+            &credit_debit,
+            api_err.status.as_u16(),
         )
-    })?;
+        .await;
+        return Err(api_err);
+    };
 
-    let (task_id, attempt_epoch, _is_dropin) =
+    let (task_id, attempt_epoch, is_dropin) =
         resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
+    let dropin_guard = DropinTaskGuard::new(state.clone(), task_id, attempt_epoch, is_dropin);
     let step_key = headers
         .get("x-orbit-step-key")
         .and_then(|v| v.to_str().ok())
@@ -1177,7 +1681,7 @@ pub async fn llm_embeddings(
         .map(priority_from_str)
         .unwrap_or(TaskPriority::Normal);
 
-    let proxy_res = gw
+    let proxy_res = match gw
         .embeddings(LlmProxyRequest {
             task_id,
             attempt_epoch,
@@ -1186,8 +1690,16 @@ pub async fn llm_embeddings(
             body,
         })
         .await
-        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    {
+        Ok(res) => res,
+        Err(e) => {
+            let api_err = ApiError::from_gateway(e, rid);
+            dropin_guard.fail(api_err.body.code.clone()).await;
+            return Err(api_err);
+        }
+    };
 
+    dropin_guard.complete().await;
     let mut resp = Json(proxy_res.body).into_response();
     if let Ok(val) =
         axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
@@ -1911,12 +2423,12 @@ pub async fn quarantined_extract(
         rid,
     )
     .await?;
-    let gw = state.gateway.as_ref().ok_or_else(|| {
-        ApiError::from_state(
+    let Some(gw) = state.gateway.as_ref() else {
+        return Err(ApiError::from_state(
             StateError::NotFound("LLM gateway is not configured".into()),
             rid,
-        )
-    })?;
+        ));
+    };
     let resp = gw
         .quarantined_extract(req, OffsetDateTime::now_utc())
         .await

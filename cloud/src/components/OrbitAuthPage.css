@@ -240,6 +240,7 @@
   z-index: 1;
 }
 
+.oap-input-wrap input.oap-input,
 .oap-input {
   width: 100%;
   min-height: 46px;
@@ -252,6 +253,7 @@
   outline: none;
 }
 
+input.oap-input.oap-input--plain,
 .oap-input--plain {
   padding: 0 0.95rem;
 }

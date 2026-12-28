@@ -89,6 +89,10 @@ fn project_to_dto(p: ProjectRecord) -> ProjectDto {
         routing_mode: p.routing_mode.as_str().to_string(),
         pinned_provider_key_ids: p.pinned_provider_key_ids,
         default_model: p.default_model,
+        routing_config: p
+            .routing_config_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok()),
         routing_config_json: p.routing_config_json,
         status: p.status.as_str().to_string(),
         created_at: fmt_ts(p.created_at),
@@ -110,6 +114,59 @@ fn authorize_tenant_scope(
     authorize_action(principal, &target, action)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     Ok(target)
+}
+
+fn reject_project_locked_key(
+    principal: &AuthPrincipal,
+    operation: &str,
+    rid: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if let Some(ref locked) = principal.project_id {
+        let locked_trimmed = locked.as_str().trim();
+        if !locked_trimmed.is_empty() {
+            return Err(ApiError {
+                status: StatusCode::FORBIDDEN,
+                body: ApiErrorResponse::new(
+                    "PROJECT_SCOPE_MISMATCH",
+                    format!(
+                        "Project-locked API key (scoped to '{}') cannot perform workspace-level operation: {}",
+                        locked_trimmed, operation
+                    ),
+                    false,
+                    rid,
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn authorize_project_scope(
+    principal: &AuthPrincipal,
+    project: &ProjectRecord,
+    rid: Option<Uuid>,
+) -> Result<(), ApiError> {
+    if let Some(ref locked) = principal.project_id {
+        let locked_trimmed = locked.as_str().trim();
+        if !locked_trimmed.is_empty()
+            && locked_trimmed != project.project_id
+            && locked_trimmed != project.slug
+        {
+            return Err(ApiError {
+                status: StatusCode::FORBIDDEN,
+                body: ApiErrorResponse::new(
+                    "PROJECT_SCOPE_MISMATCH",
+                    format!(
+                        "API key is scoped to project '{}' and cannot access project '{}'",
+                        locked_trimmed, project.slug
+                    ),
+                    false,
+                    rid,
+                ),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn ledger_entry_to_dto(e: CreditLedgerEntry) -> CreditLedgerEntryDto {
@@ -145,6 +202,7 @@ pub async fn upsert_tenant_provider_key(
     Json(req): Json<UpsertTenantProviderKeyRequest>,
 ) -> Result<Json<TenantProviderKeyMetaDto>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(&principal, "PUT /v1/tenant/provider-keys/{provider}", rid)?;
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let provider_norm = provider.trim().to_ascii_lowercase();
@@ -251,6 +309,11 @@ pub async fn delete_tenant_provider_key(
     headers: HeaderMap,
 ) -> Result<Json<DeleteTenantProviderKeyResponse>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "DELETE /v1/tenant/provider-keys/{provider}",
+        rid,
+    )?;
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let provider_norm = provider.trim().to_ascii_lowercase();
@@ -1545,6 +1608,11 @@ pub async fn create_tenant_provider_key_handler(
     Json(req): Json<CreateNamedProviderKeyRequest>,
 ) -> Result<(StatusCode, Json<TenantProviderKeyMetaDto>), ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "POST /v1/tenants/{tenant_id}/provider-keys",
+        rid,
+    )?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
     let clean_name = validate_key_display_name(&req.name)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
@@ -1706,6 +1774,11 @@ pub async fn update_tenant_provider_key_handler(
     Json(req): Json<UpdateNamedProviderKeyRequest>,
 ) -> Result<Json<TenantProviderKeyMetaDto>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "PATCH /v1/tenants/{tenant_id}/provider-keys/{key_id}",
+        rid,
+    )?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
     let clean_name = req
         .name
@@ -1807,6 +1880,11 @@ pub async fn delete_tenant_provider_key_by_id_handler(
     headers: HeaderMap,
 ) -> Result<Json<DeleteNamedProviderKeyResponse>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "DELETE /v1/tenants/{tenant_id}/provider-keys/{key_id}",
+        rid,
+    )?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
     let deleted = state
         .store
@@ -1831,6 +1909,11 @@ pub async fn reorder_tenant_provider_keys_handler(
     Json(req): Json<ReorderProviderKeysRequest>,
 ) -> Result<Json<ListTenantProviderKeysResponse>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "PUT /v1/tenants/{tenant_id}/provider-keys/order",
+        rid,
+    )?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
     let reordered = state
         .store
@@ -1956,6 +2039,7 @@ pub async fn create_tenant_project_handler(
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<ProjectDto>), ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(&principal, "POST /v1/tenants/{tenant_id}/projects", rid)?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
     let raw_slug = if req.slug.trim().is_empty() {
         orbit_core::slugify_project_name(&req.name)
@@ -1964,7 +2048,19 @@ pub async fn create_tenant_project_handler(
     };
     let slug = validate_project_slug(&raw_slug)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    if let Some(ref cfg_raw) = req.routing_config_json {
+    let routing_config_json = match (req.routing_config_json, req.routing_config) {
+        (Some(raw), _) => Some(raw),
+        (None, Some(val)) if !val.is_null() => Some(serde_json::to_string(&val).map_err(|e| {
+            ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: format!("invalid routing_config: {e}"),
+                }),
+                rid,
+            )
+        })?),
+        _ => None,
+    };
+    if let Some(ref cfg_raw) = routing_config_json {
         serde_json::from_str::<orbit_core::ProjectRoutingConfig>(cfg_raw).map_err(|e| {
             ApiError::from_state(
                 StateError::Core(CoreError::InvalidInput {
@@ -2015,7 +2111,7 @@ pub async fn create_tenant_project_handler(
                     Some(t)
                 }
             }),
-            routing_config_json: req.routing_config_json,
+            routing_config_json,
             now: state.ops.clock.now(),
         })
         .await
@@ -2033,7 +2129,26 @@ pub async fn update_tenant_project_handler(
     Json(req): Json<UpdateProjectRequest>,
 ) -> Result<Json<ProjectDto>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "PATCH /v1/tenants/{tenant_id}/projects/{project_id}",
+        rid,
+    )?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
+    let existing_proj = state
+        .store
+        .get_tenant_project(&tid, &project_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ProjectNotFound {
+                    project_ref: project_id.clone(),
+                }),
+                rid,
+            )
+        })?;
+    authorize_project_scope(&principal, &existing_proj, rid)?;
     let name = req
         .name
         .as_deref()
@@ -2062,7 +2177,20 @@ pub async fn update_tenant_project_handler(
         .map(ProjectStatus::parse)
         .transpose()
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    if let Some(Some(ref cfg_raw)) = req.routing_config_json {
+    let routing_config_json = match (req.routing_config_json, req.routing_config) {
+        (Some(raw), _) => Some(raw),
+        (None, Some(Some(val))) => Some(Some(serde_json::to_string(&val).map_err(|e| {
+            ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: format!("invalid routing_config: {e}"),
+                }),
+                rid,
+            )
+        })?)),
+        (None, Some(None)) => Some(None),
+        (None, None) => None,
+    };
+    if let Some(Some(ref cfg_raw)) = routing_config_json {
         serde_json::from_str::<orbit_core::ProjectRoutingConfig>(cfg_raw).map_err(|e| {
             ApiError::from_state(
                 StateError::Core(CoreError::InvalidInput {
@@ -2095,7 +2223,7 @@ pub async fn update_tenant_project_handler(
                     }
                 })
             }),
-            routing_config_json: req.routing_config_json,
+            routing_config_json,
             status,
             now: state.ops.clock.now(),
         })
@@ -2127,12 +2255,17 @@ pub async fn list_tenant_project_memory_handler(
                 rid,
             )
         })?;
+    authorize_project_scope(&principal, &proj, rid)?;
 
     let prefix = format!("proj:{}:", proj.slug);
     let now = state.ops.clock.now();
     let rows = state
         .store
-        .list_shared_state(None, None, now)
+        .list_shared_state(
+            Some(orbit_core::StateScope::SharedProject),
+            Some(tid.as_str().to_string()),
+            now,
+        )
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
@@ -2199,6 +2332,7 @@ pub async fn upsert_tenant_project_memory_handler(
                 rid,
             )
         })?;
+    authorize_project_scope(&principal, &proj, rid)?;
 
     let prefix = format!("proj:{}:", proj.slug);
     let scoped_key = format!("{prefix}{key_trimmed}");
@@ -2313,13 +2447,18 @@ pub async fn delete_tenant_project_memory_key_handler(
                 rid,
             )
         })?;
+    authorize_project_scope(&principal, &proj, rid)?;
 
     let prefix = format!("proj:{}:", proj.slug);
     let target_key = format!("{prefix}{}", mem_key.trim());
     let now = state.ops.clock.now();
     let rows = state
         .store
-        .list_shared_state(None, None, now)
+        .list_shared_state(
+            Some(orbit_core::StateScope::SharedProject),
+            Some(tid.as_str().to_string()),
+            now,
+        )
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
@@ -2378,12 +2517,17 @@ pub async fn clear_tenant_project_memory_handler(
                 rid,
             )
         })?;
+    authorize_project_scope(&principal, &proj, rid)?;
 
     let prefix = format!("proj:{}:", proj.slug);
     let now = state.ops.clock.now();
     let rows = state
         .store
-        .list_shared_state(None, None, now)
+        .list_shared_state(
+            Some(orbit_core::StateScope::SharedProject),
+            Some(tid.as_str().to_string()),
+            now,
+        )
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
@@ -2436,6 +2580,11 @@ pub async fn delete_tenant_project_handler(
     headers: HeaderMap,
 ) -> Result<Json<DeleteProjectResponse>, ApiError> {
     let rid = req_id(&headers);
+    reject_project_locked_key(
+        &principal,
+        "DELETE /v1/tenants/{tenant_id}/projects/{project_id}",
+        rid,
+    )?;
     let tid = authorize_tenant_scope(&principal, &tenant_id, AuthAction::SubmitTask, rid)?;
     let now = state.ops.clock.now();
 
@@ -2453,6 +2602,7 @@ pub async fn delete_tenant_project_handler(
                 rid,
             )
         })?;
+    authorize_project_scope(&principal, &proj, rid)?;
 
     // 1. Revoke all api_keys scoped to this project immediately.
     if let Ok(keys) = state.store.list_api_keys(&tid).await {
@@ -2467,9 +2617,17 @@ pub async fn delete_tenant_project_handler(
         }
     }
 
-    // 2. Wipe only this project's isolated proj:<slug>: memory entries.
+    // 2. Wipe only this project's isolated proj:<slug>: memory entries scoped to this tenant.
     let prefix = format!("proj:{}:", proj.slug);
-    if let Ok(rows) = state.store.list_shared_state(None, None, now).await {
+    if let Ok(rows) = state
+        .store
+        .list_shared_state(
+            Some(orbit_core::StateScope::SharedProject),
+            Some(tid.as_str().to_string()),
+            now,
+        )
+        .await
+    {
         let caller = orbit_state::StateCallerContext {
             task_id: None,
             attempt_epoch: None,
@@ -3330,6 +3488,7 @@ pub async fn list_project_logs_handler(
                 rid,
             )
         })?;
+    authorize_project_scope(&principal, &proj, rid)?;
 
     let now = state.ops.clock.now();
     let from_ts = now - time::Duration::days(30);

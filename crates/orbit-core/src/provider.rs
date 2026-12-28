@@ -488,6 +488,14 @@ pub fn resolve_provider_and_model(
         Some("cohere")
     } else if lower.starts_with("sonar") {
         Some("perplexity")
+    } else if lower.starts_with("openrouter/")
+        || lower.ends_with(":free")
+        || lower.ends_with(":extended")
+        || lower.ends_with(":nitro")
+        || lower.ends_with(":floor")
+        || lower.ends_with(":online")
+    {
+        Some("openrouter")
     } else {
         None
     };
@@ -515,4 +523,35 @@ pub fn resolve_provider_and_model(
     }
 
     ("default".to_string(), requested_model.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_bare_openrouter_and_variant_slugs_without_prefix() {
+        let providers = builtin_provider_presets();
+        for slug in [
+            "openrouter/free",
+            "openrouter/auto",
+            "recursive/flint-v1.1:free",
+            "liquid/lfm-3-1.7b:free",
+            "meta-llama/llama-3.3-70b-instruct:nitro",
+            "anthropic/claude-3.5-sonnet:online",
+        ] {
+            let (prov, upstream) = resolve_provider_and_model(slug, None, &providers);
+            assert_eq!(prov, "openrouter", "failed to resolve provider for {slug}");
+            assert_eq!(
+                upstream, slug,
+                "upstream model id must stay intact for {slug}"
+            );
+        }
+
+        // Explicit openrouter: prefix strips prefix while preserving openrouter/free upstream id
+        let (prov, upstream) =
+            resolve_provider_and_model("openrouter:openrouter/free", None, &providers);
+        assert_eq!(prov, "openrouter");
+        assert_eq!(upstream, "openrouter/free");
+    }
 }

@@ -136,6 +136,10 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
         capability_ceiling: vec![],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let (st, _): (StatusCode, serde_json::Value) = http_json(
         &client,

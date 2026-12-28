@@ -3610,6 +3610,54 @@ pub(super) fn authorize_cap_in_tx(
     }
 }
 
+pub(super) fn strip_proj_storage_prefix(key: &str) -> Option<&str> {
+    let rest = key.strip_prefix("proj:")?;
+    let colon = rest.find(':')?;
+    let logical = &rest[colon + 1..];
+    if logical.is_empty() {
+        None
+    } else {
+        Some(logical)
+    }
+}
+
+pub(super) fn authorize_state_cap_with_logical_fallback(
+    grants: &CapabilitySet,
+    scope: StateScope,
+    scope_id: &str,
+    stored_key: &str,
+    is_write: bool,
+    now: OffsetDateTime,
+) -> Result<(), StateError> {
+    let (_ns, read_cap, write_cap) = validate_state_key_and_namespace(scope, scope_id, stored_key)?;
+    let stored_cap = if is_write { &write_cap } else { &read_cap };
+    let stored_decision = grants.authorize(stored_cap, now);
+    if matches!(stored_decision, AuthorizationDecision::Allowed { .. }) {
+        return Ok(());
+    }
+    if let Some(logical_key) = strip_proj_storage_prefix(stored_key) {
+        if let Ok((_lns, logical_read, logical_write)) =
+            validate_state_key_and_namespace(scope, scope_id, logical_key)
+        {
+            let logical_cap = if is_write {
+                &logical_write
+            } else {
+                &logical_read
+            };
+            match grants.authorize(logical_cap, now) {
+                AuthorizationDecision::Allowed { .. } => return Ok(()),
+                AuthorizationDecision::Denied { code, reason } => {
+                    return Err(map_cap_denial(&code, reason).into());
+                }
+            }
+        }
+    }
+    match stored_decision {
+        AuthorizationDecision::Allowed { .. } => Ok(()),
+        AuthorizationDecision::Denied { code, reason } => Err(map_cap_denial(&code, reason).into()),
+    }
+}
+
 pub(super) fn map_cap_denial(code: &str, reason: String) -> CoreError {
     match code {
         "CAPABILITY_REVOKED" => CoreError::CapabilityRevoked {
@@ -3796,7 +3844,7 @@ pub(super) async fn apply_state_put_in_tx(
     auth: &ResolvedCaller,
     now: OffsetDateTime,
 ) -> Result<StateWriteTxOutcome, StateError> {
-    let (_ns, _read_cap, write_cap) =
+    let (_ns, _read_cap, _write_cap) =
         validate_state_key_and_namespace(spec.scope, spec.scope_id, spec.key)?;
 
     if let Some(task) = &auth.task {
@@ -3808,7 +3856,14 @@ pub(super) async fn apply_state_put_in_tx(
             }
             .into());
         }
-        authorize_cap_in_tx(auth, &write_cap, now)?;
+        authorize_state_cap_with_logical_fallback(
+            &auth.grants,
+            spec.scope,
+            spec.scope_id,
+            spec.key,
+            true,
+            now,
+        )?;
     }
 
     let existing_row = sqlx::query(
@@ -4165,7 +4220,7 @@ pub(super) async fn apply_state_delete_in_tx(
     auth: &ResolvedCaller,
     now: OffsetDateTime,
 ) -> Result<StateDeleteTxOutcome, StateError> {
-    let (_ns, _read_cap, write_cap) = validate_state_key_and_namespace(scope, scope_id, key)?;
+    let (_ns, _read_cap, _write_cap) = validate_state_key_and_namespace(scope, scope_id, key)?;
     if let Some(task) = &auth.task {
         if task.record.state != TaskState::Running {
             return Err(CoreError::InvalidTransition {
@@ -4175,7 +4230,7 @@ pub(super) async fn apply_state_delete_in_tx(
             }
             .into());
         }
-        authorize_cap_in_tx(auth, &write_cap, now)?;
+        authorize_state_cap_with_logical_fallback(&auth.grants, scope, scope_id, key, true, now)?;
     }
 
     let existing_row = sqlx::query(

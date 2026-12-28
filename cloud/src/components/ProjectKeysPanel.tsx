@@ -256,6 +256,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
           <input
             type="text"
             className="input"
+            aria-label="New project API key label"
             autoFocus
             placeholder="Key label (e.g. Dev Laptop, Prod API)"
             value={newKeyName}
@@ -455,6 +456,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", fontSize: "0.7rem", color: "#8B95A5", cursor: "pointer" }}>
               <input
                 type="checkbox"
+                aria-label="Use ORBIT_API_KEY environment variable in snippets"
                 checked={useEnvVar}
                 onChange={(e) => setUseEnvVar(e.target.checked)}
               />

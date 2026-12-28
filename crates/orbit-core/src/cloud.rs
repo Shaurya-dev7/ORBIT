@@ -1513,10 +1513,12 @@ pub fn resolve_project_route(
 
     // 1. Named Key Shorthand: @<key_alias>/<upstream_model>
     if let Some((alias, upstream_model)) = parse_key_alias_model(requested_model) {
-        let matched_ws = enabled_workspace_keys
-            .iter()
-            .copied()
-            .find(|k| k.name.trim().eq_ignore_ascii_case(&alias) || k.key_id == alias);
+        let alias_slug = slugify_project_name(&alias);
+        let matched_ws = enabled_workspace_keys.iter().copied().find(|k| {
+            k.name.trim().eq_ignore_ascii_case(&alias)
+                || (!alias_slug.is_empty() && slugify_project_name(&k.name) == alias_slug)
+                || k.key_id == alias
+        });
 
         let Some(key) = matched_ws else {
             return Err(GatewayRouteFailure {

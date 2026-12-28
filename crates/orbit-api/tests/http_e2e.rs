@@ -154,6 +154,10 @@ async fn http_e2e_agent_task_idempotency_and_event_timeline() {
         capability_ceiling: vec![],
         default_budget: BudgetLimits::default(),
         checkpoint_schema_version: 1,
+        description: String::new(),
+        skills: Vec::new(),
+        input_schema: None,
+        output_schema: None,
     };
     let (st, agent_resp): (StatusCode, AgentResponse) = http_json(
         &client,

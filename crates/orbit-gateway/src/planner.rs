@@ -718,6 +718,22 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                 });
             }
         }
+        let explicit_model: Option<&str> = planner_cfg
+            .planner_model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(mid) = explicit_model {
+            if let Ok(cap) = Capability::llm(mid, WildcardPolicy::Deny) {
+                let _ = planner_caps.insert(CapabilityGrant {
+                    id: GrantId::from_uuid(Uuid::new_v4()),
+                    capability: cap,
+                    expires_at: exp,
+                    revoked: false,
+                    bound_params: std::collections::BTreeMap::new(),
+                });
+            }
+        }
         if let Some(fixed_id) = fixed_or_fallback_model_ids(&planner_cfg.routing_mode) {
             for mid in fixed_id {
                 if let Ok(cap) = Capability::llm(&mid, WildcardPolicy::Deny) {
@@ -747,13 +763,22 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                 base_max_tokens.saturating_mul(2).min(16_384)
             };
             let planner_task_id = TaskId::from_uuid(Uuid::new_v4());
-            let mut body = json!({
-                "model": "auto",
-                "temperature": 0.0,
-                "max_tokens": max_tokens,
-                "routing_policy": planner_cfg.routing_mode,
-                "messages": messages,
-            });
+            let mut body = if let Some(mid) = explicit_model {
+                json!({
+                    "model": mid,
+                    "temperature": 0.0,
+                    "max_tokens": max_tokens,
+                    "messages": messages,
+                })
+            } else {
+                json!({
+                    "model": "auto",
+                    "temperature": 0.0,
+                    "max_tokens": max_tokens,
+                    "routing_policy": planner_cfg.routing_mode,
+                    "messages": messages,
+                })
+            };
             if self.gateway.should_disable_thinking_on_json() {
                 body["chat_template_kwargs"] = json!({ "enable_thinking": false });
             }

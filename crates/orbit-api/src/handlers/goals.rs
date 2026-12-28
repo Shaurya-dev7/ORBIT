@@ -470,7 +470,7 @@ pub async fn run_goal_handler(
         })
         .await;
 
-    let wf_limits = req.budget_limits.clone().unwrap_or_default();
+    let wf_limits = req.budget_limits.unwrap_or_default();
     state
         .store
         .ensure_workflow(workflow_id, &wf_limits, now)
@@ -714,7 +714,9 @@ pub async fn get_goal_handler(
         .get_goal(&principal.tenant_id, gid)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?
-        .ok_or_else(|| ApiError::from_state(StateError::NotFound(format!("goal {goal_id}")), rid))?;
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::NotFound(format!("goal {goal_id}")), rid)
+        })?;
 
     let now = state.supervisor.clock().now();
     let _ = refresh_goal_status(&state, &mut goal, now).await;

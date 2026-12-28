@@ -215,6 +215,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
             <span>API Key *</span>
             <input
               type="password"
+              autoComplete="off"
               required
               placeholder={providers.find((p) => p.id === keyProvider)?.placeholder ?? "sk-..."}
               value={keySecret}

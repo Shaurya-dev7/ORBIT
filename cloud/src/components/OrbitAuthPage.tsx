@@ -1,9 +1,12 @@
 import React, { useState } from "react";
 import { AtSign, ChevronLeft, Lock } from "lucide-react";
 import {
+  EmailVerificationRequiredError,
+  resendVerificationOtp,
   signInWithEmail,
   signUpWithEmail,
   startSocialSignIn,
+  verifyEmailOtp,
 } from "../lib/neonAuth";
 import "./OrbitAuthPage.css";
 
@@ -31,7 +34,8 @@ export function OrbitAuthPage({
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
-  const [step, setStep] = useState<"email" | "password">("email");
+  const [otpCode, setOtpCode] = useState("");
+  const [step, setStep] = useState<"email" | "password" | "verify_otp">("email");
   const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
   const [showDevBypass, setShowDevBypass] = useState(false);
   const [devEmail, setDevEmail] = useState("");
@@ -108,21 +112,55 @@ export function OrbitAuthPage({
       setErrorMsg("VITE_NEON_AUTH_URL is not configured.");
       return;
     }
-    if (password.length < 8) {
+    if (step === "password" && password.length < 8) {
       setErrorMsg("Password must be at least 8 characters.");
       return;
     }
 
     setBusy(true);
     setErrorMsg(null);
+    setResetMsg(null);
     try {
+      if (step === "verify_otp") {
+        const cleanOtp = otpCode.trim();
+        if (!cleanOtp) {
+          setErrorMsg("Enter the verification code sent to your email.");
+          return;
+        }
+        const verified = await verifyEmailOtp(neonAuthUrl, trimmed, cleanOtp, password || undefined);
+        onAuthenticated(verified.token, verified.email ?? trimmed);
+        return;
+      }
       const result =
         authMode === "signin"
           ? await signInWithEmail(neonAuthUrl, trimmed, password)
           : await signUpWithEmail(neonAuthUrl, fullName, trimmed, password);
       onAuthenticated(result.token, result.email ?? trimmed);
     } catch (err) {
+      if (err instanceof EmailVerificationRequiredError) {
+        setStep("verify_otp");
+        setErrorMsg(null);
+        setResetMsg(
+          `We sent a verification code to ${err.email}. Enter it below to verify your account.`,
+        );
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendOtp = async () => {
+    const trimmed = email.trim();
+    if (!trimmed || !neonAuthUrl) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await resendVerificationOtp(neonAuthUrl, trimmed);
+      setResetMsg(`A fresh verification code was sent to ${trimmed}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not resend verification code.");
     } finally {
       setBusy(false);
     }
@@ -288,6 +326,7 @@ export function OrbitAuthPage({
                       id="oap-password"
                       className="oap-input oap-input--plain"
                       type="password"
+                      autoComplete={authMode === "signin" ? "current-password" : "new-password"}
                       required
                       minLength={8}
                       placeholder="At least 8 characters"
@@ -311,6 +350,17 @@ export function OrbitAuthPage({
                           Forgot password?
                         </button>
                       ) : null}
+                      <button
+                        type="button"
+                        className="oap-text-btn"
+                        onClick={() => {
+                          setStep("verify_otp");
+                          setErrorMsg(null);
+                          setResetMsg("Enter the verification code sent to your email.");
+                        }}
+                      >
+                        Enter code
+                      </button>
                       <button
                         type="button"
                         className="oap-text-btn"
@@ -340,14 +390,79 @@ export function OrbitAuthPage({
                 </>
               )}
 
+              {step === "verify_otp" && (
+                <>
+                  <div>
+                    <label className="oap-field-label" htmlFor="oap-otp">
+                      Email Verification Code
+                    </label>
+                    <input
+                      id="oap-otp"
+                      className="oap-input oap-input--plain"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      autoFocus
+                      required
+                      placeholder="Enter 6-digit code"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      style={{ letterSpacing: "0.22em", fontSize: "1.05rem" }}
+                    />
+                  </div>
+
+                  <div className="oap-mode-row">
+                    <span>Already verified?</span>
+                    <div style={{ display: "flex", gap: "0.75rem", alignItems: "center" }}>
+                      <button
+                        type="button"
+                        className="oap-text-btn"
+                        onClick={() => void handleResendOtp()}
+                        disabled={busy}
+                      >
+                        Resend code
+                      </button>
+                      <button
+                        type="button"
+                        className="oap-text-btn"
+                        onClick={() => {
+                          setStep("password");
+                          setAuthMode("signin");
+                          setErrorMsg(null);
+                        }}
+                      >
+                        Back to Sign In
+                      </button>
+                    </div>
+                  </div>
+                  {resetMsg ? (
+                    <div
+                      role="status"
+                      style={{
+                        fontSize: "0.82rem",
+                        color: "#4ADE80",
+                        background: "rgba(74, 222, 128, 0.08)",
+                        border: "1px solid rgba(74, 222, 128, 0.28)",
+                        borderRadius: 8,
+                        padding: "0.55rem 0.75rem",
+                      }}
+                    >
+                      {resetMsg}
+                    </div>
+                  ) : null}
+                </>
+              )}
+
               <button type="submit" className="oap-oauth-btn" disabled={busy}>
                 {busy
                   ? "Connecting..."
                   : step === "email"
                     ? "Continue With Email"
-                    : authMode === "signin"
-                      ? "Sign In With Email"
-                      : "Create Account With Email"}
+                    : step === "verify_otp"
+                      ? "Verify Code & Continue"
+                      : authMode === "signin"
+                        ? "Sign In With Email"
+                        : "Create Account With Email"}
               </button>
             </form>
 

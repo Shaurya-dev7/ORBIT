@@ -13,10 +13,12 @@ const extraGraphNodes = [
 
 const tocItems = [
   { id: "error-search-panel", label: "Filter & Search" },
-  { id: "PROVIDER_KEY_MISSING", label: "PROVIDER_KEY_MISSING" },
-  { id: "PROJECT_KEY_NOT_PINNED", label: "PROJECT_KEY_NOT_PINNED" },
-  { id: "ROLE_NOT_MAPPED", label: "ROLE_NOT_MAPPED" },
-  { id: "HANDOFF_RUN_NOT_FOUND", label: "HANDOFF_RUN_NOT_FOUND" },
+  { id: "provider-key-missing", label: "PROVIDER_KEY_MISSING" },
+  { id: "project-key-not-pinned", label: "PROJECT_KEY_NOT_PINNED" },
+  { id: "project-scope-mismatch", label: "PROJECT_SCOPE_MISMATCH" },
+  { id: "role-not-mapped", label: "ROLE_NOT_MAPPED" },
+  { id: "handoff-run-not-found", label: "HANDOFF_RUN_NOT_FOUND" },
+  { id: "velocity-watchdog-tripped", label: "VELOCITY_WATCHDOG_TRIPPED" },
   { id: "outcome-unknown", label: "OUTCOME_UNKNOWN" },
   { id: "stale-epoch", label: "STALE_EPOCH" },
   { id: "tenant-credits-exhausted", label: "TENANT_CREDITS_EXHAUSTED" },
@@ -99,6 +101,9 @@ const tocItems = [
       >
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
           <span id={err.code} class="sr-only" aria-hidden="true"></span>
+          {err.legacyAliases?.map((alias) => (
+            <span id={alias} class="sr-only" aria-hidden="true"></span>
+          ))}
           <div style="display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap;">
             <span class="mono" style="font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 4px; background: var(--bg-trench); border: 1px solid var(--border-strong); color: var(--docs-accent);">
               HTTP {err.httpStatus}
