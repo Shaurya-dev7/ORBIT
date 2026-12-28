@@ -50,6 +50,9 @@ site/dist/
 
 # Local runtime & report artifacts
 .orbit-data/
+.orbit-data.bak-*
+.playwright-mcp/
+*.log
 sdk/python/.orbit-data/
 target/*_report*.json
 
