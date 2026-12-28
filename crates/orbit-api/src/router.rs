@@ -761,6 +761,9 @@ pub fn build_router(state: AppState) -> Router {
                     HeaderName::from_static("x-orbit-task-id"),
                     HeaderName::from_static("x-orbit-attempt-epoch"),
                     HeaderName::from_static("x-orbit-step-key"),
+                    HeaderName::from_static("x-orbit-provider-key"),
+                    HeaderName::from_static("x-orbit-provider"),
+                    HeaderName::from_static("x-orbit-provider-keys"),
                 ])
                 .allow_credentials(false);
             router = router.layer(cors);

@@ -17,6 +17,7 @@ pub mod compaction;
 pub mod context_builder;
 pub mod dag;
 pub mod effect;
+pub mod ephemeral;
 pub mod error;
 pub mod event;
 pub mod goal;
@@ -117,6 +118,13 @@ pub use dag::{
 };
 pub use effect::{
     verify_idempotent_lookup, EffectRecord, EffectResolutionSource, EffectStatus, EffectTransition,
+};
+pub use ephemeral::{
+    evaluate_ephemeral_key_policy, normalize_ephemeral_provider_slug,
+    parse_ephemeral_provider_keys, redact_ephemeral_secrets, EphemeralKeyError,
+    EphemeralProviderKeys, EphemeralRouteDecision, EphemeralSecret,
+    MAX_EPHEMERAL_KEYS_HEADER_BYTES, MAX_EPHEMERAL_KEY_BYTES, MAX_EPHEMERAL_KEY_ENTRIES,
+    MAX_PROVIDER_SLUG_LEN,
 };
 pub use error::CoreError;
 pub use event::{EventKind, EventRecord};
