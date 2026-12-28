@@ -671,6 +671,13 @@ pub async fn llm_chat_completions(
         resolve_gateway_project(&state, &principal, &headers, &body, rid).await?;
     let role_header = extract_role_header(&headers);
     let context_from = extract_context_from_header(&headers, rid)?;
+    let ephemeral_keys = extract_ephemeral_keys(&headers, rid)?;
+    let raw_requested_model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let locked_project_id_ctx = if principal.auth_method != orbit_core::AuthMethod::Local {
         principal
             .project_id
@@ -783,20 +790,6 @@ pub async fn llm_chat_completions(
         return Err(api_err);
     };
 
-    let ephemeral_keys = match extract_ephemeral_keys(&headers, rid) {
-        Ok(k) => k,
-        Err(api_err) => {
-            let _ = refund_on_fail_fast(
-                &state,
-                &principal.tenant_id,
-                &credit_debit,
-                api_err.status.as_u16(),
-            )
-            .await;
-            return Err(api_err);
-        }
-    };
-
     let (task_id, attempt_epoch, is_dropin) =
         resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
     let dropin_guard = DropinTaskGuard::new(state.clone(), task_id, attempt_epoch, is_dropin);
@@ -818,6 +811,7 @@ pub async fn llm_chat_completions(
             locked_project_id: locked_project_id_ctx.clone(),
             is_dropin_carrier: is_dropin,
             ephemeral_keys,
+            raw_requested_model,
         })
     } else {
         None
@@ -1257,6 +1251,7 @@ pub async fn llm_responses(
         resolve_gateway_project(&state, &principal, &headers, &body, rid).await?;
     let role_header = extract_role_header(&headers);
     let context_from = extract_context_from_header(&headers, rid)?;
+    let ephemeral_keys = extract_ephemeral_keys(&headers, rid)?;
     let locked_project_id_ctx = if principal.auth_method != orbit_core::AuthMethod::Local {
         principal
             .project_id
@@ -1363,6 +1358,12 @@ pub async fn llm_responses(
 
     let mut chat_body = orbit_core::responses_request_to_chat_body(&body)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let raw_requested_model = chat_body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     apply_project_default_model(
         &mut chat_body,
         resolved_project.as_ref(),
@@ -1370,19 +1371,6 @@ pub async fn llm_responses(
     );
     let wants_stream = chat_body.get("stream").and_then(|v| v.as_bool()) == Some(true);
     let response_id = format!("resp_{}", Uuid::new_v4().simple());
-    let ephemeral_keys = match extract_ephemeral_keys(&headers, rid) {
-        Ok(k) => k,
-        Err(api_err) => {
-            let _ = refund_on_fail_fast(
-                &state,
-                &principal.tenant_id,
-                &credit_debit,
-                api_err.status.as_u16(),
-            )
-            .await;
-            return Err(api_err);
-        }
-    };
     let project_ctx = if is_dropin
         || resolved_project.is_some()
         || role_header.is_some()
@@ -1400,6 +1388,7 @@ pub async fn llm_responses(
             locked_project_id: locked_project_id_ctx.clone(),
             is_dropin_carrier: is_dropin,
             ephemeral_keys,
+            raw_requested_model,
         })
     } else {
         None
@@ -1728,6 +1717,23 @@ pub async fn llm_embeddings(
     )
     .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let _ = enforce_runtime_license(&state, rid).await?;
+    let resolved_project =
+        resolve_gateway_project(&state, &principal, &headers, &body, rid).await?;
+    let locked_project_id_ctx = if principal.auth_method != orbit_core::AuthMethod::Local {
+        principal
+            .project_id
+            .as_ref()
+            .map(|p| p.as_str().to_string())
+    } else {
+        None
+    };
+    let ephemeral_keys = extract_ephemeral_keys(&headers, rid)?;
+    let raw_requested_model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
     let credit_debit = enforce_and_debit_credits(
         &state,
         &principal.tenant_id,
@@ -1767,23 +1773,17 @@ pub async fn llm_embeddings(
         .map(priority_from_str)
         .unwrap_or(TaskPriority::Normal);
 
-    let ephemeral_keys = match extract_ephemeral_keys(&headers, rid) {
-        Ok(k) => k,
-        Err(api_err) => {
-            let _ = refund_on_fail_fast(
-                &state,
-                &principal.tenant_id,
-                &credit_debit,
-                api_err.status.as_u16(),
-            )
-            .await;
-            return Err(api_err);
-        }
-    };
-    let emb_project_ctx = if ephemeral_keys.is_some() {
+    let emb_project_ctx = if ephemeral_keys.is_some() || resolved_project.is_some() {
         Some(orbit_gateway::ProjectDispatchContext {
-            ephemeral_keys,
+            project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
+            pinned_provider_key_ids: resolved_project
+                .as_ref()
+                .and_then(|p| p.pinned_provider_key_ids.clone()),
+            project: resolved_project,
+            locked_project_id: locked_project_id_ctx,
             is_dropin_carrier: is_dropin,
+            ephemeral_keys,
+            raw_requested_model,
             ..Default::default()
         })
     } else {

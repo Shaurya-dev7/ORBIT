@@ -90,7 +90,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
           return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${base}",\n  apiKey: "${keyToken}",\n  defaultHeaders: {\n    "X-Orbit-Provider-Key": process.env.OPENAI_API_KEY ?? "",\n    "X-Orbit-Provider": "openai",\n    // Optional multi-provider failover map (max 8 entries):\n    // "X-Orbit-Provider-Keys": JSON.stringify({ openai: process.env.OPENAI_API_KEY }),\n  },\n});`;
         }
         if (codeLang === "curl") {
-          return `curl -X POST "${base}/chat/completions" \\\n  -H "Authorization: Bearer ${keyToken}" \\\n  -H "X-Orbit-Provider-Key: $OPENAI_API_KEY" \\\n  -H "X-Orbit-Provider: openai" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${modelName}","messages":[{"role":"user","content":"Hello"}]}'`;
+          return `curl -X POST "${base}/chat/completions" \\\n  -H "Authorization: Bearer ${keyToken}" \\\n  -H "X-Orbit-Provider-Key: $OPENAI_API_KEY" \\\n  -H "X-Orbit-Provider: openai" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`;
         }
         return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}",\n    api_key="${keyToken}",\n    default_headers={\n        "X-Orbit-Provider-Key": os.environ["OPENAI_API_KEY"],\n        "X-Orbit-Provider": "openai",\n        # Optional multi-provider failover map (max 8 entries):\n        # "X-Orbit-Provider-Keys": '{"openai":"' + os.environ["OPENAI_API_KEY"] + '"}',\n    },\n)`;
       }
@@ -539,7 +539,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             </div>
             {providerKeyMode === "ephemeral" && (
               <div className="mono" style={{ fontSize: "0.69rem", color: "#8B95A5" }}>
-                Your provider key travels in RAM per request and is never stored, cached, or logged by ORBIT (projects with pinned Vault keys reject ephemeral headers).
+                Your provider key travels in RAM per request and is never stored, cached, or logged by ORBIT (projects with pinned Vault keys reject ephemeral headers unless model override is enabled).
               </div>
             )}
           </div>

@@ -591,15 +591,36 @@ async fn ephemeral_keys_work_without_vault_zero_persistence_redaction_and_breake
         Some("ephemeral:openrouter")
     );
 
-    // 6. Zero persistence proof: scan raw SQLite file bytes
-    let db_bytes = std::fs::read(&rig.db_path).expect("read sqlite db");
-    let db_lossy = String::from_utf8_lossy(&db_bytes);
-    for s in [secret, bad_secret, fail_key, ok_key] {
-        assert!(
-            !db_lossy.contains(s),
-            "raw ephemeral secret persisted in DB!"
-        );
+    // 6. Zero persistence proof: scan raw SQLite file bytes AND WAL/SHM sidecars
+    for ext in ["", "-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{ext}", rig.db_path.display()));
+        if let Ok(bytes) = std::fs::read(&p) {
+            let lossy = String::from_utf8_lossy(&bytes);
+            for s in [secret, bad_secret, fail_key, ok_key] {
+                assert!(
+                    !lossy.contains(s),
+                    "raw ephemeral secret persisted in {}!",
+                    p.display()
+                );
+            }
+        }
     }
+
+    // 6b. Unknown provider must NOT fall back to default OpenAI endpoint (CWE-201)
+    let (st, _, body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "private-unregistered"),
+        ],
+        Some(json!({ "model": "auto", "messages": [{ "role": "user", "content": "hi" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body).contains("EPHEMERAL_PROVIDER_UNKNOWN"));
 
     // 7. Pinning guard: project with pinned Vault key rejects ephemeral header with 403
     let tid = TenantId::new(&rig.tenant_id).unwrap();

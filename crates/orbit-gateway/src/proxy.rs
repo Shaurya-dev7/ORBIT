@@ -88,6 +88,7 @@ pub struct ProjectDispatchContext {
     pub locked_project_id: Option<String>,
     pub is_dropin_carrier: bool,
     pub ephemeral_keys: Option<orbit_core::EphemeralProviderKeys>,
+    pub raw_requested_model: Option<String>,
 }
 
 fn redact_with_ephemeral(
@@ -95,14 +96,49 @@ fn redact_with_ephemeral(
     text: &str,
     ephemeral: Option<&orbit_core::EphemeralProviderKeys>,
 ) -> String {
-    let base = vault.redact(text);
-    if let Some(ek) = ephemeral {
+    // Run longest-first ephemeral secret redaction BEFORE Vault prefix redaction so keys
+    // containing prefix-terminating delimiters (e.g. `+suffix`) are scrubbed completely.
+    let pre = if let Some(ek) = ephemeral {
         let secrets = ek.secret_values();
         if !secrets.is_empty() {
-            return orbit_core::redact_ephemeral_secrets(&base, &secrets);
+            orbit_core::redact_ephemeral_secrets(text, &secrets)
+        } else {
+            text.to_string()
         }
+    } else {
+        text.to_string()
+    };
+    vault.redact(&pre)
+}
+
+fn unknown_ephemeral_provider_err(provider: &str) -> GatewayError {
+    GatewayError::Configuration {
+        status: 400,
+        body: Box::new(orbit_protocol::GatewayErrorResponse {
+            error: orbit_protocol::GatewayErrorBody {
+                error_type: "orbit_configuration_error".to_string(),
+                code: "EPHEMERAL_PROVIDER_UNKNOWN".to_string(),
+                param: "X-Orbit-Provider".to_string(),
+                message: format!(
+                    "Provider '{provider}' is not registered; refusing to forward ephemeral key to a default endpoint."
+                ),
+                retryable: false,
+                details: orbit_protocol::GatewayErrorDetails {
+                    requested_model: String::new(),
+                    resolved_provider: provider.to_string(),
+                    project: None,
+                    available_providers: Vec::new(),
+                    available_key_names: Vec::new(),
+                    pinned_key_names: Vec::new(),
+                    configured_roles: Vec::new(),
+                    suggested_fixes: vec![
+                        "Use a registered provider slug (e.g. openai, openrouter, anthropic).".to_string(),
+                    ],
+                    docs_url: "/docs/errors/#EPHEMERAL_PROVIDER_UNKNOWN".to_string(),
+                },
+            },
+        }),
     }
-    base
 }
 
 fn project_allows_model_override(proj_opt: Option<&orbit_core::ProjectRecord>) -> bool {
@@ -2906,11 +2942,15 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 .and_then(|p| p.pinned_provider_key_ids.as_ref())
                 .is_some_and(|ids| !ids.is_empty());
             let allow_override = project_allows_model_override(proj_opt);
-            let raw_requested_model = req
-                .body
-                .get("model")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
+            let raw_requested_model = project_ctx
+                .as_ref()
+                .and_then(|c| c.raw_requested_model.as_deref())
+                .or_else(|| {
+                    req.body
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
                 .unwrap_or(&primary_model);
             match orbit_core::evaluate_ephemeral_key_policy(
                 ek,
@@ -2951,38 +2991,46 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             let (primary_provider, primary_upstream_model) =
                 resolve_provider_and_model(&primary_model, reg_model, &providers);
             let mut eph_last_err: Option<(u16, String)> = None;
+            let mut unknown_provider_seen: Option<String> = None;
             for (k_idx, prov_slug) in eph_providers.iter().enumerate() {
                 let Some(eph_secret) = ek.key_for_provider(prov_slug) else {
                     continue;
                 };
-                let cand_spec = providers.iter().find(|p| p.provider_id == *prov_slug);
-                let (cand_base_url, cand_protocol, cand_auth, cand_headers, cand_quirks) =
-                    if let Some(p) = cand_spec {
-                        (
-                            p.base_url.clone(),
-                            p.protocol,
-                            p.auth_scheme.clone(),
-                            p.default_headers.clone(),
-                            p.quirks.clone(),
-                        )
-                    } else {
-                        (
-                            self.config.upstream_url.clone(),
-                            ProviderProtocol::OpenAiCompatible,
-                            ProviderAuthScheme::Bearer,
-                            std::collections::BTreeMap::new(),
-                            ProviderQuirks::default(),
-                        )
-                    };
+                let Some(p) = providers.iter().find(|p| p.provider_id == *prov_slug) else {
+                    // CWE-201 guard: never forward an ephemeral key for an unknown provider slug
+                    // to `self.config.upstream_url` (which may belong to another vendor).
+                    unknown_provider_seen = Some(prov_slug.clone());
+                    continue;
+                };
+                let (cand_base_url, cand_protocol, cand_auth, cand_headers, cand_quirks) = (
+                    p.base_url.clone(),
+                    p.protocol,
+                    p.auth_scheme.clone(),
+                    p.default_headers.clone(),
+                    p.quirks.clone(),
+                );
 
-                let cand_upstream_model = if *prov_slug == primary_provider {
-                    primary_upstream_model.clone()
-                } else {
+                // CWE-863 guard: select replacement models strictly from the authorized
+                // `candidate_chain` (filtered by task grants & enabled status).
+                let (cand_catalog_model, cand_upstream_model) = if *prov_slug == primary_provider {
+                    (primary_model.clone(), primary_upstream_model.clone())
+                } else if let Some(cm) = candidate_chain.iter().find(|cid| {
                     catalog_models
                         .iter()
-                        .find(|m| m.provider == *prov_slug)
-                        .map(|m| m.model_id.clone())
-                        .unwrap_or_else(|| primary_upstream_model.clone())
+                        .any(|m| m.model_id == **cid && m.provider == *prov_slug && m.enabled)
+                }) {
+                    let spec = catalog_models.iter().find(|m| m.model_id == *cm);
+                    let up = spec
+                        .and_then(|m| m.upstream_model_id.clone())
+                        .unwrap_or_else(|| cm.clone());
+                    (cm.clone(), up)
+                } else if let Some(cm) = candidate_chain.iter().find(|cid| {
+                    let (rp, _) = resolve_provider_and_model(cid, None, &providers);
+                    rp == *prov_slug
+                }) {
+                    (cm.clone(), cm.clone())
+                } else {
+                    continue;
                 };
 
                 let (target_url, outbound_body) = match cand_protocol {
@@ -3043,6 +3091,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     }
                 }
 
+                self.shaper
+                    .acquire(
+                        prov_slug,
+                        &cand_upstream_model,
+                        req.priority,
+                        est_total_tokens,
+                    )
+                    .await;
                 let resp_res = http_req.send().await;
                 latency_ms = start.elapsed().as_millis() as u64;
                 attempted_any_provider = true;
@@ -3070,7 +3126,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 decision_fallback_used = true;
                             }
                             active_provider = prov_slug.clone();
-                            active_model = primary_model.clone();
+                            active_model = cand_catalog_model;
                             selected_provider_used = Some(prov_slug.clone());
                             selected_key_name =
                                 Some(orbit_core::EphemeralProviderKeys::display_label(prov_slug));
@@ -3107,8 +3163,10 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             truncate_str(&redacted_msg, 512)
                         );
                         eph_last_err = Some((status, summary.clone()));
-                        let can_failover_status =
-                            matches!(status, 401 | 402 | 408 | 429 | 500 | 502 | 503 | 504 | 529);
+                        let can_failover_status = matches!(
+                            status,
+                            401 | 402 | 403 | 408 | 429 | 500 | 502 | 503 | 504 | 529
+                        );
                         if !can_failover_status {
                             last_err = Some((status, summary, false));
                             caller_fault_abort = true;
@@ -3135,6 +3193,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     "all_ephemeral_providers_exhausted",
                 )
                 .await;
+                if let (None, Some(unknown_p)) = (&eph_last_err, unknown_provider_seen) {
+                    return Err(unknown_ephemeral_provider_err(&unknown_p));
+                }
                 let (st, reason) = eph_last_err.unwrap_or_else(|| {
                     (
                         502,
@@ -3391,8 +3452,10 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             truncate_str(&redacted_msg, 512)
                         );
                         named_last_err = Some((status, summary.clone()));
-                        let can_failover_status =
-                            matches!(status, 401 | 402 | 408 | 429 | 500 | 502 | 503 | 504 | 529);
+                        let can_failover_status = matches!(
+                            status,
+                            401 | 402 | 403 | 408 | 429 | 500 | 502 | 503 | 504 | 529
+                        );
                         if !can_failover_status {
                             last_err = Some((status, summary, false));
                             caller_fault_abort = true;
@@ -3818,7 +3881,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
 
         // 8. Redact secrets, evaluate post-response self-healing, meter usage, settle budget
-        let redacted_text = self.vault.redact(&raw_text);
+        let redacted_text = redact_with_ephemeral(&self.vault, &raw_text, ephemeral_ref);
         let mut parsed_json: serde_json::Value =
             serde_json::from_str(&redacted_text).map_err(StateError::Serialization)?;
 
@@ -4734,7 +4797,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         let (cand_provider, cand_upstream_model) =
             resolve_provider_and_model(&requested_model, reg_model, &providers);
         let cand_spec = providers.iter().find(|p| p.provider_id == cand_provider);
-        let (cand_base_url, cand_auth, cand_headers) = if let Some(p) = cand_spec {
+        let (mut cand_base_url, mut cand_auth, mut cand_headers) = if let Some(p) = cand_spec {
             (
                 p.base_url.clone(),
                 p.auth_scheme.clone(),
@@ -4793,11 +4856,6 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             )
             .await;
 
-        let target_url = format!("{}/embeddings", cand_base_url.trim_end_matches('/'));
-        let mut http_req = self.http.post(&target_url).json(&upstream_body);
-        for (hk, hv) in &cand_headers {
-            http_req = http_req.header(hk.as_str(), hv.as_str());
-        }
         let ephemeral_ref = project_ctx
             .as_ref()
             .and_then(|c| c.ephemeral_keys.as_ref())
@@ -4805,6 +4863,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         let mut eph_key_name_used: Option<String> = None;
         let mut eph_provider_used: Option<String> = None;
         let mut used_ephemeral = false;
+        let mut eph_secret_to_apply: Option<(ProviderAuthScheme, String)> = None;
         if let Some(ek) = ephemeral_ref {
             let resolved_prov_opt = if cand_provider == "default" {
                 None
@@ -4816,25 +4875,30 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 .and_then(|p| p.pinned_provider_key_ids.as_ref())
                 .is_some_and(|ids| !ids.is_empty());
             let allow_override = project_allows_model_override(proj_opt);
+            let raw_req_model = project_ctx
+                .as_ref()
+                .and_then(|c| c.raw_requested_model.as_deref())
+                .unwrap_or(&requested_model);
             match orbit_core::evaluate_ephemeral_key_policy(
                 ek,
-                &requested_model,
+                raw_req_model,
                 resolved_prov_opt,
                 has_pinned_vault_keys,
                 allow_override,
             ) {
                 Ok(orbit_core::EphemeralRouteDecision::UseProvider(p)) => {
                     if let Some(sec) = ek.key_for_provider(&p) {
-                        match &cand_auth {
-                            ProviderAuthScheme::None => {}
-                            ProviderAuthScheme::Bearer => {
-                                http_req = http_req.bearer_auth(sec.expose_secret());
-                            }
-                            ProviderAuthScheme::ApiKeyHeader { header_name } => {
-                                http_req =
-                                    http_req.header(header_name.as_str(), sec.expose_secret());
-                            }
-                        }
+                        let Some(pspec) = providers.iter().find(|ps| ps.provider_id == p) else {
+                            res_guard.disarm();
+                            let mut b = self.budget.lock().await;
+                            let _ = b.release(res_id);
+                            return Err(unknown_ephemeral_provider_err(&p));
+                        };
+                        cand_base_url = pspec.base_url.clone();
+                        cand_auth = pspec.auth_scheme.clone();
+                        cand_headers = pspec.default_headers.clone();
+                        eph_secret_to_apply =
+                            Some((cand_auth.clone(), sec.expose_secret().to_string()));
                         eph_key_name_used =
                             Some(orbit_core::EphemeralProviderKeys::display_label(&p));
                         eph_provider_used = Some(p);
@@ -4844,16 +4908,18 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 Ok(orbit_core::EphemeralRouteDecision::RouteAcrossProviders(ps)) => {
                     if let Some(p) = ps.first() {
                         if let Some(sec) = ek.key_for_provider(p) {
-                            match &cand_auth {
-                                ProviderAuthScheme::None => {}
-                                ProviderAuthScheme::Bearer => {
-                                    http_req = http_req.bearer_auth(sec.expose_secret());
-                                }
-                                ProviderAuthScheme::ApiKeyHeader { header_name } => {
-                                    http_req =
-                                        http_req.header(header_name.as_str(), sec.expose_secret());
-                                }
-                            }
+                            let Some(pspec) = providers.iter().find(|ps| ps.provider_id == *p)
+                            else {
+                                res_guard.disarm();
+                                let mut b = self.budget.lock().await;
+                                let _ = b.release(res_id);
+                                return Err(unknown_ephemeral_provider_err(p));
+                            };
+                            cand_base_url = pspec.base_url.clone();
+                            cand_auth = pspec.auth_scheme.clone();
+                            cand_headers = pspec.default_headers.clone();
+                            eph_secret_to_apply =
+                                Some((cand_auth.clone(), sec.expose_secret().to_string()));
                             eph_key_name_used =
                                 Some(orbit_core::EphemeralProviderKeys::display_label(p));
                             eph_provider_used = Some(p.clone());
@@ -4870,7 +4936,22 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
             }
         }
-        if !used_ephemeral {
+        let target_url = format!("{}/embeddings", cand_base_url.trim_end_matches('/'));
+        let mut http_req = self.http.post(&target_url).json(&upstream_body);
+        for (hk, hv) in &cand_headers {
+            http_req = http_req.header(hk.as_str(), hv.as_str());
+        }
+        if let Some((auth_scheme, secret_val)) = eph_secret_to_apply {
+            match auth_scheme {
+                ProviderAuthScheme::None => {}
+                ProviderAuthScheme::Bearer => {
+                    http_req = http_req.bearer_auth(secret_val);
+                }
+                ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                    http_req = http_req.header(header_name, secret_val);
+                }
+            }
+        } else if !used_ephemeral {
             http_req = self
                 .apply_provider_auth(http_req, &tenant_id, &cand_provider, &cand_auth)
                 .await?;
@@ -5693,11 +5774,15 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 .and_then(|p| p.pinned_provider_key_ids.as_ref())
                 .is_some_and(|ids| !ids.is_empty());
             let allow_override = project_allows_model_override(proj_opt);
-            let raw_requested_model = req
-                .body
-                .get("model")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
+            let raw_requested_model = project_ctx
+                .as_ref()
+                .and_then(|c| c.raw_requested_model.as_deref())
+                .or_else(|| {
+                    req.body
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                })
                 .unwrap_or(&primary_model);
             match orbit_core::evaluate_ephemeral_key_policy(
                 ek,
@@ -5708,6 +5793,19 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             ) {
                 Ok(orbit_core::EphemeralRouteDecision::UseProvider(p)) => {
                     if let Some(sec) = ek.key_for_provider(&p) {
+                        if !providers.iter().any(|ps| ps.provider_id == p) {
+                            res_guard.disarm();
+                            self.release_and_audit(
+                                res_id,
+                                wf_id,
+                                req.task_id,
+                                req.attempt_epoch,
+                                exec_mode,
+                                "EPHEMERAL_PROVIDER_UNKNOWN",
+                            )
+                            .await;
+                            return Err(unknown_ephemeral_provider_err(&p));
+                        }
                         stream_named_secret = Some((
                             p.clone(),
                             zeroize::Zeroizing::new(sec.expose_secret().to_string()),
@@ -5719,22 +5817,50 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     }
                 }
                 Ok(orbit_core::EphemeralRouteDecision::RouteAcrossProviders(ps)) => {
-                    if let Some(p) = ps.first() {
-                        if let Some(sec) = ek.key_for_provider(p) {
-                            stream_named_secret = Some((
-                                p.clone(),
-                                zeroize::Zeroizing::new(sec.expose_secret().to_string()),
-                            ));
-                            stream_key_name_used =
-                                Some(orbit_core::EphemeralProviderKeys::display_label(p));
-                            is_ephemeral_stream = true;
-                            let cand = catalog_models
-                                .iter()
-                                .find(|m| m.provider == *p)
-                                .map(|m| m.model_id.clone())
-                                .unwrap_or_else(|| primary_model.clone());
-                            ephemeral_stream_override_candidates = Some(vec![cand]);
+                    let mut cands: Vec<String> = Vec::new();
+                    let mut unknown_p: Option<String> = None;
+                    for p in &ps {
+                        if !providers.iter().any(|spec| spec.provider_id == *p) {
+                            unknown_p = Some(p.clone());
+                            continue;
                         }
+                        if ek.key_for_provider(p).is_none() {
+                            continue;
+                        }
+                        if let Some(cm) = candidate_chain.iter().find(|cid| {
+                            catalog_models
+                                .iter()
+                                .any(|m| m.model_id == **cid && m.provider == *p && m.enabled)
+                        }) {
+                            if !cands.contains(cm) {
+                                cands.push(cm.clone());
+                            }
+                        } else if let Some(cm) = candidate_chain.iter().find(|cid| {
+                            let (rp, _) = resolve_provider_and_model(cid, None, &providers);
+                            rp == *p
+                        }) {
+                            if !cands.contains(cm) {
+                                cands.push(cm.clone());
+                            }
+                        }
+                    }
+                    if cands.is_empty() {
+                        if let Some(up) = unknown_p {
+                            res_guard.disarm();
+                            self.release_and_audit(
+                                res_id,
+                                wf_id,
+                                req.task_id,
+                                req.attempt_epoch,
+                                exec_mode,
+                                "EPHEMERAL_PROVIDER_UNKNOWN",
+                            )
+                            .await;
+                            return Err(unknown_ephemeral_provider_err(&up));
+                        }
+                    } else {
+                        is_ephemeral_stream = true;
+                        ephemeral_stream_override_candidates = Some(cands);
                     }
                 }
                 Ok(orbit_core::EphemeralRouteDecision::NotApplicable) => {}
@@ -5985,7 +6111,24 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             for (hk, hv) in &cand_headers {
                 http_req = http_req.header(hk.as_str(), hv.as_str());
             }
-            http_req = if let Some((ref np, ref ns)) = stream_named_secret {
+            http_req = if is_ephemeral_stream {
+                if let Some(sec) =
+                    ephemeral_stream_ref.and_then(|ek| ek.key_for_provider(&cand_provider))
+                {
+                    stream_key_name_used = Some(orbit_core::EphemeralProviderKeys::display_label(
+                        &cand_provider,
+                    ));
+                    match &cand_auth {
+                        ProviderAuthScheme::Bearer => http_req.bearer_auth(sec.expose_secret()),
+                        ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                            http_req.header(header_name.as_str(), sec.expose_secret())
+                        }
+                        ProviderAuthScheme::None => http_req,
+                    }
+                } else {
+                    continue;
+                }
+            } else if let Some((ref np, ref ns)) = stream_named_secret {
                 if *np == cand_provider {
                     match &cand_auth {
                         ProviderAuthScheme::Bearer => http_req.bearer_auth(ns.as_str()),
@@ -6039,6 +6182,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     let run_id_clone = run_id.clone();
                     let tenant_id_clone = tenant_id.clone();
                     let project_ctx_clone = project_ctx.clone();
+                    let stream_key_name_used_clone = stream_key_name_used.clone();
                     let context_applied_clone = context_applied.clone();
                     let context_taint_clone = context_taint.clone();
                     let req_digest_clone = req_digest.clone();
@@ -6525,7 +6669,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             &tenant_id_clone,
                             req.task_id,
                             project_ctx_clone.as_ref(),
-                            None,
+                            stream_key_name_used_clone,
                             active_provider.clone(),
                             active_model.clone(),
                             context_applied_clone,
