@@ -47,6 +47,8 @@ struct MockState {
     hits: AtomicUsize,
     fail_next_503_for_auth: tokio::sync::Mutex<Option<String>>,
     echo_secret_401_for_auth: tokio::sync::Mutex<Option<String>>,
+    truncate_remaining_for_auth: tokio::sync::Mutex<Option<(String, usize)>>,
+    auth_history: tokio::sync::Mutex<Vec<String>>,
     last_auth: tokio::sync::Mutex<Option<String>>,
 }
 
@@ -63,6 +65,18 @@ async fn mock_chat(
         .unwrap_or("")
         .to_string();
     *st.last_auth.lock().await = Some(auth.clone());
+    st.auth_history.lock().await.push(auth.clone());
+
+    let mut force_truncate = false;
+    {
+        let mut trunc = st.truncate_remaining_for_auth.lock().await;
+        if let Some((ref target, ref mut rem)) = *trunc {
+            if auth.contains(target.as_str()) && *rem > 0 {
+                *rem -= 1;
+                force_truncate = true;
+            }
+        }
+    }
 
     if let Some(ref target) = *st.echo_secret_401_for_auth.lock().await {
         if auth.contains(target.as_str()) {
@@ -112,6 +126,29 @@ async fn mock_chat(
             StatusCode::OK,
             [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
             sse,
+        )
+            .into_response();
+    }
+
+    if force_truncate {
+        let model_echo = body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        let secret_echo = auth.strip_prefix("Bearer ").unwrap_or(&auth);
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "id": "chatcmpl-eph-trunc",
+                "object": "chat.completion",
+                "model": model_echo,
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": format!("partial {secret_echo}") },
+                    "finish_reason": "length"
+                }],
+                "usage": { "prompt_tokens": 6, "completion_tokens": 16, "total_tokens": 22 }
+            })),
         )
             .into_response();
     }
@@ -214,6 +251,8 @@ async fn setup() -> Rig {
         hits: AtomicUsize::new(0),
         fail_next_503_for_auth: tokio::sync::Mutex::new(None),
         echo_secret_401_for_auth: tokio::sync::Mutex::new(None),
+        truncate_remaining_for_auth: tokio::sync::Mutex::new(None),
+        auth_history: tokio::sync::Mutex::new(Vec::new()),
         last_auth: tokio::sync::Mutex::new(None),
     });
 
@@ -663,4 +702,173 @@ async fn ephemeral_keys_work_without_vault_zero_persistence_redaction_and_breake
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     assert!(String::from_utf8_lossy(&body).contains("EPHEMERAL_KEY_DISALLOWED_BY_PINNING"));
+}
+
+#[tokio::test]
+async fn watchdog_retry_reuses_ephemeral_key_without_vault_or_persistence() {
+    let rig = setup().await;
+    let auth = format!("Bearer {}", rig.admin_key);
+    let eph_secret = "opaque-watchdog-ephemeral-secret-424242";
+    let t0 = OffsetDateTime::now_utc();
+    let tid = TenantId::new(&rig.tenant_id).unwrap();
+
+    // Create a real running task with llm:* so both calls share the same watchdog trajectory.
+    let mut caps = orbit_core::CapabilitySet::new();
+    caps.insert(orbit_core::CapabilityGrant {
+        id: orbit_core::GrantId::from_uuid(Uuid::new_v4()),
+        capability: orbit_core::Capability::Llm { model: "*".into() },
+        expires_at: t0 + time::Duration::days(1),
+        revoked: false,
+        bound_params: Default::default(),
+    })
+    .unwrap();
+    let agent_id = orbit_core::AgentId::from_uuid(Uuid::new_v4());
+    rig.store
+        .register_agent(&orbit_core::AgentSpec {
+            agent_id,
+            version: "1.0.0".into(),
+            name: "eph-watchdog-agent".into(),
+            runtime: "mock".into(),
+            entrypoint: "echo".into(),
+            capability_ceiling: caps.clone(),
+            default_budget: orbit_core::BudgetLimits::default(),
+            checkpoint_schema_version: 1,
+            status: orbit_core::AgentStatus::Active,
+            created_at: t0,
+        })
+        .await
+        .unwrap();
+    rig.store
+        .set_agent_tenant(agent_id, "1.0.0", &tid)
+        .await
+        .unwrap();
+    let (st_t, _, created_task_bytes) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/tasks",
+        &[("authorization", &auth)],
+        Some(json!({
+            "workflow_id": Uuid::new_v4(),
+            "agent_id": agent_id.to_string(),
+            "agent_version": "1.0.0",
+            "input": {},
+            "idempotency_key": format!("ik-{}", Uuid::new_v4()),
+            "requested_capabilities": [{
+                "grant_id": Uuid::new_v4(),
+                "capability": { "kind": "llm", "model": "*" },
+                "expires_at": (t0 + time::Duration::days(1)).format(&time::format_description::well_known::Rfc3339).unwrap()
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_t,
+        StatusCode::CREATED,
+        "create task failed: {}",
+        String::from_utf8_lossy(&created_task_bytes)
+    );
+    let created_task: Value = serde_json::from_slice(&created_task_bytes).unwrap();
+    let task_id_str = created_task["task_id"].as_str().unwrap().to_string();
+    let task_id = orbit_core::TaskId::from_uuid(Uuid::parse_str(&task_id_str).unwrap());
+    rig.store
+        .transition_task(
+            task_id,
+            orbit_core::TaskTransitionTrigger::Dispatched,
+            Some(orbit_core::AttemptEpoch::new(0)),
+            t0,
+        )
+        .await
+        .unwrap();
+
+    // Watchdog default truncation_threshold = 2: first two responses return finish_reason="length",
+    // triggering AutoBoostMaxTokens self-healing retry (3rd upstream request).
+    *rig.mock.truncate_remaining_for_auth.lock().await = Some((eph_secret.to_string(), 2));
+    rig.mock.auth_history.lock().await.clear();
+
+    let (st1, _, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-task-id", &task_id_str),
+            ("x-orbit-attempt-epoch", "1"),
+            ("x-orbit-provider-key", eph_secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "max_tokens": 32,
+            "messages": [{ "role": "user", "content": "write a detailed answer" }]
+        })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+
+    let (st2, hdrs2, body2) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-task-id", &task_id_str),
+            ("x-orbit-attempt-epoch", "1"),
+            ("x-orbit-provider-key", eph_secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "max_tokens": 32,
+            "messages": [{ "role": "user", "content": "write a detailed answer" }]
+        })),
+    )
+    .await;
+    assert_eq!(
+        st2,
+        StatusCode::OK,
+        "body: {}",
+        String::from_utf8_lossy(&body2)
+    );
+    assert_eq!(
+        hdrs2
+            .get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openai")
+    );
+
+    // Watchdog retry MUST have hit upstream 3 times (2 truncated + 1 AutoBoost retry),
+    // every attempt carrying the exact ephemeral credential.
+    let expected_auth = format!("Bearer {eph_secret}");
+    let history = rig.mock.auth_history.lock().await.clone();
+    assert_eq!(
+        history.len(),
+        3,
+        "expected 3 upstream calls (2 truncated + 1 watchdog retry), got {}",
+        history.len()
+    );
+    for (idx, seen) in history.iter().enumerate() {
+        assert_eq!(seen, &expected_auth, "attempt {idx} lost ephemeral auth");
+    }
+
+    // Response text and SQLite (.db / -wal / -shm) must contain zero occurrences of raw secret.
+    let resp_text = String::from_utf8_lossy(&body2);
+    assert!(
+        resp_text.contains("ephemeral ok"),
+        "expected healed output: {resp_text}"
+    );
+    assert!(
+        !resp_text.contains(eph_secret),
+        "raw ephemeral secret leaked in response: {resp_text}"
+    );
+    for ext in ["", "-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{ext}", rig.db_path.display()));
+        if let Ok(bytes) = std::fs::read(&p) {
+            let lossy = String::from_utf8_lossy(&bytes);
+            assert!(
+                !lossy.contains(eph_secret),
+                "raw ephemeral secret persisted in {}!",
+                p.display()
+            );
+        }
+    }
 }

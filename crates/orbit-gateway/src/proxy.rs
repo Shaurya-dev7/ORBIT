@@ -2902,6 +2902,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             String,
             String,
             bool,
+            Option<orbit_core::EphemeralSecret>,
         );
         let mut winning_dispatch: Option<WinningDispatch> = None;
         let mut selected_provider_used: Option<String> = None;
@@ -3144,6 +3145,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cand_upstream_model,
                                 cand_quirks.disable_thinking_on_json
                                     || should_disable_thinking_for_url(&cand_base_url),
+                                Some(eph_secret.clone()),
                             ));
                             break;
                         }
@@ -3435,6 +3437,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 cand_upstream_model,
                                 cand_quirks.disable_thinking_on_json
                                     || should_disable_thinking_for_url(&cand_base_url),
+                                None,
                             ));
                             break;
                         }
@@ -3693,6 +3696,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                         cand_upstream_model.clone(),
                                         cand_quirks.disable_thinking_on_json
                                             || should_disable_thinking_for_url(&cand_base_url),
+                                        None,
                                     ));
                                     break;
                                 }
@@ -3921,7 +3925,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             had_tool_calls,
             truncated_or_context_overflow: truncated,
             current_max_tokens: u32::try_from(max_out_tokens).ok(),
-            normalized_text: Some(raw_text.clone()),
+            normalized_text: Some(redacted_text.clone()),
             state_digest: None,
         };
 
@@ -3956,6 +3960,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     ref t_prov,
                     ref t_up_model,
                     t_disable_thinking,
+                    ref t_ephemeral_secret,
                 )) = winning_dispatch
                 {
                     let mut retry_body = upstream_body.clone();
@@ -3995,9 +4000,20 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     for (hk, hv) in t_headers {
                         retry_req = retry_req.header(hk.as_str(), hv.as_str());
                     }
-                    retry_req = self
-                        .apply_provider_auth(retry_req, &tenant_id, t_prov, t_auth)
-                        .await?;
+                    retry_req = if let Some(ref eph_sec) = t_ephemeral_secret {
+                        match t_auth {
+                            ProviderAuthScheme::None => retry_req,
+                            ProviderAuthScheme::Bearer => {
+                                retry_req.bearer_auth(eph_sec.expose_secret())
+                            }
+                            ProviderAuthScheme::ApiKeyHeader { header_name } => {
+                                retry_req.header(header_name.as_str(), eph_sec.expose_secret())
+                            }
+                        }
+                    } else {
+                        self.apply_provider_auth(retry_req, &tenant_id, t_prov, t_auth)
+                            .await?
+                    };
                     if let Ok(resp) = retry_req.send().await {
                         if resp.status().is_success() {
                             if let Ok(rt) = resp.text().await {
@@ -4016,7 +4032,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     }
                                     ProviderProtocol::OpenAiCompatible => rt,
                                 };
-                                let redacted_rt = self.vault.redact(&normalized_rt);
+                                let redacted_rt = redact_with_ephemeral(
+                                    &self.vault,
+                                    &normalized_rt,
+                                    ephemeral_ref,
+                                );
                                 if let Ok(rj) =
                                     serde_json::from_str::<serde_json::Value>(&redacted_rt)
                                 {
