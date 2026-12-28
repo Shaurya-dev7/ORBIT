@@ -38,7 +38,7 @@ jobs:
     env:
       ORBIT_TEST_POSTGRES_URL: postgres://orbit:orbit_ci_password@127.0.0.1:5432/orbit
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run Postgres unit tests

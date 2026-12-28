@@ -28,7 +28,7 @@ jobs:
       ORBIT_S3_SECRET_ACCESS_KEY: orbitcisecret123
       ORBIT_S3_ALLOW_HTTP: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Start RustFS S3 server and create test bucket
