@@ -643,7 +643,10 @@ fn extract_inventory_identifiers(
     if !prefixes.is_empty() {
         for word in text.split_whitespace() {
             let clean = word.trim_matches(|c: char| {
-                matches!(c, '[' | ']' | '(' | ')' | ',' | '.' | ';' | '"' | '\'')
+                matches!(
+                    c,
+                    '[' | ']' | '(' | ')' | ',' | '.' | ';' | ':' | '"' | '\''
+                )
             });
             if let Some((pfx, rest)) = clean.split_once(':') {
                 if !rest.is_empty()

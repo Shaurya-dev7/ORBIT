@@ -91,6 +91,8 @@ jobs:
           wait-for-schema: 30
           checks: 'not_a_server_error'
           max-examples: 15
+          # Exclude infinite SSE streams, destructive admin routes, and stateful MCP JSON-RPC.
+          args: '--exclude-path-regex ^/v1/(events/stream|admin/.*|mcp)$'
 
       - name: Stop orbitd
         if: always()
