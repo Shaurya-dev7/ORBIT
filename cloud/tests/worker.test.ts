@@ -2447,6 +2447,9 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
           "x-orbit-attempt-epoch": "2",
           "x-orbit-step-key": "chaos_step_1_llm",
           "x-orbit-priority": "high",
+          "x-orbit-provider-key": "sk-ephemeral-local-only-test",
+          "x-orbit-provider": "openai",
+          "x-orbit-provider-keys": '{"openai":"sk-ephemeral-map-1","openrouter":"sk-or-map-2"}',
         },
         body: JSON.stringify({ model: "nvidia/llama-3.3-70b-instruct", messages: [] }),
       }),
@@ -2466,6 +2469,11 @@ describe("ORBIT Cloud Worker BFF & Webhooks", () => {
     expect(last.headers.get("x-orbit-attempt-epoch")).toBe("2");
     expect(last.headers.get("x-orbit-step-key")).toBe("chaos_step_1_llm");
     expect(last.headers.get("x-orbit-priority")).toBe("high");
+    expect(last.headers.get("x-orbit-provider-key")).toBe("sk-ephemeral-local-only-test");
+    expect(last.headers.get("x-orbit-provider")).toBe("openai");
+    expect(last.headers.get("x-orbit-provider-keys")).toBe(
+      '{"openai":"sk-ephemeral-map-1","openrouter":"sk-or-map-2"}',
+    );
 
     // 5. Anthropic SDK POST /api/v1/messages with x-api-key: orb_proj_... forwards cleanly
     const msgRes = await handleCloudRequest(

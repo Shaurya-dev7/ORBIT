@@ -415,6 +415,51 @@ fn extract_role_header(headers: &HeaderMap) -> Option<String> {
         .map(ToString::to_string)
 }
 
+fn extract_ephemeral_keys(
+    headers: &HeaderMap,
+    rid: Option<Uuid>,
+) -> Result<Option<orbit_core::EphemeralProviderKeys>, ApiError> {
+    let raw_key = headers
+        .get("x-orbit-provider-key")
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| orbit_core::EphemeralKeyError::InvalidKey)
+        })
+        .transpose()
+        .map_err(|e| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            body: ApiErrorResponse::new(e.code(), e.to_string(), false, rid),
+        })?;
+    let raw_provider = headers
+        .get("x-orbit-provider")
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| orbit_core::EphemeralKeyError::InvalidKey)
+        })
+        .transpose()
+        .map_err(|e| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            body: ApiErrorResponse::new(e.code(), e.to_string(), false, rid),
+        })?;
+    let raw_keys_json = headers
+        .get("x-orbit-provider-keys")
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| orbit_core::EphemeralKeyError::InvalidKeyMap)
+        })
+        .transpose()
+        .map_err(|e| ApiError {
+            status: StatusCode::BAD_REQUEST,
+            body: ApiErrorResponse::new(e.code(), e.to_string(), false, rid),
+        })?;
+    orbit_core::parse_ephemeral_provider_keys(raw_key, raw_provider, raw_keys_json).map_err(|e| {
+        ApiError {
+            status: StatusCode::from_u16(e.status_code()).unwrap_or(StatusCode::BAD_REQUEST),
+            body: ApiErrorResponse::new(e.code(), e.to_string(), false, rid),
+        }
+    })
+}
+
 fn extract_context_from_header(
     headers: &HeaderMap,
     rid: Option<Uuid>,
@@ -738,6 +783,20 @@ pub async fn llm_chat_completions(
         return Err(api_err);
     };
 
+    let ephemeral_keys = match extract_ephemeral_keys(&headers, rid) {
+        Ok(k) => k,
+        Err(api_err) => {
+            let _ = refund_on_fail_fast(
+                &state,
+                &principal.tenant_id,
+                &credit_debit,
+                api_err.status.as_u16(),
+            )
+            .await;
+            return Err(api_err);
+        }
+    };
+
     let (task_id, attempt_epoch, is_dropin) =
         resolve_task_or_dropin_context(&state, &principal, &headers, rid).await?;
     let dropin_guard = DropinTaskGuard::new(state.clone(), task_id, attempt_epoch, is_dropin);
@@ -746,6 +805,7 @@ pub async fn llm_chat_completions(
         || resolved_project.is_some()
         || role_header.is_some()
         || !context_from.is_empty()
+        || ephemeral_keys.is_some()
     {
         Some(orbit_gateway::ProjectDispatchContext {
             project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
@@ -757,6 +817,7 @@ pub async fn llm_chat_completions(
             context_from: context_from.clone(),
             locked_project_id: locked_project_id_ctx.clone(),
             is_dropin_carrier: is_dropin,
+            ephemeral_keys,
         })
     } else {
         None
@@ -898,6 +959,11 @@ pub async fn llm_chat_completions(
         }
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
             resp.headers_mut().insert("x-orbit-selected-model", val);
+        }
+        if let Some(ref key_name) = stream_res.key_name_used {
+            if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
+                resp.headers_mut().insert("x-orbit-selected-key-name", val);
+            }
         }
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_provider) {
             resp.headers_mut().insert("x-orbit-provider", val);
@@ -1304,10 +1370,24 @@ pub async fn llm_responses(
     );
     let wants_stream = chat_body.get("stream").and_then(|v| v.as_bool()) == Some(true);
     let response_id = format!("resp_{}", Uuid::new_v4().simple());
+    let ephemeral_keys = match extract_ephemeral_keys(&headers, rid) {
+        Ok(k) => k,
+        Err(api_err) => {
+            let _ = refund_on_fail_fast(
+                &state,
+                &principal.tenant_id,
+                &credit_debit,
+                api_err.status.as_u16(),
+            )
+            .await;
+            return Err(api_err);
+        }
+    };
     let project_ctx = if is_dropin
         || resolved_project.is_some()
         || role_header.is_some()
         || !context_from.is_empty()
+        || ephemeral_keys.is_some()
     {
         Some(orbit_gateway::ProjectDispatchContext {
             project_id: resolved_project.as_ref().map(|p| p.project_id.clone()),
@@ -1319,6 +1399,7 @@ pub async fn llm_responses(
             context_from: context_from.clone(),
             locked_project_id: locked_project_id_ctx.clone(),
             is_dropin_carrier: is_dropin,
+            ephemeral_keys,
         })
     } else {
         None
@@ -1443,6 +1524,11 @@ pub async fn llm_responses(
         }
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
             resp.headers_mut().insert("x-orbit-selected-model", val);
+        }
+        if let Some(ref key_name) = stream_res.key_name_used {
+            if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
+                resp.headers_mut().insert("x-orbit-selected-key-name", val);
+            }
         }
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_provider) {
             resp.headers_mut().insert("x-orbit-provider", val);
@@ -1681,19 +1767,51 @@ pub async fn llm_embeddings(
         .map(priority_from_str)
         .unwrap_or(TaskPriority::Normal);
 
-    let proxy_res = match gw
-        .embeddings(LlmProxyRequest {
-            task_id,
-            attempt_epoch,
-            step_key,
-            priority,
-            body,
+    let ephemeral_keys = match extract_ephemeral_keys(&headers, rid) {
+        Ok(k) => k,
+        Err(api_err) => {
+            let _ = refund_on_fail_fast(
+                &state,
+                &principal.tenant_id,
+                &credit_debit,
+                api_err.status.as_u16(),
+            )
+            .await;
+            return Err(api_err);
+        }
+    };
+    let emb_project_ctx = if ephemeral_keys.is_some() {
+        Some(orbit_gateway::ProjectDispatchContext {
+            ephemeral_keys,
+            is_dropin_carrier: is_dropin,
+            ..Default::default()
         })
+    } else {
+        None
+    };
+    let proxy_res = match gw
+        .embeddings_with_project(
+            LlmProxyRequest {
+                task_id,
+                attempt_epoch,
+                step_key,
+                priority,
+                body,
+            },
+            emb_project_ctx,
+        )
         .await
     {
         Ok(res) => res,
         Err(e) => {
             let api_err = ApiError::from_gateway(e, rid);
+            let _ = refund_on_fail_fast(
+                &state,
+                &principal.tenant_id,
+                &credit_debit,
+                api_err.status.as_u16(),
+            )
+            .await;
             dropin_guard.fail(api_err.body.code.clone()).await;
             return Err(api_err);
         }
@@ -1701,6 +1819,11 @@ pub async fn llm_embeddings(
 
     dropin_guard.complete().await;
     let mut resp = Json(proxy_res.body).into_response();
+    if let Some(ref key_name) = proxy_res.key_name_used {
+        if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
+            resp.headers_mut().insert("x-orbit-selected-key-name", val);
+        }
+    }
     if let Ok(val) =
         axum::http::HeaderValue::from_str(if proxy_res.replayed { "true" } else { "false" })
     {

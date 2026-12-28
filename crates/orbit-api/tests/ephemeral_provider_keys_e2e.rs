@@ -1,0 +1,645 @@
+//! E2E tests for Dual-Mode Ephemeral Local `.env` Provider Key Pass-Through.
+//!
+//! Guarantees ($0, local mock upstream):
+//! 1. With 0 saved Vault keys and `require_tenant_byok = true`, ephemeral keys succeed on
+//!    non-streaming & streaming `/v1/chat/completions`, `/v1/responses`, `/v1/messages`,
+//!    and `/v1/embeddings`, returning `X-Orbit-Selected-Key-Name: ephemeral:<provider>`.
+//! 2. Zero persistence: raw ephemeral secrets appear 0 times in the SQLite DB file bytes.
+//! 3. Error redaction: upstream `401` echoing the secret is scrubbed with `[REDACTED]`.
+//! 4. Multi-tenant circuit-breaker DoS guard: bad ephemeral `401` never trips the shared
+//!    provider circuit breaker so a subsequent valid request immediately returns `200`.
+//! 5. Pinning guard: projects with pinned Vault keys + `allow_model_override: false`
+//!    fail fast with `403 EPHEMERAL_KEY_DISALLOWED_BY_PINNING`.
+//! 6. Multi-provider failover: `X-Orbit-Provider-Keys` fails over on `503` -> `200`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use axum::http::HeaderMap;
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
+use http_body_util::{BodyExt, Full};
+use hyper::body::Bytes;
+use hyper::{Method, Request, StatusCode};
+use hyper_util::client::legacy::Client;
+use hyper_util::rt::TokioExecutor;
+use orbit_api::{build_router, AppState, AuthConfig, AuthMode, OidcConfig, OpsRuntimeState};
+use orbit_core::{
+    OrbitClock, ProjectRoutingConfig, ProviderAuthScheme, ProviderProtocol, ProviderQuirks,
+    ProviderSpec, Role, TenantId, TenantQuota, TenantRecord, TenantStatus, VirtualClock,
+};
+use orbit_gateway::{
+    GatewayConfig, LlmGateway, PricingTable, ProviderHealthRegistry, RateLimitConfig,
+    RateLimitShaper, SecretVault,
+};
+use orbit_state::{ArtifactStore, CreateApiKeyParams, LocalArtifactStore, SqliteStore, StateStore};
+use orbit_worker::{default_ipc_address, Supervisor, SupervisorConfig};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+struct MockState {
+    hits: AtomicUsize,
+    fail_next_503_for_auth: tokio::sync::Mutex<Option<String>>,
+    echo_secret_401_for_auth: tokio::sync::Mutex<Option<String>>,
+    last_auth: tokio::sync::Mutex<Option<String>>,
+}
+
+async fn mock_chat(
+    axum::extract::State(st): axum::extract::State<Arc<MockState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    st.hits.fetch_add(1, Ordering::SeqCst);
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
+        .unwrap_or("")
+        .to_string();
+    *st.last_auth.lock().await = Some(auth.clone());
+
+    if let Some(ref target) = *st.echo_secret_401_for_auth.lock().await {
+        if auth.contains(target.as_str()) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": { "message": format!("bad key provided: {target}") } })),
+            )
+                .into_response();
+        }
+    }
+
+    if let Some(ref target) = *st.fail_next_503_for_auth.lock().await {
+        if auth.contains(target.as_str()) {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": { "message": "primary overloaded" } })),
+            )
+                .into_response();
+        }
+    }
+
+    let model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let wants_stream = body.get("stream").and_then(|v| v.as_bool()) == Some(true);
+
+    if wants_stream {
+        let sse = format!(
+            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "id": "chatcmpl-eph-stream",
+                "object": "chat.completion.chunk",
+                "model": model,
+                "choices": [{ "index": 0, "delta": { "role": "assistant", "content": "hi" }, "finish_reason": null }]
+            }),
+            json!({
+                "id": "chatcmpl-eph-stream",
+                "object": "chat.completion.chunk",
+                "model": model,
+                "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7 }
+            })
+        );
+        return (
+            StatusCode::OK,
+            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+            sse,
+        )
+            .into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "id": "chatcmpl-eph",
+            "object": "chat.completion",
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": "ephemeral ok" },
+                "finish_reason": "stop"
+            }],
+            "usage": { "prompt_tokens": 6, "completion_tokens": 3, "total_tokens": 9 }
+        })),
+    )
+        .into_response()
+}
+
+async fn mock_embeddings(
+    axum::extract::State(st): axum::extract::State<Arc<MockState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    st.hits.fetch_add(1, Ordering::SeqCst);
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    *st.last_auth.lock().await = Some(auth);
+    let model = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("text-embedding-3-small")
+        .to_string();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "object": "list",
+            "data": [{ "object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3] }],
+            "model": model,
+            "usage": { "prompt_tokens": 4, "total_tokens": 4 }
+        })),
+    )
+        .into_response()
+}
+
+async fn send_req(
+    base_url: &str,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let client = Client::builder(TokioExecutor::new()).build_http();
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(format!("{base_url}{path}"));
+    for (k, v) in headers {
+        builder = builder.header(*k, *v);
+    }
+    let req = if let Some(b) = body {
+        builder = builder.header("content-type", "application/json");
+        builder
+            .body(Full::new(Bytes::from(serde_json::to_vec(&b).unwrap())))
+            .unwrap()
+    } else {
+        builder.body(Full::new(Bytes::new())).unwrap()
+    };
+    let resp = client.request(req).await.unwrap();
+    let status = resp.status();
+    let resp_headers = resp.headers().clone();
+    let bytes = resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
+    (status, resp_headers, bytes)
+}
+
+struct Rig {
+    _dir: TempDir,
+    db_path: PathBuf,
+    base_url: String,
+    tenant_id: String,
+    admin_key: String,
+    mock: Arc<MockState>,
+    store: Arc<dyn StateStore>,
+    health: Arc<ProviderHealthRegistry>,
+}
+
+async fn setup() -> Rig {
+    let dir = TempDir::new().unwrap();
+    let mock = Arc::new(MockState {
+        hits: AtomicUsize::new(0),
+        fail_next_503_for_auth: tokio::sync::Mutex::new(None),
+        echo_secret_401_for_auth: tokio::sync::Mutex::new(None),
+        last_auth: tokio::sync::Mutex::new(None),
+    });
+
+    let up_router = Router::new()
+        .route("/v1/chat/completions", post(mock_chat))
+        .route("/v1/embeddings", post(mock_embeddings))
+        .with_state(Arc::clone(&mock));
+    let up_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(up_listener, up_router).await.unwrap();
+    });
+    let up_base = format!("http://{up_addr}/v1");
+
+    let db_path = dir.path().join("orbit_eph.db");
+    let store: Arc<dyn StateStore> = Arc::new(SqliteStore::connect(&db_path, false).await.unwrap());
+    let artifacts: Arc<dyn ArtifactStore> = Arc::new(LocalArtifactStore::new(dir.path()));
+
+    let t0 = OffsetDateTime::now_utc();
+    let clock_dyn: Arc<dyn OrbitClock> = Arc::new(VirtualClock::new(t0));
+    let master_key = [0x66u8; 32];
+    let health =
+        Arc::new(ProviderHealthRegistry::new(Default::default()).with_clock(clock_dyn.clone()));
+
+    let gw = Arc::new(
+        LlmGateway::new(
+            Arc::clone(&store),
+            GatewayConfig {
+                upstream_url: up_base.clone(),
+                ..Default::default()
+            },
+            Arc::new(SecretVault::new()),
+            Arc::new(RateLimitShaper::new(RateLimitConfig::default())),
+            PricingTable::default(),
+        )
+        .unwrap()
+        .with_vault_master_key(Some(master_key))
+        .with_require_tenant_byok(true)
+        .with_health_registry(Arc::clone(&health)),
+    );
+
+    for pid in ["openai", "openrouter"] {
+        store
+            .upsert_provider(
+                &TenantId::default_tenant(),
+                &ProviderSpec {
+                    provider_id: pid.into(),
+                    display_name: pid.into(),
+                    base_url: up_base.clone(),
+                    env_api_key_names: vec![],
+                    secret_prefixes: vec![],
+                    protocol: ProviderProtocol::OpenAiCompatible,
+                    auth_scheme: ProviderAuthScheme::Bearer,
+                    default_headers: BTreeMap::new(),
+                    quirks: ProviderQuirks::default(),
+                    default_rpm: None,
+                    default_tpm: None,
+                    enabled: true,
+                    builtin: false,
+                },
+                t0,
+            )
+            .await
+            .unwrap();
+    }
+    for (mid, prov) in [("gpt-4o-mini", "openai"), ("openrouter/free", "openrouter")] {
+        store
+            .register_model(
+                &orbit_core::ModelSpec {
+                    model_id: mid.into(),
+                    provider: prov.into(),
+                    display_name: mid.into(),
+                    upstream_model_id: Some(mid.into()),
+                    cost_tier: orbit_core::ModelCostTier::Standard,
+                    capabilities: vec![],
+                    context_window_tokens: 128_000,
+                    input_nano_usd_per_token: 100,
+                    output_nano_usd_per_token: 200,
+                    expected_latency_ms: 500,
+                    health: orbit_core::ModelHealthStatus::Healthy,
+                    enabled: true,
+                },
+                t0,
+            )
+            .await
+            .unwrap();
+    }
+
+    let tenant_id = "t_eph_test".to_string();
+    let tid = TenantId::new(&tenant_id).unwrap();
+    store
+        .create_tenant(&TenantRecord {
+            tenant_id: tid.clone(),
+            display_name: "Ephemeral Test".into(),
+            status: TenantStatus::Active,
+            quota: TenantQuota::default(),
+            created_at: t0,
+        })
+        .await
+        .unwrap();
+    store
+        .credit_tenant_balance_idempotent(
+            &tid,
+            orbit_core::CreditLedgerKind::StarterGrant,
+            50_000_000_000,
+            Some("eph-seed"),
+            "seed credits",
+            Some(true),
+            t0,
+        )
+        .await
+        .unwrap();
+
+    let (admin_key, pfx, hash) = orbit_api::auth::generate_orbit_api_key();
+    store
+        .create_api_key(CreateApiKeyParams {
+            key_id: Uuid::new_v4(),
+            tenant_id: tid,
+            name: "eph-admin".into(),
+            key_prefix: pfx,
+            key_suffix: None,
+            encrypted_secret_blob: None,
+            key_hash_sha256: hash,
+            roles: vec![Role::Admin],
+            project_id: None,
+            expires_at: None,
+            created_at: t0,
+        })
+        .await
+        .unwrap();
+
+    let sup_cfg = SupervisorConfig::new(
+        dir.path().join("mock-worker"),
+        default_ipc_address(dir.path(), Uuid::new_v4()),
+    );
+    let supervisor = Supervisor::new(Arc::clone(&store), sup_cfg);
+    let ops = Arc::new(
+        OpsRuntimeState::from_env(AuthMode::ApiKey)
+            .with_clock(clock_dyn)
+            .with_vault_master_key(Some(master_key))
+            .with_cloud_credits_enabled(true),
+    );
+    let router = build_router(AppState {
+        store: Arc::clone(&store),
+        artifacts,
+        supervisor: supervisor.handle(),
+        gateway: Some(gw),
+        tool_gateway: None,
+        planner: None,
+        context_builder: None,
+        verifier: None,
+        api_key: None,
+        auth_config: AuthConfig {
+            mode: AuthMode::ApiKey,
+            oidc: OidcConfig::default(),
+            worker_secret: None,
+        },
+        ui_dir: None,
+        cors_origins: vec![],
+        draining: Arc::new(AtomicBool::new(false)),
+        ops,
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    Rig {
+        _dir: dir,
+        db_path,
+        base_url: format!("http://{addr}"),
+        tenant_id,
+        admin_key,
+        mock,
+        store,
+        health,
+    }
+}
+
+#[tokio::test]
+async fn ephemeral_keys_work_without_vault_zero_persistence_redaction_and_breaker_guard() {
+    let rig = setup().await;
+    let auth = format!("Bearer {}", rig.admin_key);
+    let secret = "sk-eph-SUPERSECRET-99887766554433";
+    let bad_secret = "sk-eph-BADSECRET-11223344556677";
+
+    // 1. Non-streaming /v1/chat/completions succeeds with 0 Vault keys
+    let (st, hdrs, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openai")
+    );
+    assert_eq!(
+        rig.mock.last_auth.lock().await.as_deref(),
+        Some(format!("Bearer {secret}").as_str())
+    );
+
+    // 2. Streaming /v1/chat/completions succeeds with ephemeral key header stamped
+    let (st, hdrs, body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openai")
+    );
+    assert!(String::from_utf8_lossy(&body).contains("[DONE]"));
+
+    // 3. /v1/responses and /v1/messages and /v1/embeddings all succeed with ephemeral key
+    let (st, hdrs, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/responses",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({ "model": "gpt-4o-mini", "input": "hello" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openai")
+    );
+
+    let (st, hdrs, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/messages",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "max_tokens": 32,
+            "messages": [{ "role": "user", "content": "hi" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hdrs.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openai")
+    );
+
+    let (st, hdrs, emb_body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/embeddings",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({ "model": "text-embedding-3-small", "input": "hello world" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "embeddings failed: {}",
+        String::from_utf8_lossy(&emb_body)
+    );
+    assert_eq!(
+        hdrs.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openai")
+    );
+
+    // 4. Error redaction + circuit-breaker DoS guard on 401 echoing secret
+    *rig.mock.echo_secret_401_for_auth.lock().await = Some(bad_secret.to_string());
+    let (st, _, body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", bad_secret),
+            ("x-orbit-provider", "openai"),
+            ("stream", "false"),
+        ],
+        Some(json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let err_text = String::from_utf8_lossy(&body);
+    assert!(!err_text.contains(bad_secret), "secret leaked: {err_text}");
+    assert!(
+        err_text.contains("[REDACTED]")
+            || err_text.contains("[REDACTED_KEY]")
+            || err_text.contains("[REDACTED_SECRET]"),
+        "expected redaction marker in: {err_text}"
+    );
+
+    // Streaming 401 must also scrub secret and keep provider circuit Closed
+    let (st, _, body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", bad_secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({ "model": "gpt-4o-mini", "stream": true, "messages": [{ "role": "user", "content": "hi" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(!String::from_utf8_lossy(&body).contains(bad_secret));
+
+    // Shared provider health must NOT be tripped open by bad ephemeral 401
+    let permit = rig.health.try_acquire("openai", OffsetDateTime::now_utc());
+    assert!(permit.is_ok(), "ephemeral 401 poisoned circuit breaker");
+
+    // 5. Multi-provider failover via X-Orbit-Provider-Keys (503 on openai -> 200 on openrouter)
+    *rig.mock.echo_secret_401_for_auth.lock().await = None;
+    let fail_key = "sk-eph-FAIL503-openai";
+    let ok_key = "sk-eph-OK-openrouter";
+    *rig.mock.fail_next_503_for_auth.lock().await = Some(fail_key.to_string());
+    let map_hdr = json!({ "openai": fail_key, "openrouter": ok_key }).to_string();
+    let (st, hdrs, auto_body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-keys", &map_hdr),
+        ],
+        Some(json!({ "model": "auto", "messages": [{ "role": "user", "content": "hi" }] })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "auto failover failed: {}",
+        String::from_utf8_lossy(&auto_body)
+    );
+    assert_eq!(
+        hdrs.get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:openrouter")
+    );
+
+    // 6. Zero persistence proof: scan raw SQLite file bytes
+    let db_bytes = std::fs::read(&rig.db_path).expect("read sqlite db");
+    let db_lossy = String::from_utf8_lossy(&db_bytes);
+    for s in [secret, bad_secret, fail_key, ok_key] {
+        assert!(
+            !db_lossy.contains(s),
+            "raw ephemeral secret persisted in DB!"
+        );
+    }
+
+    // 7. Pinning guard: project with pinned Vault key rejects ephemeral header with 403
+    let tid = TenantId::new(&rig.tenant_id).unwrap();
+    let routing_json = serde_json::to_string(&ProjectRoutingConfig {
+        allow_model_override: false,
+        role_routes: BTreeMap::new(),
+    })
+    .unwrap();
+    let _proj = rig
+        .store
+        .create_tenant_project(orbit_state::CreateProjectParams {
+            project_id: format!("prj_{}", Uuid::new_v4().simple()),
+            tenant_id: tid,
+            slug: "pinned-eph".to_string(),
+            name: "Pinned Project".to_string(),
+            description: None,
+            daily_budget_nano_usd: None,
+            protection_enabled: true,
+            pii_preset_override: None,
+            routing_mode: orbit_core::ProjectRoutingMode::SimpleAutoFailover,
+            pinned_provider_key_ids: Some(vec!["pk_vault_1".to_string()]),
+            default_model: None,
+            routing_config_json: Some(routing_json),
+            now: OffsetDateTime::now_utc(),
+        })
+        .await
+        .unwrap();
+    let (st, _, body) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-project", "pinned-eph"),
+            ("x-orbit-provider-key", secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body).contains("EPHEMERAL_KEY_DISALLOWED_BY_PINNING"));
+}

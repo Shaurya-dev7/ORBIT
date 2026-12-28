@@ -1812,6 +1812,29 @@
           "LLM & Tool Syscall Gateway"
         ],
         "summary": "OpenAI-compatible drop-in LLM gateway alias",
+        "parameters": [
+          {
+            "name": "X-Orbit-Provider-Key",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 512 },
+            "description": "Optional RAM-only ephemeral provider API key (never stored, cached, or logged)."
+          },
+          {
+            "name": "X-Orbit-Provider",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 32 },
+            "description": "Optional explicit provider slug (e.g. openai, openrouter, anthropic) paired with X-Orbit-Provider-Key."
+          },
+          {
+            "name": "X-Orbit-Provider-Keys",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 4096 },
+            "description": "Optional flat JSON map of up to 8 provider slugs to RAM-only ephemeral API keys for failover."
+          }
+        ],
         "security": [
           {
             "TaskTokenAuth": []
@@ -1868,6 +1891,29 @@
           "LLM & Tool Syscall Gateway"
         ],
         "summary": "Anthropic Messages API translator over ORBIT LlmGateway",
+        "parameters": [
+          {
+            "name": "X-Orbit-Provider-Key",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 512 },
+            "description": "Optional RAM-only ephemeral provider API key (never stored, cached, or logged)."
+          },
+          {
+            "name": "X-Orbit-Provider",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 32 },
+            "description": "Optional explicit provider slug (e.g. openai, openrouter, anthropic) paired with X-Orbit-Provider-Key."
+          },
+          {
+            "name": "X-Orbit-Provider-Keys",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 4096 },
+            "description": "Optional flat JSON map of up to 8 provider slugs to RAM-only ephemeral API keys for failover."
+          }
+        ],
         "security": [
           {
             "TaskTokenAuth": []
@@ -1940,6 +1986,29 @@
           "LLM & Tool Syscall Gateway"
         ],
         "summary": "OpenAI Responses API translator over ORBIT LlmGateway",
+        "parameters": [
+          {
+            "name": "X-Orbit-Provider-Key",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 512 },
+            "description": "Optional RAM-only ephemeral provider API key (never stored, cached, or logged)."
+          },
+          {
+            "name": "X-Orbit-Provider",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 32 },
+            "description": "Optional explicit provider slug (e.g. openai, openrouter, anthropic) paired with X-Orbit-Provider-Key."
+          },
+          {
+            "name": "X-Orbit-Provider-Keys",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 4096 },
+            "description": "Optional flat JSON map of up to 8 provider slugs to RAM-only ephemeral API keys for failover."
+          }
+        ],
         "security": [
           {
             "TaskTokenAuth": []
@@ -2042,6 +2111,29 @@
           "LLM & Tool Syscall Gateway"
         ],
         "summary": "Governed OpenAI-compatible embeddings pass-through",
+        "parameters": [
+          {
+            "name": "X-Orbit-Provider-Key",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 512 },
+            "description": "Optional RAM-only ephemeral provider API key (never stored, cached, or logged)."
+          },
+          {
+            "name": "X-Orbit-Provider",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 32 },
+            "description": "Optional explicit provider slug (e.g. openai, openrouter, anthropic) paired with X-Orbit-Provider-Key."
+          },
+          {
+            "name": "X-Orbit-Provider-Keys",
+            "in": "header",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 4096 },
+            "description": "Optional flat JSON map of up to 8 provider slugs to RAM-only ephemeral API keys for failover."
+          }
+        ],
         "security": [
           {
             "TaskTokenAuth": []

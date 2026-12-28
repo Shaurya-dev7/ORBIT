@@ -266,4 +266,22 @@ describe("ApiKeysView (/app/api-keys replacement)", () => {
     expect(htmlOne).toContain("orb_proj_77aa••••••••88bb");
     expect(htmlOne).not.toContain("NEVER_IN_DOM");
   });
+
+  it("renders Website Vault vs Local .env Pass-Through toggle cleanly without leaking raw secrets", () => {
+    const html = renderToStaticMarkup(
+      <ProjectKeysPanel
+        project={MOCK_PROJECT}
+        keys={[MOCK_KEYS[0]]}
+        apiBaseUrl="http://localhost:3000/api/v1"
+        mcpUrl="http://localhost:3000/api/mcp"
+        onGenerateKey={vi.fn(async () => {})}
+        onRevealKey={vi.fn(async () => "orb_proj_NEVER_SHOWN_SECRET")}
+        onRevokeKey={vi.fn(async () => {})}
+        onRotateKey={vi.fn(async () => {})}
+      />,
+    );
+    expect(html).toContain("Website Vault (Recommended)");
+    expect(html).toContain("Local .env Pass-Through (Zero Storage)");
+    expect(html).not.toContain("orb_proj_NEVER_SHOWN_SECRET");
+  });
 });

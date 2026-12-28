@@ -40,6 +40,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
   const [showNewForm, setShowNewForm] = useState(false);
   const [mode, setMode] = useState<QuickConnectMode>("code");
   const [codeLang, setCodeLang] = useState<"python" | "typescript" | "curl">("python");
+  const [providerKeyMode, setProviderKeyMode] = useState<"vault" | "ephemeral">("vault");
   const [useEnvVar, setUseEnvVar] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -82,12 +83,22 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
 
   const buildSnippet = (keyToken: string): string => {
     const base = apiBaseUrl.replace(/\/+$/, "");
+    const modelName = project.default_model || "gpt-6.2-sol";
     if (mode === "code") {
+      if (providerKeyMode === "ephemeral") {
+        if (codeLang === "typescript") {
+          return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${base}",\n  apiKey: "${keyToken}",\n  defaultHeaders: {\n    "X-Orbit-Provider-Key": process.env.OPENAI_API_KEY ?? "",\n    "X-Orbit-Provider": "openai",\n    // Optional multi-provider failover map (max 8 entries):\n    // "X-Orbit-Provider-Keys": JSON.stringify({ openai: process.env.OPENAI_API_KEY }),\n  },\n});`;
+        }
+        if (codeLang === "curl") {
+          return `curl -X POST "${base}/chat/completions" \\\n  -H "Authorization: Bearer ${keyToken}" \\\n  -H "X-Orbit-Provider-Key: $OPENAI_API_KEY" \\\n  -H "X-Orbit-Provider: openai" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${modelName}","messages":[{"role":"user","content":"Hello"}]}'`;
+        }
+        return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}",\n    api_key="${keyToken}",\n    default_headers={\n        "X-Orbit-Provider-Key": os.environ["OPENAI_API_KEY"],\n        "X-Orbit-Provider": "openai",\n        # Optional multi-provider failover map (max 8 entries):\n        # "X-Orbit-Provider-Keys": '{"openai":"' + os.environ["OPENAI_API_KEY"] + '"}',\n    },\n)`;
+      }
       if (codeLang === "typescript") {
         return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${base}",\n  apiKey: "${keyToken}",\n});`;
       }
       if (codeLang === "curl") {
-        return `curl -X POST "${base}/chat/completions" \\\n  -H "Authorization: Bearer ${keyToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${project.default_model || "gpt-6.2-sol"}","messages":[{"role":"user","content":"Hello"}]}'`;
+        return `curl -X POST "${base}/chat/completions" \\\n  -H "Authorization: Bearer ${keyToken}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${modelName}","messages":[{"role":"user","content":"Hello"}]}'`;
       }
       return `from openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}",\n    api_key="${keyToken}",\n)`;
     }
@@ -96,7 +107,11 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
         configuredRoles.length > 0
           ? `\n- Configured roles (X-Orbit-Role): ${configuredRoles.join(", ")}`
           : "";
-      return `Connect this project to ORBIT Cloud project '${project.slug}':\n- Base URL: ${base}\n- API Key: ${keyToken} (project-locked — no X-Orbit-Project header required)${rolesLine}\n- Use OpenAI-compatible SDK pointing at base_url above; never commit raw keys to Git.`;
+      const ephLine =
+        providerKeyMode === "ephemeral"
+          ? `\n- Ephemeral Provider Key Mode (Zero Storage): pass X-Orbit-Provider-Key from local .env (e.g. os.environ["OPENAI_API_KEY"]) and X-Orbit-Provider per request so keys stay strictly in RAM.`
+          : "";
+      return `Connect this project to ORBIT Cloud project '${project.slug}':\n- Base URL: ${base}\n- API Key: ${keyToken} (project-locked — no X-Orbit-Project header required)${rolesLine}${ephLine}\n- Use OpenAI-compatible SDK pointing at base_url above; never commit raw keys to Git.`;
     }
     return `# Claude Code CLI\nclaude mcp add --transport http orbit ${mcpUrl} --header "Authorization: Bearer ${keyToken}"\n\n// .cursor/mcp.json\n${JSON.stringify(
       {
@@ -473,6 +488,62 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {(mode === "code" || mode === "prompt") && (
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
+            <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }} role="group" aria-label="Provider key delivery mode">
+              <button
+                type="button"
+                className="mono"
+                aria-label="Website Vault (Recommended)"
+                aria-pressed={providerKeyMode === "vault"}
+                onClick={() => setProviderKeyMode("vault")}
+                style={{
+                  padding: "0.2rem 0.55rem",
+                  fontSize: "0.7rem",
+                  borderRadius: "999px",
+                  border:
+                    providerKeyMode === "vault"
+                      ? "1px solid #E5A95C"
+                      : "1px solid rgba(244, 234, 213, 0.14)",
+                  background:
+                    providerKeyMode === "vault" ? "rgba(229, 169, 92, 0.16)" : "transparent",
+                  color: providerKeyMode === "vault" ? "#F4EAD5" : "#8B95A5",
+                  cursor: "pointer",
+                }}
+              >
+                Website Vault (Recommended)
+              </button>
+              <button
+                type="button"
+                className="mono"
+                aria-label="Local .env Pass-Through (Zero Storage)"
+                aria-pressed={providerKeyMode === "ephemeral"}
+                onClick={() => setProviderKeyMode("ephemeral")}
+                style={{
+                  padding: "0.2rem 0.55rem",
+                  fontSize: "0.7rem",
+                  borderRadius: "999px",
+                  border:
+                    providerKeyMode === "ephemeral"
+                      ? "1px solid #E5A95C"
+                      : "1px solid rgba(244, 234, 213, 0.14)",
+                  background:
+                    providerKeyMode === "ephemeral" ? "rgba(229, 169, 92, 0.16)" : "transparent",
+                  color: providerKeyMode === "ephemeral" ? "#F4EAD5" : "#8B95A5",
+                  cursor: "pointer",
+                }}
+              >
+                Local .env Pass-Through (Zero Storage)
+              </button>
+            </div>
+            {providerKeyMode === "ephemeral" && (
+              <div className="mono" style={{ fontSize: "0.69rem", color: "#8B95A5" }}>
+                Your provider key travels in RAM per request and is never stored, cached, or logged by ORBIT (projects with pinned Vault keys reject ephemeral headers).
+              </div>
+            )}
+          </div>
+        )}
 
         {mode === "code" && (
           <div style={{ display: "flex", gap: "0.3rem" }}>
