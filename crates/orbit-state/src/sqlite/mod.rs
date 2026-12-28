@@ -1961,6 +1961,17 @@ impl StateStore for SqliteStore {
         self.list_shared_state_impl(scope, scope_id, now).await
     }
 
+    async fn list_shared_state_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
+        self.list_shared_state_for_tenant_impl(tenant_id, scope, scope_id, now)
+            .await
+    }
+
     async fn write_shared_state(
         &self,
         params: WriteStateParams,
@@ -3505,6 +3516,7 @@ pub(super) fn row_to_stored_model(row: &SqliteRow) -> Result<StoredModel, StateE
 
 pub(super) struct ResolvedCaller {
     task: Option<StoredTask>,
+    tenant_id: Option<String>,
     grants: CapabilitySet,
     principals: Vec<String>,
 }
@@ -3518,6 +3530,7 @@ pub(super) async fn resolve_caller_in_tx(
     let Some(tid) = caller.task_id else {
         return Ok(ResolvedCaller {
             task: None,
+            tenant_id: None,
             grants: CapabilitySet::new(),
             principals,
         });
@@ -3528,7 +3541,8 @@ pub(super) async fn resolve_caller_in_tx(
                 priority, idempotency_key, request_digest, input_json, output_json,
                 budget_limits_json, budget_usage_json, created_at, updated_at,
                 execution_mode, source_task_id, fork_after_step, taint_state_json, traceparent,
-                deadline_at, required_tags_json, parent_task_id, dag_node_key, dag_failure_policy
+                deadline_at, required_tags_json, parent_task_id, dag_node_key, dag_failure_policy,
+                tenant_id
          FROM tasks WHERE task_id = ?1",
     )
     .bind(tid.as_uuid().to_string())
@@ -3536,6 +3550,7 @@ pub(super) async fn resolve_caller_in_tx(
     .await?
     .ok_or_else(|| StateError::NotFound(format!("task {tid} not found")))?;
 
+    let task_tenant_id: Option<String> = row.try_get("tenant_id").ok();
     let task = row_to_stored_task(&row)?;
     if let Some(presented) = caller.attempt_epoch {
         if let Err(err) = task.record.verify_epoch(presented) {
@@ -3591,6 +3606,7 @@ pub(super) async fn resolve_caller_in_tx(
     principals.push(task.record.agent_id.to_string());
     Ok(ResolvedCaller {
         task: Some(task),
+        tenant_id: task_tenant_id,
         grants,
         principals,
     })
@@ -3868,7 +3884,7 @@ pub(super) async fn apply_state_put_in_tx(
 
     let existing_row = sqlx::query(
         "SELECT scope_kind, scope_id, state_key, version, acl_json, conflict_policy,
-                payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at
+                payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at, tenant_id
          FROM shared_state
          WHERE scope_kind = ?1 AND scope_id = ?2 AND state_key = ?3",
     )
@@ -3879,7 +3895,21 @@ pub(super) async fn apply_state_put_in_tx(
     .await?;
 
     let mut active_existing: Option<StoredStateEntry> = match existing_row {
-        Some(r) => Some(row_to_stored_state(&r, artifacts)?),
+        Some(r) => {
+            if let Some(caller_tid) = spec.tenant_id {
+                let row_tid: String = r
+                    .try_get("tenant_id")
+                    .unwrap_or_else(|_| "default".to_string());
+                if row_tid != caller_tid.as_str() {
+                    return Err(CoreError::TenantAccessDenied {
+                        principal_tenant: caller_tid.as_str().to_string(),
+                        target_tenant: row_tid,
+                    }
+                    .into());
+                }
+            }
+            Some(row_to_stored_state(&r, artifacts)?)
+        }
         None => None,
     };
     if let Some(ref e) = active_existing {
@@ -3977,12 +4007,8 @@ pub(super) async fn apply_state_put_in_tx(
                 crate::store::prepare_embedding_columns(spec.embedding, spec.embedding_model)?;
             let resolved_tenant = if let Some(tid) = spec.tenant_id {
                 tid.as_str().to_string()
-            } else if let Some(task) = &auth.task {
-                sqlx::query_scalar::<_, String>("SELECT tenant_id FROM tasks WHERE task_id = ?1")
-                    .bind(task.record.id.as_uuid().to_string())
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .unwrap_or_else(|| "default".to_string())
+            } else if let Some(ref tid) = auth.tenant_id {
+                tid.clone()
             } else {
                 "default".to_string()
             };
@@ -4217,6 +4243,7 @@ pub(super) async fn apply_state_delete_in_tx(
     scope_id: &str,
     key: &str,
     expected_version: Option<u64>,
+    tenant_id: Option<&orbit_core::TenantId>,
     auth: &ResolvedCaller,
     now: OffsetDateTime,
 ) -> Result<StateDeleteTxOutcome, StateError> {
@@ -4235,7 +4262,7 @@ pub(super) async fn apply_state_delete_in_tx(
 
     let existing_row = sqlx::query(
         "SELECT scope_kind, scope_id, state_key, version, acl_json, conflict_policy,
-                payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at
+                payload_ref_json, taint_state_json, expires_at, updated_by_task_id, updated_at, tenant_id
          FROM shared_state
          WHERE scope_kind = ?1 AND scope_id = ?2 AND state_key = ?3",
     )
@@ -4248,6 +4275,19 @@ pub(super) async fn apply_state_delete_in_tx(
         scope: format!("{}.{scope_id}", scope.as_str()),
         key: key.to_string(),
     })?;
+
+    if let Some(caller_tid) = tenant_id {
+        let row_tid: String = existing_row
+            .try_get("tenant_id")
+            .unwrap_or_else(|_| "default".to_string());
+        if row_tid != caller_tid.as_str() {
+            return Err(CoreError::StateNotFound {
+                scope: format!("{}.{scope_id}", scope.as_str()),
+                key: key.to_string(),
+            }
+            .into());
+        }
+    }
 
     let existing = row_to_stored_state(&existing_row, artifacts)?;
     if let Some(exp) = existing.expires_at {

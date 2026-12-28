@@ -338,20 +338,50 @@ async fn main() -> anyhow::Result<()> {
                 }
             }));
 
-        if let Ok(mut cooldown_rx) = pg_store.subscribe_provider_cooldowns().await {
-            let gw_sync = Arc::clone(&gateway);
-            tokio::spawn(async move {
-                while let Ok(payload) = cooldown_rx.next_notification().await {
-                    if let Ok(sig) =
-                        serde_json::from_str::<orbit_core::ProviderCooldownSignal>(&payload)
-                    {
-                        gw_sync
-                            .health_registry()
-                            .apply_remote_cooldown(&sig, time::OffsetDateTime::now_utc());
+        let pg_sub_store = Arc::clone(pg_store);
+        let gw_sync = Arc::clone(&gateway);
+        tokio::spawn(async move {
+            let mut backoff_secs = 1u64;
+            loop {
+                match pg_sub_store.subscribe_provider_cooldowns().await {
+                    Ok(mut cooldown_rx) => {
+                        backoff_secs = 1;
+                        loop {
+                            match cooldown_rx.next_notification().await {
+                                Ok(payload) => {
+                                    if let Ok(sig) = serde_json::from_str::<
+                                        orbit_core::ProviderCooldownSignal,
+                                    >(&payload)
+                                    {
+                                        gw_sync.health_registry().apply_remote_cooldown(
+                                            &sig,
+                                            time::OffsetDateTime::now_utc(),
+                                        );
+                                    }
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        retry_in_secs = backoff_secs,
+                                        "provider cooldown pg_notify stream disconnected; reconnecting"
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            retry_in_secs = backoff_secs,
+                            "provider cooldown pg_notify subscribe failed; retrying"
+                        );
                     }
                 }
-            });
-        }
+                tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
+                backoff_secs = (backoff_secs * 2).min(30);
+            }
+        });
     }
 
     let tool_gateway = Arc::new(

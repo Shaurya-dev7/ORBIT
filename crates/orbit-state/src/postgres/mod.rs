@@ -2142,6 +2142,17 @@ impl StateStore for PostgresStore {
         self.list_shared_state_impl(scope, scope_id, now).await
     }
 
+    async fn list_shared_state_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError> {
+        self.list_shared_state_for_tenant_impl(tenant_id, scope, scope_id, now)
+            .await
+    }
+
     async fn write_shared_state(
         &self,
         params: WriteStateParams,

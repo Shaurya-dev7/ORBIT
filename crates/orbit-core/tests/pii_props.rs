@@ -74,13 +74,13 @@ fn pii_scan_mask_tokenize_and_refuse_across_regions() {
         action: PiiAction::Mask,
         ..Default::default()
     };
-    let in_res = scan_and_transform_text("PAN: ABCDE1234F", &cfg_in, None).unwrap();
+    let in_res = scan_and_transform_text("PAN: ABCPH1234F", &cfg_in, None).unwrap();
     assert_eq!(in_res.total_redactions, 1);
     assert_eq!(
         in_res.redactions_by_entity.get(&PiiEntityKind::IndianPan),
         Some(&1)
     );
-    assert!(!in_res.transformed_text.contains("ABCDE1234F"));
+    assert!(!in_res.transformed_text.contains("ABCPH1234F"));
 }
 
 #[test]
@@ -114,4 +114,94 @@ fn pii_stream_buffer_never_leaks_split_tokens() {
     assert!(assembled.contains("[REDACTED_CREDIT_CARD]"));
     assert!(assembled.contains("[REDACTED_EMAIL]"));
     assert!(total_redactions >= 2);
+}
+
+#[test]
+fn spaced_card_and_aadhaar_caught_across_1char_sse_chunks() {
+    let cfg = PiiPolicyConfig {
+        enabled: true,
+        preset: PiiRegionPreset::Custom,
+        action: PiiAction::Mask,
+        ..Default::default()
+    };
+    let valid_verhoeff = (0..10)
+        .map(|d| format!("23456789012{d}"))
+        .find(|s| is_valid_verhoeff(s))
+        .expect("one check digit must be valid");
+    let spaced_aadhaar = format!(
+        "{} {} {}",
+        &valid_verhoeff[..4],
+        &valid_verhoeff[4..8],
+        &valid_verhoeff[8..12]
+    );
+    let secret = format!(
+        "Your Aadhaar is {spaced_aadhaar} and your card is 4532 0151 1283 0366, thank you for waiting today!"
+    );
+    let mut buf = PiiStreamBuffer::new();
+    let mut assembled = String::new();
+    for ch in secret.chars() {
+        let s = ch.to_string();
+        let (out, _) = buf.push_chunk(&s, &cfg, None).unwrap();
+        assert!(
+            !out.contains(&spaced_aadhaar),
+            "leaked Aadhaar mid-stream: {out}"
+        );
+        assert!(
+            !out.contains("4532 0151 1283 0366"),
+            "leaked card mid-stream: {out}"
+        );
+        assembled.push_str(&out);
+    }
+    let (tail, _) = buf.flush(&cfg, None).unwrap();
+    assembled.push_str(&tail);
+    assert!(!assembled.contains(&spaced_aadhaar));
+    assert!(!assembled.contains("4532 0151 1283 0366"));
+    assert!(assembled.contains("[REDACTED_IN_AADHAAR]"));
+    assert!(assembled.contains("[REDACTED_CREDIT_CARD]"));
+}
+
+#[test]
+fn trailing_prose_digits_false_positives_and_single_pass_detokenize() {
+    let cfg = PiiPolicyConfig {
+        enabled: true,
+        preset: PiiRegionPreset::Custom,
+        action: PiiAction::Mask,
+        ..Default::default()
+    };
+    let valid_verhoeff = (0..10)
+        .map(|d| format!("23456789012{d}"))
+        .find(|s| is_valid_verhoeff(s))
+        .expect("one check digit must be valid");
+    let spaced_aadhaar = format!(
+        "{} {} {}",
+        &valid_verhoeff[..4],
+        &valid_verhoeff[4..8],
+        &valid_verhoeff[8..12]
+    );
+    // Trailing prose year does not mask valid Aadhaar
+    let r1 =
+        scan_and_transform_text(&format!("Aadhaar {spaced_aadhaar} 2026"), &cfg, None).unwrap();
+    assert!(r1.transformed_text.contains("[REDACTED_IN_AADHAAR]"));
+    assert!(!r1.transformed_text.contains(&spaced_aadhaar));
+
+    // Trailing prose word does not mask valid IBAN
+    let r2 = scan_and_transform_text("IBAN DE89 3704 0044 0532 0130 00 ref", &cfg, None).unwrap();
+    assert!(r2.transformed_text.contains("[REDACTED_IBAN]"));
+    assert!(!r2.transformed_text.contains("DE89 3704"));
+
+    // False positives suppressed
+    let clean = scan_and_transform_text(
+        "version 1.2.3.4 deployed on 2026-12-28 14-30 SKU ORDER1234A card 0000000000000000",
+        &cfg,
+        None,
+    )
+    .unwrap();
+    assert_eq!(clean.total_redactions, 0);
+
+    // Single-pass detokenize does not double-expand token literals embedded inside raw values
+    let mut vault = PiiTokenVault::new();
+    let t1 = vault.tokenize(PiiEntityKind::Email, "literal [PII_TOKEN_EMAIL_2]");
+    let _t2 = vault.tokenize(PiiEntityKind::Email, "secret@example.com");
+    let restored = vault.detokenize_text(&t1);
+    assert_eq!(restored, "literal [PII_TOKEN_EMAIL_2]");
 }

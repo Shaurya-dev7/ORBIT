@@ -162,9 +162,10 @@ pub use provider::{
 };
 pub use provider_health::{
     classify_upstream_error, parse_rate_limit_headers, prefix_affinity_key,
-    rank_candidates_by_health, rank_candidates_with_affinity, CircuitState, CircuitTransition,
-    DispatchPermit, EffectiveCircuitState, ParsedRateLimitHint, ProviderCooldownSignal,
-    ProviderHealthConfig, ProviderHealthState, RankedCandidates, UpstreamErrorKind,
+    rank_candidates_by_health, rank_candidates_with_affinity,
+    rank_candidates_with_affinity_and_default, CircuitState, CircuitTransition, DispatchPermit,
+    EffectiveCircuitState, ParsedRateLimitHint, ProviderCooldownSignal, ProviderHealthConfig,
+    ProviderHealthState, RankedCandidates, UpstreamErrorKind,
 };
 pub use quarantine::{
     validate_quarantined_output, validate_quarantined_schema, QuarantinedExtractPolicy,

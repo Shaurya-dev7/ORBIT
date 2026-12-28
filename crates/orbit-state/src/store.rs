@@ -650,6 +650,14 @@ pub trait StateStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<Vec<StoredStateSummary>, StateError>;
 
+    async fn list_shared_state_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        scope: Option<StateScope>,
+        scope_id: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<Vec<StoredStateSummary>, StateError>;
+
     async fn write_shared_state(
         &self,
         params: WriteStateParams,
@@ -1955,6 +1963,7 @@ pub struct ReadStateParams {
     pub scope: StateScope,
     pub scope_id: String,
     pub key: String,
+    pub tenant_id: Option<TenantId>,
     pub caller: StateCallerContext,
     pub now: OffsetDateTime,
 }
@@ -1987,6 +1996,7 @@ pub struct DeleteStateParams {
     pub scope_id: String,
     pub key: String,
     pub expected_version: Option<u64>,
+    pub tenant_id: Option<TenantId>,
     pub caller: StateCallerContext,
     pub now: OffsetDateTime,
 }

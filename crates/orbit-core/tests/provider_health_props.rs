@@ -482,3 +482,69 @@ fn ttft_tpot_ewma_and_prefix_affinity_sticky_routing() {
     );
     assert_eq!(failover.ordered_indices, vec![1]);
 }
+
+#[test]
+fn half_open_probe_clears_on_caller_fault_and_rate_limit_edge_cases() {
+    let cfg = ProviderHealthConfig::default();
+    let t0 = OffsetDateTime::from_unix_timestamp(1_770_000_000).unwrap();
+    let mut st = ProviderHealthState::new("prov-half", &cfg);
+
+    // Force into Open with 5s cooldown
+    let _ = st.record_failure(
+        UpstreamErrorKind::RateLimited,
+        &ParsedRateLimitHint {
+            retry_after_secs: Some(5),
+            ..Default::default()
+        },
+        &cfg,
+        t0,
+    );
+    let t1 = t0 + Duration::seconds(6);
+    assert_eq!(st.try_acquire_dispatch(t1), DispatchPermit::HalfOpenProbe);
+    // Second caller blocked while probe is in flight
+    assert_eq!(
+        st.try_acquire_dispatch(t1),
+        DispatchPermit::BlockedProbeInFlight
+    );
+    // CallerFault (HTTP 400/422) must release probe_in_flight instead of deadlocking forever
+    assert!(st
+        .record_failure(
+            UpstreamErrorKind::CallerFault,
+            &ParsedRateLimitHint::default(),
+            &cfg,
+            t1,
+        )
+        .is_none());
+    assert_eq!(st.try_acquire_dispatch(t1), DispatchPermit::HalfOpenProbe);
+
+    // Spaced Go duration "1m 30s" parses cleanly; past reset timestamp does NOT invent 1s cooldown
+    let past_epoch = (t0.unix_timestamp() - 10).to_string();
+    let hint = parse_rate_limit_headers(
+        &[
+            (
+                "x-ratelimit-reset-requests".to_string(),
+                "1m 30s".to_string(),
+            ),
+            ("x-ratelimit-reset".to_string(), past_epoch),
+        ],
+        t0,
+    );
+    assert_eq!(hint.reset_after_secs, Some(90));
+    assert_eq!(hint.retry_after_secs, None);
+    let past_only = parse_rate_limit_headers(
+        &[(
+            "x-ratelimit-reset".to_string(),
+            (t0.unix_timestamp() - 10).to_string(),
+        )],
+        t0,
+    );
+    assert_eq!(past_only.reset_after_secs, None);
+
+    // Remote cooldown serde reason preserved (not downgraded to RateLimited)
+    let mut rem = ProviderHealthState::new("prov-rem", &cfg);
+    assert!(rem.apply_remote_cooldown(t0 + Duration::seconds(30), "quota_exhausted", t0));
+    match rem.circuit {
+        CircuitState::Open { reason, .. } => assert_eq!(reason, UpstreamErrorKind::QuotaExhausted),
+        other => panic!("expected Open(QuotaExhausted), got {other:?}"),
+    }
+}

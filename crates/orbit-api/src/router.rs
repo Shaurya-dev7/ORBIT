@@ -828,9 +828,12 @@ async fn auth_and_trace_middleware(
         req.uri().path(),
         "/metrics" | "/v1/health" | "/v1/health/live" | "/v1/health/ready"
     );
-    let trust_proxy = std::env::var("ORBIT_TRUST_PROXY_HEADERS")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    static TRUST_PROXY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let trust_proxy = *TRUST_PROXY.get_or_init(|| {
+        std::env::var("ORBIT_TRUST_PROXY_HEADERS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    });
     let client_ip = if trust_proxy {
         req.headers()
             .get("x-forwarded-for")

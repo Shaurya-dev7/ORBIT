@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use orbit_core::{
-    rank_candidates_by_health, rank_candidates_with_affinity, CircuitState, CircuitTransition,
-    DispatchPermit, EffectiveCircuitState, ModelCostTier, OrbitClock, ParsedRateLimitHint,
-    ProviderCircuitMode, ProviderCircuitOverride, ProviderCooldownSignal, ProviderHealthConfig,
-    ProviderHealthState, RankedCandidates, UpstreamErrorKind,
+    CircuitState, CircuitTransition, DispatchPermit, EffectiveCircuitState, ModelCostTier,
+    OrbitClock, ParsedRateLimitHint, ProviderCircuitMode, ProviderCircuitOverride,
+    ProviderCooldownSignal, ProviderHealthConfig, ProviderHealthState, RankedCandidates,
+    UpstreamErrorKind,
 };
 use orbit_state::SystemClock;
 use serde::{Deserialize, Serialize};
@@ -191,9 +191,10 @@ impl ProviderHealthRegistry {
                 }
                 ProviderCircuitMode::ForceClosed => {
                     let mut guard = self.states.write().expect("provider health lock poisoned");
-                    guard
+                    let entry = guard
                         .entry(provider_id.to_string())
                         .or_insert_with(|| ProviderHealthState::new(provider_id, &self.cfg));
+                    entry.in_flight = entry.in_flight.saturating_add(1);
                     let pub_cb = self.publisher.read().ok().and_then(|g| g.clone());
                     return Ok(DispatchGuard {
                         provider_id: provider_id.to_string(),
@@ -237,27 +238,14 @@ impl ProviderHealthRegistry {
         now: OffsetDateTime,
         preserve_tier_order: bool,
     ) -> RankedCandidates {
-        let filtered: Vec<(usize, String, ModelCostTier)> = candidates
-            .iter()
-            .filter(|(_, pid, _)| {
-                !matches!(
-                    self.get_manual_override(pid, now).map(|o| o.mode),
-                    Some(ProviderCircuitMode::ForceOpen)
-                )
-            })
-            .cloned()
-            .collect();
-        let active = if filtered.is_empty() {
-            candidates
-        } else {
-            &filtered
-        };
-        let borrowed: Vec<(usize, &str, ModelCostTier)> = active
-            .iter()
-            .map(|(idx, pid, tier)| (*idx, pid.as_str(), *tier))
-            .collect();
-        let guard = self.states.read().expect("provider health lock poisoned");
-        rank_candidates_by_health(&borrowed, &guard, now, preserve_tier_order)
+        self.rank_candidates_with_affinity(
+            candidates,
+            now,
+            preserve_tier_order,
+            None,
+            1.0,
+            u32::MAX,
+        )
     }
 
     /// Re-ranks eligible candidates with bounded prefix-affinity sticky routing.
@@ -271,27 +259,40 @@ impl ProviderHealthRegistry {
         sticky_bonus_factor: f64,
         max_sticky_in_flight: u32,
     ) -> RankedCandidates {
+        let mut skipped_force_open: Vec<usize> = Vec::new();
+        let mut min_force_open_retry: Option<u64> = None;
         let filtered: Vec<(usize, String, ModelCostTier)> = candidates
             .iter()
-            .filter(|(_, pid, _)| {
-                !matches!(
-                    self.get_manual_override(pid, now).map(|o| o.mode),
-                    Some(ProviderCircuitMode::ForceOpen)
-                )
+            .filter(|(idx, pid, _)| {
+                if let Some(ov) = self.get_manual_override(pid, now) {
+                    if matches!(ov.mode, ProviderCircuitMode::ForceOpen) {
+                        let rem = ov
+                            .expires_at
+                            .map(|e| (e - now).whole_seconds().max(1) as u64)
+                            .unwrap_or(300);
+                        min_force_open_retry =
+                            Some(min_force_open_retry.map_or(rem, |m| m.min(rem)));
+                        skipped_force_open.push(*idx);
+                        return false;
+                    }
+                }
+                true
             })
             .cloned()
             .collect();
-        let active = if filtered.is_empty() {
-            candidates
-        } else {
-            &filtered
-        };
-        let borrowed: Vec<(usize, &str, ModelCostTier)> = active
+        if filtered.is_empty() {
+            return RankedCandidates {
+                ordered_indices: Vec::new(),
+                skipped_indices: skipped_force_open,
+                min_retry_after_secs: min_force_open_retry,
+            };
+        }
+        let borrowed: Vec<(usize, &str, ModelCostTier)> = filtered
             .iter()
             .map(|(idx, pid, tier)| (*idx, pid.as_str(), *tier))
             .collect();
         let guard = self.states.read().expect("provider health lock poisoned");
-        rank_candidates_with_affinity(
+        let mut ranked = orbit_core::rank_candidates_with_affinity_and_default(
             &borrowed,
             &guard,
             now,
@@ -299,7 +300,17 @@ impl ProviderHealthRegistry {
             preferred_provider,
             sticky_bonus_factor,
             max_sticky_in_flight,
-        )
+            self.cfg.default_latency_ms,
+        );
+        if !skipped_force_open.is_empty() {
+            ranked.skipped_indices.extend(skipped_force_open);
+            ranked.min_retry_after_secs = match (ranked.min_retry_after_secs, min_force_open_retry)
+            {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        ranked
     }
 
     /// Returns a point-in-time health snapshot for `provider_id`.
@@ -351,6 +362,32 @@ impl DispatchGuard {
         self.finish_success_with_metrics(latency_ms, None, None, headers, now)
     }
 
+    fn build_cooldown_signal(
+        instance_id: &str,
+        provider_id: &str,
+        entry: &ProviderHealthState,
+        tr: &Option<CircuitTransition>,
+    ) -> Option<ProviderCooldownSignal> {
+        let t = tr.as_ref()?;
+        if t.to != EffectiveCircuitState::Open {
+            return None;
+        }
+        let CircuitState::Open { cooldown_until, .. } = &entry.circuit else {
+            return None;
+        };
+        let reason_str = t
+            .reason
+            .and_then(|r| serde_json::to_value(r).ok())
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_else(|| "rate_limited".to_string());
+        Some(ProviderCooldownSignal {
+            origin_instance_id: instance_id.to_string(),
+            provider_id: provider_id.to_string(),
+            cooldown_until_unix_secs: cooldown_until.unix_timestamp(),
+            reason: reason_str,
+        })
+    }
+
     /// Marks the upstream call as successful with optional TTFT and completion token count
     /// to update rolling EWMA TTFT and TPOT alongside total latency.
     pub fn finish_success_with_metrics(
@@ -362,18 +399,26 @@ impl DispatchGuard {
         now: OffsetDateTime,
     ) -> Option<CircuitTransition> {
         self.finished = true;
-        let mut guard = self.states.write().expect("provider health lock poisoned");
-        let entry = guard
-            .entry(self.provider_id.clone())
-            .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
-        entry.record_success_with_metrics(
-            latency_ms,
-            ttft_ms,
-            completion_tokens,
-            headers,
-            &self.cfg,
-            now,
-        )
+        let (transition, cooldown_signal) = {
+            let mut guard = self.states.write().expect("provider health lock poisoned");
+            let entry = guard
+                .entry(self.provider_id.clone())
+                .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
+            let tr = entry.record_success_with_metrics(
+                latency_ms,
+                ttft_ms,
+                completion_tokens,
+                headers,
+                &self.cfg,
+                now,
+            );
+            let sig = Self::build_cooldown_signal(&self.instance_id, &self.provider_id, entry, &tr);
+            (tr, sig)
+        };
+        if let (Some(sig), Some(pub_cb)) = (cooldown_signal, self.publisher.as_ref()) {
+            pub_cb(sig);
+        }
+        transition
     }
 
     /// Marks the upstream call as failed and updates circuit state if `err.is_provider_fault()`.
@@ -390,24 +435,7 @@ impl DispatchGuard {
                 .entry(self.provider_id.clone())
                 .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
             let tr = entry.record_failure(err, headers, &self.cfg, now);
-            let sig = if let Some(ref t) = tr {
-                if t.to == EffectiveCircuitState::Open {
-                    if let CircuitState::Open { cooldown_until, .. } = &entry.circuit {
-                        Some(ProviderCooldownSignal {
-                            origin_instance_id: self.instance_id.clone(),
-                            provider_id: self.provider_id.clone(),
-                            cooldown_until_unix_secs: cooldown_until.unix_timestamp(),
-                            reason: format!("{:?}", t.reason),
-                        })
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            let sig = Self::build_cooldown_signal(&self.instance_id, &self.provider_id, entry, &tr);
             (tr, sig)
         };
         if let (Some(sig), Some(pub_cb)) = (cooldown_signal, self.publisher.as_ref()) {

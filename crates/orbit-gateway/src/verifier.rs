@@ -178,7 +178,24 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                         .await?;
                     verifier_model_id = Some(selected_model);
                     if let Some(sr) = surgical_repair {
-                        latest_surgical_repair = Some(sr);
+                        latest_surgical_repair = Some(match latest_surgical_repair {
+                            None => sr,
+                            Some(mut prev) => {
+                                for c in sr.preserve_claims {
+                                    if !prev.preserve_claims.contains(&c) {
+                                        prev.preserve_claims.push(c);
+                                    }
+                                }
+                                for c in sr.repair_claims {
+                                    if !prev.repair_claims.contains(&c) {
+                                        prev.repair_claims.push(c);
+                                    }
+                                }
+                                prev.instructions =
+                                    format!("{}\n{}", prev.instructions, sr.instructions);
+                                prev
+                            }
+                        });
                     }
                     outcomes.push(outcome);
                 }
@@ -215,12 +232,15 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
             })
             .count() as u32;
 
-        let verdict = decide_verification_verdict(
+        let mut verdict = decide_verification_verdict(
             &outcomes,
             &req.policy,
             remediations_used,
             has_unknown_effect,
         );
+        if verdict == VerificationVerdict::RemediateReplan && req.plan_id.is_none() {
+            verdict = VerificationVerdict::Failed;
+        }
         let detail = summarize_outcomes(&outcomes, verdict, has_unknown_effect);
         let remediation_count = if matches!(
             verdict,
@@ -493,27 +513,26 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
             registered_models.iter().map(|m| m.spec.clone()).collect();
 
         let candidate_routing_modes: Vec<RoutingMode> = if enforce_cross_family {
-            if let Some(producer) = producer_model_id {
-                let cands: Vec<RoutingMode> =
-                    select_cross_family_judge_candidates(producer, &model_specs)
-                        .into_iter()
-                        .take(3)
-                        .map(|c| RoutingMode::Fixed {
-                            model_id: c.model_id.clone(),
-                        })
-                        .collect();
-                if cands.is_empty() {
-                    tracing::warn!(
-                        producer_model_id = producer,
-                        "enforce_cross_family=true but no distinct-family candidate registered; falling back to requested routing_mode"
-                    );
-                    vec![routing_mode.clone()]
-                } else {
-                    cands
+            let producer = producer_model_id.ok_or_else(|| CoreError::VerificationFailed {
+                reason: "enforce_cross_family=true requires producer_model_id".to_string(),
+            })?;
+            let cands: Vec<RoutingMode> =
+                select_cross_family_judge_candidates(producer, &model_specs)
+                    .into_iter()
+                    .take(3)
+                    .map(|c| RoutingMode::Fixed {
+                        model_id: c.model_id.clone(),
+                    })
+                    .collect();
+            if cands.is_empty() {
+                return Err(CoreError::VerificationFailed {
+                    reason: format!(
+                        "enforce_cross_family=true but no distinct-family healthy judge model is available for producer '{producer}'"
+                    ),
                 }
-            } else {
-                vec![routing_mode.clone()]
+                .into());
             }
+            cands
         } else {
             vec![routing_mode.clone()]
         };
@@ -805,27 +824,27 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
             registered_models.iter().map(|m| m.spec.clone()).collect();
 
         let candidate_routing_modes: Vec<RoutingMode> = if enforce_cross_family {
-            if let Some(producer) = producer_model_id {
-                let cands: Vec<RoutingMode> =
-                    select_cross_family_judge_candidates(producer, &model_specs)
-                        .into_iter()
-                        .take(3)
-                        .map(|c| RoutingMode::Fixed {
-                            model_id: c.model_id.clone(),
-                        })
-                        .collect();
-                if cands.is_empty() {
-                    tracing::warn!(
-                        producer_model_id = producer,
-                        "enforce_cross_family=true for atomic_claims but no distinct-family candidate registered; falling back to requested routing_mode"
-                    );
-                    vec![routing_mode.clone()]
-                } else {
-                    cands
+            let producer = producer_model_id.ok_or_else(|| CoreError::VerificationFailed {
+                reason: "enforce_cross_family=true for atomic_claims requires producer_model_id"
+                    .to_string(),
+            })?;
+            let cands: Vec<RoutingMode> =
+                select_cross_family_judge_candidates(producer, &model_specs)
+                    .into_iter()
+                    .take(3)
+                    .map(|c| RoutingMode::Fixed {
+                        model_id: c.model_id.clone(),
+                    })
+                    .collect();
+            if cands.is_empty() {
+                return Err(CoreError::VerificationFailed {
+                    reason: format!(
+                        "enforce_cross_family=true for atomic_claims but no distinct-family healthy judge model is available for producer '{producer}'"
+                    ),
                 }
-            } else {
-                vec![routing_mode.clone()]
+                .into());
             }
+            cands
         } else {
             vec![routing_mode.clone()]
         };
@@ -1035,19 +1054,91 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                                 break;
                             }
                         };
-                        let verdicts: Vec<AtomicClaimVerdict> = parsed
+                        let valid_source_ids: std::collections::HashSet<String> =
+                            authoritative_evidence
+                                .as_array()
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|e| {
+                                            e.get("source_id")
+                                                .and_then(|v| v.as_str())
+                                                .map(|s| s.trim().to_ascii_lowercase())
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                        let target_flat = target_output.to_string().to_ascii_lowercase();
+                        let total_claims = parsed.claims.len();
+                        let mut verdicts: Vec<AtomicClaimVerdict> = parsed
                             .claims
                             .into_iter()
                             .take(effective_max_claims)
-                            .map(|c| AtomicClaimVerdict {
-                                claim_id: c.claim_id,
-                                claim_text: c.claim_text,
-                                span_quote: c.span_quote,
-                                status: c.status,
-                                witness_source_id: c.witness_source_id,
-                                reason: c.reason,
+                            .map(|c| {
+                                let mut status = c.status;
+                                let mut reason = c.reason;
+                                if matches!(
+                                    status,
+                                    ClaimEntailmentStatus::Supported
+                                        | ClaimEntailmentStatus::Contradicted
+                                ) && !valid_source_ids.is_empty()
+                                {
+                                    let cited = c
+                                        .witness_source_id
+                                        .as_deref()
+                                        .map(|s| s.trim().to_ascii_lowercase())
+                                        .unwrap_or_default();
+                                    let bare = cited
+                                        .trim_start_matches('[')
+                                        .trim_end_matches(']')
+                                        .to_string();
+                                    let matched = !cited.is_empty()
+                                        && (valid_source_ids.contains(&cited)
+                                            || valid_source_ids.contains(&format!("[{bare}]"))
+                                            || valid_source_ids.contains(&bare));
+                                    if !matched {
+                                        status = ClaimEntailmentStatus::Unsupported;
+                                        reason = format!(
+                                            "unverified witness_source_id ({}): {reason}",
+                                            c.witness_source_id.as_deref().unwrap_or("missing")
+                                        );
+                                    }
+                                }
+                                if status == ClaimEntailmentStatus::Supported {
+                                    if let Some(ref q) = c.span_quote {
+                                        let qn = q.trim().to_ascii_lowercase();
+                                        if !qn.is_empty() && !target_flat.contains(&qn) {
+                                            status = ClaimEntailmentStatus::Unsupported;
+                                            reason = format!(
+                                                "span_quote not found in target_output: {reason}"
+                                            );
+                                        }
+                                    }
+                                }
+                                AtomicClaimVerdict {
+                                    claim_id: c.claim_id,
+                                    claim_text: c.claim_text,
+                                    span_quote: c.span_quote,
+                                    status,
+                                    witness_source_id: c.witness_source_id,
+                                    reason,
+                                }
                             })
                             .collect();
+                        if total_claims > effective_max_claims {
+                            let omitted = total_claims - effective_max_claims;
+                            verdicts.push(AtomicClaimVerdict {
+                                claim_id: "truncated".to_string(),
+                                claim_text: format!(
+                                    "{omitted} claim(s) exceeded max_claims={effective_max_claims}"
+                                ),
+                                span_quote: None,
+                                status: ClaimEntailmentStatus::Unsupported,
+                                witness_source_id: None,
+                                reason: format!(
+                                    "fail-closed: {omitted} claim(s) truncated past max_claims cap"
+                                ),
+                            });
+                        }
                         let (outcome, directive) = evaluate_atomic_claim_verdicts(
                             check_index,
                             &verdicts,
@@ -1099,11 +1190,12 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
         let mut out = Vec::new();
         let mut used_bytes = 0usize;
 
-        for item in items {
+        for (idx, item) in items.iter().enumerate() {
             if used_bytes >= max_total_bytes {
                 break;
             }
             let remaining = max_total_bytes.saturating_sub(used_bytes);
+            let source_id = format!("[SRC-{:02}]", idx + 1);
             let entry = match item {
                 ContextSourceItem::UpstreamSummary {
                     node_key,
@@ -1116,6 +1208,7 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                         .read_artifact_excerpt(artifact_ref.as_ref(), remaining.min(3072))
                         .await;
                     json!({
+                        "source_id": source_id,
                         "kind": "upstream_summary",
                         "node_key": node_key,
                         "source_model_id": source_model_id,
@@ -1135,6 +1228,7 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                         .read_artifact_excerpt(artifact_ref.as_ref(), remaining.min(3072))
                         .await;
                     json!({
+                        "source_id": source_id,
                         "kind": "blackboard_snippet",
                         "scope": format!("{scope_kind:?}:{scope_id}/{key}"),
                         "value_preview": value_preview,
@@ -1157,6 +1251,7 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
                         .read_artifact_excerpt(Some(&pref), remaining.min(3072))
                         .await;
                     json!({
+                        "source_id": source_id,
                         "kind": "artifact_handle",
                         "label": label,
                         "uri": uri,

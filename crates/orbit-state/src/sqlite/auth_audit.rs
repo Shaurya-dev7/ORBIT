@@ -859,11 +859,25 @@ impl SqliteStore {
         tenant_id: &orbit_core::TenantId,
         params: RecordEventParams,
     ) -> Result<(), StateError> {
-        self.record_event(params).await?;
         let mut tx = self.begin_immediate().await?;
+        let ts_str = fmt_ts(params.ts)?;
+        let wf_str = params.workflow_id.as_uuid().to_string();
+        let task_str = params.task_id.map(|t| t.as_uuid().to_string());
+        let epoch_i64 = params.attempt_epoch.map(|e| e.as_u64() as i64);
+        let mode_str = enum_to_wire(&params.execution_mode)?;
+        let kind_str = enum_to_wire(&params.kind)?;
+        let detail_str = serde_json::to_string(&params.detail)?;
         sqlx::query(
-            "UPDATE events SET tenant_id = ?1 WHERE seq_id = (SELECT MAX(seq_id) FROM events)",
+            "INSERT INTO events (ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json, tenant_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )
+        .bind(ts_str)
+        .bind(wf_str)
+        .bind(task_str)
+        .bind(epoch_i64)
+        .bind(mode_str)
+        .bind(kind_str)
+        .bind(detail_str)
         .bind(tenant_id.as_str())
         .execute(&mut *tx)
         .await?;

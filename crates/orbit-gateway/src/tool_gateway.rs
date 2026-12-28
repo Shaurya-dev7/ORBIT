@@ -1894,25 +1894,50 @@ fn resolve_confined_path(root: &Path, rel_path: &str) -> Result<PathBuf, CoreErr
     let canon_root = std::fs::canonicalize(root).map_err(|e| CoreError::InvalidCapability {
         reason: format!("invalid tool root_dir: {e}"),
     })?;
-    let candidate = canon_root.join(rel);
-    if candidate.exists() {
-        let canon_target =
-            std::fs::canonicalize(&candidate).map_err(|e| CoreError::InvalidCapability {
-                reason: format!("cannot canonicalize target path: {e}"),
-            })?;
-        if !canon_target.starts_with(&canon_root) {
-            return Err(CoreError::InvalidCapability {
-                reason: format!("symlink escape blocked for '{rel_path}'"),
-            });
+
+    // Per-component symlink walk from canon_root: rejects symlinked parent dirs,
+    // dangling leaf symlinks, and trailing-slash symlink bypasses even when the
+    // final target does not yet exist.
+    let mut cur = canon_root.clone();
+    for comp in rel.components() {
+        let Component::Normal(seg) = comp else {
+            continue;
+        };
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let resolved =
+                        std::fs::canonicalize(&cur).map_err(|_| CoreError::InvalidCapability {
+                            reason: format!(
+                                "dangling or escaping symlink rejected for '{rel_path}'"
+                            ),
+                        })?;
+                    if !resolved.starts_with(&canon_root) {
+                        return Err(CoreError::InvalidCapability {
+                            reason: format!("symlink escape blocked for '{rel_path}'"),
+                        });
+                    }
+                    cur = resolved;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Non-existent suffix beneath an already-verified canonical ancestor.
+            }
+            Err(e) => {
+                return Err(CoreError::InvalidCapability {
+                    reason: format!("cannot inspect path '{rel_path}': {e}"),
+                });
+            }
         }
-        return Ok(canon_target);
     }
-    if !candidate.starts_with(&canon_root) {
+
+    if !cur.starts_with(&canon_root) {
         return Err(CoreError::InvalidCapability {
             reason: format!("path escapes root_dir: '{rel_path}'"),
         });
     }
-    Ok(candidate)
+    Ok(cur)
 }
 
 fn validate_arguments_against_schema(
@@ -1970,4 +1995,60 @@ fn validate_arguments_against_schema(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_confined_path_rejects_dangling_and_dir_symlinks() {
+        let base = std::env::temp_dir().join(format!("orbit-sbx-jail-{}", Uuid::new_v4()));
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        // Normal non-existent write under valid root is allowed.
+        let ok = resolve_confined_path(&root, "nested/newfile.txt");
+        assert!(ok.is_ok());
+
+        // Attempt symlink creation (may require Developer Mode / privilege on Windows).
+        let dangling_link = root.join("dangling.txt");
+        let dir_link = root.join("sub");
+        let created_dangling = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(outside.join("nonexistent.txt"), &dangling_link).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_file(outside.join("nonexistent.txt"), &dangling_link)
+                    .is_ok()
+            }
+        };
+        if created_dangling {
+            assert!(
+                resolve_confined_path(&root, "dangling.txt").is_err(),
+                "dangling symlink write-through must be rejected"
+            );
+        }
+        let created_dir = {
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(&outside, &dir_link).is_ok()
+            }
+            #[cfg(windows)]
+            {
+                std::os::windows::fs::symlink_dir(&outside, &dir_link).is_ok()
+            }
+        };
+        if created_dir {
+            assert!(
+                resolve_confined_path(&root, "sub/newfile.txt").is_err(),
+                "symlinked parent dir write-through must be rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }

@@ -186,3 +186,34 @@ fn strict_kernel_isolation_and_imds_blocking_enforced() {
         "SANDBOX_POLICY_VIOLATION"
     );
 }
+
+#[test]
+fn expanded_mount_denylist_and_ipv4_mapped_ssrf_blocked() {
+    for bad in [
+        "/dev/null",
+        "/run/containerd/containerd.sock",
+        "/var/run/podman/podman.sock",
+        "/root/.ssh",
+        "/boot/vmlinuz",
+    ] {
+        assert_eq!(
+            validate_container_mount_path(bad).unwrap_err().code(),
+            "SANDBOX_POLICY_VIOLATION",
+            "expected denylist rejection for {bad}"
+        );
+    }
+
+    for ssrf in [
+        "http://[::ffff:169.254.169.254]/latest/meta-data/",
+        "http://[::ffff:127.0.0.1]:8080/admin",
+        "http://[::ffff:10.0.0.1]/internal",
+    ] {
+        assert_eq!(
+            orbit_core::validate_http_push_entrypoint(ssrf, false)
+                .unwrap_err()
+                .code(),
+            "SANDBOX_POLICY_VIOLATION",
+            "expected SSRF rejection for {ssrf}"
+        );
+    }
+}

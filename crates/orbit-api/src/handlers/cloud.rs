@@ -2261,7 +2261,8 @@ pub async fn list_tenant_project_memory_handler(
     let now = state.ops.clock.now();
     let rows = state
         .store
-        .list_shared_state(
+        .list_shared_state_for_tenant(
+            &tid,
             Some(orbit_core::StateScope::SharedProject),
             Some(tid.as_str().to_string()),
             now,
@@ -2454,7 +2455,8 @@ pub async fn delete_tenant_project_memory_key_handler(
     let now = state.ops.clock.now();
     let rows = state
         .store
-        .list_shared_state(
+        .list_shared_state_for_tenant(
+            &tid,
             Some(orbit_core::StateScope::SharedProject),
             Some(tid.as_str().to_string()),
             now,
@@ -2477,6 +2479,7 @@ pub async fn delete_tenant_project_memory_key_handler(
                     scope_id: r.scope_id,
                     key: r.key,
                     expected_version: None,
+                    tenant_id: Some(tid.clone()),
                     caller: caller.clone(),
                     now,
                 })
@@ -2523,7 +2526,8 @@ pub async fn clear_tenant_project_memory_handler(
     let now = state.ops.clock.now();
     let rows = state
         .store
-        .list_shared_state(
+        .list_shared_state_for_tenant(
+            &tid,
             Some(orbit_core::StateScope::SharedProject),
             Some(tid.as_str().to_string()),
             now,
@@ -2548,6 +2552,7 @@ pub async fn clear_tenant_project_memory_handler(
                 scope_id: r.scope_id,
                 key: r.key,
                 expected_version: None,
+                tenant_id: Some(tid.clone()),
                 caller: caller.clone(),
                 now,
             })
@@ -2621,7 +2626,8 @@ pub async fn delete_tenant_project_handler(
     let prefix = format!("proj:{}:", proj.slug);
     if let Ok(rows) = state
         .store
-        .list_shared_state(
+        .list_shared_state_for_tenant(
+            &tid,
             Some(orbit_core::StateScope::SharedProject),
             Some(tid.as_str().to_string()),
             now,
@@ -2642,6 +2648,7 @@ pub async fn delete_tenant_project_handler(
                         scope_id: r.scope_id,
                         key: r.key,
                         expected_version: None,
+                        tenant_id: Some(tid.clone()),
                         caller: caller.clone(),
                         now,
                     })
@@ -3219,7 +3226,9 @@ fn encrypt_api_key_blob(
     plaintext: &str,
 ) -> Result<Vec<u8>, CoreError> {
     let mut nonce = [0u8; 12];
-    nonce.copy_from_slice(&Uuid::new_v4().as_bytes()[..12]);
+    getrandom::fill(&mut nonce).map_err(|e| CoreError::InvalidInput {
+        reason: format!("CSPRNG nonce error: {e}"),
+    })?;
     let ct = orbit_core::encrypt_tenant_secret_v2(
         master_key,
         &nonce,

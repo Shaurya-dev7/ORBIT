@@ -514,12 +514,22 @@ fn evaluate_inventory_grounding(
     collect_json_strings(output_json, &mut texts);
     let joined = texts.join("\n");
 
-    let extracted = extract_inventory_identifiers(&joined, pattern_regex);
+    let mut inferred_prefixes: Vec<String> = Vec::new();
     let allowed_norm: Vec<String> = allowed_identifiers
         .iter()
-        .map(|s| normalize_inventory_token(s))
+        .map(|s| {
+            let n = normalize_inventory_token(s);
+            if let Some((pfx, _)) = n.split_once(':') {
+                let p = pfx.trim().to_ascii_lowercase();
+                if p.len() >= 2 && !inferred_prefixes.contains(&p) {
+                    inferred_prefixes.push(p);
+                }
+            }
+            n
+        })
         .filter(|s| !s.is_empty())
         .collect();
+    let extracted = extract_inventory_identifiers(&joined, pattern_regex, &inferred_prefixes);
 
     let mut unlisted_unique = Vec::new();
     let mut unlisted_total = 0usize;
@@ -590,7 +600,11 @@ fn normalize_inventory_token(raw: &str) -> String {
         .to_string()
 }
 
-fn extract_inventory_identifiers(text: &str, pattern_hint: Option<&str>) -> Vec<String> {
+fn extract_inventory_identifiers(
+    text: &str,
+    pattern_hint: Option<&str>,
+    inferred_prefixes: &[String],
+) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0usize;
@@ -598,8 +612,8 @@ fn extract_inventory_identifiers(text: &str, pattern_hint: Option<&str>) -> Vec<
         if bytes[i] == b'[' {
             if let Some(rel_end) = text[i + 1..].find(']') {
                 let inner = &text[i + 1..i + 1 + rel_end];
-                if is_canonical_prefixed_token(inner) {
-                    out.push(inner.to_string());
+                if let Some(canonical) = normalize_bracketed_prefixed_token(inner) {
+                    out.push(canonical);
                     i += 1 + rel_end + 1;
                     continue;
                 }
@@ -608,26 +622,35 @@ fn extract_inventory_identifiers(text: &str, pattern_hint: Option<&str>) -> Vec<
         i += 1;
     }
 
+    let mut prefixes: Vec<String> = inferred_prefixes.to_vec();
     if let Some(hint) = pattern_hint {
-        // Optional bare `prefix:id` extraction when a pattern hint names specific prefixes
-        // (e.g. "arxiv:,doi:,sku:").
-        let prefixes: Vec<String> = hint
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-            .filter(|s| s.len() >= 2)
-            .map(|s| s.to_ascii_lowercase())
-            .collect();
-        if !prefixes.is_empty() {
-            for word in text.split_whitespace() {
-                let clean = word.trim_matches(|c: char| {
-                    matches!(c, '[' | ']' | '(' | ')' | ',' | '.' | ';' | '"' | '\'')
-                });
-                if let Some((pfx, rest)) = clean.split_once(':') {
-                    if !rest.is_empty()
-                        && prefixes.iter().any(|p| p == &pfx.to_ascii_lowercase())
-                        && !out.iter().any(|e| e.eq_ignore_ascii_case(clean))
-                    {
-                        out.push(clean.to_string());
-                    }
+        // Pure zero-dep prefix extraction from regex/hint strings (e.g. "arxiv:\\d{4}\\.\\d{5}"
+        // or "arxiv:,doi:,sku:").
+        for seg in hint.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+            if seg.len() >= 2
+                && seg
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '_' || c == '-')
+            {
+                let p = seg.to_ascii_lowercase();
+                if !prefixes.contains(&p) {
+                    prefixes.push(p);
+                }
+            }
+        }
+    }
+
+    if !prefixes.is_empty() {
+        for word in text.split_whitespace() {
+            let clean = word.trim_matches(|c: char| {
+                matches!(c, '[' | ']' | '(' | ')' | ',' | '.' | ';' | '"' | '\'')
+            });
+            if let Some((pfx, rest)) = clean.split_once(':') {
+                if !rest.is_empty()
+                    && prefixes.iter().any(|p| p == &pfx.to_ascii_lowercase())
+                    && !out.iter().any(|e| e.eq_ignore_ascii_case(clean))
+                {
+                    out.push(clean.to_string());
                 }
             }
         }
@@ -636,22 +659,23 @@ fn extract_inventory_identifiers(text: &str, pattern_hint: Option<&str>) -> Vec<
     out
 }
 
-fn is_canonical_prefixed_token(inner: &str) -> bool {
-    if inner.is_empty()
-        || inner.contains('[')
-        || inner.contains(']')
-        || inner.chars().any(char::is_whitespace)
-    {
-        return false;
+fn normalize_bracketed_prefixed_token(inner: &str) -> Option<String> {
+    if inner.is_empty() || inner.contains('[') || inner.contains(']') {
+        return None;
     }
-    let Some((prefix, id)) = inner.split_once(':') else {
-        return false;
-    };
-    !prefix.is_empty()
-        && !id.is_empty()
-        && prefix
+    let (prefix, id) = inner.split_once(':')?;
+    let p = prefix.trim();
+    let rest = id.trim();
+    if p.is_empty()
+        || rest.is_empty()
+        || rest.chars().any(char::is_whitespace)
+        || !p
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return None;
+    }
+    Some(format!("{p}:{rest}"))
 }
 
 /// Decides the final [`VerificationVerdict`] from check outcomes, policy, remediation budget,
@@ -663,6 +687,10 @@ pub fn decide_verification_verdict(
     remediations_used: u32,
     has_outcome_unknown_effect: bool,
 ) -> VerificationVerdict {
+    if has_outcome_unknown_effect {
+        // INV-05: Never mark Passed or auto-remediate while an external side effect is OUTCOME_UNKNOWN.
+        return VerificationVerdict::EscalatedForHuman;
+    }
     if outcomes.iter().all(|o| o.passed) {
         return VerificationVerdict::Passed;
     }
@@ -696,6 +724,9 @@ pub fn decide_verification_verdict(
 const KNOWN_MODEL_FAMILIES: &[&str] = &[
     "nemotron",
     "gpt",
+    "o1",
+    "o3",
+    "o4",
     "qwen",
     "claude",
     "gemini",

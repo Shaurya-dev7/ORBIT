@@ -367,6 +367,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
                         scope: StateScope::Workflow,
                         scope_id: wf.as_uuid().to_string(),
                         key: "counter".to_string(),
+                        tenant_id: None,
                         caller: c.clone(),
                         now,
                     })
@@ -408,6 +409,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
             scope: StateScope::Workflow,
             scope_id: wf.as_uuid().to_string(),
             key: "counter".to_string(),
+            tenant_id: None,
             caller: caller.clone(),
             now,
         })
@@ -451,6 +453,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
             scope: StateScope::Workflow,
             scope_id: wf.as_uuid().to_string(),
             key: "rollback_probe".to_string(),
+            tenant_id: None,
             caller: caller.clone(),
             now,
         })
@@ -463,6 +466,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
             scope_id: wf.as_uuid().to_string(),
             key: "counter".to_string(),
             expected_version: None,
+            tenant_id: None,
             caller: caller.clone(),
             now,
         })
@@ -1089,4 +1093,124 @@ async fn conformance_postgres() {
         );
     }
     rls_tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn sqlite_shared_state_tenant_isolation_and_atomic_tenant_event() {
+    use orbit_core::{EventKind, ExecutionMode};
+    use orbit_state::RecordEventParams;
+    let dir = std::env::temp_dir().join(format!("orbit-t1-iso-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("orbit.db");
+    let store = SqliteStore::connect_with_config(&db_path, SqliteConfig::default())
+        .await
+        .unwrap();
+    let now = OffsetDateTime::from_unix_timestamp(1_770_000_000).unwrap();
+
+    let ta = orbit_core::TenantId::new("tenant_alpha").unwrap();
+    let tb = orbit_core::TenantId::new("tenant_beta").unwrap();
+    let caller = StateCallerContext {
+        task_id: None,
+        attempt_epoch: None,
+        principals: vec!["operator".to_string()],
+    };
+
+    // Tenant A writes non-workflow shared_project entry
+    store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::SharedProject,
+            scope_id: "shared_ns".to_string(),
+            key: "secret_cfg".to_string(),
+            value: json!({ "flag": "alpha_only" }),
+            expected_version: 0,
+            conflict_policy: Some(ConflictPolicy::RejectStale),
+            acl: None,
+            base_value: None,
+            ttl_seconds: None,
+            summary: Some("alpha secret".to_string()),
+            tags: Vec::new(),
+            embedding: None,
+            embedding_model: None,
+            tenant_id: Some(ta.clone()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap();
+
+    // Tenant B cannot read, list, overwrite, or delete Tenant A's non-workflow row
+    assert!(store
+        .read_shared_state(ReadStateParams {
+            scope: StateScope::SharedProject,
+            scope_id: "shared_ns".to_string(),
+            key: "secret_cfg".to_string(),
+            tenant_id: Some(tb.clone()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap()
+        .is_none());
+    let b_list = store
+        .list_shared_state_for_tenant(&tb, Some(StateScope::SharedProject), None, now)
+        .await
+        .unwrap();
+    assert!(b_list.is_empty());
+    assert!(store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::SharedProject,
+            scope_id: "shared_ns".to_string(),
+            key: "secret_cfg".to_string(),
+            value: json!({ "flag": "evil" }),
+            expected_version: 1,
+            conflict_policy: Some(ConflictPolicy::RejectStale),
+            acl: None,
+            base_value: None,
+            ttl_seconds: None,
+            summary: None,
+            tags: Vec::new(),
+            embedding: None,
+            embedding_model: None,
+            tenant_id: Some(tb.clone()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .is_err());
+    assert!(store
+        .delete_shared_state(DeleteStateParams {
+            scope: StateScope::SharedProject,
+            scope_id: "shared_ns".to_string(),
+            key: "secret_cfg".to_string(),
+            expected_version: None,
+            tenant_id: Some(tb.clone()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .is_err());
+
+    // Single-tx record_tenant_event preserves tenant_id accurately
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    store
+        .record_tenant_event(
+            &ta,
+            RecordEventParams {
+                ts: now,
+                workflow_id: wf,
+                task_id: None,
+                attempt_epoch: None,
+                execution_mode: ExecutionMode::Live,
+                kind: EventKind::TenantCreated,
+                detail: json!({ "note": "alpha" }),
+            },
+        )
+        .await
+        .unwrap();
+    let a_events = store.export_audit_events(&ta, None, 10).await.unwrap();
+    let b_events = store.export_audit_events(&tb, None, 10).await.unwrap();
+    assert_eq!(a_events.len(), 1);
+    assert!(b_events.is_empty());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -312,7 +312,9 @@ pub fn validate_container_mount_path(path: &str) -> Result<(), CoreError> {
         });
     }
 
-    for forbidden in ["/etc", "/proc", "/sys", "/var/run/docker.sock"] {
+    for forbidden in [
+        "/etc", "/proc", "/sys", "/dev", "/run", "/var/run", "/root", "/boot",
+    ] {
         if trimmed_no_trailing == forbidden
             || trimmed_no_trailing.starts_with(&format!("{forbidden}/"))
         {
@@ -425,7 +427,8 @@ pub fn validate_http_push_entrypoint(url: &str, allow_loopback: bool) -> Result<
             });
         }
         if let Ok(ip) = host_raw.parse::<std::net::IpAddr>() {
-            let blocked = match ip {
+            let canon = ip.to_canonical();
+            let blocked = match canon {
                 std::net::IpAddr::V4(v4) => {
                     v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
                 }
@@ -439,7 +442,7 @@ pub fn validate_http_push_entrypoint(url: &str, allow_loopback: bool) -> Result<
             if blocked {
                 return Err(CoreError::SandboxPolicyViolation {
                     reason: format!(
-                        "http_push entrypoint '{url}' targets private/loopback IP '{ip}'"
+                        "http_push entrypoint '{url}' targets private/loopback IP '{canon}'"
                     ),
                 });
             }
