@@ -16,7 +16,7 @@ orbit-gateway = { path = "../orbit-gateway" }
 orbit-sandbox = { path = "../orbit-sandbox" }
 orbit-observability = { path = "../orbit-observability" }
 axum = { workspace = true }
-tower-http = { version = "0.6", features = ["cors", "compression-br", "compression-gzip"] }
+tower-http = { version = "0.7", features = ["cors", "compression-br", "compression-gzip"] }
 tokio = { workspace = true }
 tokio-stream = "0.1"
 serde = { workspace = true }
@@ -24,13 +24,13 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 base64 = { workspace = true }
-getrandom = "0.3"
+getrandom = "0.4"
 argon2 = { version = "0.5", features = ["std"] }
-jsonwebtoken = "9"
+jsonwebtoken = "12"
 time = { workspace = true }
 uuid = { workspace = true }
 tracing = { workspace = true }
-sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
 tower = { workspace = true }
