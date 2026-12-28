@@ -121,6 +121,9 @@ fn reject_project_locked_key(
     operation: &str,
     rid: Option<Uuid>,
 ) -> Result<(), ApiError> {
+    if principal.auth_method != orbit_core::AuthMethod::ApiKey {
+        return Ok(());
+    }
     if let Some(ref locked) = principal.project_id {
         let locked_trimmed = locked.as_str().trim();
         if !locked_trimmed.is_empty() {
