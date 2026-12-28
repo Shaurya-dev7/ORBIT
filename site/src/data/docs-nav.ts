@@ -52,7 +52,7 @@ export const DOCS_TREE_GROUPS: DocsTreeGroup[] = [
     defaultOpen: true,
     items: [
       { label: "Python SDK (orbit-sdk)", href: "/docs/quickstart/?sdk=python#sdk-tabs" },
-      { label: "TypeScript SDK (@orbit-ai/sdk)", href: "/docs/quickstart/?sdk=typescript#sdk-tabs" },
+      { label: "TypeScript SDK (@orbit/sdk)", href: "/docs/quickstart/?sdk=typescript#sdk-tabs" },
       { label: "Rust Core & Protocol", href: "/docs/quickstart/?sdk=rust#sdk-tabs" },
       { label: "OpenAI / Anthropic Drop-In", href: "/docs/quickstart/?sdk=openai#sdk-tabs" },
       { label: "LangGraph & Agent Loops", href: "/docs/quickstart/?sdk=langgraph#sdk-tabs" },
@@ -117,7 +117,7 @@ export const DOCS_FOOTER_LINKS: DocsTreeLink[] = [
 
 export const DOCS_SDK_TILES: DocsSdkTile[] = [
   { id: "python", label: "Python", href: "/docs/quickstart/?sdk=python#sdk-tabs", short: "PY", desc: "orbit-sdk + OpenAI drop-in" },
-  { id: "typescript", label: "TypeScript", href: "/docs/quickstart/?sdk=typescript#sdk-tabs", short: "TS", desc: "@orbit-ai/sdk & fetch client" },
+  { id: "typescript", label: "TypeScript", href: "/docs/quickstart/?sdk=typescript#sdk-tabs", short: "TS", desc: "@orbit/sdk & fetch client" },
   { id: "rust", label: "Rust", href: "/docs/quickstart/?sdk=rust#sdk-tabs", short: "RS", desc: "orbit-core & orbitd kernel" },
   { id: "mcp", label: "MCP", href: "/docs/quickstart/?sdk=mcp#sdk-tabs", short: "MCP", desc: "Streamable HTTP MCP tools" },
   { id: "openai", label: "OpenAI", href: "/docs/quickstart/?sdk=openai#sdk-tabs", short: "OAI", desc: "/v1/responses & chat swap" },

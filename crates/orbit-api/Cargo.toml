@@ -16,7 +16,6 @@ orbit-gateway = { path = "../orbit-gateway" }
 orbit-sandbox = { path = "../orbit-sandbox" }
 orbit-observability = { path = "../orbit-observability" }
 axum = { workspace = true }
-tower = { workspace = true }
 tower-http = { version = "0.6", features = ["cors", "compression-br", "compression-gzip"] }
 tokio = { workspace = true }
 tokio-stream = "0.1"
@@ -34,6 +33,7 @@ tracing = { workspace = true }
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
+tower = { workspace = true }
 tempfile = { workspace = true }
 tokio-util = { workspace = true }
 hyper = "1.13"

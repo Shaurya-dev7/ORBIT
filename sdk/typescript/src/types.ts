@@ -277,7 +277,8 @@ export interface StateTxRequest {
 }
 
 export interface StateTxResponse {
-  committed_entries: StateEntryResponse[];
+  results: StateEntryResponse[];
+  deleted_keys: string[];
 }
 
 export interface SearchStateRequest {
@@ -294,21 +295,20 @@ export interface SearchStateRequest {
 }
 
 export interface StateSearchHitDto {
-  scope: StateScope;
+  scope_kind: StateScope;
   scope_id: string;
   key: string;
   version: number;
   summary: string;
   tags: string[];
-  snippet: string;
+  snippet?: string | null;
   score: number;
-  bm25_score?: number | null;
+  byte_len: number;
   vector_score?: number | null;
   match_mode?: string | null;
-  offloaded: boolean;
   artifact_ref?: string | null;
   hydrated_value?: unknown;
-  hydrated_truncated?: boolean | null;
+  hydrated_truncated?: boolean;
   taint_state: Record<string, unknown>;
   updated_at: string;
 }
@@ -316,9 +316,8 @@ export interface StateSearchHitDto {
 export interface SearchStateResponse {
   query: string;
   total_hits: number;
+  task_taint?: Record<string, unknown> | null;
   hits: StateSearchHitDto[];
-  tainted_by_results: boolean;
-  taint_sources: string[];
 }
 
 export interface MetricsSnapshotResponse {

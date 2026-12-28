@@ -1,4 +1,5 @@
 import type { OrbitClient } from "./client.js";
+import { OrbitError } from "./errors.js";
 import type { ConflictPolicy, StateScope } from "./types.js";
 
 export interface OrbitVercelProviderConfig {
@@ -100,8 +101,11 @@ export class OrbitLangGraphCheckpointer {
         this.headers,
       );
       return entry.version;
-    } catch {
-      return 0;
+    } catch (err) {
+      if (err instanceof OrbitError && err.code === "STATE_NOT_FOUND") {
+        return 0;
+      }
+      throw err;
     }
   }
 
@@ -184,8 +188,12 @@ export class OrbitLangGraphCheckpointer {
       if (Array.isArray(entry.value)) {
         existing = entry.value as Array<[string, string, unknown]>;
       }
-    } catch {
-      ver = 0;
+    } catch (err) {
+      if (err instanceof OrbitError && err.code === "STATE_NOT_FOUND") {
+        ver = 0;
+      } else {
+        throw err;
+      }
     }
     for (const [channel, value] of writes) {
       existing.push([taskId, channel, value]);
@@ -220,8 +228,11 @@ export class OrbitLangGraphCheckpointer {
         );
         const val = lat.value as { checkpoint_id?: string } | null;
         cpId = val?.checkpoint_id;
-      } catch {
-        return undefined;
+      } catch (err) {
+        if (err instanceof OrbitError && err.code === "STATE_NOT_FOUND") {
+          return undefined;
+        }
+        throw err;
       }
     }
     if (!cpId) return undefined;
@@ -249,8 +260,12 @@ export class OrbitLangGraphCheckpointer {
         if (Array.isArray(wEntry.value)) {
           pendingWrites = wEntry.value as Array<[string, string, unknown]>;
         }
-      } catch {
-        pendingWrites = [];
+      } catch (err) {
+        if (err instanceof OrbitError && err.code === "STATE_NOT_FOUND") {
+          pendingWrites = [];
+        } else {
+          throw err;
+        }
       }
       return {
         config: {
@@ -272,8 +287,11 @@ export class OrbitLangGraphCheckpointer {
           : undefined,
         pendingWrites,
       };
-    } catch {
-      return undefined;
+    } catch (err) {
+      if (err instanceof OrbitError && err.code === "STATE_NOT_FOUND") {
+        return undefined;
+      }
+      throw err;
     }
   }
 

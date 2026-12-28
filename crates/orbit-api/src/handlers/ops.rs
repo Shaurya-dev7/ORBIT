@@ -28,18 +28,18 @@ pub async fn prometheus_metrics(State(state): State<AppState>, headers: HeaderMa
     };
 
     let mut counts = crate::metrics_prom::TaskStateCounts::default();
-    if let Ok(tasks) = state.store.list_tasks(None).await {
-        for t in tasks {
-            match t.record.state {
-                orbit_core::TaskState::Created => counts.created += 1,
-                orbit_core::TaskState::Queued => counts.queued += 1,
-                orbit_core::TaskState::Running => counts.running += 1,
-                orbit_core::TaskState::WaitingSync => counts.waiting_sync += 1,
-                orbit_core::TaskState::Paused => counts.paused += 1,
-                orbit_core::TaskState::Recovering => counts.recovering += 1,
-                orbit_core::TaskState::Completed => counts.completed += 1,
-                orbit_core::TaskState::Failed => counts.failed += 1,
-                orbit_core::TaskState::Cancelled => counts.cancelled += 1,
+    if let Ok(grouped) = state.store.count_tasks_by_status().await {
+        for (st, n) in grouped {
+            match st {
+                orbit_core::TaskState::Created => counts.created += n,
+                orbit_core::TaskState::Queued => counts.queued += n,
+                orbit_core::TaskState::Running => counts.running += n,
+                orbit_core::TaskState::WaitingSync => counts.waiting_sync += n,
+                orbit_core::TaskState::Paused => counts.paused += n,
+                orbit_core::TaskState::Recovering => counts.recovering += n,
+                orbit_core::TaskState::Completed => counts.completed += n,
+                orbit_core::TaskState::Failed => counts.failed += n,
+                orbit_core::TaskState::Cancelled => counts.cancelled += n,
             }
         }
     }

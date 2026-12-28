@@ -1212,5 +1212,71 @@ async fn sqlite_shared_state_tenant_isolation_and_atomic_tenant_event() {
     assert_eq!(a_events.len(), 1);
     assert!(b_events.is_empty());
 
+    // Atomic max_remediations: two concurrent RemediateReplan writes with max_remediations=1
+    // must persist exactly ONE RemediateReplan and downgrade the second to Failed.
+    let v_policy = orbit_core::VerificationPolicy {
+        checks: vec![orbit_core::VerificationCheckSpec::RequiredKeywords {
+            must_contain: vec!["must_exist".to_string()],
+            must_not_contain: Vec::new(),
+            case_sensitive: false,
+        }],
+        on_failure: orbit_core::VerificationFailureAction::TriggerReplan,
+        max_remediations: 1,
+    };
+    let s1 = store.clone();
+    let s2 = store.clone();
+    let p1 = v_policy.clone();
+    let p2 = v_policy.clone();
+    let wf_v = WorkflowId::from_uuid(Uuid::new_v4());
+    store
+        .ensure_workflow(wf_v, &BudgetLimits::default(), now)
+        .await
+        .unwrap();
+    let (r1, r2) = tokio::join!(
+        s1.record_verification(orbit_state::RecordVerificationParams {
+            verification_id: orbit_core::VerificationId::from_uuid(Uuid::new_v4()),
+            workflow_id: wf_v,
+            plan_id: None,
+            task_id: None,
+            verdict: orbit_core::VerificationVerdict::RemediateReplan,
+            policy: p1,
+            outcomes: Vec::new(),
+            remediation_count: 1,
+            verifier_model_id: None,
+            detail: "race-1".to_string(),
+            created_at: now,
+        }),
+        s2.record_verification(orbit_state::RecordVerificationParams {
+            verification_id: orbit_core::VerificationId::from_uuid(Uuid::new_v4()),
+            workflow_id: wf_v,
+            plan_id: None,
+            task_id: None,
+            verdict: orbit_core::VerificationVerdict::RemediateReplan,
+            policy: p2,
+            outcomes: Vec::new(),
+            remediation_count: 1,
+            verifier_model_id: None,
+            detail: "race-2".to_string(),
+            created_at: now,
+        }),
+    );
+    let verdicts = [r1.unwrap().verdict, r2.unwrap().verdict];
+    let replans = verdicts
+        .iter()
+        .filter(|v| **v == orbit_core::VerificationVerdict::RemediateReplan)
+        .count();
+    let failed = verdicts
+        .iter()
+        .filter(|v| **v == orbit_core::VerificationVerdict::Failed)
+        .count();
+    assert_eq!(
+        replans, 1,
+        "exactly one concurrent caller may win RemediateReplan"
+    );
+    assert_eq!(
+        failed, 1,
+        "second concurrent caller must downgrade to Failed"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -757,25 +757,6 @@ const fn default_true() -> bool {
     true
 }
 
-impl StateSearchQuery {
-    #[must_use]
-    pub fn clamped_limit(&self) -> usize {
-        self.limit.clamp(1, MAX_STATE_SEARCH_LIMIT)
-    }
-
-    #[must_use]
-    pub fn clamped_hydrate_top_k(&self) -> usize {
-        self.hydrate_top_k.unwrap_or(0).min(MAX_STATE_HYDRATE_TOP_K)
-    }
-
-    #[must_use]
-    pub fn clamped_max_hydrated_bytes(&self) -> usize {
-        self.max_hydrated_bytes
-            .unwrap_or(DEFAULT_STATE_HYDRATE_BYTES)
-            .clamp(64, MAX_STATE_HYDRATE_BYTES)
-    }
-}
-
 /// Builds a bounded hydrated JSON value (and `truncated` flag) for 1-RTT 2-level retrieval.
 ///
 /// If `value_json.len() <= cap`, parses and returns the full JSON value (`truncated = false`).

@@ -213,8 +213,11 @@ async function orbitTenantFetch(
       : undefined);
   const firstRes = await fetchFn(`${base}${path}`, { ...init, headers, ...(signal ? { signal } : {}) });
   if (firstRes.status === 401) {
-    // Evict stale/revoked cached BFF key (e.g. after orbitd DB reset or key rotation) and retry once.
-    tenantBffKeyCache.delete(user.tenantId);
+    // Compare-and-evict: only delete the cached key if another concurrent request
+    // has not already refreshed it.
+    if (tenantKey && tenantBffKeyCache.get(user.tenantId) === tenantKey) {
+      tenantBffKeyCache.delete(user.tenantId);
+    }
     const freshKey = await ensureTenantAndBffKey(env, user, fetchFn);
     const retryHeaders = new Headers(init.headers);
     retryHeaders.set("content-type", "application/json");

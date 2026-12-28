@@ -87,9 +87,13 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
   };
 
   const copyCmd = async (label: string, text: string) => {
-    await navigator.clipboard.writeText(text);
-    setCopied(label);
-    setTimeout(() => setCopied(null), 1500);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(label);
+      setTimeout(() => setCopied(null), 1500);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Clipboard copy failed");
+    }
   };
 
   return (

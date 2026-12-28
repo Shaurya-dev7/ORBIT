@@ -515,7 +515,8 @@ impl SqliteStore {
         let rows = sqlx::query(
             "SELECT barrier_id, barrier_key, status, result_json
              FROM barriers WHERE owner_task_id = ?1 AND status != 'waiting'
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC
+             LIMIT 1000",
         )
         .bind(owner_task_id.as_uuid().to_string())
         .fetch_all(&self.reader_pool)
@@ -1041,7 +1042,8 @@ impl SqliteStore {
                AND (?2 IS NULL OR scope_kind = ?2)
                AND (?3 IS NULL OR scope_id = ?3)
                AND (?4 IS NULL OR state_key = ?4)
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC
+             LIMIT 1000",
         )
         .bind(wf_str)
         .bind(scope_str)
@@ -2520,7 +2522,8 @@ impl SqliteStore {
              WHERE status IN ('dead_lettered', 'expired')
                AND (?1 IS NULL OR workflow_id = ?1)
                AND (?2 IS NULL OR recipient_mailbox = ?2)
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC
+             LIMIT 1000",
         )
         .bind(wf_str)
         .bind(mailbox_id)

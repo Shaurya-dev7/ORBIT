@@ -268,6 +268,10 @@ impl<S: StateStore + ?Sized + 'static> VerificationEngine<S> {
             })
             .await?;
 
+        // Use the atomically persisted verdict so concurrent verification calls cannot
+        // both bypass max_remediations and trigger duplicate replans.
+        let verdict = stored.verdict;
+
         let mut replan_triggered_plan = None;
         let mut feedback_directive = None;
         match verdict {

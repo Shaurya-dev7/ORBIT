@@ -305,10 +305,15 @@ async function main() {
       const dataDir = path.join(root, "target", "local_self_test");
       fs.mkdirSync(dataDir, { recursive: true });
       const vaultKeyFile = path.join(dataDir, ".vault_master_key");
-      const vaultMasterKey = fs.existsSync(vaultKeyFile)
-        ? fs.readFileSync(vaultKeyFile, "utf8").trim()
-        : devEnv.ORBIT_VAULT_MASTER_KEY ||
-          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      let vaultMasterKey;
+      if (fs.existsSync(vaultKeyFile)) {
+        vaultMasterKey = fs.readFileSync(vaultKeyFile, "utf8").trim();
+      } else {
+        vaultMasterKey =
+          devEnv.ORBIT_VAULT_MASTER_KEY ||
+          (await import("node:crypto")).randomBytes(32).toString("hex");
+        fs.writeFileSync(vaultKeyFile, vaultMasterKey, { mode: 0o600 });
+      }
       spawnManaged(
         "orbitd",
         bin,
@@ -420,7 +425,7 @@ async function main() {
       return;
     }
     if (p === "/login") {
-      res.writeHead(302, { location: `/app/login${reqUrl.search}` });
+      res.writeHead(302, { location: `/app/${reqUrl.search}` });
       res.end();
       return;
     }

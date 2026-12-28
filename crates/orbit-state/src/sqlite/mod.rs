@@ -1646,6 +1646,21 @@ impl StateStore for SqliteStore {
         self.list_tasks_by_state_impl(state).await
     }
 
+    async fn count_tasks_by_status(&self) -> Result<HashMap<TaskState, u64>, StateError> {
+        let rows = sqlx::query("SELECT status, COUNT(*) AS cnt FROM tasks GROUP BY status")
+            .fetch_all(&self.reader_pool)
+            .await?;
+        let mut out = HashMap::new();
+        for r in rows {
+            let st_raw: String = r.try_get("status")?;
+            let cnt: i64 = r.try_get("cnt")?;
+            if let Ok(st) = enum_from_wire::<TaskState>(&st_raw) {
+                out.insert(st, cnt.max(0) as u64);
+            }
+        }
+        Ok(out)
+    }
+
     async fn list_tasks(&self, state: Option<TaskState>) -> Result<Vec<StoredTask>, StateError> {
         self.list_tasks_impl(state).await
     }

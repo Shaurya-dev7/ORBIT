@@ -158,7 +158,7 @@ describe("ORBIT Web API wire contracts", () => {
         total_hits: 1,
         hits: [
           {
-            scope: "workflow",
+            scope_kind: "workflow",
             scope_id: "wf-1",
             key: "design_doc",
             version: 1,
@@ -166,14 +166,13 @@ describe("ORBIT Web API wire contracts", () => {
             tags: ["billing"],
             snippet: "...billing...",
             score: 1.2,
-            offloaded: false,
+            byte_len: 80,
             artifact_ref: null,
             taint_state: { status: "clean" },
             updated_at: "2026-12-20T00:00:00Z",
           },
         ],
-        tainted_by_results: false,
-        taint_sources: [],
+        task_taint: null,
       }),
     });
 

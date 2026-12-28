@@ -668,6 +668,7 @@ class TaskContext:
         path: str,
         *,
         json_body: Any | None = None,
+        extra_headers: dict[str, str] | None = None,
         gateway_url: str | None = None,
     ) -> httpx.Response:
         base = (gateway_url or os.environ.get("ORBIT_GATEWAY_URL", "")).rstrip("/")
@@ -684,6 +685,8 @@ class TaskContext:
         }
         if self.traceparent:
             headers["traceparent"] = self.traceparent
+        if extra_headers:
+            headers.update(extra_headers)
         client = self._http if self._http is not None else httpx
         resp = client.request(
             method,

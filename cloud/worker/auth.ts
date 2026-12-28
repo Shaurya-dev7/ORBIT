@@ -39,10 +39,11 @@ export async function deriveTenantId(sub: string): Promise<string> {
 async function fetchJwks(
   jwksUrl: string,
   fetchFn: typeof fetch,
+  forceRefresh = false,
 ): Promise<JwkKey[]> {
   const now = Date.now();
   const cached = jwksCache.get(jwksUrl);
-  if (cached && now - cached.fetchedAt < 300_000) {
+  if (!forceRefresh && cached && now - cached.fetchedAt < 300_000) {
     return cached.keys;
   }
   const resp = await fetchFn(jwksUrl);
@@ -117,9 +118,13 @@ async function verifyJwtWithJwks(
     }
   }
 
-  const keys = await fetchJwks(jwksUrl, fetchFn);
-  const jwk =
-    keys.find((k) => (header.kid ? k.kid === header.kid : true)) ?? keys[0];
+  let keys = await fetchJwks(jwksUrl, fetchFn);
+  let jwk = header.kid ? keys.find((k) => k.kid === header.kid) : keys[0];
+  if (header.kid && !jwk) {
+    // Force-refresh JWKS once on key rotation miss; never fall back to keys[0].
+    keys = await fetchJwks(jwksUrl, fetchFn, true);
+    jwk = keys.find((k) => k.kid === header.kid);
+  }
   if (!jwk) {
     throw new Error("No matching JWK found");
   }

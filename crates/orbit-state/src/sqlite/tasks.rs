@@ -2211,17 +2211,34 @@ impl SqliteStore {
             });
         }
 
-        let usage_rows = sqlx::query(
-            "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name,
-                    u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd,
-                    u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at
-             FROM usage_records u
-             INNER JOIN tasks t ON t.task_id = u.task_id
-             WHERE t.tenant_id = ?1",
-        )
-        .bind(tenant_id.as_str())
-        .fetch_all(&self.reader_pool)
-        .await?;
+        let wf_ids: Vec<String> = {
+            let mut set = std::collections::BTreeSet::new();
+            for t in &tasks {
+                set.insert(t.workflow_id.as_uuid().to_string());
+            }
+            set.into_iter().collect()
+        };
+
+        let usage_rows = if wf_ids.is_empty() {
+            Vec::new()
+        } else {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "SELECT u.workflow_id, u.task_id, u.operation_kind, u.provider, u.target_name,
+                        u.usage_source, u.input_tokens, u.output_tokens, u.cost_nano_usd,
+                        u.replayed, u.cache_hit, u.fallback_used, u.upstream_latency_ms, u.created_at
+                 FROM usage_records u
+                 INNER JOIN tasks t ON t.task_id = u.task_id
+                 WHERE t.tenant_id = ",
+            );
+            qb.push_bind(tenant_id.as_str());
+            qb.push(" AND u.workflow_id IN (");
+            let mut sep = qb.separated(", ");
+            for wf in &wf_ids {
+                sep.push_bind(wf);
+            }
+            sep.push_unseparated(")");
+            qb.build().fetch_all(&self.reader_pool).await?
+        };
 
         let mut usage = Vec::with_capacity(usage_rows.len());
         for row in &usage_rows {

@@ -124,7 +124,7 @@ llm = OpenAI(base_url="{apiV1}", api_key=os.environ["ORBIT_API_KEY"])
 orbit = OrbitClient(base_url="{API_BASE_URL}", api_key=os.environ["ORBIT_API_KEY"])</code></pre>
 
       <pre id="qs-panel-typescript" class="mono" role="tabpanel" aria-labelledby="qs-tab-typescript" data-panel="typescript" hidden style="margin: 0; font-size: 0.84rem;"><code>import OpenAI from "openai";
-import &#123; OrbitClient &#125; from "@orbit-ai/sdk";
+import &#123; OrbitClient &#125; from "@orbit/sdk";
 
 const llm = new OpenAI(&#123; baseURL: "{apiV1}", apiKey: process.env.ORBIT_API_KEY &#125;);
 const orbit = new OrbitClient(&#123; baseUrl: "{API_BASE_URL}", apiKey: process.env.ORBIT_API_KEY &#125;);</code></pre>

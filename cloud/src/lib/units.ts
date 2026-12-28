@@ -4,14 +4,6 @@ export const NANO_USD_PER_USD = 1_000_000_000;
 export const COINS_PER_USD = 1_000;
 export const NANO_USD_PER_COIN = 1_000_000;
 
-export function nanoUsdToUsd(nanoUsd: number): number {
-  return nanoUsd / NANO_USD_PER_USD;
-}
-
-export function nanoUsdToCoins(nanoUsd: number): number {
-  return nanoUsd / NANO_USD_PER_COIN;
-}
-
 export function formatMoney(
   nanoUsd: number,
   unit: DisplayUnit,

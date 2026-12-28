@@ -1132,6 +1132,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                         setEditingProjId(null);
                       });
                     }}
+                    onClick={(e) => e.stopPropagation()}
                     style={{
                       display: "flex",
                       flexDirection: "column",
@@ -1221,11 +1222,14 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   </form>
                 ) : null}
                 <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginTop: "0.25rem" }}>
-                  <button
+                    <button
                     type="button"
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }}
-                    onClick={() => setKeysDrawerProjId((cur) => (cur === p.project_id ? null : p.project_id))}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setKeysDrawerProjId((cur) => (cur === p.project_id ? null : p.project_id));
+                    }}
                   >
                     Keys &amp; Connect
                   </button>
@@ -1233,7 +1237,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     type="button"
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem", display: "inline-flex", alignItems: "center", gap: "0.35rem" }}
-                    onClick={() => void openLogsDrawer(p)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openLogsDrawer(p);
+                    }}
                   >
                     Logs
                     {(criticalCountByProjId[p.project_id] ?? 0) > 0 && (
@@ -1256,7 +1263,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     type="button"
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }}
-                    onClick={() => void openMemoryDrawer(p)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void openMemoryDrawer(p);
+                    }}
                   >
                     <Database size={12} /> Memory
                   </button>
@@ -1264,7 +1274,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     type="button"
                     className="btn"
                     style={{ minHeight: 32, padding: "0 0.6rem", fontSize: "0.76rem" }}
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       const cfg = parseProjectRoutingConfig(p.routing_config_json);
                       setEditingProjId(p.project_id);
                       setEditProjName(p.name);

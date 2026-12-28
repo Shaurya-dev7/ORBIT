@@ -28,8 +28,11 @@ export default function GovernancePage() {
     queryFn: () => orbitApi.exportAudit(100),
   });
 
+  const activeTenantId = tenantsQuery.data?.tenants?.[0]?.tenant_id ?? "default";
+
   const createKeyMutation = useMutation({
-    mutationFn: () => orbitApi.createApiKey("default", keyName.trim(), ["operator"]),
+    mutationFn: () =>
+      orbitApi.createApiKey(activeTenantId, keyName.trim(), ["operator"]),
     onSuccess: (res) => {
       setNewPlaintextKey(res.plaintext_key);
       void queryClient.invalidateQueries({ queryKey: ["apiKeys"] });

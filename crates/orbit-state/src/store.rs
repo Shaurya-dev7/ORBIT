@@ -452,6 +452,14 @@ pub trait StateStore: Send + Sync {
 
     async fn list_tasks(&self, state: Option<TaskState>) -> Result<Vec<StoredTask>, StateError>;
 
+    async fn count_tasks_by_status(&self) -> Result<HashMap<TaskState, u64>, StateError> {
+        let mut out = HashMap::new();
+        for t in self.list_tasks(None).await? {
+            *out.entry(t.record.state).or_insert(0) += 1;
+        }
+        Ok(out)
+    }
+
     async fn count_running_tasks_grouped(&self) -> Result<RunningTaskCounts, StateError>;
 
     async fn get_queued_task_tenants(&self) -> Result<HashMap<TaskId, TenantId>, StateError>;

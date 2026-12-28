@@ -74,6 +74,12 @@ export default function App() {
     try {
       const s = await api.get<AdminSession>("/api/admin/session");
       setSession(s);
+    } catch (e) {
+      setSession(null);
+      setAuthError(e instanceof Error ? e.message : "Authentication failed");
+      return;
+    }
+    try {
       const [ver, ks] = await Promise.all([
         api.get<AdminAuditVerifyResponse>("/api/admin/audit-log/verify"),
         api.get<PlatformKillSwitchesDto>("/api/admin/kill-switches"),
@@ -81,8 +87,7 @@ export default function App() {
       setAuditVerify(ver);
       setKillSwitches(ks);
     } catch (e) {
-      setSession(null);
-      setAuthError(e instanceof Error ? e.message : "Authentication failed");
+      setAuthError(e instanceof Error ? e.message : "Failed to load secondary admin state");
     }
   }, [api, jwtToken, devEmail]);
 
