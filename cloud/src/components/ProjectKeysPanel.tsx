@@ -87,12 +87,12 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
     if (mode === "code") {
       if (providerKeyMode === "ephemeral") {
         if (codeLang === "typescript") {
-          return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${base}",\n  apiKey: "${keyToken}",\n  defaultHeaders: {\n    "X-Orbit-Provider-Key": process.env.OPENAI_API_KEY ?? "",\n    "X-Orbit-Provider": "openai",\n    // Optional multi-provider failover map (max 8 entries):\n    // "X-Orbit-Provider-Keys": JSON.stringify({ openai: process.env.OPENAI_API_KEY }),\n  },\n});`;
+          return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${base}",\n  apiKey: "${keyToken}",\n  defaultHeaders: {\n    "X-Orbit-Provider-Key": process.env.OPENAI_API_KEY ?? "",\n    "X-Orbit-Provider": "openai",\n    // For multi-provider failover with model: "auto", replace BOTH headers above with:\n    // "X-Orbit-Provider-Keys": JSON.stringify({ openai: process.env.OPENAI_API_KEY, openrouter: process.env.OPENROUTER_API_KEY }),\n  },\n});`;
         }
         if (codeLang === "curl") {
           return `curl -X POST "${base}/chat/completions" \\\n  -H "Authorization: Bearer ${keyToken}" \\\n  -H "X-Orbit-Provider-Key: $OPENAI_API_KEY" \\\n  -H "X-Orbit-Provider: openai" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Hello"}]}'`;
         }
-        return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}",\n    api_key="${keyToken}",\n    default_headers={\n        "X-Orbit-Provider-Key": os.environ["OPENAI_API_KEY"],\n        "X-Orbit-Provider": "openai",\n        # Optional multi-provider failover map (max 8 entries):\n        # "X-Orbit-Provider-Keys": '{"openai":"' + os.environ["OPENAI_API_KEY"] + '"}',\n    },\n)`;
+        return `import os\nfrom openai import OpenAI\n\nclient = OpenAI(\n    base_url="${base}",\n    api_key="${keyToken}",\n    default_headers={\n        "X-Orbit-Provider-Key": os.environ["OPENAI_API_KEY"],\n        "X-Orbit-Provider": "openai",\n        # For multi-provider failover with model: "auto", replace BOTH headers above with:\n        # "X-Orbit-Provider-Keys": '{"openai":"' + os.environ["OPENAI_API_KEY"] + '","openrouter":"' + os.environ["OPENROUTER_API_KEY"] + '"}',\n    },\n)`;
       }
       if (codeLang === "typescript") {
         return `import OpenAI from "openai";\n\nconst client = new OpenAI({\n  baseURL: "${base}",\n  apiKey: "${keyToken}",\n});`;

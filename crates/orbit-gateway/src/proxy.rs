@@ -111,6 +111,74 @@ fn redact_with_ephemeral(
     vault.redact(&pre)
 }
 
+fn redact_json_value_with_ephemeral(
+    vault: &SecretVault,
+    val: &mut serde_json::Value,
+    ephemeral: Option<&orbit_core::EphemeralProviderKeys>,
+) {
+    match val {
+        serde_json::Value::String(s) => {
+            *s = redact_with_ephemeral(vault, s, ephemeral);
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                redact_json_value_with_ephemeral(vault, item, ephemeral);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for v in map.values_mut() {
+                redact_json_value_with_ephemeral(vault, v, ephemeral);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Redacts ephemeral & Vault secrets inside JSON string values without corrupting numeric/bool
+/// tokens (e.g. a 1-char key `"1"` won't break `"completion_tokens":1`) and properly catches
+/// JSON-escaped quotes/backslashes. Falls back to plain-text redaction for non-JSON payloads.
+fn redact_json_with_ephemeral(
+    vault: &SecretVault,
+    text: &str,
+    ephemeral: Option<&orbit_core::EphemeralProviderKeys>,
+) -> String {
+    if let Ok(mut parsed) = serde_json::from_str::<serde_json::Value>(text) {
+        redact_json_value_with_ephemeral(vault, &mut parsed, ephemeral);
+        if let Ok(ser) = serde_json::to_string(&parsed) {
+            return ser;
+        }
+    }
+    redact_with_ephemeral(vault, text, ephemeral)
+}
+
+fn no_eligible_ephemeral_provider_err() -> GatewayError {
+    GatewayError::Configuration {
+        status: 400,
+        body: Box::new(orbit_protocol::GatewayErrorResponse {
+            error: orbit_protocol::GatewayErrorBody {
+                error_type: "orbit_configuration_error".to_string(),
+                code: "EPHEMERAL_NO_ELIGIBLE_PROVIDER".to_string(),
+                param: "X-Orbit-Provider-Keys".to_string(),
+                message: "None of the supplied ephemeral provider keys match an authorized enabled model for this request.".to_string(),
+                retryable: false,
+                details: orbit_protocol::GatewayErrorDetails {
+                    requested_model: String::new(),
+                    resolved_provider: String::new(),
+                    project: None,
+                    available_providers: Vec::new(),
+                    available_key_names: Vec::new(),
+                    pinned_key_names: Vec::new(),
+                    configured_roles: Vec::new(),
+                    suggested_fixes: vec![
+                        "Supply an ephemeral key for an authorized provider or grant capability for the target model.".to_string(),
+                    ],
+                    docs_url: "/docs/errors/#EPHEMERAL_NO_ELIGIBLE_PROVIDER".to_string(),
+                },
+            },
+        }),
+    }
+}
+
 fn unknown_ephemeral_provider_err(provider: &str) -> GatewayError {
     GatewayError::Configuration {
         status: 400,
@@ -2267,6 +2335,35 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             None
         };
 
+        // #2: Enforce ephemeral-key pinning policy BEFORE returning any L1/SQLite cache hit.
+        if let Some(ek) = project_ctx
+            .as_ref()
+            .and_then(|c| c.ephemeral_keys.as_ref())
+            .filter(|e| !e.is_empty())
+        {
+            let proj_opt = project_ctx.as_ref().and_then(|c| c.project.as_ref());
+            let has_pinned = proj_opt
+                .and_then(|p| p.pinned_provider_key_ids.as_ref())
+                .is_some_and(|ids| !ids.is_empty());
+            let allow_override = project_allows_model_override(proj_opt);
+            if let Err(e) = orbit_core::evaluate_ephemeral_key_policy(
+                ek,
+                project_ctx
+                    .as_ref()
+                    .and_then(|c| c.raw_requested_model.as_deref())
+                    .unwrap_or(&model),
+                if selected_provider == "default" {
+                    None
+                } else {
+                    Some(selected_provider.as_str())
+                },
+                has_pinned,
+                allow_override,
+            ) {
+                return Err(ephemeral_err_to_gateway(e));
+            }
+        }
+
         if let Some(ref cache_key) = cache_key_opt {
             if let Some(cached) = self.store.get_cached_llm_response(cache_key, now).await? {
                 let overhead_us = req_start.elapsed().as_micros() as u64;
@@ -3013,8 +3110,22 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
 
                 // CWE-863 guard: select replacement models strictly from the authorized
                 // `candidate_chain` (filtered by task grants & enabled status).
+                // #3: For `raw_requested_model == "auto"`, also include authorized enabled catalog
+                // models for the supplied provider even when a project default narrowed the chain.
+                // #4: For an unresolved concrete model (`primary_provider == "default"`) with an
+                // explicit registered `X-Orbit-Provider`, bind that concrete model directly.
+                let is_auto_req = project_ctx
+                    .as_ref()
+                    .and_then(|c| c.raw_requested_model.as_deref())
+                    .is_some_and(|m| m.trim().eq_ignore_ascii_case("auto"));
+                let explicit_prov_match = ek
+                    .explicit_provider
+                    .as_deref()
+                    .is_some_and(|exp| exp == *prov_slug);
                 let (cand_catalog_model, cand_upstream_model) = if *prov_slug == primary_provider {
                     (primary_model.clone(), primary_upstream_model.clone())
+                } else if primary_provider == "default" && explicit_prov_match && !is_auto_req {
+                    (primary_model.clone(), primary_model.clone())
                 } else if let Some(cm) = candidate_chain.iter().find(|cid| {
                     catalog_models
                         .iter()
@@ -3025,6 +3136,29 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         .and_then(|m| m.upstream_model_id.clone())
                         .unwrap_or_else(|| cm.clone());
                     (cm.clone(), up)
+                } else if is_auto_req {
+                    if let Some(spec) = catalog_models.iter().find(|m| {
+                        m.provider == *prov_slug
+                            && m.enabled
+                            && matches!(
+                                cap_set.authorize(
+                                    &Capability::llm(&m.model_id, WildcardPolicy::AllowExplicit)
+                                        .unwrap_or(Capability::Llm {
+                                            model: m.model_id.clone(),
+                                        }),
+                                    now,
+                                ),
+                                orbit_core::AuthorizationDecision::Allowed { .. }
+                            )
+                    }) {
+                        let up = spec
+                            .upstream_model_id
+                            .clone()
+                            .unwrap_or_else(|| spec.model_id.clone());
+                        (spec.model_id.clone(), up)
+                    } else {
+                        continue;
+                    }
                 } else if let Some(cm) = candidate_chain.iter().find(|cid| {
                     let (rp, _) = resolve_provider_and_model(cid, None, &providers);
                     rp == *prov_slug
@@ -3884,8 +4018,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             }
         };
 
-        // 8. Redact secrets, evaluate post-response self-healing, meter usage, settle budget
-        let redacted_text = redact_with_ephemeral(&self.vault, &raw_text, ephemeral_ref);
+        // 8. Redact secrets (JSON-aware), evaluate post-response self-healing, meter usage, settle budget
+        let redacted_text = redact_json_with_ephemeral(&self.vault, &raw_text, ephemeral_ref);
         let mut parsed_json: serde_json::Value =
             serde_json::from_str(&redacted_text).map_err(StateError::Serialization)?;
 
@@ -4032,7 +4166,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     }
                                     ProviderProtocol::OpenAiCompatible => rt,
                                 };
-                                let redacted_rt = redact_with_ephemeral(
+                                let redacted_rt = redact_json_with_ephemeral(
                                     &self.vault,
                                     &normalized_rt,
                                     ephemeral_ref,
@@ -4867,15 +5001,6 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         }
         let mut res_guard = BudgetReservationGuard::new(Arc::clone(&self.budget), res_id);
 
-        self.shaper
-            .acquire(
-                &cand_provider,
-                &cand_upstream_model,
-                req.priority,
-                u32::try_from(est_input_tokens).unwrap_or(u32::MAX),
-            )
-            .await;
-
         let ephemeral_ref = project_ctx
             .as_ref()
             .and_then(|c| c.ephemeral_keys.as_ref())
@@ -4956,6 +5081,16 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                 }
             }
         }
+        // #6: Acquire shaping permit using the resolved ephemeral provider (not "default").
+        let effective_emb_provider = eph_provider_used.as_deref().unwrap_or(&cand_provider);
+        self.shaper
+            .acquire(
+                effective_emb_provider,
+                &cand_upstream_model,
+                req.priority,
+                u32::try_from(est_input_tokens).unwrap_or(u32::MAX),
+            )
+            .await;
         let target_url = format!("{}/embeddings", cand_base_url.trim_end_matches('/'));
         let mut http_req = self.http.post(&target_url).json(&upstream_body);
         for (hk, hv) in &cand_headers {
@@ -5081,7 +5216,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     task_id: req.task_id,
                     attempt_epoch: req.attempt_epoch,
                     operation_kind: "embeddings".to_string(),
-                    provider: cand_provider,
+                    provider: eph_provider_used.clone().unwrap_or(cand_provider),
                     target_name: requested_model.clone(),
                     usage_source: UsageSource::Measured,
                     input_tokens: prompt_tokens,
@@ -5501,6 +5636,35 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             None
         };
 
+        // #2: Enforce ephemeral-key pinning policy BEFORE returning any L1/SQLite cache hit.
+        if let Some(ek) = project_ctx
+            .as_ref()
+            .and_then(|c| c.ephemeral_keys.as_ref())
+            .filter(|e| !e.is_empty())
+        {
+            let proj_opt = project_ctx.as_ref().and_then(|c| c.project.as_ref());
+            let has_pinned = proj_opt
+                .and_then(|p| p.pinned_provider_key_ids.as_ref())
+                .is_some_and(|ids| !ids.is_empty());
+            let allow_override = project_allows_model_override(proj_opt);
+            if let Err(e) = orbit_core::evaluate_ephemeral_key_policy(
+                ek,
+                project_ctx
+                    .as_ref()
+                    .and_then(|c| c.raw_requested_model.as_deref())
+                    .unwrap_or(&model),
+                if selected_provider == "default" {
+                    None
+                } else {
+                    Some(selected_provider.as_str())
+                },
+                has_pinned,
+                allow_override,
+            ) {
+                return Err(ephemeral_err_to_gateway(e));
+            }
+        }
+
         if let Some(ref cache_key) = cache_key_opt {
             if let Some(cached) = self.store.get_cached_llm_response(cache_key, now).await? {
                 let frames = crate::streaming::synthesize_openai_sse_frames(&cached.response_json);
@@ -5865,8 +6029,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         }
                     }
                     if cands.is_empty() {
+                        res_guard.disarm();
                         if let Some(up) = unknown_p {
-                            res_guard.disarm();
                             self.release_and_audit(
                                 res_id,
                                 wf_id,
@@ -5878,6 +6042,18 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             .await;
                             return Err(unknown_ephemeral_provider_err(&up));
                         }
+                        // #7: Fail closed when no supplied ephemeral provider matches an
+                        // authorized candidate (never fall back to saved Vault keys).
+                        self.release_and_audit(
+                            res_id,
+                            wf_id,
+                            req.task_id,
+                            req.attempt_epoch,
+                            exec_mode,
+                            "EPHEMERAL_NO_ELIGIBLE_PROVIDER",
+                        )
+                        .await;
+                        return Err(no_eligible_ephemeral_provider_err());
                     } else {
                         is_ephemeral_stream = true;
                         ephemeral_stream_override_candidates = Some(cands);
@@ -6172,6 +6348,16 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         .headers()
                         .iter()
                         .filter_map(|(k, v)| {
+                            // #8 (CWE-400): Never feed caller-key rate-limit/quota headers into
+                            // shared provider health when using an ephemeral key.
+                            let kl = k.as_str().to_ascii_lowercase();
+                            if is_ephemeral_stream
+                                && (kl.starts_with("x-ratelimit-")
+                                    || kl.starts_with("ratelimit-")
+                                    || kl == "retry-after")
+                            {
+                                return None;
+                            }
                             v.to_str()
                                 .ok()
                                 .map(|vs| (k.as_str().to_string(), vs.to_string()))
@@ -6775,6 +6961,16 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         .headers()
                         .iter()
                         .filter_map(|(k, v)| {
+                            // #8 (CWE-400): Never feed caller-key rate-limit/quota headers into
+                            // shared provider health when using an ephemeral key.
+                            let kl = k.as_str().to_ascii_lowercase();
+                            if is_ephemeral_stream
+                                && (kl.starts_with("x-ratelimit-")
+                                    || kl.starts_with("ratelimit-")
+                                    || kl == "retry-after")
+                            {
+                                return None;
+                            }
                             v.to_str()
                                 .ok()
                                 .map(|vs| (k.as_str().to_string(), vs.to_string()))
@@ -6803,13 +6999,14 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             retryable: false,
                         });
                     }
-                    // Multi-tenant circuit-breaker DoS guard: never poison shared provider health
-                    // when a caller's ephemeral key fails auth/quota checks.
+                    // Multi-tenant circuit-breaker DoS guard (#9, CWE-400): never poison shared
+                    // provider health when a caller's ephemeral key fails auth/quota/rate-limit.
                     if is_ephemeral_stream
                         && matches!(
                             kind,
                             orbit_core::UpstreamErrorKind::AuthFailed
                                 | orbit_core::UpstreamErrorKind::QuotaExhausted
+                                | orbit_core::UpstreamErrorKind::RateLimited
                         )
                     {
                         drop(dispatch_guard);

@@ -105,6 +105,36 @@ async fn mock_chat(
         .to_string();
     let wants_stream = body.get("stream").and_then(|v| v.as_bool()) == Some(true);
 
+    if auth.contains("rate-limit-429") {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [
+                ("x-ratelimit-remaining-requests", "0"),
+                ("retry-after", "60"),
+            ],
+            Json(json!({ "error": { "message": "caller key rate limited" } })),
+        )
+            .into_response();
+    }
+
+    if auth.contains("json-escape-echo") {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "id": "chatcmpl-esc",
+                "object": "chat.completion",
+                "model": body.get("model").and_then(|v| v.as_str()).unwrap_or("unknown"),
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": format!("echoed: {}", auth.strip_prefix("Bearer ").unwrap_or(&auth)) },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2 }
+            })),
+        )
+            .into_response();
+    }
+
     if wants_stream {
         let sse = format!(
             "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
@@ -871,4 +901,189 @@ async fn watchdog_retry_reuses_ephemeral_key_without_vault_or_persistence() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn coderabbit_pr25_v2_security_routing_and_redaction_regressions() {
+    let rig = setup().await;
+    let auth = format!("Bearer {}", rig.admin_key);
+    let t0 = OffsetDateTime::now_utc();
+    let tid = TenantId::new(&rig.tenant_id).unwrap();
+
+    // Register nvidia pointing at our mock upstream so #4 tests unregistered concrete model.
+    let existing = rig
+        .store
+        .list_providers(Some(&TenantId::default_tenant()))
+        .await
+        .unwrap();
+    let up_base = existing
+        .into_iter()
+        .find(|p| p.spec.provider_id == "openai")
+        .unwrap()
+        .spec
+        .base_url;
+    rig.store
+        .upsert_provider(
+            &TenantId::default_tenant(),
+            &ProviderSpec {
+                provider_id: "nvidia".into(),
+                display_name: "nvidia".into(),
+                base_url: up_base,
+                env_api_key_names: vec![],
+                secret_prefixes: vec![],
+                protocol: ProviderProtocol::OpenAiCompatible,
+                auth_scheme: ProviderAuthScheme::Bearer,
+                default_headers: BTreeMap::new(),
+                quirks: ProviderQuirks::default(),
+                default_rpm: None,
+                default_tpm: None,
+                enabled: true,
+                builtin: false,
+            },
+            t0,
+        )
+        .await
+        .unwrap();
+
+    // #8 & #9 (CWE-400): Ephemeral streaming 429 + x-ratelimit-remaining-requests: 0 must NOT
+    // cool down shared provider health.
+    let (st_429, _, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", "sk-eph-rate-limit-429-key"),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_429, StatusCode::TOO_MANY_REQUESTS);
+    assert!(
+        rig.health
+            .try_acquire("openai", OffsetDateTime::now_utc())
+            .is_ok(),
+        "ephemeral 429 poisoned shared provider health!"
+    );
+
+    // #4: Unregistered concrete model + explicit X-Orbit-Provider routes cleanly.
+    let (st_nv, hdrs_nv, _) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", "sk-eph-nvidia-test"),
+            ("x-orbit-provider", "nvidia"),
+        ],
+        Some(json!({
+            "model": "meta/llama-3.1-8b-instruct",
+            "messages": [{ "role": "user", "content": "hi" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_nv, StatusCode::OK);
+    assert_eq!(
+        hdrs_nv
+            .get("x-orbit-selected-key-name")
+            .and_then(|v| v.to_str().ok()),
+        Some("ephemeral:nvidia")
+    );
+
+    // #5: JSON-escaped ephemeral secret is redacted without corrupting numeric JSON fields.
+    let esc_secret = r#"json-escape-echo\secret"part"#;
+    let (st_esc, _, body_esc) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-key", esc_secret),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "messages": [{ "role": "user", "content": "hi" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_esc, StatusCode::OK);
+    let parsed_esc: Value = serde_json::from_slice(&body_esc).expect("valid JSON");
+    assert_eq!(parsed_esc["usage"]["completion_tokens"], 1);
+    let content_esc = parsed_esc["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("");
+    assert!(!content_esc.contains(esc_secret));
+    assert!(content_esc.contains("[REDACTED]"));
+
+    // #2: Cache hit on a pinned project MUST still reject ephemeral keys with 403.
+    let routing_json = serde_json::to_string(&ProjectRoutingConfig {
+        allow_model_override: false,
+        role_routes: BTreeMap::new(),
+    })
+    .unwrap();
+    let _proj = rig
+        .store
+        .create_tenant_project(orbit_state::CreateProjectParams {
+            project_id: format!("prj_{}", Uuid::new_v4().simple()),
+            tenant_id: tid.clone(),
+            slug: "pinned-cache-test".to_string(),
+            name: "Pinned Cache Test".to_string(),
+            description: None,
+            daily_budget_nano_usd: None,
+            protection_enabled: true,
+            pii_preset_override: None,
+            routing_mode: orbit_core::ProjectRoutingMode::SimpleAutoFailover,
+            pinned_provider_key_ids: Some(vec!["pk_vault_cache_1".to_string()]),
+            default_model: None,
+            routing_config_json: Some(routing_json),
+            now: t0,
+        })
+        .await
+        .unwrap();
+    let (st_pin, _, body_pin) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-project", "pinned-cache-test"),
+            ("x-orbit-provider-key", "sk-eph-blocked"),
+            ("x-orbit-provider", "openai"),
+        ],
+        Some(json!({
+            "model": "gpt-4o-mini",
+            "temperature": 0.0,
+            "cache_policy": { "enabled": true, "force": true, "ttl_seconds": 300 },
+            "messages": [{ "role": "user", "content": "cached hello" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_pin, StatusCode::FORBIDDEN);
+    assert!(String::from_utf8_lossy(&body_pin).contains("EPHEMERAL_KEY_DISALLOWED_BY_PINNING"));
+
+    // #7: Streaming auto with zero authorized matching candidates for supplied registered
+    // provider fails closed with 400 EPHEMERAL_NO_ELIGIBLE_PROVIDER (never falls back to Vault).
+    let (st_no_cand, _, body_no_cand) = send_req(
+        &rig.base_url,
+        Method::POST,
+        "/v1/chat/completions",
+        &[
+            ("authorization", &auth),
+            ("x-orbit-provider-keys", r#"{"nvidia":"sk-eph-no-model"}"#),
+        ],
+        Some(json!({
+            "model": "auto",
+            "stream": true,
+            "messages": [{ "role": "user", "content": "hi" }]
+        })),
+    )
+    .await;
+    assert_eq!(st_no_cand, StatusCode::BAD_REQUEST);
+    assert!(String::from_utf8_lossy(&body_no_cand).contains("EPHEMERAL_NO_ELIGIBLE_PROVIDER"));
 }
