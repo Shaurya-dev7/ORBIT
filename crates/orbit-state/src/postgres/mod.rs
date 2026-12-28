@@ -214,58 +214,58 @@ impl PostgresStore {
     }
 
     /// Atomically claims the next eligible queued task using `FOR UPDATE SKIP LOCKED`
-    /// so multiple `orbitd` dispatchers never double-claim the same task.
+    /// so multiple `orbitd` dispatchers never double-claim or starve each other.
     pub async fn claim_next_queued_task(
         &self,
         worker_tags: &[String],
         now: OffsetDateTime,
     ) -> Result<Option<StoredTask>, StateError> {
         let now_str = format_ts(now)?;
+        let worker_set: HashSet<&str> = worker_tags.iter().map(String::as_str).collect();
         let mut tx = self.begin_system_tx().await?;
-        let rows = sqlx::query(
-            "SELECT * FROM tasks WHERE status = 'queued' \
+        let candidate_rows = sqlx::query(
+            "SELECT task_id, required_tags_json FROM tasks WHERE status = 'queued' \
              ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END ASC, \
                       created_at ASC \
-             LIMIT 16 \
-             FOR UPDATE SKIP LOCKED",
+             LIMIT 32",
         )
         .fetch_all(&mut *tx)
         .await?;
 
-        let worker_set: HashSet<&str> = worker_tags.iter().map(String::as_str).collect();
-        let mut chosen = None;
-        for row in rows {
-            let stored = row_to_stored_task(&row)?;
-            if stored
-                .required_tags
-                .iter()
-                .all(|tag| worker_set.contains(tag.as_str()))
-            {
-                chosen = Some(stored);
+        let mut claimed_row = None;
+        for crow in candidate_rows {
+            let tid_str: String = crow.try_get("task_id")?;
+            let tags_json: String = crow
+                .try_get("required_tags_json")
+                .unwrap_or_else(|_| "[]".to_string());
+            let req_tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            if !req_tags.iter().all(|tag| worker_set.contains(tag.as_str())) {
+                continue;
+            }
+            let updated = sqlx::query(
+                "UPDATE tasks SET status = 'running', attempt_epoch = attempt_epoch + 1, started_at = $1, updated_at = $1 \
+                 WHERE task_id = ( \
+                     SELECT task_id FROM tasks WHERE task_id = $2 AND status = 'queued' FOR UPDATE SKIP LOCKED \
+                 ) \
+                 RETURNING *",
+            )
+            .bind(&now_str)
+            .bind(&tid_str)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(row) = updated {
+                claimed_row = Some(row);
                 break;
             }
         }
 
-        let Some(mut task) = chosen else {
+        let Some(row) = claimed_row else {
             tx.rollback().await?;
             return Ok(None);
         };
 
-        let next_epoch = task.record.attempt_epoch.as_u64() + 1;
-        let updated = sqlx::query(
-            "UPDATE tasks SET status = 'running', attempt_epoch = $1, started_at = $2, updated_at = $2 \
-             WHERE task_id = $3 AND status = 'queued' \
-             RETURNING task_id",
-        )
-        .bind(next_epoch as i64)
-        .bind(&now_str)
-        .bind(task.record.id.as_uuid().to_string())
-        .fetch_optional(&mut *tx)
-        .await?;
-        if updated.is_none() {
-            tx.rollback().await?;
-            return Ok(None);
-        }
+        let task = row_to_stored_task(&row)?;
+        let next_epoch = task.record.attempt_epoch.as_u64();
 
         insert_event_tx(
             &mut tx,
@@ -285,10 +285,6 @@ impl PostgresStore {
         )
         .await?;
         tx.commit().await?;
-
-        task.record.state = TaskState::Running;
-        task.record.attempt_epoch = AttemptEpoch::new(next_epoch);
-        task.record.updated_at = now;
         Ok(Some(task))
     }
 

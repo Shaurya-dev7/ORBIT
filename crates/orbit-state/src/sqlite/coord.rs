@@ -1043,7 +1043,7 @@ impl SqliteStore {
                AND (?3 IS NULL OR scope_id = ?3)
                AND (?4 IS NULL OR state_key = ?4)
              ORDER BY created_at ASC
-             LIMIT 1000",
+             LIMIT 10000",
         )
         .bind(wf_str)
         .bind(scope_str)

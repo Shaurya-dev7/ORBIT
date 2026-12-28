@@ -123,7 +123,7 @@ impl Default for SqliteConfig {
             .unwrap_or(10);
         Self {
             reader_max_connections,
-            acquire_timeout_secs: 5,
+            acquire_timeout_secs: 15,
             idle_timeout_secs: 300,
             max_lifetime_secs: 1800,
             busy_timeout: Duration::from_millis(5000),
