@@ -155,10 +155,11 @@ describe("Batch 4: CommandSearchModal, UsageCreditsView & DashboardCharts", () =
 
     expect(html).toContain('viewBox="0 0 460 168"');
     expect(html).toContain('stroke="var(--border-hairline)"');
-    expect(html).toContain("var(--accent-brand)");
-    expect(html).toContain("var(--status-ok)");
-    expect(html).toContain("#38bdf8");
-    expect(html).toContain("#a78bfa");
+    expect(html).toContain("orbitEmeraldBarGrad");
+    expect(html).toContain("#10b981");
+    expect(html).toContain("#e7dfd1");
+    expect(html).toContain("#e0283a");
+    expect(html).toContain("#2dd4bf");
     expect(html).toContain("#64748b");
     expect(html).not.toContain("background:#F5F6F8");
   });

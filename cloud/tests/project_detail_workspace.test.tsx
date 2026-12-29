@@ -46,7 +46,7 @@ const MOCK_GLOBAL_KEY: NamedOrbitApiKey = {
 };
 
 describe("ProjectDetailView", () => {
-  it("renders Back to Projects header, all 4 tabs, and half-hidden project keys", () => {
+  it("renders breadcrumb header, all 5 tabs, and half-hidden project keys", () => {
     const html = renderToStaticMarkup(
       <ProjectDetailView
         project={MOCK_PROJECT}
@@ -70,11 +70,13 @@ describe("ProjectDetailView", () => {
       />,
     );
 
-    expect(html).toContain("Back to Projects");
+    expect(html).toContain("Projects");
+    expect(html).not.toContain("←");
     expect(html).toContain("Keys &amp; Connect");
-    expect(html).toContain("Memory &amp; Prompts");
-    expect(html).toContain("Logs (2)");
-    expect(html).toContain("Settings &amp; Danger Zone");
+    expect(html).toContain("Routing &amp; Providers");
+    expect(html).toContain("Guardrails &amp; Budget");
+    expect(html).toContain("Logs &amp; Handoffs (2)");
+    expect(html).toContain("Memory &amp; Settings");
     expect(html).toContain("orb_proj_8f2a••••••••4c91");
     expect(html).not.toContain("HIDDEN_SECRET");
   });

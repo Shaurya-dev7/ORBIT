@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ThemeToggle } from "./ThemeToggle";
+import { CloudTopHeader } from "./CloudTopHeader";
 import "./OrbitCloudLanding.css";
 
 interface OrbitCloudLandingProps {
@@ -192,56 +192,43 @@ export function OrbitCloudLanding({
     <div className="ocl-page-wrap">
     <div className="ocl-scroll-runway">
     <div className="ocl-viewport">
-      {/* Top Fixed Unboxed Header */}
-      <header className="ocl-header">
-        <button
-          type="button"
-          className="ocl-brand"
-          onClick={() => goToSlide(0)}
-          aria-label="ORBIT Cloud Home"
-        >
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9.5" stroke="rgba(245,246,248,0.8)" strokeWidth="1.4" />
-            <circle cx="12" cy="12" r="5" stroke="var(--accent-brand)" strokeWidth="1.4" />
-          </svg>
-          <span className="ocl-brand-text">ORBIT CLOUD</span>
-        </button>
-
-        <nav className="ocl-nav" aria-label="Primary navigation">
-          <a href={`${siteBaseUrl}/`} className="ocl-nav-link">
-            Platform
-          </a>
-          <button type="button" className="ocl-nav-link" onClick={onOpenDocs}>
-            Docs
-          </button>
-          <a href={`${siteBaseUrl}/pricing/`} className="ocl-nav-link">
-            Pricing
-          </a>
-          <a href="/app/use-cases" className="ocl-nav-link">
-            Use Cases
-          </a>
-          <a href={`${siteBaseUrl}/blogs/`} className="ocl-nav-link">
-            Resources
-          </a>
-        </nav>
-
-        <div className="ocl-header-auth" style={{ gap: 16 }}>
-          <ThemeToggle />
-        {needsOnboarding ? (
-          <>
-            <button
-              type="button"
-              className="ocl-nav-signin"
-              onClick={() => (onOpenOnboarding ? onOpenOnboarding() : onOpenAuth("signin"))}
-            >
-              <span>Complete Profile</span>
-            </button>
+      {/* Shared 56px Fixed 3-Column Header (transparent over hero, smoked glass on scroll) */}
+      <CloudTopHeader
+        siteBaseUrl={siteBaseUrl}
+        transparentOverHero={true}
+        isScrolled={activeIndex > 0}
+        onGoHome={() => goToSlide(0)}
+        onOpenDocs={onOpenDocs}
+        ctaLabel={
+          needsOnboarding ? "Complete Profile" : isAuthenticated ? "Dashboard" : "Sign in"
+        }
+        onCtaClick={() =>
+          needsOnboarding
+            ? onOpenOnboarding
+              ? onOpenOnboarding()
+              : onOpenAuth("signin")
+            : isAuthenticated
+              ? onOpenDashboard
+                ? onOpenDashboard()
+                : onOpenAuth("signin")
+              : onOpenAuth("signin")
+        }
+        rightExtra={
+          isAuthenticated || needsOnboarding ? (
             <button
               type="button"
               className="ocl-profile-btn"
               aria-label="Open profile and workspace menu"
               title={profileTitle}
-              onClick={() => (onOpenOnboarding ? onOpenOnboarding() : onOpenAuth("signin"))}
+              onClick={() =>
+                needsOnboarding
+                  ? onOpenOnboarding
+                    ? onOpenOnboarding()
+                    : onOpenAuth("signin")
+                  : onOpenProfile
+                    ? onOpenProfile()
+                    : onOpenAuth("signin")
+              }
             >
               <span className="ocl-profile-ring">
                 {userAvatarUrl ? (
@@ -251,43 +238,9 @@ export function OrbitCloudLanding({
                 )}
               </span>
             </button>
-          </>
-        ) : isAuthenticated ? (
-          <>
-            <button
-              type="button"
-              className="ocl-nav-signin"
-              onClick={() => (onOpenDashboard ? onOpenDashboard() : onOpenAuth("signin"))}
-            >
-              <span>Dashboard</span>
-            </button>
-            <button
-              type="button"
-              className="ocl-profile-btn"
-              aria-label="Open profile and workspace menu"
-              title={profileTitle}
-              onClick={() => (onOpenProfile ? onOpenProfile() : onOpenAuth("signin"))}
-            >
-              <span className="ocl-profile-ring">
-                {userAvatarUrl ? (
-                  <img src={userAvatarUrl} alt="" className="ocl-profile-img" />
-                ) : (
-                  <span>{initials}</span>
-                )}
-              </span>
-            </button>
-          </>
-        ) : (
-          <button
-            type="button"
-            className="ocl-nav-signin"
-            onClick={() => onOpenAuth("signin")}
-          >
-            <span>Sign In</span>
-          </button>
-        )}
-        </div>
-      </header>
+          ) : undefined
+        }
+      />
 
       {/* Horizontal Scroll Container */}
       <div

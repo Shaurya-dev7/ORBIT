@@ -77,7 +77,6 @@ function getStatusMeta(rawStatus: string): {
   label: string;
   pillClass: string;
   dotColor: string;
-  pulse?: boolean;
 } {
   const s = rawStatus.toLowerCase();
   if (s === "completed" || s === "succeeded" || s === "done") {
@@ -91,7 +90,7 @@ function getStatusMeta(rawStatus: string): {
     };
   }
   if (s === "running" || s === "in_progress" || s === "active") {
-    return { label: "Running", pillClass: "is-running", dotColor: "#38bdf8", pulse: true };
+    return { label: "Running", pillClass: "is-running", dotColor: "var(--status-ok)" };
   }
   if (s === "paused" || s === "waiting_approval" || s === "outcome_unknown") {
     return { label: "Paused", pillClass: "is-paused", dotColor: "var(--status-warn)" };
@@ -133,7 +132,13 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
   onOpenConnect,
   gatewayRunsPanel,
 }) => {
-  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [statusFilter, setStatusFilter] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      const s = new URLSearchParams(window.location.search).get("status");
+      if (s && ["all", "running", "paused", "completed", "failed"].includes(s)) return s;
+    }
+    return "all";
+  });
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -141,21 +146,54 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
   const [selectedTaskId, setSelectedTaskId] = useState<string>("");
   const [events, setEvents] = useState<ExecutionEventItem[]>([]);
   const [eventsLoading, setEventsLoading] = useState(false);
+  const [expandedEventKey, setExpandedEventKey] = useState<string | number | null>(null);
   const [steerInput, setSteerInput] = useState("");
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [drawerMsg, setDrawerMsg] = useState<string | null>(null);
   const [drawerErr, setDrawerErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
   const reqTokenRef = useRef(0);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
+    if (!loading) setLastUpdatedAt(new Date());
+  }, [workflows, loading]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      if (statusFilter === "all") url.searchParams.delete("status");
+      else url.searchParams.set("status", statusFilter);
+      if (selectedWf) url.searchParams.set("run", selectedWf.workflow_id);
+      else url.searchParams.delete("run");
+      window.history.replaceState({}, "", url.toString());
+    } catch {
+      // ignore history errors
+    }
+  }, [statusFilter, selectedWf]);
+
+  useEffect(() => {
+    if (!selectedWf) {
+      if (prevFocusRef.current) {
+        prevFocusRef.current.focus();
+        prevFocusRef.current = null;
+      }
+      return;
+    }
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && selectedWf) {
+      if (e.key === "Escape") {
         setSelectedWf(null);
       }
     };
     window.addEventListener("keydown", onEsc);
-    return () => window.removeEventListener("keydown", onEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onEsc);
+    };
   }, [selectedWf]);
 
   const counts = useMemo(() => {
@@ -188,10 +226,14 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
   };
 
   const openInspector = async (wf: WorkflowItem) => {
+    if (!selectedWf && typeof document !== "undefined") {
+      prevFocusRef.current = document.activeElement as HTMLElement | null;
+    }
     const primaryTask = wf.active_agents?.[0]?.task_id ?? wf.workflow_id;
     setSelectedWf(wf);
     setSelectedTaskId(primaryTask);
     setConfirmCancel(false);
+    setExpandedEventKey(null);
     setDrawerMsg(null);
     setDrawerErr(null);
     setEvents([]);
@@ -251,9 +293,11 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
             <h1
               style={{
                 margin: 0,
-                fontSize: "1.55rem",
-                fontWeight: 650,
+                fontFamily: "var(--font-serif)",
+                fontSize: "clamp(1.75rem, 2.8vw, 2.15rem)",
+                fontWeight: 600,
                 letterSpacing: "-0.02em",
+                lineHeight: 1.1,
                 color: "var(--ink-primary)",
               }}
             >
@@ -291,24 +335,35 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          className="dash-seg-btn"
-          style={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 6,
-            padding: "6px 12px",
-            border: "1px solid var(--border-hairline)",
-            background: "var(--bg-surface)",
-            borderRadius: 7,
-          }}
-          disabled={loading}
-          onClick={onRefresh}
-        >
-          <RefreshCw size={13} className={loading ? "is-spinning" : ""} aria-hidden="true" />
-          <span>{loading ? "Refreshing…" : "Refresh"}</span>
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <span
+            className="mono"
+            title={lastUpdatedAt.toLocaleString()}
+            style={{ fontSize: 11.5, color: "var(--ink-muted)", fontVariantNumeric: "tabular-nums" }}
+          >
+            {loading ? "Syncing…" : "Updated just now"}
+          </span>
+          <button
+            type="button"
+            className="dash-seg-btn"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 6,
+              minWidth: 106,
+              padding: "6px 12px",
+              border: "1px solid var(--border-hairline)",
+              background: "var(--bg-surface)",
+              borderRadius: 7,
+            }}
+            disabled={loading}
+            onClick={onRefresh}
+          >
+            <RefreshCw size={13} aria-hidden="true" />
+            <span>{loading ? "Syncing…" : "Refresh"}</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -507,7 +562,7 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
                             {okPct > 0 && <div className="live-prog-ok" style={{ width: `${okPct}%` }} />}
                             {failPct > 0 && <div className="live-prog-fail" style={{ width: `${failPct}%` }} />}
                           </div>
-                          <span className="mono" style={{ fontSize: 12, color: "#c9d0dc" }}>
+                          <span className="mono" style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
                             {progressLabel}
                           </span>
                         </div>
@@ -520,7 +575,7 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
                       <td
                         className="mono"
                         title={`${(wf.elapsed_ms / 1000).toFixed(2)}s`}
-                        style={{ fontSize: 12.5, color: "#c9d0dc" }}
+                        style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}
                       >
                         {formatDurationMs(wf.elapsed_ms)}
                         {wf.eta_ms ? ` · ETA ${formatDurationMs(wf.eta_ms)}` : ""}
@@ -813,24 +868,43 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
             )}
 
             <div>
-              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-secondary)", marginBottom: 8 }}>
-                Causal event timeline ({events.length})
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-secondary)" }}>
+                  Causal event timeline ({events.length})
+                </div>
+                <button
+                  type="button"
+                  className="proj-inline-link mono"
+                  style={{ fontSize: 11.5 }}
+                  disabled={eventsLoading}
+                  onClick={() => void loadEventsForId(selectedTaskId)}
+                >
+                  {eventsLoading ? "Syncing…" : "Refresh events"}
+                </button>
               </div>
               {eventsLoading ? (
-                <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>Loading timeline…</div>
+                <div style={{ display: "grid", gap: 8 }} aria-busy="true">
+                  {[1, 2, 3].map((i) => (
+                    <div key={i} className="dash-skel" style={{ height: 52 }} />
+                  ))}
+                </div>
               ) : events.length === 0 ? (
-                <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>No execution events recorded.</div>
+                <div style={{ fontSize: 12.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
+                  No granular execution events were recorded for this task (for example, direct gateway pass-through calls or tasks that failed prior to step dispatch).
+                </div>
               ) : (
                 <VirtualList
                   items={events}
                   rowHeight={68}
                   height={420}
                   getKey={(ev, idx) => ev.seq_id ?? idx}
-                  renderRow={(ev) => {
+                  renderRow={(ev, idx) => {
+                    const rowKey = ev.seq_id ?? idx;
                     const isAlert =
                       ev.kind.includes("unknown") ||
                       ev.kind.includes("crash") ||
                       ev.kind.includes("failed");
+                    const isOpen = expandedEventKey === rowKey;
                     return (
                       <div
                         style={{
@@ -839,23 +913,51 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
                           borderRadius: 8,
                           background: "var(--bg-surface)",
                           border: isAlert
-                            ? "1px solid rgba(229, 169, 92, 0.45)"
+                            ? "1px solid var(--status-warn-border, rgba(229, 169, 92, 0.45))"
                             : "1px solid var(--border-hairline)",
                           fontSize: 12.5,
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                          <span className="mono" style={{ color: isAlert ? "var(--accent-brand)" : "var(--ink-primary)" }}>
+                          <span className="mono" style={{ color: isAlert ? "var(--status-warn)" : "var(--ink-primary)" }}>
                             {ev.kind}
                           </span>
-                          <span className="mono" style={{ color: "var(--ink-muted)" }}>
-                            {ev.attempt_epoch ? `e${ev.attempt_epoch}` : ""}
-                          </span>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                            <span className="mono" style={{ color: "var(--ink-muted)" }}>
+                              {ev.attempt_epoch ? `e${ev.attempt_epoch}` : ""}
+                            </span>
+                            {ev.payload !== undefined && (
+                              <button
+                                type="button"
+                                className="proj-inline-link mono"
+                                style={{ fontSize: 10.5 }}
+                                onClick={() => setExpandedEventKey(isOpen ? null : rowKey)}
+                              >
+                                {isOpen ? "Hide JSON" : "Payload JSON"}
+                              </button>
+                            )}
+                          </div>
                         </div>
                         {ev.ts && (
                           <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 3 }}>
                             {ev.ts}
                           </div>
+                        )}
+                        {isOpen && ev.payload !== undefined && (
+                          <pre
+                            className="mono"
+                            style={{
+                              margin: "6px 0 0",
+                              padding: 8,
+                              borderRadius: 6,
+                              background: "var(--bg-code)",
+                              color: "var(--bg-code-ink)",
+                              fontSize: 11,
+                              overflowX: "auto",
+                            }}
+                          >
+                            {JSON.stringify(ev.payload, null, 2)}
+                          </pre>
                         )}
                       </div>
                     );

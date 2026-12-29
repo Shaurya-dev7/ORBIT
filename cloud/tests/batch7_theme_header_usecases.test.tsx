@@ -74,6 +74,7 @@ describe("Batch 7: Dark/Light theme, unified header, Use Cases & Docs SVG icons"
       />,
     );
 
+    expect(html).toContain("cloud-top-header");
     expect(html).toContain("orbit-theme-toggle");
     expect(html).toContain("Python");
     expect(html).toContain("TypeScript");

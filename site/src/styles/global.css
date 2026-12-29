@@ -1,4 +1,10 @@
 @import "@fontsource/anton/400.css";
+@import "@fontsource/playfair-display/600.css";
+@import "@fontsource/playfair-display/700.css";
+@import "@fontsource/playfair-display/400-italic.css";
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
 @import "@fontsource/inter/400.css";
 @import "@fontsource/inter/500.css";
 @import "@fontsource/inter/600.css";
@@ -1054,11 +1060,11 @@ pre code,
 .site-footer {
   position: relative;
   overflow: hidden;
-  background: #060709;
-  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  background: #030806;
+  border-top: 1px solid rgba(244, 239, 230, 0.09);
   padding-top: clamp(3.25rem, 6vw, 4.75rem);
   padding-bottom: clamp(2rem, 3.5vw, 2.75rem);
-  color: rgba(245, 246, 248, 0.72);
+  color: rgba(244, 239, 230, 0.72);
 }
 
 .site-footer-inner {
@@ -1197,40 +1203,60 @@ pre code,
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg-paper: #060709;
-  --bg-alabaster: #0e1117;
-  --bg-stone: #151924;
-  --border-hairline: rgba(241, 242, 244, 0.12);
-  --border-strong: rgba(241, 242, 244, 0.24);
-  --ink-charcoal: #f5f6f8;
-  --ink-slate: #b7becb;
-  --ink-muted: #8a93a4;
-  --bg-canvas: #060709;
-  --bg-trench: #0e1117;
-  --bg-surface: #0e1117;
-  --bg-elevated: #151924;
-  --ink-primary: #f5f6f8;
-  --ink-secondary: #b7becb;
+  --bg-obsidian-base: #040907;
+  --bg-forest-wash:
+    radial-gradient(ellipse 85% 60% at 50% 0%, rgba(16, 52, 36, 0.52) 0%, rgba(8, 26, 18, 0.28) 46%, rgba(4, 9, 7, 0) 82%),
+    radial-gradient(ellipse 55% 45% at 12% 18%, rgba(16, 185, 129, 0.085) 0%, transparent 70%),
+    radial-gradient(ellipse 45% 40% at 88% 82%, rgba(224, 40, 58, 0.045) 0%, transparent 72%),
+    linear-gradient(180deg, #07130d 0%, #040a07 42%, #030705 100%);
+  --bg-paper: #040907;
+  --bg-alabaster: #09140f;
+  --bg-stone: #0d1b14;
+  --border-hairline: rgba(244, 239, 230, 0.09);
+  --border-strong: rgba(244, 239, 230, 0.17);
+  --ink-charcoal: #f4efe6;
+  --ink-slate: #aab7b0;
+  --ink-muted: #76867e;
+  --bg-canvas: #040907;
+  --bg-trench: #09140f;
+  --bg-surface: #09140f;
+  --bg-elevated: #0d1b14;
+  --ink-primary: #f4efe6;
+  --ink-secondary: #aab7b0;
   --status-ok: #34d399;
+  --font-serif: "Playfair Display", Georgia, serif;
+}
+
+:root[data-theme="dark"] html,
+:root[data-theme="dark"] body {
+  background-color: var(--bg-obsidian-base);
+  background-image: var(--bg-forest-wash);
+  background-attachment: fixed;
+  color: var(--ink-primary);
 }
 
 :root[data-theme="light"] {
   color-scheme: light;
-  --bg-paper: #f7f7f4;
+  --bg-obsidian-base: #f5f4f0;
+  --bg-forest-wash:
+    radial-gradient(ellipse 80% 50% at 50% 0%, rgba(4, 120, 87, 0.065) 0%, transparent 72%),
+    linear-gradient(180deg, #f7f6f2 0%, #f5f4f0 100%);
+  --bg-paper: #f5f4f0;
   --bg-alabaster: #ffffff;
-  --bg-stone: #f0f1ee;
-  --border-hairline: #e2e4e8;
-  --border-strong: #c8cdd6;
-  --ink-charcoal: #111318;
-  --ink-slate: #4b5563;
-  --ink-muted: #5c6575;
-  --bg-canvas: #f7f7f4;
+  --bg-stone: #eceae3;
+  --border-hairline: rgba(14, 22, 18, 0.09);
+  --border-strong: rgba(14, 22, 18, 0.18);
+  --ink-charcoal: #0e1612;
+  --ink-slate: #3f4b44;
+  --ink-muted: #5a6760;
+  --bg-canvas: #f5f4f0;
   --bg-trench: #ffffff;
   --bg-surface: #ffffff;
-  --bg-elevated: #f0f1ee;
-  --ink-primary: #111318;
-  --ink-secondary: #4b5563;
-  --status-ok: #059669;
+  --bg-elevated: #eceae3;
+  --ink-primary: #0e1612;
+  --ink-secondary: #3f4b44;
+  --status-ok: #047857;
+  --font-serif: "Playfair Display", Georgia, serif;
 }
 
 :root[data-theme="light"] .site-theme-btn {

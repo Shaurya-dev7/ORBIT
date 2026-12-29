@@ -1,10 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AlertCircle, Check, Code2, Copy, KeyRound, Plus, RefreshCw, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { Activity, AlertCircle, Check, Code2, Copy, KeyRound, Plus, RefreshCw, Sparkles, Terminal, Trash2 } from "lucide-react";
 import type { ConsoleProject, NamedOrbitApiKey } from "../lib/consoleApi";
 import { parseProjectRoutingConfig } from "../lib/consoleApi";
 import { ActionMenu } from "./ActionMenu";
 
 export type QuickConnectMode = "code" | "prompt" | "mcp";
+
+export interface ProjectConnectionTestResult {
+  ok: boolean;
+  latency_ms?: number;
+  summary: string;
+}
 
 export interface ProjectKeysPanelProps {
   project: ConsoleProject;
@@ -16,11 +22,28 @@ export interface ProjectKeysPanelProps {
   onRevealKey: (keyId: string) => Promise<string>;
   onRevokeKey: (keyId: string) => Promise<void>;
   onRotateKey: (keyId: string) => Promise<void>;
+  onTestConnection?: () => Promise<ProjectConnectionTestResult>;
   onNotify?: (title: string, variant?: "success" | "error") => void;
 }
 
 function formatMasked(k: NamedOrbitApiKey): string {
   return k.masked_key || `${k.key_prefix}••••••••`;
+}
+
+export function resolveGatewayBaseUrl(rawBaseUrl?: string): string {
+  const cleaned = (rawBaseUrl ?? "").trim().replace(/\/+$/, "");
+  const isBareLocal =
+    !cleaned || /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(cleaned);
+  if (isBareLocal) {
+    if (typeof window !== "undefined" && window.location?.origin) {
+      return `${window.location.origin}/v1`;
+    }
+    return "https://api.orbitkernel.dev/v1";
+  }
+  if (/\/v1$/i.test(cleaned)) {
+    return cleaned;
+  }
+  return `${cleaned}/v1`;
 }
 
 export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
@@ -33,9 +56,12 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
   onRevealKey,
   onRevokeKey,
   onRotateKey,
+  onTestConnection,
   onNotify,
 }) => {
   const activeKeys = keys.filter((k) => !k.revoked_at);
+  const revokedKeys = keys.filter((k) => Boolean(k.revoked_at));
+  const [showRevoked, setShowRevoked] = useState(false);
   const [selectedKeyId, setSelectedKeyId] = useState<string>(activeKeys[0]?.key_id ?? "");
   const [newKeyName, setNewKeyName] = useState("");
   const [showNewForm, setShowNewForm] = useState(false);
@@ -46,7 +72,11 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [testingConn, setTestingConn] = useState(false);
+  const [testResult, setTestResult] = useState<ProjectConnectionTestResult | null>(null);
   const autoGenAttemptedRef = useRef<string | null>(null);
+
+  const resolvedApiBaseUrl = resolveGatewayBaseUrl(apiBaseUrl);
 
   // Auto-generate one default project-locked key the first time an existing empty project is opened.
   useEffect(() => {
@@ -83,7 +113,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
       : "$ORBIT_API_KEY";
 
   const buildSnippet = (keyToken: string): string => {
-    const base = apiBaseUrl.replace(/\/+$/, "");
+    const base = resolvedApiBaseUrl;
     const modelName = project.default_model || "gpt-6.2-sol";
     if (mode === "code") {
       if (providerKeyMode === "ephemeral") {
@@ -214,18 +244,70 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             Project Keys · {project.name} ({activeKeys.length})
           </strong>
         </div>
-        <button
-          type="button"
-          className="btn"
-          style={{ minHeight: 30, fontSize: "0.74rem", padding: "0 0.6rem" }}
-          onClick={() => {
-            setActionError(null);
-            setShowNewForm((v) => !v);
+        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+          {onTestConnection && (
+            <button
+              type="button"
+              className="btn"
+              disabled={testingConn || busy}
+              style={{ minHeight: 30, fontSize: "0.74rem", padding: "0 0.6rem" }}
+              onClick={async () => {
+                setTestingConn(true);
+                setTestResult(null);
+                try {
+                  const res = await onTestConnection();
+                  setTestResult(res);
+                  onNotify?.(res.summary, res.ok ? "success" : "error");
+                } catch (err) {
+                  const msg = err instanceof Error ? err.message : "Connection test failed";
+                  setTestResult({ ok: false, summary: msg });
+                  onNotify?.(msg, "error");
+                } finally {
+                  setTestingConn(false);
+                }
+              }}
+            >
+              <Activity size={12} /> {testingConn ? "Testing…" : "Test project connection"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn"
+            style={{ minHeight: 30, fontSize: "0.74rem", padding: "0 0.6rem" }}
+            onClick={() => {
+              setActionError(null);
+              setShowNewForm((v) => !v);
+            }}
+          >
+            <Plus size={12} /> Generate New Key
+          </button>
+        </div>
+      </div>
+
+      {testResult && (
+        <div
+          role="status"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.5rem",
+            padding: "0.5rem 0.75rem",
+            borderRadius: "6px",
+            background: testResult.ok
+              ? "var(--status-ok-bg, rgba(16, 185, 129, 0.12))"
+              : "var(--status-danger-bg, rgba(248, 113, 113, 0.12))",
+            border: `1px solid ${testResult.ok ? "rgba(16, 185, 129, 0.35)" : "var(--status-danger-border, rgba(248, 113, 113, 0.4))"}`,
+            color: testResult.ok ? "var(--status-ok)" : "var(--status-danger)",
+            fontSize: "0.75rem",
           }}
         >
-          <Plus size={12} /> Generate New Key
-        </button>
-      </div>
+          <span>{testResult.summary}</span>
+          {testResult.latency_ms != null && (
+            <span className="mono">{testResult.latency_ms}ms</span>
+          )}
+        </div>
+      )}
 
       {actionError && (
         <div
@@ -399,6 +481,73 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Revoked keys hidden by default */}
+      {revokedKeys.length > 0 && (
+        <div style={{ display: "grid", gap: "0.4rem" }}>
+          <button
+            type="button"
+            className="mono"
+            aria-expanded={showRevoked}
+            onClick={() => setShowRevoked((v) => !v)}
+            style={{
+              alignSelf: "flex-start",
+              background: "transparent",
+              border: 0,
+              padding: 0,
+              color: "var(--ink-muted)",
+              fontSize: "0.72rem",
+              cursor: "pointer",
+              textDecoration: "underline",
+              textUnderlineOffset: "3px",
+            }}
+          >
+            {showRevoked
+              ? `Hide revoked keys (${revokedKeys.length})`
+              : `Show revoked keys (${revokedKeys.length})`}
+          </button>
+          {showRevoked && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", opacity: 0.68 }}>
+              {revokedKeys.map((k) => (
+                <div
+                  key={k.key_id}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.5rem",
+                    padding: "0.45rem 0.65rem",
+                    borderRadius: "6px",
+                    background: "var(--bg-surface)",
+                    border: "1px solid var(--border-hairline)",
+                    fontSize: "0.74rem",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                    <span style={{ color: "var(--ink-secondary)", fontWeight: 500 }}>{k.name}</span>
+                    <code className="mono" style={{ fontSize: "0.7rem", color: "var(--ink-muted)" }}>
+                      {formatMasked(k)}
+                    </code>
+                  </div>
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: "0.68rem",
+                      padding: "0.08rem 0.42rem",
+                      borderRadius: "999px",
+                      background: "var(--status-danger-bg)",
+                      border: "1px solid var(--status-danger-border)",
+                      color: "var(--status-danger)",
+                    }}
+                  >
+                    Revoked
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

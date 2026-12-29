@@ -210,7 +210,10 @@ describe("Batch 5: Lower Dashboard Panels & Console Command Center", () => {
     expect(html).toContain("API keys");
     expect(html).toContain("Guardrails");
     expect(html).toContain("HIPAA · Mask");
-    expect(html).toContain("Run governed test call");
+    expect(html).toContain("Run diagnostic check");
+    expect(html).toContain("Workspace activation");
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain("Copy snippet");
     expect(html).toContain("Website Vault");
     expect(html).toContain("Local .env");
     expect(html).not.toContain("127.0.0.1:8080");

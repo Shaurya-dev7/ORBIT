@@ -10,17 +10,17 @@
   --font-sans: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --obsidian: #060709;
-  --charcoal-forest: #080f0c;
+  --obsidian: #040907;
+  --charcoal-forest: #07130d;
   --forest-deep: #0c2119;
   --crimson: #e0283a;
-  --crimson-soft: rgba(210, 32, 52, 0.24);
-  --emerald-soft: rgba(16, 128, 84, 0.26);
-  --night-ink: #0e121b;
-  --ivory: #fff8ea;
-  --warm-white: #f8f6f0;
-  --soft-light: #f1f2f4;
-  --muted-light: rgba(241, 242, 244, 0.78);
+  --crimson-soft: rgba(224, 40, 58, 0.18);
+  --emerald-soft: rgba(16, 185, 129, 0.16);
+  --night-ink: #0e1612;
+  --ivory: #f4efe6;
+  --warm-white: #f4efe6;
+  --soft-light: #f4efe6;
+  --muted-light: rgba(170, 183, 176, 0.85);
   --pure-white: #ffffff;
   --editorial-slate: #4a5160;
   --ember: #e39a54;

@@ -1,6 +1,6 @@
 import { useState } from "react";
+import { CloudTopHeader } from "./CloudTopHeader";
 import { OrbitB2BFooter } from "./OrbitB2BFooter";
-import { ThemeToggle } from "./ThemeToggle";
 
 export interface UseCasesViewProps {
   siteBaseUrl: string;
@@ -100,43 +100,26 @@ export function UseCasesView({
     filter === "all" ? USE_CASES : USE_CASES.filter((u) => u.category === filter);
 
   return (
-    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", background: "var(--bg-paper)", color: "var(--ink-primary)" }}>
-      {/* Unified Fixed Main Header */}
-      <header className="acct-topbar" style={{ position: "sticky", top: 0, zIndex: 50 }}>
-        <div className="acct-topbar-left">
-          <button type="button" className="acct-brand-btn" onClick={onGoHome} aria-label="ORBIT Cloud Home">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="5.2" stroke="var(--emerald, var(--status-ok))" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="1.8" fill="currentColor" />
-            </svg>
-            <span className="acct-brand-wordmark">ORBIT</span>
-          </button>
-        </div>
-
-        <nav className="acct-topbar-nav acct-top-links" aria-label="Primary site navigation">
-          <a href={`${siteBaseUrl}/`}>Platform</a>
-          <button
-            type="button"
-            onClick={onOpenDocs}
-            style={{ background: "transparent", border: 0, color: "inherit", font: "inherit", cursor: "pointer" }}
-          >
-            Docs
-          </button>
-          <a href={`${siteBaseUrl}/pricing/`}>Pricing</a>
-          <span aria-current="page" style={{ color: "var(--ink-primary)", fontWeight: 600 }}>
-            Use Cases
-          </span>
-          <a href={`${siteBaseUrl}/blogs/`}>Resources</a>
-        </nav>
-
-        <div className="acct-topbar-right">
-          <ThemeToggle />
-          <button type="button" className="btn btn-primary" style={{ minHeight: 32, fontSize: 12.5, padding: "0 12px" }} onClick={onOpenDashboard}>
-            {isAuthenticated ? "Dashboard" : "Sign in"}
-          </button>
-        </div>
-      </header>
+    <div
+      style={{
+        minHeight: "100vh",
+        display: "flex",
+        flexDirection: "column",
+        backgroundColor: "var(--bg-canvas)",
+        backgroundImage: "var(--bg-forest-wash)",
+        backgroundAttachment: "fixed",
+        color: "var(--ink-primary)",
+      }}
+    >
+      <CloudTopHeader
+        siteBaseUrl={siteBaseUrl}
+        active="use-cases"
+        onGoHome={onGoHome}
+        onOpenDocs={onOpenDocs}
+        ctaLabel={isAuthenticated ? "Dashboard" : "Sign in"}
+        onCtaClick={onOpenDashboard}
+      />
+      <div className="cloud-top-header-spacer" aria-hidden="true" />
 
       <main style={{ flex: "1 0 auto", width: "100%", maxWidth: 1180, margin: "0 auto", padding: "clamp(48px, 6vw, 80px) clamp(20px, 4vw, 48px) 80px" }}>
         <header style={{ maxWidth: "66ch", marginBottom: 40 }}>
