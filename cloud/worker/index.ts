@@ -511,6 +511,21 @@ async function handleCloudRequestInner(
     if (path === "/onboarding" || path === "/onboarding/") {
       return Response.redirect(new URL(`/app/onboarding${url.search}`, url.origin).toString(), 302);
     }
+    // Unify human docs routes onto Cloud Docs (/app/docs) while preserving /docs/*.json
+    if (!path.endsWith(".json")) {
+      if (path === "/docs" || path === "/docs/") {
+        return Response.redirect(new URL(`/app/docs${url.search}`, url.origin).toString(), 302);
+      }
+      if (path === "/docs/quickstart" || path === "/docs/quickstart/") {
+        return Response.redirect(new URL(`/app/docs${url.search}#quickstart`, url.origin).toString(), 302);
+      }
+      if (path === "/docs/capabilities" || path === "/docs/capabilities/") {
+        return Response.redirect(new URL(`/app/docs${url.search}#capabilities`, url.origin).toString(), 302);
+      }
+      if (path === "/docs/errors" || path === "/docs/errors/") {
+        return Response.redirect(new URL(`/app/docs${url.search}#errors`, url.origin).toString(), 302);
+      }
+    }
     if (env.ASSETS) {
       if (path.startsWith("/app/")) {
         const sub = path.slice("/app/".length);

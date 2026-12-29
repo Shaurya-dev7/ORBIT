@@ -1,21 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
-  AlertTriangle,
-  ArrowLeft,
   BarChart3,
-  Bell,
   Cpu,
   CreditCard,
   FolderKanban,
   Home,
   KeyRound,
-  Lock,
   LogOut,
   Menu,
   Plug,
-  Settings,
-  Shield,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -23,9 +18,14 @@ import {
   Users,
   Wallet,
   X,
+  AlertTriangle,
 } from "lucide-react";
 
+import { CommandSearchModal, type CommandSearchWorkspaceItem } from "./CommandSearchModal";
+import { ConfirmActionModal } from "./ConfirmActionModal";
+import { OrbitB2BFooter } from "./OrbitB2BFooter";
 import { SectionErrorBoundary } from "./SectionErrorBoundary";
+import { ThemeToggle } from "./ThemeToggle";
 
 export type AccountNavKey =
   | "profile"
@@ -75,28 +75,45 @@ export interface AccountLayoutProps {
   advancedMode?: boolean;
   onToggleAdvancedMode?: () => void;
   reconnectingBanner?: { retryInSecs: number; onRetryNow: () => void } | null;
+  searchWorkspaceItems?: CommandSearchWorkspaceItem[];
   children: React.ReactNode;
 }
 
-const NAV_TITLES: Record<AccountNavKey, string> = {
-  profile: "PROFILE",
-  dashboard: "DASHBOARD",
-  console: "CONSOLE",
-  runs: "LIVE RUNS",
-  approvals: "APPROVALS",
-  "api-keys": "API KEYS",
-  "provider-keys": "PROVIDER KEYS",
-  projects: "PROJECTS",
-  mcp: "MCP CONNECT",
-  guardrails: "GUARDRAILS",
-  credits: "USAGE CREDITS",
-  billing: "PLAN & BILLING",
-  members: "MEMBERS",
-  general: "GENERAL",
-  security: "SECURITY",
-  notifications: "NOTIFICATIONS",
-  privacy: "PRIVACY & DPDP",
+const NAV_BREADCRUMBS: Record<AccountNavKey, string> = {
+  dashboard: "Dashboard",
+  console: "Console",
+  runs: "Live runs",
+  approvals: "Approvals",
+  projects: "Projects",
+  "api-keys": "API keys",
+  "provider-keys": "Provider keys",
+  mcp: "MCP connect",
+  guardrails: "Guardrails",
+  credits: "Usage credits",
+  billing: "Plan & invoices",
+  members: "Members",
+  profile: "Profile",
+  general: "Profile / General",
+  security: "Profile / Security",
+  notifications: "Profile / Notifications",
+  privacy: "Profile / Privacy & DPDP",
 };
+
+const PROFILE_SUB_KEYS = new Set<AccountNavKey>([
+  "profile",
+  "general",
+  "security",
+  "notifications",
+  "privacy",
+]);
+
+const PROFILE_SUB_TABS: { key: AccountNavKey; label: string }[] = [
+  { key: "profile", label: "Profile" },
+  { key: "general", label: "General" },
+  { key: "security", label: "Security" },
+  { key: "notifications", label: "Notifications" },
+  { key: "privacy", label: "Privacy & DPDP" },
+];
 
 export function AccountLayout({
   activeNav,
@@ -120,21 +137,44 @@ export function AccountLayout({
   advancedMode,
   onToggleAdvancedMode,
   reconnectingBanner,
+  searchWorkspaceItems,
   children,
 }: AccountLayoutProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false);
+  const searchTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const avatarMenuRef = useRef<HTMLDivElement | null>(null);
   const wasDrawerOpenRef = useRef(false);
 
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSearchOpen((v) => !v);
+        return;
+      }
       if (e.key === "Escape") {
         setDrawerOpen(false);
+        setAvatarMenuOpen(false);
+        setSearchOpen(false);
+      }
+    };
+    const onDocClick = (e: MouseEvent) => {
+      if (
+        avatarMenuRef.current &&
+        !avatarMenuRef.current.contains(e.target as Node)
+      ) {
+        setAvatarMenuOpen(false);
       }
     };
     document.addEventListener("keydown", onEsc);
+    document.addEventListener("mousedown", onDocClick);
     return () => {
       document.removeEventListener("keydown", onEsc);
+      document.removeEventListener("mousedown", onDocClick);
     };
   }, []);
 
@@ -184,16 +224,33 @@ export function AccountLayout({
     onSelectNav(key);
   };
 
+  const showProfileSubTabs = PROFILE_SUB_KEYS.has(activeNav);
+  const subTabs = showProfileSubTabs ? PROFILE_SUB_TABS : undefined;
+
   const navGroups: {
     heading: string;
-    items: { key: AccountNavKey; label: string; icon: React.ReactNode; badge?: number; liveDot?: boolean }[];
+    items: {
+      key: AccountNavKey;
+      label: string;
+      icon: React.ReactNode;
+      badge?: number;
+      badgeTone?: "amber" | "neutral";
+      liveDot?: boolean;
+    }[];
   }[] = [
     {
-      heading: "WORKSPACE",
+      heading: "Monitor",
       items: [
-        { key: "profile", label: "Profile", icon: <User size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "dashboard", label: "Dashboard", icon: <BarChart3 size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "console", label: "Console", icon: <Terminal size={15} strokeWidth={1.6} aria-hidden="true" /> },
+        {
+          key: "dashboard",
+          label: "Dashboard",
+          icon: <BarChart3 size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
+        {
+          key: "console",
+          label: "Console",
+          icon: <Terminal size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
         {
           key: "runs",
           label: "Live runs",
@@ -205,39 +262,65 @@ export function AccountLayout({
           label: "Approvals",
           icon: <ShieldAlert size={15} strokeWidth={1.6} aria-hidden="true" />,
           badge: pendingApprovalsCount > 0 ? pendingApprovalsCount : undefined,
+          badgeTone: "amber",
         },
       ],
     },
     {
-      heading: "DEVELOPER & KEYS",
+      heading: "Build & Keys",
       items: [
-        { key: "api-keys", label: "API keys", icon: <KeyRound size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "provider-keys", label: "Provider keys", icon: <Cpu size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "projects", label: "Projects", icon: <FolderKanban size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "mcp", label: "MCP connect", icon: <Plug size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "guardrails", label: "Guardrails", icon: <ShieldCheck size={15} strokeWidth={1.6} aria-hidden="true" /> },
+        {
+          key: "projects",
+          label: "Projects",
+          icon: <FolderKanban size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
+        {
+          key: "api-keys",
+          label: "API keys",
+          icon: <KeyRound size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
+        {
+          key: "provider-keys",
+          label: "Provider keys",
+          icon: <Cpu size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
+        {
+          key: "mcp",
+          label: "MCP connect",
+          icon: <Plug size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
+        {
+          key: "guardrails",
+          label: "Guardrails",
+          icon: <ShieldCheck size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
       ],
     },
     {
-      heading: "BILLING & TEAM",
+      heading: "Billing & Team",
       items: [
-        { key: "credits", label: "Usage credits", icon: <Wallet size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "billing", label: "Plan & billing", icon: <CreditCard size={15} strokeWidth={1.6} aria-hidden="true" /> },
+        {
+          key: "credits",
+          label: "Usage credits",
+          icon: <Wallet size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
+        {
+          key: "billing",
+          label: "Plan & invoices",
+          icon: <CreditCard size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
         {
           key: "members",
           label: "Members",
           icon: <Users size={15} strokeWidth={1.6} aria-hidden="true" />,
           badge: memberCount,
+          badgeTone: "neutral",
         },
-      ],
-    },
-    {
-      heading: "ACCOUNT",
-      items: [
-        { key: "general", label: "General", icon: <Settings size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "security", label: "Security", icon: <Lock size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "notifications", label: "Notifications", icon: <Bell size={15} strokeWidth={1.6} aria-hidden="true" /> },
-        { key: "privacy", label: "Privacy & DPDP", icon: <Shield size={15} strokeWidth={1.6} aria-hidden="true" /> },
+        {
+          key: "profile",
+          label: "Profile",
+          icon: <User size={15} strokeWidth={1.6} aria-hidden="true" />,
+        },
       ],
     },
   ];
@@ -274,7 +357,9 @@ export function AccountLayout({
             <div className="acct-rail-heading">{group.heading}</div>
             <nav aria-label={group.heading} className="acct-rail-list">
               {group.items.map((item) => {
-                const isActive = activeNav === item.key;
+                const isActive =
+                  activeNav === item.key ||
+                  (item.key === "profile" && PROFILE_SUB_KEYS.has(activeNav));
                 return (
                   <button
                     key={item.key}
@@ -292,12 +377,18 @@ export function AccountLayout({
                           width: 7,
                           height: 7,
                           borderRadius: "50%",
-                          background: "#4ADE80",
+                          background: "var(--status-ok)",
                         }}
                       />
                     )}
                     {typeof item.badge === "number" && (
-                      <span className="acct-nav-badge mono">{item.badge}</span>
+                      <span
+                        className={`acct-nav-badge mono ${
+                          item.badgeTone === "amber" ? "is-amber" : ""
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
                     )}
                   </button>
                 );
@@ -326,7 +417,7 @@ export function AccountLayout({
           className="acct-nav-item acct-signout-btn"
           onClick={() => {
             setDrawerOpen(false);
-            onSignOut();
+            setConfirmSignOutOpen(true);
           }}
         >
           <span className="acct-nav-icon">
@@ -363,16 +454,19 @@ export function AccountLayout({
             aria-label="ORBIT Cloud Home"
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" stroke="#F4EAD5" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="5.2" stroke="#E5A95C" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="1.8" fill="#F4EAD5" />
+              <circle cx="12" cy="12" r="9.5" stroke="var(--ink-primary)" strokeWidth="1.5" />
+              <circle cx="12" cy="12" r="5.2" stroke="var(--accent-brand)" strokeWidth="1.5" />
+              <circle cx="12" cy="12" r="1.8" fill="var(--ink-primary)" />
             </svg>
             <span className="acct-brand-wordmark">ORBIT</span>
           </button>
 
           <span className="acct-topbar-divider" aria-hidden="true" />
 
-          <span className="acct-breadcrumb mono">{NAV_TITLES[activeNav]}</span>
+          <span className="acct-breadcrumb" style={{ fontSize: "13px", color: "var(--ink-secondary)", letterSpacing: "0" }}>
+            <span style={{ color: "var(--ink-muted)" }}>Workspace / </span>
+            <span style={{ color: "var(--ink-primary)", fontWeight: 500 }}>{NAV_BREADCRUMBS[activeNav]}</span>
+          </span>
           {import.meta.env.VITE_APP_ENV === "staging" ? (
             <span
               className="mono"
@@ -384,7 +478,7 @@ export function AccountLayout({
                 borderRadius: 999,
                 background: "rgba(229, 152, 75, 0.16)",
                 border: "1px solid rgba(229, 152, 75, 0.45)",
-                color: "#E5A95C",
+                color: "var(--accent-brand)",
               }}
             >
               STAGING
@@ -392,39 +486,35 @@ export function AccountLayout({
           ) : null}
         </div>
 
-        <nav className="acct-topbar-nav" aria-label="Quick workspace navigation">
-          {(
-            [
-              ["profile", "Profile"],
-              ["dashboard", "Dashboard"],
-              ["console", "Console"],
-              ["api-keys", "API Keys"],
-              ["credits", "Credits"],
-            ] as const
-          ).map(([key, label]) => {
-            const isCurrent = activeNav === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                className={`acct-topbar-nav-link ${isCurrent ? "is-active" : ""}`}
-                aria-current={isCurrent ? "page" : undefined}
-                onClick={() => handleNavClick(key)}
-              >
-                {label}
-              </button>
-            );
-          })}
+        <nav className="acct-topbar-nav acct-top-links" aria-label="Primary site navigation">
+          <a href="/">Platform</a>
+          <a href="/app/docs">Docs</a>
+          <a href="/pricing/">Pricing</a>
+          <a href="/app/use-cases">Use Cases</a>
+          <a href="/blogs/">Resources</a>
         </nav>
 
         <div className="acct-topbar-right">
+          <button
+            ref={searchTriggerRef}
+            type="button"
+            className="acct-search-btn"
+            aria-label="Search features and workspace"
+            onClick={() => setSearchOpen(true)}
+          >
+            <Search size={13.5} aria-hidden="true" />
+            <span className="acct-search-label">Search…</span>
+            <kbd className="acct-kbd">⌘K</kbd>
+          </button>
+          <ThemeToggle />
           {typeof advancedMode === "boolean" && onToggleAdvancedMode && (
             <button
               type="button"
               role="switch"
               aria-checked={advancedMode}
               onClick={onToggleAdvancedMode}
-              className="acct-mode-pill mono"
+              className="acct-mode-pill"
+              style={{ fontSize: "12px" }}
             >
               {advancedMode ? "Advanced" : "Simple"}
             </button>
@@ -434,29 +524,75 @@ export function AccountLayout({
               type="button"
               className="acct-balance-pill mono"
               onClick={() => handleNavClick("credits")}
-              title="Open Usage credits"
+              title="Open Billing"
             >
               {balanceLabel}
             </button>
           )}
-          <button type="button" className="acct-home-btn" onClick={onGoHome}>
-            <ArrowLeft size={13} strokeWidth={1.7} aria-hidden="true" />
-            <span>CLOUD HOME</span>
-          </button>
 
-          <button
-            type="button"
-            className="acct-avatar-btn"
-            aria-label="Open Profile"
-            title={[fullName, email].filter(Boolean).join(" · ") || "Profile"}
-            onClick={() => handleNavClick("profile")}
-          >
-            {avatarUrl ? (
-              <img src={avatarUrl} alt="" className="acct-avatar-img" />
-            ) : (
-              <span>{initials}</span>
+          <div ref={avatarMenuRef} style={{ position: "relative" }}>
+            <button
+              type="button"
+              className="acct-avatar-btn"
+              aria-label="Account menu"
+              aria-haspopup="menu"
+              aria-expanded={avatarMenuOpen}
+              title={[fullName, email].filter(Boolean).join(" · ") || "Account"}
+              onClick={() => setAvatarMenuOpen((v) => !v)}
+            >
+              {avatarUrl ? (
+                <img src={avatarUrl} alt="" className="acct-avatar-img" />
+              ) : (
+                <span>{initials}</span>
+              )}
+            </button>
+            {avatarMenuOpen && (
+              <div role="menu" className="acct-avatar-menu">
+                <div className="acct-avatar-menu-meta">
+                  <div style={{ fontSize: "13px", fontWeight: 600, color: "var(--ink-primary)" }}>
+                    {fullName || "ORBIT User"}
+                  </div>
+                  <div style={{ fontSize: "11.5px", color: "var(--ink-muted)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="acct-avatar-menu-item"
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    handleNavClick("profile");
+                  }}
+                >
+                  <User size={14} aria-hidden="true" /> Profile &amp; settings
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="acct-avatar-menu-item"
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    onGoHome();
+                  }}
+                >
+                  <Home size={14} aria-hidden="true" /> Cloud home
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="acct-avatar-menu-item"
+                  style={{ color: "var(--status-danger)" }}
+                  onClick={() => {
+                    setAvatarMenuOpen(false);
+                    setConfirmSignOutOpen(true);
+                  }}
+                >
+                  <LogOut size={14} aria-hidden="true" /> Sign out
+                </button>
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </header>
 
@@ -495,7 +631,7 @@ export function AccountLayout({
             {reconnectingBanner && (
               <div role="status" aria-live="polite" className="acct-reconnect-banner">
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <AlertTriangle size={15} color="#E5A95C" aria-hidden="true" />
+                  <AlertTriangle size={15} color="var(--accent-brand)" aria-hidden="true" />
                   <span>
                     Reconnecting to ORBIT backend&hellip; Retrying in{" "}
                     <span className="mono">{reconnectingBanner.retryInSecs}s</span>
@@ -510,14 +646,61 @@ export function AccountLayout({
                 </button>
               </div>
             )}
+            {subTabs && (
+              <div className="acct-subtabs" role="tablist" aria-label="Profile sections">
+                {subTabs.map((tab) => {
+                  const isTabActive = activeNav === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isTabActive}
+                      className={`acct-subtab-btn ${isTabActive ? "is-active" : ""}`}
+                      onClick={() => handleNavClick(tab.key)}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <SectionErrorBoundary resetKey={activeNav}>
             <div key={activeNav} className="acct-section-enter">
               {children}
             </div>
           </SectionErrorBoundary>
           </div>
+          <OrbitB2BFooter />
         </main>
       </div>
+
+      <CommandSearchModal
+        open={searchOpen}
+        onClose={() => {
+          setSearchOpen(false);
+          searchTriggerRef.current?.focus();
+        }}
+        onNavigate={handleNavClick}
+        onToggleAdvancedMode={onToggleAdvancedMode}
+        workspaceItems={searchWorkspaceItems}
+      />
+
+      <ConfirmActionModal
+        open={confirmSignOutOpen}
+        title="Sign out of ORBIT?"
+        impacts={[
+          "You'll be signed out of this workspace on this browser.",
+        ]}
+        safeNote="Active API keys and running agents will continue unaffected."
+        confirmLabel="Sign out"
+        cancelLabel="Stay signed in"
+        onCancel={() => setConfirmSignOutOpen(false)}
+        onConfirm={() => {
+          setConfirmSignOutOpen(false);
+          onSignOut();
+        }}
+      />
     </div>
   );
 }

@@ -1,0 +1,157 @@
+/* ── Dark Alpine Editorial Footer (Light-mode aware, Dark verbatim) ─────── */
+.site-footer.orbit-b2b-footer {
+  position: relative;
+  overflow: hidden;
+  background: #060709;
+  border-top: 1px solid rgba(255, 255, 255, 0.09);
+  padding-top: clamp(3.25rem, 6vw, 4.75rem);
+  padding-bottom: clamp(2rem, 3.5vw, 2.75rem);
+  color: rgba(245, 246, 248, 0.72);
+  width: 100%;
+  margin: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  font-family: var(--font-sans);
+}
+
+:root[data-theme="light"] .site-footer.orbit-b2b-footer {
+  background: #eceae3;
+  border-top: 1px solid #dfddd4;
+  color: #434b59;
+}
+
+.orbit-b2b-footer-container {
+  width: min(1240px, 100% - 2.5rem);
+  margin-inline: auto;
+}
+
+.orbit-b2b-footer .site-footer-inner {
+  position: relative;
+  z-index: 2;
+}
+
+.orbit-b2b-footer .footer-grid {
+  display: grid;
+  grid-template-columns: 1.85fr repeat(3, minmax(0, 1fr));
+  gap: 2.5rem 2rem;
+}
+
+.orbit-b2b-footer .footer-brand-mark {
+  display: inline-block;
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-style: italic;
+  font-size: 1.75rem;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: #f5f6f8;
+  margin-bottom: 0.85rem;
+  text-decoration: none;
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .footer-brand-mark {
+  color: #111318;
+}
+
+.orbit-b2b-footer .footer-brand-desc {
+  margin: 0;
+  max-width: 28ch;
+  font-size: 0.85rem;
+  line-height: 1.6;
+  color: rgba(245, 246, 248, 0.62);
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .footer-brand-desc {
+  color: #5f6878;
+}
+
+.orbit-b2b-footer .footer-col-title {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #f5f6f8;
+  margin-bottom: 1rem;
+  font-weight: 700;
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .footer-col-title {
+  color: #111318;
+}
+
+.orbit-b2b-footer .footer-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+
+.orbit-b2b-footer .footer-list a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  min-width: 28px;
+  font-size: 0.85rem;
+  color: rgba(245, 246, 248, 0.68);
+  text-decoration: none;
+  transition: color 150ms ease;
+}
+
+.orbit-b2b-footer .footer-list a:hover {
+  color: #ffffff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .footer-list a {
+  color: #434b59;
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .footer-list a:hover {
+  color: #111318;
+}
+
+.orbit-b2b-footer .footer-bottom {
+  margin-top: clamp(4.5rem, 9vw, 7.5rem);
+  font-size: 0.78rem;
+  color: rgba(245, 246, 248, 0.56);
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .footer-bottom {
+  color: #5f6878;
+}
+
+.orbit-b2b-footer .site-footer-watermark {
+  position: absolute;
+  right: -0.04em;
+  bottom: -0.18em;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  font-family: var(--font-display, Georgia, "Times New Roman", serif);
+  font-style: italic;
+  font-size: clamp(7.5rem, 22vw, 18rem);
+  line-height: 0.78;
+  letter-spacing: -0.03em;
+  color: rgba(245, 246, 248, 0.045);
+  white-space: nowrap;
+}
+
+:root[data-theme="light"] .orbit-b2b-footer .site-footer-watermark {
+  color: rgba(17, 19, 24, 0.04);
+}
+
+@media (max-width: 960px) {
+  .orbit-b2b-footer .footer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .orbit-b2b-footer .footer-brand-col {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 560px) {
+  .orbit-b2b-footer .footer-grid {
+    grid-template-columns: 1fr;
+  }
+}

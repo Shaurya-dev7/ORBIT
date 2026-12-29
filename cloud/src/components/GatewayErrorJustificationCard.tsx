@@ -38,7 +38,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
         display: "flex",
         flexDirection: "column",
         gap: "0.7rem",
-        color: "#F3F4F6",
+        color: "var(--ink-primary)",
       }}
     >
       <div
@@ -51,7 +51,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-          <AlertTriangle size={16} color="#F87171" />
+          <AlertTriangle size={16} color="var(--status-danger)" />
           <span
             className="mono"
             style={{
@@ -61,7 +61,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
               borderRadius: "5px",
               background: "rgba(248, 113, 113, 0.16)",
               border: "1px solid rgba(248, 113, 113, 0.4)",
-              color: "#FCA5A5",
+              color: "var(--status-danger)",
             }}
           >
             {code}
@@ -77,7 +77,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
               borderRadius: "999px",
               background: "rgba(16, 185, 129, 0.12)",
               border: "1px solid rgba(16, 185, 129, 0.35)",
-              color: "#34D399",
+              color: "var(--status-ok)",
             }}
           >
             <ShieldCheck size={12} /> $0.00 charged · No upstream call
@@ -95,7 +95,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
         ) : null}
       </div>
 
-      <div style={{ fontSize: "0.86rem", color: "#F4EAD5", lineHeight: 1.45 }}>{message}</div>
+      <div style={{ fontSize: "0.86rem", color: "var(--ink-primary)", lineHeight: 1.45 }}>{message}</div>
 
       <div
         style={{
@@ -104,15 +104,15 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
           gap: "0.5rem",
           padding: "0.65rem 0.75rem",
           borderRadius: "7px",
-          background: "#08090C",
+          background: "var(--bg-inset)",
           border: "1px solid rgba(244, 234, 213, 0.1)",
           fontSize: "0.76rem",
         }}
       >
         {details.requested_model ? (
           <div>
-            <div style={{ color: "#8B95A5", marginBottom: 2 }}>Requested Model → Provider</div>
-            <div className="mono" style={{ color: "#F3F4F6" }}>
+            <div style={{ color: "var(--ink-muted)", marginBottom: 2 }}>Requested Model → Provider</div>
+            <div className="mono" style={{ color: "var(--ink-primary)" }}>
               {details.requested_model}
               {details.resolved_provider ? ` → ${details.resolved_provider}` : ""}
             </div>
@@ -120,15 +120,15 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
         ) : null}
         {details.project ? (
           <div>
-            <div style={{ color: "#8B95A5", marginBottom: 2 }}>Project</div>
-            <div className="mono" style={{ color: "#E5A95C" }}>
+            <div style={{ color: "var(--ink-muted)", marginBottom: 2 }}>Project</div>
+            <div className="mono" style={{ color: "var(--accent-brand)" }}>
               {details.project}
             </div>
           </div>
         ) : null}
         {details.available_providers.length > 0 ? (
           <div>
-            <div style={{ color: "#8B95A5", marginBottom: 2 }}>Active Workspace Providers</div>
+            <div style={{ color: "var(--ink-muted)", marginBottom: 2 }}>Active Workspace Providers</div>
             <div className="mono" style={{ color: "#D1D5DB" }}>
               {details.available_providers.join(", ")}
             </div>
@@ -136,14 +136,14 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
         ) : null}
         {details.pinned_key_names.length > 0 ? (
           <div>
-            <div style={{ color: "#8B95A5", marginBottom: 2 }}>Pinned Project Keys</div>
+            <div style={{ color: "var(--ink-muted)", marginBottom: 2 }}>Pinned Project Keys</div>
             <div className="mono" style={{ color: "#D1D5DB" }}>
               {details.pinned_key_names.join(", ")}
             </div>
           </div>
         ) : details.available_key_names.length > 0 ? (
           <div>
-            <div style={{ color: "#8B95A5", marginBottom: 2 }}>Workspace Keys</div>
+            <div style={{ color: "var(--ink-muted)", marginBottom: 2 }}>Workspace Keys</div>
             <div className="mono" style={{ color: "#D1D5DB" }}>
               {details.available_key_names.join(", ")}
             </div>
@@ -151,7 +151,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
         ) : null}
         {details.configured_roles.length > 0 ? (
           <div>
-            <div style={{ color: "#8B95A5", marginBottom: 2 }}>Configured Roles</div>
+            <div style={{ color: "var(--ink-muted)", marginBottom: 2 }}>Configured Roles</div>
             <div className="mono" style={{ color: "#D1D5DB" }}>
               {details.configured_roles.join(", ")}
             </div>
@@ -161,7 +161,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
 
       {details.suggested_fixes.length > 0 ? (
         <div style={{ fontSize: "0.78rem", color: "#D1D5DB" }}>
-          <div style={{ color: "#8B95A5", marginBottom: "0.25rem", fontWeight: 600 }}>
+          <div style={{ color: "var(--ink-muted)", marginBottom: "0.25rem", fontWeight: 600 }}>
             Suggested Fixes
           </div>
           <ul style={{ margin: 0, paddingLeft: "1.15rem", display: "grid", gap: "0.2rem" }}>
@@ -205,7 +205,7 @@ export const GatewayErrorJustificationCard: React.FC<GatewayErrorJustificationCa
           <a
             href={details.docs_url}
             className="mono"
-            style={{ fontSize: "0.72rem", color: "#8B95A5", textDecoration: "underline", marginLeft: "auto" }}
+            style={{ fontSize: "0.72rem", color: "var(--ink-muted)", textDecoration: "underline", marginLeft: "auto" }}
           >
             Error Reference
           </a>

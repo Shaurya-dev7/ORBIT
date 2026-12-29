@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, Cpu, Lock, ShieldCheck } from "lucide-react";
-import Magnet from "./reactbits/Magnet";
-import SpotlightCard from "./reactbits/SpotlightCard";
+import { ThemeToggle } from "./ThemeToggle";
 import "./OrbitCloudLanding.css";
 
 interface OrbitCloudLandingProps {
@@ -204,54 +202,39 @@ export function OrbitCloudLanding({
         >
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <circle cx="12" cy="12" r="9.5" stroke="rgba(245,246,248,0.8)" strokeWidth="1.4" />
-            <circle cx="12" cy="12" r="5" stroke="#E5984B" strokeWidth="1.4" />
+            <circle cx="12" cy="12" r="5" stroke="var(--accent-brand)" strokeWidth="1.4" />
           </svg>
           <span className="ocl-brand-text">ORBIT CLOUD</span>
         </button>
 
-        <nav className="ocl-nav" aria-label="ORBIT Cloud navigation">
-          <button
-            type="button"
-            className={`ocl-nav-link${activeIndex === 0 ? " is-active" : ""}`}
-            onClick={() => goToSlide(0)}
-          >
-            Home
-          </button>
-          <button
-            type="button"
-            className={`ocl-nav-link${activeIndex === 1 ? " is-active" : ""}`}
-            onClick={() => goToSlide(1)}
-          >
-            Engine
-          </button>
-          <button
-            type="button"
-            className={`ocl-nav-link${activeIndex === 2 ? " is-active" : ""}`}
-            onClick={() => goToSlide(2)}
-          >
-            Safety
-          </button>
-          <button
-            type="button"
-            className={`ocl-nav-link${activeIndex === 3 ? " is-active" : ""}`}
-            onClick={() => goToSlide(3)}
-          >
-            Pricing
-          </button>
+        <nav className="ocl-nav" aria-label="Primary navigation">
+          <a href={`${siteBaseUrl}/`} className="ocl-nav-link">
+            Platform
+          </a>
           <button type="button" className="ocl-nav-link" onClick={onOpenDocs}>
             Docs
           </button>
+          <a href={`${siteBaseUrl}/pricing/`} className="ocl-nav-link">
+            Pricing
+          </a>
+          <a href="/app/use-cases" className="ocl-nav-link">
+            Use Cases
+          </a>
+          <a href={`${siteBaseUrl}/blogs/`} className="ocl-nav-link">
+            Resources
+          </a>
         </nav>
 
+        <div className="ocl-header-auth" style={{ gap: 16 }}>
+          <ThemeToggle />
         {needsOnboarding ? (
-          <div className="ocl-header-auth">
+          <>
             <button
               type="button"
               className="ocl-nav-signin"
               onClick={() => (onOpenOnboarding ? onOpenOnboarding() : onOpenAuth("signin"))}
             >
               <span>Complete Profile</span>
-              <ArrowRight size={14} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -268,16 +251,15 @@ export function OrbitCloudLanding({
                 )}
               </span>
             </button>
-          </div>
+          </>
         ) : isAuthenticated ? (
-          <div className="ocl-header-auth">
+          <>
             <button
               type="button"
               className="ocl-nav-signin"
               onClick={() => (onOpenDashboard ? onOpenDashboard() : onOpenAuth("signin"))}
             >
               <span>Dashboard</span>
-              <ArrowRight size={14} aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -294,7 +276,7 @@ export function OrbitCloudLanding({
                 )}
               </span>
             </button>
-          </div>
+          </>
         ) : (
           <button
             type="button"
@@ -302,9 +284,9 @@ export function OrbitCloudLanding({
             onClick={() => onOpenAuth("signin")}
           >
             <span>Sign In</span>
-            <ArrowRight size={14} aria-hidden="true" />
           </button>
         )}
+        </div>
       </header>
 
       {/* Horizontal Scroll Container */}
@@ -355,7 +337,6 @@ export function OrbitCloudLanding({
                       ? "Open Dashboard"
                       : "Launch ORBIT Cloud"}
                 </span>
-                <ArrowRight size={15} aria-hidden="true" />
               </button>
               <button
                 type="button"
@@ -406,7 +387,6 @@ export function OrbitCloudLanding({
                           ? "Open Console"
                           : "Mint Scoped API Key"}
                     </span>
-                    <ArrowRight size={15} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -553,7 +533,6 @@ export function OrbitCloudLanding({
                           ? "Open Console"
                           : "Sign In / Start Free"}
                     </span>
-                    <ArrowRight size={15} aria-hidden="true" />
                   </button>
                   <a
                     href={`${siteBaseUrl}/pricing/`}
@@ -625,10 +604,6 @@ export function OrbitCloudLanding({
                   key={`${dup}-${item.name}`}
                   className={`ocl-marquee-item${item.mono ? " ocl-marquee-item--mono" : ""}`}
                 >
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.6" />
-                    <circle cx="12" cy="12" r="2.5" fill="currentColor" />
-                  </svg>
                   <span>{item.name}</span>
                 </span>
               ))}
@@ -638,91 +613,57 @@ export function OrbitCloudLanding({
       </div>
     </section>
 
-    {/* Interactive Kernel Architecture Section */}
+    {/* Architectural Kernel Guarantees (Hairline 3-Column Grid) */}
     <section className="ocl-arch-band" aria-label="ORBIT Cloud runtime guarantees">
       <div className="ocl-arch-inner">
         <div className="ocl-arch-head">
           <div>
-            <span className="ocl-eyebrow">Kernel Runtime Guarantees</span>
-            <h2 className="ocl-h2" style={{ marginBottom: 6 }}>
-              Built for production agents, not demos.
+            <h2 className="ocl-h2" style={{ marginBottom: 8 }}>
+              Deterministic execution inside one Rust kernel.
             </h2>
             <p className="ocl-p" style={{ marginBottom: 0 }}>
               Every inference call, tool invocation, and credit reservation is enforced inside orbitd.
             </p>
           </div>
-          <Magnet padding={48} magnetStrength={2.8} maxOffset={8}>
-            <button
-              type="button"
-              className="ocl-pill-pri"
-              onClick={handlePrimaryCta}
-            >
-              <span>
-                {needsOnboarding
-                  ? "Complete Profile"
-                  : isAuthenticated
-                    ? "Open Console"
-                    : "Launch ORBIT Cloud"}
-              </span>
-              <ArrowRight size={15} aria-hidden="true" />
-            </button>
-          </Magnet>
+          <button
+            type="button"
+            className="ocl-pill-pri"
+            onClick={handlePrimaryCta}
+          >
+            <span>
+              {needsOnboarding
+                ? "Complete Profile"
+                : isAuthenticated
+                  ? "Open Console"
+                  : "Launch ORBIT Cloud"}
+            </span>
+          </button>
         </div>
 
         <div className="ocl-arch-grid">
-          <SpotlightCard
-            theme="dark"
-            spotlightColor="#e5984b"
-            intensity={0.18}
-            borderGlow={0.45}
-            className="ocl-arch-card"
-          >
-            <div className="ocl-arch-card-body">
-              <span className="ocl-arch-icon" aria-hidden="true">
-                <Lock size={16} />
-              </span>
-              <h3>Zero-Knowledge BYOK Vault</h3>
-              <p>
-                24 built-in LLM providers encrypted per tenant with AES-256-GCM. Keys never touch worker env vars or prompts.
-              </p>
-            </div>
-          </SpotlightCard>
+          <div className="ocl-arch-col">
+            <span className="ocl-arch-idx mono">01</span>
+            <h3>Zero-Knowledge BYOK Vault</h3>
+            <p>
+              24 built-in LLM providers encrypted per tenant with AES-256-GCM. Keys never touch worker env vars or prompts.
+            </p>
+          </div>
 
-          <SpotlightCard
-            theme="dark"
-            spotlightColor="#e5984b"
-            intensity={0.18}
-            borderGlow={0.45}
-            className="ocl-arch-card"
-          >
-            <div className="ocl-arch-card-body">
-              <span className="ocl-arch-icon" aria-hidden="true">
-                <ShieldCheck size={16} />
-              </span>
-              <h3>Fenced Side-Effect Ledger</h3>
-              <p>
-                Monotonic attempt_epoch fencing and OUTCOME_UNKNOWN reconciliation prevent blind duplicate external charges.
-              </p>
-            </div>
-          </SpotlightCard>
+          <div className="ocl-arch-col">
+            <span className="ocl-arch-idx ocl-arch-idx--red mono">02</span>
+            <h3>Fenced Side-Effect Ledger</h3>
+            <p>
+              Monotonic attempt_epoch fencing and OUTCOME_UNKNOWN reconciliation prevent blind duplicate external charges.
+            </p>
+          </div>
 
-          <SpotlightCard
-            theme="dark"
-            spotlightColor="#e5984b"
-            intensity={0.18}
-            borderGlow={0.45}
-            className="ocl-arch-card"
-          >
-            <div className="ocl-arch-card-body">
-              <span className="ocl-arch-icon" aria-hidden="true">
-                <Cpu size={16} />
-              </span>
-              <h3>Streamable HTTP MCP</h3>
-              <p>
-                Connect Claude, Cursor, or Windsurf to POST /api/mcp with scoped orb_... tokens and atomic NanoUsd budgets.
-              </p>
-            </div>
-          </SpotlightCard>
+          <div className="ocl-arch-col">
+            <span className="ocl-arch-idx mono">03</span>
+            <h3>Streamable HTTP MCP</h3>
+            <p>
+              Connect Claude, Cursor, or Windsurf to POST /api/mcp with scoped orb_... tokens and atomic NanoUsd budgets.
+            </p>
+          </div>
         </div>
       </div>
     </section>

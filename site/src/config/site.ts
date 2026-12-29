@@ -4,6 +4,10 @@ export const SITE_URL =
 export const CLOUD_PORTAL_URL =
   import.meta.env.PUBLIC_CLOUD_PORTAL_URL || "/app/";
 
+export const CLOUD_DOCS_URL =
+  import.meta.env.PUBLIC_CLOUD_DOCS_URL ||
+  `${CLOUD_PORTAL_URL.replace(/\/+$/, "")}/docs`;
+
 export function buildCloudUrl(
   path = "/",
   params?: Record<string, string | number | undefined>,

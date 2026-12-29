@@ -4,3 +4,11 @@
 /blog/outcome-unknown-crash-recovery/ /blogs/crash-safe-agents-outcome-unknown/ 301
 /blog/126-agents-in-39mb-rust-kernel /blogs/126-agents-in-39mb-rust-kernel/ 301
 /blog/126-agents-in-39mb-rust-kernel/ /blogs/126-agents-in-39mb-rust-kernel/ 301
+/docs /app/docs 302
+/docs/ /app/docs 302
+/docs/quickstart /app/docs#quickstart 302
+/docs/quickstart/ /app/docs#quickstart 302
+/docs/capabilities /app/docs#capabilities 302
+/docs/capabilities/ /app/docs#capabilities 302
+/docs/errors /app/docs#errors 302
+/docs/errors/ /app/docs#errors 302

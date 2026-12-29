@@ -41,13 +41,13 @@ export class SectionErrorBoundary extends React.Component<
           className="acct-card"
           style={{ padding: "24px 22px", display: "grid", gap: 12 }}
         >
-          <div className="acct-eyebrow" style={{ color: "#F87171" }}>
+          <div className="acct-eyebrow" style={{ color: "var(--status-danger)" }}>
             SECTION RECOVERY
           </div>
-          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "#F4EAD5" }}>
+          <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: "var(--ink-primary)" }}>
             Something went wrong in this section
           </h2>
-          <p style={{ margin: 0, fontSize: 13.5, color: "#8B95A5" }}>
+          <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-muted)" }}>
             {this.state.error.message || "An unexpected rendering error occurred."}
           </p>
           <div>

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { ArrowRight, Building2, LogOut, User } from "lucide-react";
+import { Building2, LogOut, User } from "lucide-react";
+import { OrbitB2BFooter } from "./OrbitB2BFooter";
 import {
   COMPLIANCE_PRESETS,
   COUNTRIES,
@@ -136,14 +137,14 @@ export function OnboardingProfile({
         <div className="acct-topbar-left">
           <div className="acct-brand-btn" style={{ cursor: "default" }}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <circle cx="12" cy="12" r="9.5" stroke="#F4EAD5" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="5.2" stroke="#E5A95C" strokeWidth="1.5" />
-              <circle cx="12" cy="12" r="1.8" fill="#F4EAD5" />
+              <circle cx="12" cy="12" r="9.5" stroke="var(--ink-primary)" strokeWidth="1.5" />
+              <circle cx="12" cy="12" r="5.2" stroke="var(--accent-brand)" strokeWidth="1.5" />
+              <circle cx="12" cy="12" r="1.8" fill="var(--ink-primary)" />
             </svg>
             <span className="acct-brand-wordmark">ORBIT</span>
           </div>
           <span className="acct-topbar-divider" aria-hidden="true" />
-          <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.1em", color: "#8B95A5" }}>
+          <span style={{ fontSize: 12, fontWeight: 600, letterSpacing: "0.1em", color: "var(--ink-muted)" }}>
             ONBOARDING
           </span>
         </div>
@@ -153,10 +154,10 @@ export function OnboardingProfile({
             className="mono"
             style={{
               fontSize: 12,
-              color: "#8B95A5",
+              color: "var(--ink-muted)",
               padding: "4px 10px",
               borderRadius: 6,
-              background: "#0e1117",
+              background: "var(--bg-surface)",
               border: "1px solid rgba(244, 234, 213, 0.1)",
             }}
           >
@@ -176,7 +177,7 @@ export function OnboardingProfile({
             <h1 className="acct-display-title">CREATE PROFILE</h1>
             <p className="acct-subtitle">
               Configure your ORBIT Cloud identity and workspace before minting API keys. Fields marked with{" "}
-              <span style={{ color: "#F87171", fontWeight: 700 }}>*</span> are required.
+              <span style={{ color: "var(--status-danger)", fontWeight: 700 }}>*</span> are required.
             </p>
           </div>
 
@@ -204,10 +205,10 @@ export function OnboardingProfile({
                   className="onboarding-type-btn"
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                    <User size={17} color="#E5A95C" strokeWidth={1.6} aria-hidden="true" />
-                    <strong style={{ fontSize: 14.5, color: "#F4EAD5" }}>Individual</strong>
+                    <User size={17} color="var(--accent-brand)" strokeWidth={1.6} aria-hidden="true" />
+                    <strong style={{ fontSize: 14.5, color: "var(--ink-primary)" }}>Individual</strong>
                   </div>
-                  <p style={{ margin: 0, fontSize: 13, color: "#8B95A5", lineHeight: 1.5 }}>
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)", lineHeight: 1.5 }}>
                     Solo developer, researcher, or indie builder. Upgrade anytime without losing keys or credits.
                   </p>
                 </button>
@@ -220,10 +221,10 @@ export function OnboardingProfile({
                   className="onboarding-type-btn"
                 >
                   <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-                    <Building2 size={17} color="#E5A95C" strokeWidth={1.6} aria-hidden="true" />
-                    <strong style={{ fontSize: 14.5, color: "#F4EAD5" }}>Organization</strong>
+                    <Building2 size={17} color="var(--accent-brand)" strokeWidth={1.6} aria-hidden="true" />
+                    <strong style={{ fontSize: 14.5, color: "var(--ink-primary)" }}>Organization</strong>
                   </div>
-                  <p style={{ margin: 0, fontSize: 13, color: "#8B95A5", lineHeight: 1.5 }}>
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)", lineHeight: 1.5 }}>
                     Startup, agency, or enterprise engineering team with RBAC members and GST invoicing.
                   </p>
                 </button>
@@ -239,7 +240,7 @@ export function OnboardingProfile({
               <div className="acct-kv-list">
                 <div className="acct-kv-row">
                   <label className="acct-kv-label" htmlFor="onb-fullname">
-                    FULL NAME <span style={{ color: "#F87171" }}>*</span>
+                    FULL NAME <span style={{ color: "var(--status-danger)" }}>*</span>
                   </label>
                   <div className="acct-kv-value">
                     <input
@@ -299,7 +300,7 @@ export function OnboardingProfile({
                           background: "rgba(229, 169, 92, 0.10)",
                           border: "1px solid rgba(229, 169, 92, 0.28)",
                           fontSize: 13,
-                          color: "#F4EAD5",
+                          color: "var(--ink-primary)",
                         }}
                       >
                         Personal email is fine — you can add a company billing email for GST invoices.
@@ -308,7 +309,7 @@ export function OnboardingProfile({
 
                     <div className="acct-kv-row">
                       <label className="acct-kv-label" htmlFor="onb-org">
-                        ORGANIZATION <span style={{ color: "#F87171" }}>*</span>
+                        ORGANIZATION <span style={{ color: "var(--status-danger)" }}>*</span>
                       </label>
                       <div className="acct-kv-value">
                         <input
@@ -336,7 +337,7 @@ export function OnboardingProfile({
 
                     <div className="acct-kv-row">
                       <label className="acct-kv-label" htmlFor="onb-role">
-                        YOUR ROLE <span style={{ color: "#F87171" }}>*</span>
+                        YOUR ROLE <span style={{ color: "var(--status-danger)" }}>*</span>
                       </label>
                       <div className="acct-kv-value">
                         <select
@@ -359,7 +360,7 @@ export function OnboardingProfile({
 
                     <div className="acct-kv-row">
                       <label className="acct-kv-label" htmlFor="onb-team">
-                        TEAM SIZE <span style={{ color: "#F87171" }}>*</span>
+                        TEAM SIZE <span style={{ color: "var(--status-danger)" }}>*</span>
                       </label>
                       <div className="acct-kv-value">
                         <select
@@ -384,7 +385,7 @@ export function OnboardingProfile({
 
                 <div className="acct-kv-row">
                   <label className="acct-kv-label" htmlFor="onb-wsname">
-                    WORKSPACE <span style={{ color: "#F87171" }}>*</span>
+                    WORKSPACE <span style={{ color: "var(--status-danger)" }}>*</span>
                   </label>
                   <div className="acct-kv-value">
                     <input
@@ -441,7 +442,7 @@ export function OnboardingProfile({
 
                 <div className="acct-kv-row">
                   <label className="acct-kv-label" htmlFor="onb-country">
-                    COUNTRY <span style={{ color: "#F87171" }}>*</span>
+                    COUNTRY <span style={{ color: "var(--status-danger)" }}>*</span>
                   </label>
                   <div className="acct-kv-value">
                     <select
@@ -473,7 +474,7 @@ export function OnboardingProfile({
                 <div className="acct-kv-row">
                   <label className="acct-kv-label" htmlFor="onb-state">
                     STATE / REGION{" "}
-                    {values.country_code === "IN" && <span style={{ color: "#F87171" }}>*</span>}
+                    {values.country_code === "IN" && <span style={{ color: "var(--status-danger)" }}>*</span>}
                   </label>
                   <div className="acct-kv-value">
                     {values.country_code === "IN" ? (
@@ -518,12 +519,12 @@ export function OnboardingProfile({
 
               <details
                 style={{
-                  borderTop: "1px solid rgba(244, 234, 213, 0.08)",
+                  borderTop: "1px solid var(--border-hairline)",
                   padding: "14px 22px",
-                  background: "#08090c",
+                  background: "var(--bg-inset)",
                 }}
               >
-                <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600, color: "#F4EAD5" }}>
+                <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600, color: "var(--ink-primary)" }}>
                   Optional Billing &amp; GSTIN Details (add now or later)
                 </summary>
                 <div
@@ -663,7 +664,7 @@ export function OnboardingProfile({
                       cursor: "pointer",
                       fontSize: 13.5,
                       lineHeight: 1.55,
-                      color: "#F3F4F6",
+                      color: "var(--ink-primary)",
                     }}
                   >
                     <input
@@ -672,10 +673,10 @@ export function OnboardingProfile({
                       onChange={(e) => updateField("consent_accepted", e.target.checked)}
                       required
                       aria-required="true"
-                      style={{ marginTop: 3, accentColor: "#E5A95C" }}
+                      style={{ marginTop: 3, accentColor: "var(--accent-brand)" }}
                     />
                     <span>
-                      <span style={{ color: "#F87171", fontWeight: 700 }} aria-hidden="true">
+                      <span style={{ color: "var(--status-danger)", fontWeight: 700 }} aria-hidden="true">
                         *{" "}
                       </span>
                       <strong>DPDP Rule 3 Consent (v2026-12-v1):</strong> I consent to ORBIT processing my account email, workspace metadata, and billing records for authentication, agent execution telemetry, and security/GST auditing under the{" "}
@@ -706,7 +707,7 @@ export function OnboardingProfile({
                   borderRadius: 8,
                   background: "rgba(248, 113, 113, 0.10)",
                   border: "1px solid rgba(248, 113, 113, 0.35)",
-                  color: "#FCA5A5",
+                  color: "var(--status-danger)",
                   fontSize: 13.5,
                 }}
               >
@@ -721,11 +722,11 @@ export function OnboardingProfile({
               style={{ minHeight: 48, fontSize: 12.5, width: "100%" }}
             >
               <span>{busy ? "CREATING WORKSPACE..." : "COMPLETE SETUP & ENTER CONSOLE"}</span>
-              <ArrowRight size={15} strokeWidth={1.8} aria-hidden="true" />
             </button>
           </form>
         </div>
       </main>
+      <OrbitB2BFooter siteBaseUrl={siteBaseUrl} />
     </div>
   );
 }

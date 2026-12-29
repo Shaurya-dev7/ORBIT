@@ -97,14 +97,14 @@ const orbit = new OpenAI({
       className="card"
       style={{
         border: "1px solid #334155",
-        background: "#0b1120",
+        background: "var(--bg-code)",
         display: "grid",
         gap: 12,
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <Sparkles size={16} color="#f59e0b" />
+          <Sparkles size={16} color="var(--status-warn)" />
           <h2 style={{ margin: 0, fontSize: 15 }}>
             Connect Your AI &amp; IDE (Streamable HTTP MCP + SDK)
           </h2>
@@ -197,7 +197,7 @@ const orbit = new OpenAI({
           borderRadius: 6,
           background: "var(--bg-alpine-night)",
           color: "var(--ink-ivory)",
-          border: "1px solid #1E2430",
+          border: "1px solid var(--border-hairline)",
           fontSize: 12,
           overflowX: "auto",
           whiteSpace: "pre-wrap",

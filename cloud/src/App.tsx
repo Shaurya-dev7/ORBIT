@@ -1,7 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
-  CreditCard,
   KeyRound,
   Play,
   ShieldCheck,
@@ -9,19 +8,71 @@ import {
 } from "lucide-react";
 import { AccountLayout, type AccountNavKey } from "./components/AccountLayout";
 import type { PendingApprovalsData } from "./components/ApprovalsView";
-import { ApiKeysView } from "./components/ApiKeysView";
 import { ConnectOrbitPanel } from "./components/ConnectOrbitPanel";
 import { SectionSkeleton } from "./components/SectionSkeleton";
 import { TwoFactorCard } from "./components/TwoFactorCard";
 import { GatewayHandoffRunsPanel } from "./components/GatewayHandoffRunsPanel";
 import type { ExecutionEventItem, WorkflowItem } from "./components/LiveRunsView";
-import { OrbitAuthPage } from "./components/OrbitAuthPage";
-import { OrbitCloudLanding } from "./components/OrbitCloudLanding";
 import { OrbitSolarPreloader } from "./components/OrbitSolarPreloader";
 import SpotlightCard from "./components/reactbits/SpotlightCard";
 
+const ApiKeysView = React.lazy(() =>
+  import("./components/ApiKeysView").then((m) => ({ default: m.ApiKeysView })),
+);
+const OrbitAuthPage = React.lazy(() =>
+  import("./components/OrbitAuthPage").then((m) => ({ default: m.OrbitAuthPage })),
+);
+const OrbitCloudLanding = React.lazy(() =>
+  import("./components/OrbitCloudLanding").then((m) => ({ default: m.OrbitCloudLanding })),
+);
+
+const ROUTE_FALLBACK = (
+  <div style={{ minHeight: "100svh", background: "var(--bg-canvas)" }} aria-hidden="true" />
+);
+
+interface SafeShellMeta {
+  workspaceName: string;
+  userName: string;
+  userEmail: string;
+  avatarUrl: string | null;
+  balanceDisplay: string;
+  lastActiveNav: string;
+}
+
+const SHELL_META_KEY = "orbit_cloud_shell_meta";
+
+function readSafeShellMeta(): SafeShellMeta | null {
+  try {
+    const raw = window.sessionStorage.getItem(SHELL_META_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SafeShellMeta>;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      workspaceName: typeof parsed.workspaceName === "string" ? parsed.workspaceName : "",
+      userName: typeof parsed.userName === "string" ? parsed.userName : "",
+      userEmail: typeof parsed.userEmail === "string" ? parsed.userEmail : "",
+      avatarUrl: typeof parsed.avatarUrl === "string" ? parsed.avatarUrl : null,
+      balanceDisplay: typeof parsed.balanceDisplay === "string" ? parsed.balanceDisplay : "",
+      lastActiveNav: typeof parsed.lastActiveNav === "string" ? parsed.lastActiveNav : "dashboard",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeSafeShellMeta(meta: SafeShellMeta): void {
+  try {
+    window.sessionStorage.setItem(SHELL_META_KEY, JSON.stringify(meta));
+  } catch {
+    // Non-fatal
+  }
+}
+
 const ApprovalsView = React.lazy(() =>
   import("./components/ApprovalsView").then((m) => ({ default: m.ApprovalsView })),
+);
+const ConsoleCommandCenter = React.lazy(() =>
+  import("./components/ConsoleCommandCenter").then((m) => ({ default: m.ConsoleCommandCenter })),
 );
 const ConsoleView = React.lazy(() =>
   import("./components/ConsoleView").then((m) => ({ default: m.ConsoleView })),
@@ -40,6 +91,21 @@ const OrbitCloudDocs = React.lazy(() =>
 );
 const ProfileSettingsView = React.lazy(() =>
   import("./components/ProfileSettingsView").then((m) => ({ default: m.ProfileSettingsView })),
+);
+const ProjectsDirectoryView = React.lazy(() =>
+  import("./components/ProjectsDirectoryView").then((m) => ({ default: m.ProjectsDirectoryView })),
+);
+const GuardrailsView = React.lazy(() =>
+  import("./components/GuardrailsView").then((m) => ({ default: m.GuardrailsView })),
+);
+const PlanInvoicesView = React.lazy(() =>
+  import("./components/PlanInvoicesView").then((m) => ({ default: m.PlanInvoicesView })),
+);
+const UsageCreditsView = React.lazy(() =>
+  import("./components/UsageCreditsView").then((m) => ({ default: m.UsageCreditsView })),
+);
+const UseCasesView = React.lazy(() =>
+  import("./components/UseCasesView").then((m) => ({ default: m.UseCasesView })),
 );
 import {
   createConsoleApi,
@@ -1562,7 +1628,55 @@ function AppInner() {
       }
     });
 
-  if (authState === "checking" && !bootstrap) {
+  const isPublicInstantRoute =
+    currentSubPath === "/" ||
+    currentSubPath === "" ||
+    currentSubPath.startsWith("/docs") ||
+    currentSubPath.startsWith("/use-cases") ||
+    currentSubPath.startsWith("/login");
+
+  // Cache ONLY safe non-secret shell metadata in sessionStorage for instant frame-1 reloads
+  useEffect(() => {
+    if (!bootstrap) return;
+    writeSafeShellMeta({
+      workspaceName: bootstrap.profile?.workspace_name || "ORBIT Workspace",
+      userName: bootstrap.profile?.display_name || sessionUser?.name || "",
+      userEmail: bootstrap.email || sessionUser?.email || "",
+      avatarUrl: bootstrap.profile?.avatar_url || sessionUser?.image || null,
+      balanceDisplay:
+        typeof bootstrap.credits?.balance_nano_usd === "number"
+          ? formatMoney(bootstrap.credits.balance_nano_usd, unit, 92.83)
+          : "",
+      lastActiveNav: accountNav,
+    });
+  }, [bootstrap, sessionUser, accountNav, unit]);
+
+  // Never block public routes (/app/, /app/docs, /app/use-cases, /app/login) behind the preloader
+  if (authState === "checking" && !bootstrap && !isPublicInstantRoute) {
+    const cachedMeta = readSafeShellMeta();
+    if (cachedMeta) {
+      return (
+        <AccountLayout
+          activeNav={(cachedMeta.lastActiveNav as AccountNavKey) || "dashboard"}
+          onSelectNav={() => {}}
+          onGoHome={() => navigateApp("/")}
+          onSignOut={() => void handleSignOut()}
+          fullName={cachedMeta.userName}
+          email={cachedMeta.userEmail}
+          avatarUrl={cachedMeta.avatarUrl}
+          accountType="individual"
+          workspaceName={cachedMeta.workspaceName}
+          tenantId=""
+          memberCount={1}
+          workspaces={[]}
+          activeWorkspaceId=""
+          onSwitchWorkspace={() => {}}
+          balanceLabel={cachedMeta.balanceDisplay || undefined}
+        >
+          <SectionSkeleton />
+        </AccountLayout>
+      );
+    }
     return <OrbitSolarPreloader />;
   }
 
@@ -1618,13 +1732,28 @@ function AppInner() {
   }
 
   if (!jwtToken && !devEmail) {
+    if (currentSubPath.startsWith("/use-cases")) {
+      return (
+        <Suspense fallback={ROUTE_FALLBACK}>
+          <UseCasesView
+            siteBaseUrl={SITE_BASE}
+            isAuthenticated={false}
+            onGoHome={() => navigateApp("/")}
+            onOpenDocs={() => navigateApp("/docs")}
+            onOpenDashboard={() => navigateApp("/login")}
+          />
+        </Suspense>
+      );
+    }
     if (currentSubPath.startsWith("/docs")) {
       return (
-        <OrbitCloudDocs
-          siteBaseUrl={SITE_BASE}
-          onBackHome={() => navigateApp("/")}
-          onOpenAuth={() => navigateApp("/login")}
-        />
+        <Suspense fallback={ROUTE_FALLBACK}>
+          <OrbitCloudDocs
+            siteBaseUrl={SITE_BASE}
+            onBackHome={() => navigateApp("/")}
+            onOpenAuth={() => navigateApp("/login")}
+          />
+        </Suspense>
       );
     }
     if (
@@ -1633,24 +1762,28 @@ function AppInner() {
       currentSubPath.startsWith("/onboarding")
     ) {
       return (
-        <OrbitAuthPage
-          neonAuthUrl={neonAuthUrl || "/api/neon-auth"}
-          siteBaseUrl={SITE_BASE}
-          signupConsent={signupConsent}
-          initialDiagnostic={authDiagnostic}
-          onConsentChange={setSignupConsent}
-          onAuthenticated={handleNeonAuthenticated}
-          onDevSignIn={handleDevSignIn}
-          onBack={() => navigateApp("/")}
-        />
+        <Suspense fallback={ROUTE_FALLBACK}>
+          <OrbitAuthPage
+            neonAuthUrl={neonAuthUrl || "/api/neon-auth"}
+            siteBaseUrl={SITE_BASE}
+            signupConsent={signupConsent}
+            initialDiagnostic={authDiagnostic}
+            onConsentChange={setSignupConsent}
+            onAuthenticated={handleNeonAuthenticated}
+            onDevSignIn={handleDevSignIn}
+            onBack={() => navigateApp("/")}
+          />
+        </Suspense>
       );
     }
     return (
-      <OrbitCloudLanding
-        siteBaseUrl={SITE_BASE}
-        onOpenAuth={() => navigateApp("/login")}
-        onOpenDocs={() => navigateApp("/docs")}
-      />
+      <Suspense fallback={ROUTE_FALLBACK}>
+        <OrbitCloudLanding
+          siteBaseUrl={SITE_BASE}
+          onOpenAuth={() => navigateApp("/login")}
+          onOpenDocs={() => navigateApp("/docs")}
+        />
+      </Suspense>
     );
   }
 
@@ -1663,30 +1796,48 @@ function AppInner() {
 
   if (currentSubPath === "/" || currentSubPath === "") {
     return (
-      <OrbitCloudLanding
-        siteBaseUrl={SITE_BASE}
-        isAuthenticated={authState === "authenticated"}
-        needsOnboarding={authState === "needs_onboarding"}
-        userFullName={fullNameResolved}
-        userEmail={bootstrap?.email || sessionUser?.email || devEmail || ""}
-        userAvatarUrl={bootstrap?.profile?.avatar_url || sessionUser?.image || null}
-        onOpenAuth={() => navigateApp("/login")}
-        onOpenDashboard={() => navigateApp("/dashboard")}
-        onOpenProfile={() => navigateApp("/profile")}
-        onOpenOnboarding={() => navigateApp("/onboarding")}
-        onOpenDocs={() => navigateApp("/docs")}
-      />
+      <Suspense fallback={ROUTE_FALLBACK}>
+        <OrbitCloudLanding
+          siteBaseUrl={SITE_BASE}
+          isAuthenticated={authState === "authenticated"}
+          needsOnboarding={authState === "needs_onboarding"}
+          userFullName={fullNameResolved}
+          userEmail={bootstrap?.email || sessionUser?.email || devEmail || ""}
+          userAvatarUrl={bootstrap?.profile?.avatar_url || sessionUser?.image || null}
+          onOpenAuth={() => navigateApp("/login")}
+          onOpenDashboard={() => navigateApp("/dashboard")}
+          onOpenProfile={() => navigateApp("/profile")}
+          onOpenOnboarding={() => navigateApp("/onboarding")}
+          onOpenDocs={() => navigateApp("/docs")}
+        />
+      </Suspense>
     );
   }
 
   if (currentSubPath.startsWith("/docs")) {
     return (
-      <OrbitCloudDocs
+      <Suspense fallback={ROUTE_FALLBACK}>
+        <OrbitCloudDocs
+          siteBaseUrl={SITE_BASE}
+          isAuthenticated={authState === "authenticated"}
+          needsOnboarding={authState === "needs_onboarding"}
+          onBackHome={() => navigateApp("/")}
+          onOpenAuth={() =>
+            navigateApp(authState === "needs_onboarding" ? "/onboarding" : "/dashboard")
+          }
+        />
+      </Suspense>
+    );
+  }
+
+  if (currentSubPath.startsWith("/use-cases")) {
+    return (
+      <UseCasesView
         siteBaseUrl={SITE_BASE}
         isAuthenticated={authState === "authenticated"}
-        needsOnboarding={authState === "needs_onboarding"}
-        onBackHome={() => navigateApp("/")}
-        onOpenAuth={() =>
+        onGoHome={() => navigateApp("/")}
+        onOpenDocs={() => navigateApp("/docs")}
+        onOpenDashboard={() =>
           navigateApp(authState === "needs_onboarding" ? "/onboarding" : "/dashboard")
         }
       />
@@ -1812,6 +1963,31 @@ function AppInner() {
               }
             : null
         }
+        searchWorkspaceItems={[
+          ...(consoleSummary?.projects ?? []).map((p) => ({
+            id: p.project_id,
+            label: p.name,
+            sub: p.slug,
+            kind: "project" as const,
+            onSelect: () => handleAccountNav("projects"),
+          })),
+          ...(consoleSummary?.provider_keys ?? []).map((k) => ({
+            id: k.key_id,
+            label: k.name,
+            sub: `${k.provider} · ${k.key_hint}`,
+            kind: "provider-key" as const,
+            onSelect: () => handleAccountNav("provider-keys"),
+          })),
+          ...(consoleSummary?.api_keys ?? [])
+            .filter((k) => !k.revoked_at)
+            .map((k) => ({
+              id: k.key_id,
+              label: k.name,
+              sub: k.masked_key || k.key_prefix,
+              kind: "api-key" as const,
+              onSelect: () => handleAccountNav("api-keys"),
+            })),
+        ]}
       >
         {errorMsg ? (
           <div role="alert" className="console-banner-err" style={{ marginBottom: 16 }}>
@@ -2129,12 +2305,12 @@ function AppInner() {
                         justifyContent: "space-between",
                         gap: 16,
                         padding: "16px 22px",
-                        borderBottom: "1px solid rgba(244, 234, 213, 0.07)",
+                        borderBottom: "1px solid var(--border-hairline)",
                       }}
                     >
                       <div>
-                        <div style={{ fontSize: 14, fontWeight: 600, color: "#F4EAD5" }}>{title}</div>
-                        <div style={{ fontSize: 13, color: "#8B95A5", marginTop: 2 }}>{desc}</div>
+                        <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink-primary)" }}>{title}</div>
+                        <div style={{ fontSize: 13, color: "var(--ink-muted)", marginTop: 2 }}>{desc}</div>
                       </div>
                       <button
                         type="button"
@@ -2148,8 +2324,8 @@ function AppInner() {
                           width: 44,
                           height: 24,
                           borderRadius: 999,
-                          border: checked ? "1px solid #F4EAD5" : "1px solid rgba(244, 234, 213, 0.24)",
-                          background: checked ? "#F4EAD5" : "#141821",
+                          border: checked ? "1px solid var(--ink-primary)" : "1px solid var(--border-strong)",
+                          background: checked ? "var(--ink-primary)" : "var(--bg-elevated)",
                           cursor: notifBusy ? "wait" : "pointer",
                           padding: 0,
                           flexShrink: 0,
@@ -2164,7 +2340,7 @@ function AppInner() {
                             width: 16,
                             height: 16,
                             borderRadius: "50%",
-                            background: checked ? "#08090C" : "#8B95A5",
+                            background: checked ? "var(--bg-inset)" : "var(--ink-muted)",
                             transition: "left 160ms ease",
                           }}
                         />
@@ -2284,18 +2460,18 @@ function AppInner() {
                     style={{
                       padding: "12px 14px",
                       borderRadius: 8,
-                      background: "#08090C",
-                      border: "1px solid rgba(244, 234, 213, 0.12)",
+                      background: "var(--bg-inset)",
+                      border: "1px solid var(--border-hairline)",
                       display: "grid",
                       gap: 6,
                       fontSize: 12.5,
                     }}
                   >
-                    <div className="mono" style={{ color: "#F4EAD5" }}>
+                    <div className="mono" style={{ color: "var(--ink-primary)" }}>
                       Events: {auditResult.event_count} · Exported: {auditResult.exported_at}
                     </div>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <code className="mono" style={{ color: "#8B95A5", overflowWrap: "anywhere" }}>
+                      <code className="mono" style={{ color: "var(--ink-muted)", overflowWrap: "anywhere" }}>
                         SHA-256: {auditResult.sha256_digest || "—"}
                       </code>
                       {auditResult.sha256_digest && (
@@ -2319,10 +2495,10 @@ function AppInner() {
             </section>
 
             <form onSubmit={handleDeleteWorkspace} className="console-danger-zone">
-              <div style={{ fontSize: 13, color: "#fca5a5", fontWeight: 600 }}>
+              <div style={{ fontSize: 13, color: "var(--status-danger)", fontWeight: 600 }}>
                 Danger Zone — Delete Workspace
               </div>
-              <div style={{ fontSize: 12.5, color: "#8B95A5" }}>
+              <div style={{ fontSize: 12.5, color: "var(--ink-muted)" }}>
                 Cancels active tasks, revokes all <code>orb_...</code> keys, shreds encrypted BYOK keys immediately, and retains statutory tax invoices for 8 years. Type{" "}
                 <span className="mono">{bootstrap?.profile?.workspace_slug || bootstrap?.tenant_id}</span> to confirm:
               </div>
@@ -2366,6 +2542,8 @@ function AppInner() {
           onProjectChange={setDashProjectId}
           onRefresh={() => void loadDashboard(true)}
           onOpenRecharge={() => handleAccountNav("credits")}
+          onOpenProject={() => handleAccountNav("projects")}
+          onNavigate={(section) => handleAccountNav(section)}
           onVerifyKey={async (kid) => {
             await consoleApi.verifyProviderKey(kid);
             await loadDashboard();
@@ -2404,7 +2582,172 @@ function AppInner() {
         />
         )}
 
-      {(accountNav === "console" || accountNav === "projects" || accountNav === "provider-keys") && (
+      {accountNav === "projects" && (
+        <ProjectsDirectoryView
+          summary={consoleSummary}
+          loading={consoleLoading}
+          unit={unit}
+          inrPerUsd={92.83}
+          apiBaseUrl={bootstrap?.orbit_api_base_url || `${window.location.origin}/api/v1`}
+          mcpUrl={`${window.location.origin}/api/mcp`}
+          onCreateProject={async (input) => {
+            const created = await consoleApi.createProject(input);
+            if (created?.project_id) {
+              setConsoleSummary((prev) => {
+                if (!prev) return prev;
+                const exists = prev.projects.some((p) => p.project_id === created.project_id);
+                return exists
+                  ? prev
+                  : { ...prev, projects: [created, ...prev.projects] };
+              });
+              try {
+                const keyRes = await consoleApi.createOrbitApiKey({
+                  name: `${created.slug || input.slug}-default`,
+                  project_id: created.project_id,
+                  roles: ["operator"],
+                });
+                upsertCreatedKeyLocally(keyRes.key);
+              } catch (err) {
+                pushToast({
+                  variant: "error",
+                  title:
+                    err instanceof Error
+                      ? `Project created, but auto-key creation failed: ${err.message}`
+                      : "Project created, but default API key could not be auto-generated.",
+                });
+              }
+            }
+            await loadConsoleSummary();
+            return created;
+          }}
+          onUpdateProject={async (pid, patch) => {
+            await consoleApi.updateProject(pid, patch);
+            await loadConsoleSummary();
+          }}
+          onDeleteProject={async (pid, force) => {
+            await consoleApi.deleteProject(pid, force);
+            await loadConsoleSummary();
+          }}
+          onGenerateKey={async (projectId, name) => {
+            const res = await consoleApi.createOrbitApiKey({
+              name,
+              project_id: projectId,
+              roles: ["operator"],
+            });
+            upsertCreatedKeyLocally(res.key);
+            void loadConsoleSummary();
+            return res;
+          }}
+          onRevealKey={async (kid) => {
+            const res = await consoleApi.revealApiKey(kid);
+            return res.api_key;
+          }}
+          onRevokeKey={async (kid) => {
+            await consoleApi.revokeOrbitApiKey(kid);
+            await loadConsoleSummary();
+          }}
+          onRotateKey={async (kid) => {
+            const res = await consoleApi.rotateApiKey(kid);
+            setApiKeys((prev) =>
+              prev.map((k) =>
+                k.key_id === kid ? { ...k, revoked_at: new Date().toISOString() } : k,
+              ),
+            );
+            setConsoleSummary((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    api_keys: prev.api_keys.map((k) =>
+                      k.key_id === kid ? { ...k, revoked_at: new Date().toISOString() } : k,
+                    ),
+                  }
+                : prev,
+            );
+            upsertCreatedKeyLocally(res.key);
+            void loadConsoleSummary();
+          }}
+          onLoadMemory={(pid) => consoleApi.listProjectMemory(pid)}
+          onUpsertMemory={async (pid, payload) => {
+            await consoleApi.upsertProjectMemory(pid, payload);
+          }}
+          onDeleteMemoryKey={async (pid, key) => {
+            await consoleApi.deleteProjectMemoryKey(pid, key);
+          }}
+          onClearMemory={async (pid) => {
+            await consoleApi.clearProjectMemory(pid);
+          }}
+          onLoadLogs={(pid, params) =>
+            consoleApi.listProjectLogs(
+              pid,
+              params
+                ? {
+                    ...params,
+                    severity: params.severity as
+                      | "critical"
+                      | "warning"
+                      | "info"
+                      | "all"
+                      | undefined,
+                  }
+                : undefined,
+            )
+          }
+          onNotify={(title, variant) =>
+            pushToast({ title, variant: variant === "error" ? "error" : "success" })
+          }
+        />
+      )}
+
+      {accountNav === "console" && (
+        <ConsoleCommandCenter
+          summary={consoleSummary}
+          unit={unit}
+          inrPerUsd={92.83}
+          apiBaseUrl={bootstrap?.orbit_api_base_url || `${window.location.origin}/api/v1`}
+          mcpUrl={`${window.location.origin}/api/mcp`}
+          guardrailsLabel={
+            bootstrap?.guardrails?.pii_preset
+              ? `${bootstrap.guardrails.pii_preset.toUpperCase()} · ${bootstrap.guardrails.pii_mode || "mask"}`
+              : "Balanced · Mask"
+          }
+          guardrailsCapLabel={
+            dailyCapUsd && Number(dailyCapUsd) > 0
+              ? `$${dailyCapUsd}/day cap`
+              : "No daily cap"
+          }
+          onNavigate={(section) => handleAccountNav(section)}
+          onOpenProject={() => handleAccountNav("projects")}
+          onRunTestCall={async () => {
+            const started = Date.now();
+            const res = await cloudFetch("/api/cloud/test-call", { method: "POST" });
+            const data = (await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              latency_ms?: number;
+              message?: string;
+              error?: string;
+              provider?: string;
+              model?: string;
+            };
+            const latencyMs = data.latency_ms ?? Date.now() - started;
+            return {
+              ok: res.ok && Boolean(data.ok),
+              status: res.status,
+              latency_ms: latencyMs,
+              provider: data.provider,
+              model: data.model,
+              error_code: !res.ok ? data.error || `HTTP_${res.status}` : undefined,
+              summary:
+                data.message ||
+                (res.ok && data.ok
+                  ? `Governed check passed in ${latencyMs}ms.`
+                  : `Test call returned HTTP ${res.status}.`),
+              raw: data,
+            };
+          }}
+        />
+      )}
+
+      {accountNav === "provider-keys" && (
         <div style={{ display: "grid", gap: 20 }}>
           <ConsoleView
             summary={consoleSummary}
@@ -2524,6 +2867,35 @@ function AppInner() {
             onOpenRecharge={() => handleAccountNav("credits")}
           />
           {activation ? (
+            activation.completed_steps >= activation.total_steps ? (
+              <div
+                className="card"
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: 12,
+                  padding: "0.75rem 1rem",
+                  background: "var(--bg-inset)",
+                }}
+              >
+                <div style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--ink-primary)" }}>
+                  <span style={{ color: "var(--status-ok)", fontWeight: 700 }} aria-hidden="true">✓</span>
+                  <span>
+                    Workspace activation complete ({activation.completed_steps}/{activation.total_steps})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ minHeight: 30, fontSize: 12.5, padding: "0 0.7rem" }}
+                  onClick={() => setShowConnectStudio((v) => !v)}
+                >
+                  <Terminal size={13} /> {showConnectStudio ? "Hide MCP studio" : "Open AI / MCP studio"}
+                </button>
+              </div>
+            ) : (
             <SpotlightCard
               className="console-surface"
               spotlightColor="rgba(229, 152, 75, 0.14)"
@@ -2572,6 +2944,7 @@ function AppInner() {
                 </div>
               </div>
             </SpotlightCard>
+            )
           ) : null}
 
           {showConnectStudio ? (
@@ -2695,273 +3068,52 @@ function AppInner() {
       )}
 
       {accountNav === "guardrails" && (
-        <section className="console-surface" style={{ display: "grid", gap: 14 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-            <div>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>PII &amp; Spend Guardrails</h2>
-              <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
-                Enforce compliance redaction and hard daily spend limits before inference leaves the kernel.
-              </p>
-            </div>
-            <span className="badge" style={{ cursor: "default" }}>
-              {bootstrap?.guardrails?.pii_mode ?? "off"} · {bootstrap?.guardrails?.pii_preset ?? "default"}
-            </span>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "dpdp")} disabled={busy}>
-              <ShieldCheck size={14} /> India DPDP
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "gdpr")} disabled={busy}>
-              <ShieldCheck size={14} /> EU GDPR
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "hipaa")} disabled={busy}>
-              <ShieldCheck size={14} /> US HIPAA
-            </button>
-            <button type="button" className="btn btn-sm" onClick={() => applyGuardrailPreset("mask", "all")} disabled={busy}>
-              <ShieldCheck size={14} /> Strict All
-            </button>
-          </div>
-          <div style={{ display: "flex", gap: 20, flexWrap: "wrap", alignItems: "center", fontSize: 13 }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-secondary)" }}>
-              Daily Cap (USD)
-              <input
-                className="input mono"
-                style={{ width: 96, minHeight: 38 }}
-                value={dailyCapUsd}
-                onChange={(e) => setDailyCapUsd(e.target.value)}
-              />
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--ink-secondary)", cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={loopHealing}
-                onChange={(e) => setLoopHealing(e.target.checked)}
-              />
-              Enforce 4-Tier Loop Self-Healing
-            </label>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() =>
-                void applyGuardrailPreset(
-                  bootstrap?.guardrails?.pii_mode ?? "mask",
-                  bootstrap?.guardrails?.pii_preset ?? "dpdp",
-                )
-              }
-            >
-              Save Guardrails
-            </button>
-          </div>
-        </section>
+        <GuardrailsView
+          initialPreset={bootstrap?.guardrails?.pii_preset ?? "dpdp"}
+          initialMode={bootstrap?.guardrails?.pii_mode ?? "mask"}
+          initialDailyCapUsd={dailyCapUsd}
+          initialLoopHealing={loopHealing}
+          busy={busy}
+          onSave={async ({ pii_mode, pii_preset, dailyCapUsd: nextCap, loopHealing: nextLoop }) => {
+            setDailyCapUsd(nextCap);
+            setLoopHealing(nextLoop);
+            await applyGuardrailPreset(pii_mode, pii_preset);
+          }}
+          onOpenProjects={() => handleAccountNav("projects")}
+        />
       )}
 
       {accountNav === "credits" && (
-        <div style={{ display: "grid", gap: 20 }}>
-          <div>
-            <div className="acct-eyebrow">BILLING &amp; TEAM</div>
-            <h1 className="acct-display-title">USAGE CREDITS</h1>
-            <p className="acct-subtitle">
-              Prepaid balance, instant Razorpay (INR) and Dodo (USD) top-ups, and credit deduction ledger.
-            </p>
-          </div>
-          <SpotlightCard className="console-surface" spotlightColor="rgba(229, 152, 75, 0.14)">
-            <div style={{ display: "grid", gap: 16 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 14, alignItems: "flex-start" }}>
-                <div>
-                  <div style={{ fontSize: 12, color: "var(--ink-muted)", fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase" }}>
-                    Prepaid Credit Balance
-                  </div>
-                  <div className="mono" style={{ fontSize: 34, fontWeight: 700, marginTop: 4, color: "var(--ink-primary)" }}>
-                    {formatUsd(bootstrap?.credits?.balance_nano_usd)}
-                  </div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", marginTop: 4 }}>
-                    Hard stop at $0.00 (<code>402 TENANT_CREDITS_EXHAUSTED</code>) · Zero hidden markup
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${checkoutTab === "inr" ? "btn-primary" : ""}`}
-                    onClick={() => setCheckoutTab("inr")}
-                  >
-                    India (INR · UPI / Razorpay)
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${checkoutTab === "usd" ? "btn-primary" : ""}`}
-                    onClick={() => setCheckoutTab("usd")}
-                  >
-                    Global (USD · Dodo MoR)
-                  </button>
-                </div>
-              </div>
-
-              {checkoutMsg ? (
-                <div className="console-banner-ok">{checkoutMsg}</div>
-              ) : null}
-
-              {checkoutTab === "inr" ? (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
-                  {[
-                    { id: "starter_2k" as const, label: "Starter ₹2,000", desc: "UPI / Cards / Netbanking" },
-                    { id: "growth_8k" as const, label: "Growth ₹8,000", desc: "Production workloads" },
-                    { id: "scale_40k" as const, label: "Scale ₹40,000", desc: "High-volume swarms" },
-                  ].map((pack) => (
-                    <button
-                      key={pack.id}
-                      type="button"
-                      disabled={busy}
-                      className="console-pack-card"
-                      onClick={() => void startRazorpayCheckout(pack.id)}
-                    >
-                      <span>
-                        <div style={{ fontWeight: 600, fontSize: 14 }}>{pack.label}</div>
-                        <div style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 2 }}>{pack.desc}</div>
-                      </span>
-                      <CreditCard size={16} style={{ color: "var(--accent-sunrise)", flexShrink: 0 }} />
-                    </button>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
-                  {[
-                    { id: "starter_25" as const, label: "Starter $25", desc: "25.00 USD Credits · MoR VAT" },
-                    { id: "growth_100" as const, label: "Growth $100", desc: "100.00 USD Credits · MoR VAT" },
-                    { id: "scale_500" as const, label: "Scale $500", desc: "500.00 USD Credits · MoR VAT" },
-                  ].map((pack) => (
-                    <button
-                      key={pack.id}
-                      type="button"
-                      disabled={busy}
-                      className="console-pack-card"
-                      onClick={() => void startDodoCheckout(pack.id)}
-                    >
-                      <span>
-                        <div style={{ fontWeight: 600, fontSize: 14 }}>{pack.label}</div>
-                        <div style={{ fontSize: 12, color: "var(--ink-secondary)", marginTop: 2 }}>{pack.desc}</div>
-                      </span>
-                      <CreditCard size={16} style={{ color: "var(--accent-sunrise)", flexShrink: 0 }} />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          </SpotlightCard>
-
-          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Credit Ledger</h2>
-              <button type="button" className="btn btn-sm" onClick={() => handleAccountNav("billing")}>
-                View Invoices &amp; Plan
-              </button>
-            </div>
-            {(bootstrap?.credits?.ledger ?? []).length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                No ledger entries recorded yet.
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Kind</th>
-                      <th>Amount</th>
-                      <th>Balance After</th>
-                      <th>Description</th>
-                      <th>Created</th>
-                    </tr>
-                  </thead>
-                  <tbody className="mono">
-                    {(bootstrap?.credits?.ledger ?? []).map((row) => (
-                      <tr key={row.entry_id}>
-                        <td>{row.kind}</td>
-                        <td style={{ color: row.amount_nano_usd >= 0 ? "var(--status-ok)" : "var(--accent-sunrise)", fontWeight: 600 }}>
-                          {formatUsd(row.amount_nano_usd)}
-                        </td>
-                        <td>{formatUsd(row.balance_after_nano_usd)}</td>
-                        <td style={{ fontFamily: "var(--font-sans)" }}>{row.description}</td>
-                        <td style={{ color: "var(--ink-secondary)" }}>{row.created_at}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-        </div>
+        <UsageCreditsView
+          balanceNanoUsd={bootstrap?.credits?.balance_nano_usd ?? 0}
+          ledger={bootstrap?.credits?.ledger ?? []}
+          checkoutTab={checkoutTab}
+          onCheckoutTabChange={setCheckoutTab}
+          checkoutMsg={checkoutMsg}
+          busy={busy}
+          onStartRazorpay={(packId) => void startRazorpayCheckout(packId)}
+          onStartDodo={(packId) => void startDodoCheckout(packId)}
+          onOpenBilling={() => handleAccountNav("billing")}
+        />
       )}
 
       {accountNav === "billing" && (
-        <div style={{ display: "grid", gap: 20 }}>
-          <div>
-            <div className="acct-eyebrow">BILLING &amp; TEAM</div>
-            <h1 className="acct-display-title">PLAN &amp; BILLING</h1>
-            <p className="acct-subtitle">
-              Invoices, GST tax receipts, and transparent metered rate card.
-            </p>
-          </div>
-          <section className="console-surface" style={{ display: "grid", gap: 12 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600 }}>Invoices &amp; Tax Receipts ({invoices.length})</h2>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button type="button" className="btn btn-sm" onClick={() => handleAccountNav("credits")}>
-                  Recharge Credits
-                </button>
-                <button type="button" className="btn btn-sm" onClick={openSampleKycInvoice}>
-                  Preview Sample Invoice
-                </button>
-              </div>
-            </div>
-            {invoices.length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--ink-secondary)" }}>
-                No finalized invoices yet. Sequential CGST Rule 46 invoices appear here immediately after payment settlement.
-              </div>
-            ) : (
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Invoice #</th>
-                      <th>Kind</th>
-                      <th>Total</th>
-                      <th>Credits</th>
-                      <th>Issued</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {invoices.map((inv) => (
-                      <tr key={inv.invoice_id}>
-                        <td className="mono">{inv.invoice_number}</td>
-                        <td className="mono">{inv.document_kind}</td>
-                        <td className="mono">{fmtMoney(inv.total_minor_units, inv.currency)}</td>
-                        <td className="mono">{formatUsd(inv.credited_nano_usd)}</td>
-                        <td className="mono">{inv.issued_at.slice(0, 10)}</td>
-                        <td>
-                          <button type="button" className="btn btn-sm" onClick={() => setSelectedInvoice(inv)}>
-                            View / Print
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </section>
-
-          <section className="console-surface" style={{ display: "grid", gap: 10 }}>
-            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>Metered Rate Card</h2>
-            <div className="mono" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: 10, fontSize: 12.5, color: "var(--ink-secondary)" }}>
-              <div>Gateway Call: $0.50 / 1,000</div>
-              <div>Durable Step: $1.50 / 1,000</div>
-              <div>Security / PII Check: $2.50 / 1,000</div>
-              <div>Sandbox Exec: $0.001 + $0.00005 / vCPU-s</div>
-              <div>Artifact / DB Storage: $0.15 / GB-mo</div>
-            </div>
-          </section>
-        </div>
+        <PlanInvoicesView
+          balanceNanoUsd={bootstrap?.credits?.balance_nano_usd ?? 0}
+          countryCode={bootstrap?.profile?.billing?.country_code ?? "IN"}
+          stateCode={bootstrap?.profile?.billing?.state_code ?? ""}
+          gstin={bootstrap?.profile?.billing?.gstin ?? ""}
+          billingEmail={bootstrap?.profile?.billing?.billing_email ?? bootstrap?.email ?? ""}
+          invoices={invoices}
+          formatMinorUnits={fmtMoney}
+          onAddCredits={() => handleAccountNav("credits")}
+          onEditTaxDetails={() => handleAccountNav("profile")}
+          onPreviewSample={openSampleKycInvoice}
+          onSelectInvoice={(inv) => {
+            const full = invoices.find((i) => i.invoice_id === inv.invoice_id);
+            if (full) setSelectedInvoice(full);
+          }}
+        />
       )}
 
       {accountNav === "api-keys" && (
@@ -3182,10 +3334,10 @@ function AppInner() {
             onClick={(e) => e.stopPropagation()}
             style={{ maxWidth: 420, width: "100%", padding: 22, display: "grid", gap: 14 }}
           >
-            <h2 id="unsaved-nav-title" style={{ margin: 0, fontSize: 16, fontWeight: 700, color: "#F4EAD5" }}>
+            <h2 id="unsaved-nav-title" style={{ margin: 0, fontSize: 16, fontWeight: 700, color: "var(--ink-primary)" }}>
               Unsaved Profile Changes
             </h2>
-            <p style={{ margin: 0, fontSize: 13.5, color: "#8B95A5" }}>
+            <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-muted)" }}>
               You have unsaved edits in your profile. Discard them and continue navigating?
             </p>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
@@ -3248,7 +3400,7 @@ function AppInner() {
               overflowY: "auto",
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid #e5e7eb", paddingBottom: 12, gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", borderBottom: "1px solid var(--ink-primary)", paddingBottom: 12, gap: 12 }}>
               <div>
                 <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 1, color: "#6b7280" }}>
                   {selectedInvoice.document_kind === "tax_invoice"
@@ -3311,7 +3463,7 @@ function AppInner() {
             </div>
 
             <div className="table-wrap">
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, borderTop: "1px solid #e5e7eb", borderBottom: "1px solid #e5e7eb" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, borderTop: "1px solid var(--ink-primary)", borderBottom: "1px solid var(--ink-primary)" }}>
                 <thead>
                   <tr style={{ textAlign: "left", background: "#f9fafb" }}>
                     <th style={{ padding: "8px 6px" }}>Description</th>

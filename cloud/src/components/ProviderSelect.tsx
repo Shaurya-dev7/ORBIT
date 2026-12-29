@@ -75,8 +75,8 @@ export function ProviderSelect({ providers, value, onChange }: ProviderSelectPro
           gap: 8,
           cursor: "pointer",
           textAlign: "left",
-          background: "#08090C",
-          borderColor: open ? "#E5A95C" : "rgba(244, 234, 213, 0.16)",
+          background: "var(--bg-inset)",
+          borderColor: open ? "var(--accent-brand)" : "var(--border-hairline)",
         }}
       >
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -96,8 +96,8 @@ export function ProviderSelect({ providers, value, onChange }: ProviderSelectPro
             left: 0,
             width: "max(100%, 300px)",
             maxWidth: "90vw",
-            background: "#0E1117",
-            border: "1px solid rgba(244, 234, 213, 0.18)",
+            background: "var(--bg-surface)",
+            border: "1px solid var(--border-strong)",
             borderRadius: 10,
             boxShadow: "0 18px 40px rgba(0, 0, 0, 0.65)",
             zIndex: 60,
@@ -108,13 +108,13 @@ export function ProviderSelect({ providers, value, onChange }: ProviderSelectPro
             style={{
               padding: "9px 10px",
               borderBottom: "1px solid rgba(244, 234, 213, 0.1)",
-              background: "#08090C",
+              background: "var(--bg-inset)",
               display: "flex",
               alignItems: "center",
               gap: 8,
             }}
           >
-            <Search size={14} color="#E5A95C" aria-hidden="true" style={{ flexShrink: 0 }} />
+            <Search size={14} color="var(--accent-brand)" aria-hidden="true" style={{ flexShrink: 0 }} />
             <input
               ref={searchRef}
               type="search"
@@ -161,8 +161,8 @@ export function ProviderSelect({ providers, value, onChange }: ProviderSelectPro
                       padding: "8px 10px",
                       borderRadius: 7,
                       border: 0,
-                      background: isSelected ? "#f4ead5" : "transparent",
-                      color: isSelected ? "#0a0d13" : "var(--ink-primary)",
+                      background: isSelected ? "var(--ink-primary)" : "transparent",
+                      color: isSelected ? "var(--btn-primary-ink)" : "var(--ink-primary)",
                       fontSize: 13,
                       cursor: "pointer",
                       textAlign: "left",

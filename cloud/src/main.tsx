@@ -12,7 +12,7 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <AppErrorBoundary>
       <ToastProvider>
-        <Suspense fallback={<div style={{ minHeight: "100svh", background: "#08090C" }} />}>
+        <Suspense fallback={<div style={{ minHeight: "100svh", background: "var(--bg-inset)" }} />}>
           <App />
         </Suspense>
       </ToastProvider>

@@ -151,7 +151,7 @@ export function TwoFactorCard({
     <section className="acct-card">
       <div className="acct-card-header">
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <ShieldCheck size={16} color="#E5A95C" aria-hidden="true" />
+          <ShieldCheck size={16} color="var(--accent-brand)" aria-hidden="true" />
           <h2 className="acct-card-title">TWO-FACTOR AUTHENTICATION (2FA)</h2>
         </div>
         <span className={`pill ${enabled ? "pill-ok" : ""}`}>
@@ -165,7 +165,7 @@ export function TwoFactorCard({
 
       <div style={{ padding: "18px 22px", display: "grid", gap: 14 }}>
         {step === "unsupported" ? (
-          <div style={{ fontSize: 13.5, color: "#B7BECB", lineHeight: 1.55 }}>
+          <div style={{ fontSize: 13.5, color: "var(--ink-secondary)", lineHeight: 1.55 }}>
             Your Neon Auth branch has not enabled the Better Auth Two-Factor plugin yet.
             Enable <code className="mono">twoFactor</code> in the Neon Console under{" "}
             <strong>Auth &rarr; Plugins</strong>, then return here to scan your TOTP QR/URI and
@@ -173,10 +173,10 @@ export function TwoFactorCard({
           </div>
         ) : !enabled && step === "idle" ? (
           <form onSubmit={startEnrollment} style={{ display: "grid", gap: 10, maxWidth: 420 }} noValidate>
-            <p style={{ margin: 0, fontSize: 13, color: "#8B95A5" }}>
+            <p style={{ margin: 0, fontSize: 13, color: "var(--ink-muted)" }}>
               Protect your ORBIT Cloud account with an authenticator app (1Password, Google Authenticator, or Authy).
             </p>
-            <label style={{ display: "grid", gap: 4, fontSize: 12.5, color: "#B7BECB" }}>
+            <label style={{ display: "grid", gap: 4, fontSize: 12.5, color: "var(--ink-secondary)" }}>
               Confirm password to begin TOTP setup
               <input
                 type="password"
@@ -207,7 +207,7 @@ export function TwoFactorCard({
           <form onSubmit={verifyEnrollment} style={{ display: "grid", gap: 12, maxWidth: 480 }} noValidate>
             {totpUri ? (
               <div style={{ display: "grid", gap: 6 }}>
-                <div style={{ fontSize: 12.5, color: "#B7BECB" }}>
+                <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
                   Add this TOTP setup URI to your authenticator app:
                 </div>
                 <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -217,8 +217,8 @@ export function TwoFactorCard({
                       flex: 1,
                       fontSize: 11.5,
                       padding: "8px 10px",
-                      background: "#08090C",
-                      border: "1px solid rgba(244,234,213,0.12)",
+                      background: "var(--bg-inset)",
+                      border: "1px solid var(--border-hairline)",
                       borderRadius: 6,
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -245,7 +245,7 @@ export function TwoFactorCard({
             {backupCodes.length > 0 ? (
               <div style={{ display: "grid", gap: 6 }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontSize: 12.5, color: "#F4EAD5", fontWeight: 600 }}>
+                  <span style={{ fontSize: 12.5, color: "var(--ink-primary)", fontWeight: 600 }}>
                     One-Time Backup Codes (save securely)
                   </span>
                   <button type="button" className="acct-hairline-btn" onClick={downloadBackupCodes}>
@@ -259,8 +259,8 @@ export function TwoFactorCard({
                     gridTemplateColumns: "repeat(auto-fill, minmax(110px, 1fr))",
                     gap: 6,
                     padding: 10,
-                    background: "#08090C",
-                    border: "1px solid rgba(244,234,213,0.12)",
+                    background: "var(--bg-inset)",
+                    border: "1px solid var(--border-hairline)",
                     borderRadius: 6,
                     fontSize: 12,
                   }}
@@ -272,7 +272,7 @@ export function TwoFactorCard({
               </div>
             ) : null}
 
-            <label style={{ display: "grid", gap: 4, fontSize: 12.5, color: "#B7BECB" }}>
+            <label style={{ display: "grid", gap: 4, fontSize: 12.5, color: "var(--ink-secondary)" }}>
               6-Digit Verification Code
               <input
                 type="text"
@@ -312,7 +312,7 @@ export function TwoFactorCard({
           </form>
         ) : (
           <div style={{ display: "grid", gap: 10 }}>
-            <div style={{ fontSize: 13.5, color: "#B7BECB" }}>
+            <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
               TOTP two-factor authentication is active on your account.
             </div>
             {step === "disabling" ? (

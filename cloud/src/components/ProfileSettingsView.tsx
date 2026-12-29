@@ -79,7 +79,7 @@ export function ProfileSettingsView({
   piiShieldEnabled,
   upsertProfile,
   onSaved,
-  onSignOut,
+  onSignOut: _onSignOut,
   onOpenPrivacy,
   onDirtyChange,
 }: ProfileSettingsViewProps) {
@@ -439,9 +439,10 @@ export function ProfileSettingsView({
   return (
     <div style={{ display: "grid", gap: 22 }}>
       <div>
-        <div className="acct-eyebrow">YOUR ACCOUNT</div>
-        <h1 className="acct-display-title">PROFILE</h1>
-        <p className="acct-subtitle">
+        <h1 style={{ margin: 0, fontSize: "1.55rem", fontWeight: 650, letterSpacing: "-0.02em", color: "var(--ink-primary)" }}>
+          Profile
+        </h1>
+        <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--ink-secondary)" }}>
           How your identity and workspace appear across ORBIT Cloud.
         </p>
       </div>
@@ -478,8 +479,8 @@ export function ProfileSettingsView({
                 height: 56,
                 borderRadius: "50%",
                 border: "1px solid rgba(229, 169, 92, 0.5)",
-                background: "#141821",
-                color: "#F4EAD5",
+                background: "var(--bg-elevated)",
+                color: "var(--ink-primary)",
                 display: "grid",
                 placeItems: "center",
                 fontWeight: 700,
@@ -496,7 +497,7 @@ export function ProfileSettingsView({
             </div>
 
             <div style={{ minWidth: 0 }}>
-              <div style={{ fontSize: 15, fontWeight: 600, color: "#F4EAD5" }}>
+              <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink-primary)" }}>
                 {values.full_name.trim() || initial.email}
               </div>
               <div
@@ -508,7 +509,7 @@ export function ProfileSettingsView({
                   flexWrap: "wrap",
                   marginTop: 3,
                   fontSize: 12.5,
-                  color: "#8B95A5",
+                  color: "var(--ink-muted)",
                 }}
               >
                 <span>{initial.email}</span>
@@ -525,7 +526,7 @@ export function ProfileSettingsView({
                   style={{
                     background: "transparent",
                     border: 0,
-                    color: copiedTenant ? "#4ADE80" : "#8B95A5",
+                    color: copiedTenant ? "var(--status-ok)" : "var(--ink-muted)",
                     cursor: "pointer",
                     display: "inline-flex",
                     alignItems: "center",
@@ -544,7 +545,7 @@ export function ProfileSettingsView({
                   title="Remove custom avatar"
                 >
                   <Trash2 size={12} aria-hidden="true" />
-                  <span>REMOVE</span>
+                  <span>Remove</span>
                 </button>
               ) : null}
             </div>
@@ -560,32 +561,33 @@ export function ProfileSettingsView({
             />
             <button
               type="button"
-              className="acct-hairline-btn"
+              className="btn"
+              style={{ minHeight: 34, fontSize: 12.5, padding: "0 12px" }}
               disabled={busySection === "avatar"}
               onClick={() => fileInputRef.current?.click()}
             >
-              <Upload size={12} aria-hidden="true" />
-              <span>{busySection === "avatar" ? "UPLOADING..." : "UPLOAD AVATAR"}</span>
-            </button>
-            <button type="button" className="acct-hairline-btn" onClick={onSignOut}>
-              <span>SIGN OUT</span>
+              <Upload size={13} aria-hidden="true" />
+              <span>{busySection === "avatar" ? "Uploading…" : "Upload photo"}</span>
             </button>
           </div>
         </div>
       </section>
 
-      {/* Card 2 — DETAILS Card (View <-> Inline Edit) */}
+      {/* Card 2 — Identity & Workspace Details (View <-> Inline Edit) */}
       <section className="acct-card" aria-label="Profile Details">
         <form onSubmit={handleSaveDetails} noValidate>
           <div className="acct-card-header">
-            <h2 className="acct-card-title">DETAILS</h2>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--ink-primary)" }}>
+              Workspace &amp; account
+            </h2>
             {!editingDetails ? (
               <button
                 type="button"
-                className="acct-hairline-btn"
+                className="btn"
+                style={{ minHeight: 32, fontSize: 12.5, padding: "0 12px" }}
                 onClick={() => setEditingDetails(true)}
               >
-                EDIT DETAILS
+                Edit details
               </button>
             ) : (
               <div style={{ display: "flex", gap: 8 }}>
@@ -648,14 +650,14 @@ export function ProfileSettingsView({
                             background: "rgba(229, 169, 92, 0.10)",
                             border: "1px solid rgba(229, 169, 92, 0.28)",
                             fontSize: 12.5,
-                            color: "#F4EAD5",
+                            color: "var(--ink-primary)",
                           }}
                         >
                           Upgrading to Organization keeps your tenant ID, encrypted BYOK keys, ORBIT API keys, and prepaid credits 100% intact.
                         </div>
                       )}
                     {downgradeLocked && (
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "#8B95A5" }}>
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--ink-muted)" }}>
                         <Lock size={12} aria-hidden="true" />
                         <span>Organization has {memberCount} members; remove teammates before switching to Individual.</span>
                       </div>
@@ -676,7 +678,7 @@ export function ProfileSettingsView({
 
             <div className="acct-kv-row">
               <label className="acct-kv-label" htmlFor="prof-fullname">
-                FULL NAME {editingDetails && <span style={{ color: "#F87171" }}>*</span>}
+                FULL NAME {editingDetails && <span style={{ color: "var(--status-danger)" }}>*</span>}
               </label>
               <div className="acct-kv-value">
                 {editingDetails ? (
@@ -725,7 +727,7 @@ export function ProfileSettingsView({
 
             <div className="acct-kv-row">
               <label className="acct-kv-label" htmlFor="prof-wsname">
-                WORKSPACE {editingDetails && <span style={{ color: "#F87171" }}>*</span>}
+                WORKSPACE {editingDetails && <span style={{ color: "var(--status-danger)" }}>*</span>}
               </label>
               <div className="acct-kv-value">
                 {editingDetails ? (
@@ -764,7 +766,7 @@ export function ProfileSettingsView({
                 <>
                   <div className="acct-kv-row">
                     <label className="acct-kv-label" htmlFor="prof-org">
-                      ORGANIZATION {editingDetails && <span style={{ color: "#F87171" }}>*</span>}
+                      ORGANIZATION {editingDetails && <span style={{ color: "var(--status-danger)" }}>*</span>}
                     </label>
                     <div className="acct-kv-value">
                       {editingDetails ? (
@@ -804,7 +806,7 @@ export function ProfileSettingsView({
 
                   <div className="acct-kv-row">
                     <label className="acct-kv-label" htmlFor="prof-role">
-                      ROLE &amp; TEAM {editingDetails && <span style={{ color: "#F87171" }}>*</span>}
+                      ROLE &amp; TEAM {editingDetails && <span style={{ color: "var(--status-danger)" }}>*</span>}
                     </label>
                     <div className="acct-kv-value">
                       {editingDetails ? (
@@ -926,7 +928,7 @@ export function ProfileSettingsView({
           <div className="acct-kv-list">
             <div className="acct-kv-row">
               <label className="acct-kv-label" htmlFor="prof-country">
-                COUNTRY {editingBilling && <span style={{ color: "#F87171" }}>*</span>}
+                COUNTRY {editingBilling && <span style={{ color: "var(--status-danger)" }}>*</span>}
               </label>
               <div className="acct-kv-value">
                 {editingBilling ? (
@@ -961,7 +963,7 @@ export function ProfileSettingsView({
               <label className="acct-kv-label" htmlFor="prof-state">
                 STATE / PLACE OF SUPPLY{" "}
                 {editingBilling && values.country_code === "IN" && (
-                  <span style={{ color: "#F87171" }}>*</span>
+                  <span style={{ color: "var(--status-danger)" }}>*</span>
                 )}
               </label>
               <div className="acct-kv-value">
@@ -1156,15 +1158,15 @@ export function ProfileSettingsView({
               justifyContent: "space-between",
               gap: 16,
               padding: "16px 22px",
-              borderBottom: "1px solid rgba(244, 234, 213, 0.07)",
+              borderBottom: "1px solid var(--border-hairline)",
               flexWrap: "wrap",
             }}
           >
             <div>
-              <div style={{ fontSize: 14, fontWeight: 600, color: "#F4EAD5" }}>
+              <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink-primary)" }}>
                 {shieldOn ? `${activePresetLabel} PII Shield` : "India DPDP PII Shield"}
               </div>
-              <div style={{ fontSize: 13, color: "#8B95A5", marginTop: 2 }}>
+              <div style={{ fontSize: 13, color: "var(--ink-muted)", marginTop: 2 }}>
                 Automatically mask sensitive identifiers in prompts and streams.
               </div>
             </div>
@@ -1182,9 +1184,9 @@ export function ProfileSettingsView({
                 height: 24,
                 borderRadius: 999,
                 border: shieldOn
-                  ? "1px solid #F4EAD5"
-                  : "1px solid rgba(244, 234, 213, 0.24)",
-                background: shieldOn ? "#F4EAD5" : "#141821",
+                  ? "1px solid var(--ink-primary)"
+                  : "1px solid var(--border-strong)",
+                background: shieldOn ? "var(--btn-primary-bg)" : "var(--bg-inset)",
                 cursor: busySection === "shield" ? "wait" : "pointer",
                 padding: 0,
                 flexShrink: 0,
@@ -1200,7 +1202,7 @@ export function ProfileSettingsView({
                   width: 16,
                   height: 16,
                   borderRadius: "50%",
-                  background: shieldOn ? "#08090C" : "#8B95A5",
+                  background: shieldOn ? "var(--btn-primary-ink)" : "var(--ink-muted)",
                   transition: "left 160ms ease",
                 }}
               />
@@ -1217,8 +1219,8 @@ export function ProfileSettingsView({
               flexWrap: "wrap",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#8B95A5" }}>
-              <ShieldCheck size={15} color="#E5A95C" aria-hidden="true" />
+            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--ink-muted)" }}>
+              <ShieldCheck size={15} color="var(--accent-brand)" aria-hidden="true" />
               <span className="mono">
                 CONSENT RECORD · {initial.consent_version || "v2026-12-v1"}
                 {initial.consented_at ? ` · Recorded ${initial.consented_at.slice(0, 10)}` : ""}

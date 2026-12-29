@@ -36,8 +36,8 @@ export class AppErrorBoundary extends React.Component<
           role="alert"
           style={{
             minHeight: "100svh",
-            background: "#08090C",
-            color: "#F5F6F8",
+            background: "var(--bg-inset)",
+            color: "var(--ink-primary)",
             display: "grid",
             placeItems: "center",
             padding: 24,
@@ -47,8 +47,8 @@ export class AppErrorBoundary extends React.Component<
             style={{
               maxWidth: 480,
               width: "100%",
-              background: "#11141C",
-              border: "1px solid rgba(244, 234, 213, 0.14)",
+              background: "var(--bg-surface)",
+              border: "1px solid var(--border-hairline)",
               borderRadius: 14,
               padding: "24px 22px",
               display: "grid",
@@ -57,14 +57,14 @@ export class AppErrorBoundary extends React.Component<
           >
             <div
               className="mono"
-              style={{ fontSize: 11, letterSpacing: "0.12em", color: "#F87171" }}
+              style={{ fontSize: 11, letterSpacing: "0.12em", color: "var(--status-danger)" }}
             >
               PORTAL RECOVERY
             </div>
-            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: "#F4EAD5" }}>
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: "var(--ink-primary)" }}>
               Something went wrong
             </h1>
-            <p style={{ margin: 0, fontSize: 13.5, color: "#B7BECB" }}>{safeMessage}</p>
+            <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-secondary)" }}>{safeMessage}</p>
             <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
               <button
                 type="button"

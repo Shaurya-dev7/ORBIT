@@ -51,9 +51,9 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
 
   return (
     <section
-      className="card"
+      className="acct-card"
       data-testid="gateway-handoff-runs-panel"
-      style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}
+      style={{ display: "flex", flexDirection: "column", gap: "0.85rem", padding: "1.1rem 1.25rem" }}
     >
       <div
         style={{
@@ -65,22 +65,22 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
         }}
       >
         <div>
-          <h3 style={{ margin: 0, fontSize: "1rem", color: "#F4EAD5" }}>
-            Gateway Handoffs (Key 1 → Key 2 Lineage)
+          <h3 style={{ margin: 0, fontSize: "0.98rem", fontWeight: 600, color: "var(--ink-primary)" }}>
+            Gateway handoffs (Key 1 → Key 2 lineage)
           </h3>
-          <p style={{ margin: "0.2rem 0 0", fontSize: "0.78rem", color: "#8B95A5" }}>
+          <p style={{ margin: "0.2rem 0 0", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
             Inspect automatic context handoffs, selected key names (masked), and taint carryover across gateway calls.
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", flexWrap: "nowrap" }}>
           <select
             aria-label="Filter gateway runs by project"
             className="input"
             value={selectedProjectId}
             onChange={(e) => onProjectFilterChange(e.target.value)}
-            style={{ minHeight: 34, padding: "4px 8px", fontSize: "0.78rem" }}
+            style={{ minHeight: 32, padding: "4px 10px", fontSize: "0.78rem", width: "auto" }}
           >
-            <option value="all">All Projects</option>
+            <option value="all">All projects</option>
             {projects.map((p) => (
               <option key={p.project_id} value={p.project_id}>
                 {p.name}
@@ -90,11 +90,11 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
           <button
             type="button"
             className="btn"
-            style={{ minHeight: 34, fontSize: "0.78rem" }}
+            style={{ minHeight: 32, fontSize: "0.78rem", padding: "0 10px", whiteSpace: "nowrap" }}
             onClick={onRefresh}
             disabled={loading}
           >
-            <RefreshCw size={13} /> Refresh
+            <RefreshCw size={13} className={loading ? "is-spinning" : ""} /> Refresh
           </button>
         </div>
       </div>
@@ -107,7 +107,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
             borderRadius: "8px",
             background: "rgba(248, 113, 113, 0.1)",
             border: "1px solid rgba(248, 113, 113, 0.3)",
-            color: "#FCA5A5",
+            color: "var(--status-danger)",
             fontSize: "0.8rem",
           }}
         >
@@ -116,7 +116,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
       ) : null}
 
       {loading && runs.length === 0 ? (
-        <div className="mono" style={{ fontSize: "0.8rem", color: "#8B95A5", padding: "0.8rem 0" }}>
+        <div className="mono" style={{ fontSize: "0.8rem", color: "var(--ink-muted)", padding: "0.8rem 0" }}>
           Loading gateway handoff runs…
         </div>
       ) : runs.length === 0 ? (
@@ -124,9 +124,9 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
           style={{
             padding: "1rem",
             borderRadius: "8px",
-            border: "1px dashed rgba(244, 234, 213, 0.14)",
-            background: "#08090C",
-            color: "#8B95A5",
+            border: "1px dashed var(--border-hairline)",
+            background: "var(--bg-inset)",
+            color: "var(--ink-muted)",
             fontSize: "0.8rem",
           }}
         >
@@ -139,7 +139,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
         <div style={{ overflowX: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.78rem" }}>
             <thead>
-              <tr style={{ textAlign: "left", color: "#8B95A5", borderBottom: "1px solid rgba(244, 234, 213, 0.1)" }}>
+              <tr style={{ textAlign: "left", color: "var(--ink-muted)", borderBottom: "1px solid rgba(244, 234, 213, 0.1)" }}>
                 <th style={{ padding: "0.5rem 0.6rem" }}>Run ID</th>
                 <th style={{ padding: "0.5rem 0.6rem" }}>Project</th>
                 <th style={{ padding: "0.5rem 0.6rem" }}>Role</th>
@@ -161,10 +161,10 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                     onClick={() => setActiveRun(run)}
                     style={{
                       cursor: "pointer",
-                      borderBottom: "1px solid rgba(244, 234, 213, 0.06)",
+                      borderBottom: "1px solid var(--border-hairline)",
                     }}
                   >
-                    <td className="mono" style={{ padding: "0.55rem 0.6rem", color: "#F4EAD5" }}>
+                    <td className="mono" style={{ padding: "0.55rem 0.6rem", color: "var(--ink-primary)" }}>
                       {run.run_id}
                     </td>
                     <td style={{ padding: "0.55rem 0.6rem", color: "#D1D5DB" }}>{projLabel}</td>
@@ -176,7 +176,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                             borderRadius: "4px",
                             background: "rgba(229, 169, 92, 0.14)",
                             border: "1px solid rgba(229, 169, 92, 0.3)",
-                            color: "#E5A95C",
+                            color: "var(--accent-brand)",
                           }}
                         >
                           {run.role}
@@ -188,7 +188,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                     <td style={{ padding: "0.55rem 0.6rem", color: "#D1D5DB" }}>
                       {run.selected_key_name ?? run.selected_provider}
                     </td>
-                    <td className="mono" style={{ padding: "0.55rem 0.6rem", color: "#B0B8C9" }}>
+                    <td className="mono" style={{ padding: "0.55rem 0.6rem", color: "var(--ink-secondary)" }}>
                       {run.selected_model}
                     </td>
                     <td className="mono" style={{ padding: "0.55rem 0.6rem" }}>
@@ -203,7 +203,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                           background: taint.tainted
                             ? "rgba(245, 158, 11, 0.14)"
                             : "rgba(16, 185, 129, 0.12)",
-                          color: taint.tainted ? "#FBBF24" : "#34D399",
+                          color: taint.tainted ? "var(--status-warn)" : "var(--status-ok)",
                         }}
                       >
                         {taint.tainted ? <ShieldAlert size={11} /> : <ShieldCheck size={11} />}
@@ -231,9 +231,9 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                                   padding: "0.12rem 0.45rem",
                                   borderRadius: "4px",
                                   fontSize: "0.7rem",
-                                  background: "rgba(244, 234, 213, 0.08)",
+                                  background: "var(--border-hairline)",
                                   border: "1px solid rgba(244, 234, 213, 0.2)",
-                                  color: "#F4EAD5",
+                                  color: "var(--ink-primary)",
                                   cursor: "pointer",
                                 }}
                               >
@@ -276,8 +276,8 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
             style={{
               width: "min(480px, 100vw)",
               height: "100%",
-              background: "#0E1117",
-              borderLeft: "1px solid rgba(244, 234, 213, 0.14)",
+              background: "var(--bg-surface)",
+              borderLeft: "1px solid var(--border-hairline)",
               padding: "1.25rem",
               display: "flex",
               flexDirection: "column",
@@ -287,10 +287,10 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
-                <h3 className="mono" style={{ margin: 0, fontSize: "0.95rem", color: "#F4EAD5" }}>
+                <h3 className="mono" style={{ margin: 0, fontSize: "0.95rem", color: "var(--ink-primary)" }}>
                   {activeRun.run_id}
                 </h3>
-                <div className="mono" style={{ fontSize: "0.72rem", color: "#8B95A5", marginTop: 2 }}>
+                <div className="mono" style={{ fontSize: "0.72rem", color: "var(--ink-muted)", marginTop: 2 }}>
                   {activeRun.selected_key_name ?? activeRun.selected_provider} · {activeRun.selected_model}
                 </div>
               </div>
@@ -310,7 +310,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                 style={{
                   padding: "0.65rem 0.8rem",
                   borderRadius: "8px",
-                  background: "#08090C",
+                  background: "var(--bg-inset)",
                   border: "1px solid rgba(244, 234, 213, 0.1)",
                   display: "flex",
                   alignItems: "center",
@@ -323,14 +323,14 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                   const p = runsById.get(pid);
                   return (
                     <React.Fragment key={pid}>
-                      <span className="mono" style={{ color: "#E5A95C" }}>
+                      <span className="mono" style={{ color: "var(--accent-brand)" }}>
                         {pid}{p?.role ? ` (${p.role})` : ""}
                       </span>
-                      <ArrowRight size={12} color="#8B95A5" />
+                      <ArrowRight size={12} color="var(--ink-muted)" />
                     </React.Fragment>
                   );
                 })}
-                <span className="mono" style={{ color: "#F4EAD5", fontWeight: 600 }}>
+                <span className="mono" style={{ color: "var(--ink-primary)", fontWeight: 600 }}>
                   {activeRun.run_id}{activeRun.role ? ` (${activeRun.role})` : ""}
                 </span>
               </div>
@@ -347,7 +347,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                       padding: "0.18rem 0.5rem",
                       borderRadius: "999px",
                       background: t.tainted ? "rgba(245, 158, 11, 0.14)" : "rgba(16, 185, 129, 0.12)",
-                      color: t.tainted ? "#FBBF24" : "#34D399",
+                      color: t.tainted ? "var(--status-warn)" : "var(--status-ok)",
                     }}
                   >
                     Taint: {t.tainted ? `tainted${t.sources.length ? ` (${t.sources.join(", ")})` : ""}` : "clean"}
@@ -361,9 +361,9 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                     fontSize: "0.72rem",
                     padding: "0.18rem 0.5rem",
                     borderRadius: "6px",
-                    background: "rgba(244, 234, 213, 0.08)",
-                    border: "1px solid rgba(244, 234, 213, 0.16)",
-                    color: "#F4EAD5",
+                    background: "var(--border-hairline)",
+                    border: "1px solid var(--border-hairline)",
+                    color: "var(--ink-primary)",
                   }}
                 >
                   orbit://artifact/{activeRun.artifact_digest}
@@ -372,7 +372,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
             </div>
 
             <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem" }}>
-              <div style={{ fontSize: "0.76rem", color: "#8B95A5", fontWeight: 600 }}>
+              <div style={{ fontSize: "0.76rem", color: "var(--ink-muted)", fontWeight: 600 }}>
                 Summary Preview
               </div>
               <pre
@@ -381,9 +381,9 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                   margin: 0,
                   padding: "0.75rem",
                   borderRadius: "8px",
-                  background: "#08090C",
+                  background: "var(--bg-inset)",
                   border: "1px solid rgba(244, 234, 213, 0.1)",
-                  color: "#E5E7EB",
+                  color: "var(--ink-primary)",
                   fontSize: "0.76rem",
                   whiteSpace: "pre-wrap",
                   wordBreak: "break-word",

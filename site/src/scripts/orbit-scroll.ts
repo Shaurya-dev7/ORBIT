@@ -1,6 +1,5 @@
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import Lenis from "lenis";
 import type { WebGLController } from "./orbit-webgl";
 
 gsap.registerPlugin(ScrollTrigger);
@@ -9,15 +8,10 @@ export function initScrollExperience(): void {
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const isMobileViewport = window.innerWidth < 768;
 
-  let lenis: Lenis | null = null;
-  if (!reducedMotion) {
-    lenis = new Lenis({
-      duration: 1.15,
-      smoothWheel: true,
-      touchMultiplier: 1.5,
-    });
-    lenis.on("scroll", ScrollTrigger.update);
-  }
+  // Use native browser scrolling (never hijack wheel/touch with Lenis) so scrolling
+  // stays instant and never conflicts with CSS `overflow-x: clip` or `scroll-behavior`.
+  const onNativeScroll = () => ScrollTrigger.update();
+  window.addEventListener("scroll", onNativeScroll, { passive: true });
 
   const canvas = document.getElementById("orbit-webgl-canvas") as HTMLCanvasElement | null;
   let webgl: WebGLController | null = null;
@@ -131,10 +125,9 @@ export function initScrollExperience(): void {
   const startTime = performance.now();
   const tick = () => {
     const nowMs = performance.now();
-    lenis?.raf(nowMs);
     webgl?.renderFrame((nowMs - startTime) * 0.001);
   };
-  if (lenis || (!isMobileViewport && !reducedMotion && canvas)) {
+  if (!isMobileViewport && !reducedMotion && canvas) {
     gsap.ticker.add(tick);
     gsap.ticker.lagSmoothing(0);
   }
@@ -145,9 +138,9 @@ export function initScrollExperience(): void {
     "pagehide",
     () => {
       gsap.ticker.remove(tick);
+      window.removeEventListener("scroll", onNativeScroll);
       window.removeEventListener("pointermove", onHeroMouse);
       ScrollTrigger.getAll().forEach((st) => st.kill());
-      lenis?.destroy();
       webgl?.dispose();
     },
     { once: true },

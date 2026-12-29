@@ -1,6 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  ArrowRight,
   BookOpen,
   Check,
   Copy,
@@ -13,6 +12,9 @@ import {
   ShieldAlert,
   Terminal,
 } from "lucide-react";
+import { OrbitB2BFooter } from "./OrbitB2BFooter";
+import { TechIcon } from "./TechIcons";
+import { ThemeToggle } from "./ThemeToggle";
 import "./OrbitCloudDocs.css";
 
 interface OrbitCloudDocsProps {
@@ -169,6 +171,17 @@ const NAV_SECTIONS = [
   { id: "errors", label: "Error Codes", icon: ShieldAlert },
 ];
 
+const HASH_SECTION_MAP: Record<string, string> = {
+  quickstart: "quickstart",
+  byok: "byok",
+  auth: "auth",
+  mcp: "mcp",
+  gateway: "gateway",
+  capabilities: "gateway",
+  budgets: "budgets",
+  errors: "errors",
+};
+
 export function OrbitCloudDocs({
   siteBaseUrl,
   isAuthenticated = false,
@@ -180,6 +193,21 @@ export function OrbitCloudDocs({
   const [sdkLang, setSdkLang] = useState<SdkLang>("python");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState("quickstart");
+
+  useEffect(() => {
+    const syncHash = () => {
+      const raw = window.location.hash.replace(/^#/, "").trim().toLowerCase();
+      const target = HASH_SECTION_MAP[raw];
+      if (!target) return;
+      setActiveSection(target);
+      window.requestAnimationFrame(() => {
+        document.getElementById(`doc-${target}`)?.scrollIntoView({ behavior: "auto", block: "start" });
+      });
+    };
+    syncHash();
+    window.addEventListener("hashchange", syncHash);
+    return () => window.removeEventListener("hashchange", syncHash);
+  }, []);
 
   const copyText = (id: string, text: string) => {
     if (!navigator.clipboard?.writeText) return;
@@ -214,28 +242,35 @@ export function OrbitCloudDocs({
     <div className="ocd-page">
       <div className="ocd-header">
         <header className="ocd-nav">
-          <button type="button" className="ocd-brand" onClick={onBackHome}>
-            <span className="ocd-brand-mark" aria-hidden="true">
-              <Lock size={15} />
-            </span>
-            <span>ORBIT CLOUD</span>
-          </button>
-
-          <nav className="ocd-nav-actions" aria-label="ORBIT Cloud documentation navigation">
-            <button type="button" className="ocd-nav-link" onClick={onBackHome}>
-              Home
+          <div className="ocd-nav-left">
+            <button type="button" className="ocd-brand" onClick={onBackHome}>
+              <span className="ocd-brand-mark" aria-hidden="true">
+                <Lock size={15} strokeWidth={1.75} />
+              </span>
+              <span>ORBIT</span>
             </button>
+          </div>
+
+          <nav className="ocd-nav-center" aria-label="Primary site navigation">
+            <a href={`${siteBaseUrl}/`} className="ocd-nav-link">
+              Platform
+            </a>
             <button type="button" className="ocd-nav-link is-active" aria-current="page">
               Docs
             </button>
             <a href={`${siteBaseUrl}/pricing/`} className="ocd-nav-link">
               Pricing
             </a>
-            {!isAuthenticated && !needsOnboarding && (
-              <button type="button" className="ocd-nav-link" onClick={() => onOpenAuth("signin")}>
-                Sign In
-              </button>
-            )}
+            <a href="/app/use-cases" className="ocd-nav-link">
+              Use Cases
+            </a>
+            <a href={`${siteBaseUrl}/blogs/`} className="ocd-nav-link">
+              Resources
+            </a>
+          </nav>
+
+          <div className="ocd-nav-right">
+            <ThemeToggle />
             <button type="button" className="ocd-nav-cta" onClick={() => onOpenAuth("signup")}>
               <span>
                 {needsOnboarding
@@ -244,15 +279,66 @@ export function OrbitCloudDocs({
                     ? "Open Console"
                     : "Get Started"}
               </span>
-              <ArrowRight size={14} aria-hidden="true" />
             </button>
-          </nav>
+          </div>
         </header>
 
+        <div className="ocd-subbar" role="navigation" aria-label="Documentation sections">
+          <div className="ocd-subbar-links">
+            {NAV_SECTIONS.slice(0, 5).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`ocd-nav-link${activeSection === item.id ? " is-active" : ""}`}
+                style={{ fontSize: 12.5, padding: "4px 10px" }}
+                onClick={() => jumpTo(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="ocd-nav-link"
+            style={{ fontSize: 12.5, padding: "4px 10px" }}
+            onClick={() => jumpTo("errors")}
+          >
+            Errors ({ERROR_CODES.length})
+          </button>
+        </div>
+
         <section className="ocd-hero">
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(126px, 1fr))", gap: 10, marginBottom: 20 }}>
+            {(
+              [
+                { name: "python", label: "Python", target: "quickstart" },
+                { name: "typescript", label: "TypeScript", target: "quickstart" },
+                { name: "rust", label: "Rust", target: "gateway" },
+                { name: "mcp", label: "MCP", target: "mcp" },
+                { name: "openai", label: "OpenAI", target: "byok" },
+                { name: "anthropic", label: "Anthropic", target: "byok" },
+                { name: "langgraph", label: "LangGraph", target: "gateway" },
+                { name: "terminal", label: "cURL", target: "quickstart" },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.name}
+                type="button"
+                className="ocd-tech-card"
+                onClick={() => jumpTo(item.target)}
+              >
+                <span className="orbit-tech-icon-wrap">
+                  <TechIcon name={item.name} size={18} />
+                </span>
+                <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-primary)" }}>
+                  {item.label}
+                </span>
+              </button>
+            ))}
+          </div>
           <span className="ocd-badge">
-            <BookOpen size={12} aria-hidden="true" />
-            <span>ORBIT Cloud Documentation</span>
+            <BookOpen size={12} strokeWidth={1.75} aria-hidden="true" />
+            <span>ORBIT Cloud Documentation · {ERROR_CODES.length} error references</span>
           </span>
           <h1 className="ocd-h1">Developer &amp; Operator Guide</h1>
           <p className="ocd-sub">
@@ -299,7 +385,6 @@ export function OrbitCloudDocs({
             </p>
             <button type="button" className="ocd-side-btn" onClick={() => onOpenAuth("signup")}>
               <span>Launch Workspace</span>
-              <ArrowRight size={14} aria-hidden="true" />
             </button>
           </div>
         </aside>
@@ -580,6 +665,7 @@ export function OrbitCloudDocs({
           </section>
         </div>
       </main>
+      <OrbitB2BFooter siteBaseUrl={siteBaseUrl} />
     </div>
   );
 }

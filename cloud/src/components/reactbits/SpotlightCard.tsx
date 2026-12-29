@@ -40,7 +40,7 @@ type Settings = {
 const THEMES: Record<'dark' | 'light', Palette> = {
   dark: {
     surface: '#111111',
-    border: 'rgba(255, 255, 255, 0.08)',
+    border: 'var(--border-hairline)',
     shadow: '0 24px 48px -24px rgba(0, 0, 0, 0.6)',
     light: '#ffffff',
     fill: 1,
