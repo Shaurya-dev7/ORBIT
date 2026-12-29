@@ -1,7 +1,66 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
-import OrbitPricingTiers from "../components/OrbitPricingTiers";
+import "../components/OrbitPricingTiers.css";
 import { CLOUD_PORTAL_URL, CONTACT_EMAIL, SITE_URL } from "../config/site";
+
+const baseCloud = CLOUD_PORTAL_URL.replace(/\/+$/, "");
+
+const PLANS = [
+  {
+    name: "Developer Starter",
+    description:
+      "Prepaid BYOK credits for solo builders and pilot workflows with zero monthly lock-in.",
+    usd: 25,
+    inr: 2000,
+    unitLabel: "prepaid pack",
+    popular: false,
+    ctaText: "Buy Starter Pack",
+    href: `${baseCloud}/?intent=credits&pack=25`,
+    includesTitle: "Included with BYOK:",
+    includes: [
+      "Up to 50,000 gateway calls equivalent",
+      "SQLite WAL / Postgres durable checkpoints",
+      "Epoch fencing & OUTCOME_UNKNOWN safety",
+      "Zero charge for idle agents",
+    ],
+  },
+  {
+    name: "Production Fleet",
+    description:
+      "Best value for live multi-agent fleets needing strict budgets, PII shielding, and sandboxes.",
+    usd: 100,
+    inr: 8000,
+    unitLabel: "prepaid pack",
+    popular: true,
+    ctaText: "Start Production Pack",
+    href: `${baseCloud}/?intent=credits&pack=100`,
+    includesTitle: "Everything in Starter, plus:",
+    includes: [
+      "Atomic NanoUsd budget shield ($0.00 overshoot)",
+      "Streaming PII redaction (DPDP / GDPR / HIPAA)",
+      "24-provider failover & TTFT cache affinity",
+      "Wasmtime & OCI sandbox execution",
+    ],
+  },
+  {
+    name: "Scale & VPC",
+    description:
+      "High-volume $500 Cloud pack or offline Ed25519 self-hosted license inside your own VPC.",
+    usd: 500,
+    inr: 40000,
+    unitLabel: "pack or VPC quote",
+    popular: false,
+    ctaText: "Request VPC Pilot",
+    href: "/contact/",
+    includesTitle: "Everything in Production, plus:",
+    includes: [
+      "Offline Ed25519 timed license (orb_lic_v1...)",
+      "Zero phone-home telemetry in private VPC",
+      "CGST Rule 46 / Dodo MoR tax invoicing",
+      "14-day pilot key & <24h engineering SLA",
+    ],
+  },
+];
 
 const extraGraphNodes = [
   {
@@ -31,7 +90,97 @@ const extraGraphNodes = [
     </div>
 
     <div class="pr-container">
-      <OrbitPricingTiers client:load cloudBaseUrl={CLOUD_PORTAL_URL} contactHref="/contact/" />
+      <div class="opt-wrap">
+        <div class="opt-header">
+          <div>
+            <h1 class="opt-heading">Plans &amp; Prepaid Packs</h1>
+            <p class="opt-sub">
+              Bring your own LLM keys via AES-256-GCM BYOK. Pay only for governed execution—never idle seats.
+            </p>
+          </div>
+
+          <div class="opt-switch" role="group" aria-label="Select display currency">
+            <button
+              id="opt-currency-usd"
+              type="button"
+              class="opt-switch-btn is-active"
+              aria-pressed="true"
+              data-currency="usd"
+            >
+              <span>USD ($)</span>
+            </button>
+            <button
+              id="opt-currency-inr"
+              type="button"
+              class="opt-switch-btn"
+              aria-pressed="false"
+              data-currency="inr"
+            >
+              <span>
+                INR (&#8377;)
+                <span class="opt-switch-badge" style="margin-left: 0.4rem;">UPI · GST</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="opt-grid-shell">
+          {PLANS.map((plan) => (
+            <article class={`opt-card ${plan.popular ? "opt-card--popular" : ""}`}>
+              <div>
+                {plan.popular && <span class="opt-popular-pill">Popular</span>}
+                <div class="opt-price-row">
+                  <span
+                    class="opt-price-val mono"
+                    data-price-usd={`$${plan.usd}`}
+                    data-price-inr={`₹${plan.inr.toLocaleString("en-IN")}`}
+                  >
+                    ${plan.usd}
+                  </span>
+                  <span class="opt-price-unit">{plan.unitLabel}</span>
+                </div>
+                <h2 class="opt-name">{plan.name}</h2>
+                <p class="opt-desc">{plan.description}</p>
+                <div class="opt-includes">
+                  <p class="opt-includes-title">{plan.includesTitle}</p>
+                  <ul class="opt-list">
+                    {plan.includes.map((item) => (
+                      <li class="opt-list-item">
+                        <span class="opt-check-circle" aria-hidden="true">
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M18 6 7 17l-5-5" />
+                            <path d="m22 10-7.5 7.5L13 16" />
+                          </svg>
+                        </span>
+                        <span>{item}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              <a href={plan.href} class="opt-cta">{plan.ctaText}</a>
+            </article>
+          ))}
+        </div>
+      </div>
+
+      <script>
+        const usdBtn = document.getElementById("opt-currency-usd");
+        const inrBtn = document.getElementById("opt-currency-inr");
+        const prices = Array.from(document.querySelectorAll<HTMLElement>("[data-price-usd]"));
+        const setCurrency = (curr: "usd" | "inr") => {
+          const isInr = curr === "inr";
+          usdBtn?.classList.toggle("is-active", !isInr);
+          usdBtn?.setAttribute("aria-pressed", String(!isInr));
+          inrBtn?.classList.toggle("is-active", isInr);
+          inrBtn?.setAttribute("aria-pressed", String(isInr));
+          for (const el of prices) {
+            el.textContent = (isInr ? el.dataset.priceInr : el.dataset.priceUsd) ?? el.textContent;
+          }
+        };
+        usdBtn?.addEventListener("click", () => setCurrency("usd"));
+        inrBtn?.addEventListener("click", () => setCurrency("inr"));
+      </script>
 
       <div class="pr-rates-panel">
         <div class="pr-rates-head">

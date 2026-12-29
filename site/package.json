@@ -8,6 +8,8 @@
     "build": "astro check && astro build",
     "preview": "astro preview",
     "verify": "node scripts/verify-seo.mjs",
+    "audit:lh": "node scripts/audit-lighthouse.mjs",
+    "optimize:images": "node scripts/optimize-images.mjs",
     "test:functional": "node scripts/test-algorithms.mjs && node scripts/test-functional.mjs",
     "test:stress": "node scripts/stress-audit.mjs"
   },

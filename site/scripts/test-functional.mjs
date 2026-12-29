@@ -238,14 +238,27 @@ async function navigateAndCheck(cdp, sessionId, url, width, height) {
   );
   cdp.events.length = 0;
   await cdp.send("Page.navigate", { url }, sessionId);
-  await new Promise((r) => setTimeout(r, 450));
+  await evalJs(
+    cdp,
+    sessionId,
+    `new Promise(resolve => {
+      if (document.readyState === 'complete' && location.href.startsWith(${JSON.stringify(url.split("#")[0])})) return resolve();
+      const onLoad = () => resolve();
+      window.addEventListener('load', onLoad, { once: true });
+      setTimeout(resolve, 4000);
+    })`,
+  );
+  await new Promise((r) => setTimeout(r, 250));
 
   await evalJs(
     cdp,
     sessionId,
     `Promise.all(
       Array.from(document.images)
-        .filter(i => i.loading !== 'lazy' || i.getBoundingClientRect().top <= window.innerHeight * 1.5)
+        .filter(i => {
+          if (i.closest('[hidden]')) return false;
+          return i.loading !== 'lazy' || i.getBoundingClientRect().top <= window.innerHeight * 1.5;
+        })
         .map(i => i.complete ? Promise.resolve() : new Promise(res => {
           i.addEventListener('load', res, { once: true });
           i.addEventListener('error', res, { once: true });
@@ -268,19 +281,24 @@ async function navigateAndCheck(cdp, sessionId, url, width, height) {
   const metrics = await evalJs(
     cdp,
     sessionId,
-    `(() => ({
-      scrollW: document.documentElement.scrollWidth,
-      clientW: document.documentElement.clientWidth,
-      brokenImgs: Array.from(document.images).filter(i => {
+    `(() => {
+      const broken = Array.from(document.images).filter(i => {
+        if (i.closest('[hidden]')) return false;
         if (i.loading === 'lazy') {
           const r = i.getBoundingClientRect();
           if (r.top > window.innerHeight * 1.5) return false;
         }
         return !i.complete || i.naturalWidth === 0;
-      }).length
-    }))()`,
+      }).map(i => i.currentSrc || i.src);
+      return {
+        scrollW: document.documentElement.scrollWidth,
+        clientW: document.documentElement.clientWidth,
+        brokenImgs: broken.length,
+        brokenSrcs: broken,
+      };
+    })()`,
   );
-  assert.equal(metrics.brokenImgs, 0, `Broken images on ${url}`);
+  assert.equal(metrics.brokenImgs, 0, `Broken images on ${url}: ${(metrics.brokenSrcs || []).join(', ')}`);
   assert.ok(
     metrics.scrollW <= metrics.clientW + 1,
     `Horizontal overflow on ${url} (${width}x${height}): ${metrics.scrollW} > ${metrics.clientW}`,
@@ -440,7 +458,8 @@ async function runBrowserAudit(routes) {
         const visibleAfterSec = Array.from(document.querySelectorAll('[data-blog-card]')).filter(c => !c.hidden).length;
         const allBtn = document.querySelector('[data-blog-filter="All"]');
         allBtn.click();
-        const visibleAfterAll = Array.from(document.querySelectorAll('[data-blog-card]')).filter(c => !c.hidden).length;
+        const leadVisible = document.querySelector('#ed-lead-article') && !document.querySelector('#ed-lead-article').hidden ? 1 : 0;
+        const visibleAfterAll = leadVisible + Array.from(document.querySelectorAll('[data-blog-card]')).filter(c => !c.hidden).length;
         return { visibleAfterSec, visibleAfterAll };
       })()`,
     );

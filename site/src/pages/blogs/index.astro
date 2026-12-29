@@ -51,6 +51,15 @@ const extraGraphNodes = [
   ]}
   extraGraphNodes={extraGraphNodes}
 >
+  {leadPost && (
+    <link
+      slot="head"
+      rel="preload"
+      as="image"
+      href={leadPost.image}
+      fetchpriority="high"
+    />
+  )}
   <section class="ed-section">
     <div class="ed-container">
       <!-- Crisp Editorial Publication Header -->
@@ -166,6 +175,7 @@ const extraGraphNodes = [
               width="1280"
               height="800"
               loading="eager"
+              fetchpriority="high"
               decoding="async"
             />
           </a>
@@ -212,7 +222,7 @@ const extraGraphNodes = [
                 alt=""
                 width="1280"
                 height="800"
-                loading="lazy"
+                loading="eager"
                 decoding="async"
               />
             </a>

@@ -66,15 +66,41 @@ export default function OrbitGlobe({
 
   useEffect(() => {
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced || !isVisible || isDragging) return;
+    const isMobile = window.matchMedia("(max-width: 767px)").matches;
+    // Render crisp static globe on mobile viewports to avoid 60 FPS SVG thrashing (TBT -> ~0ms)
+    if (reduced || isMobile || !isVisible || isDragging) return;
 
     let raf = 0;
-    const step = () => {
-      setRotation((prev) => [(prev[0] + autoRotateSpeed) % 360, prev[1]]);
+    let cancelled = false;
+    const startLoop = () => {
+      if (cancelled) return;
+      const step = () => {
+        if (cancelled) return;
+        setRotation((prev) => [(prev[0] + autoRotateSpeed) % 360, prev[1]]);
+        raf = window.requestAnimationFrame(step);
+      };
       raf = window.requestAnimationFrame(step);
     };
-    raf = window.requestAnimationFrame(step);
-    return () => window.cancelAnimationFrame(raf);
+
+    const scheduleIdle = () => {
+      if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(startLoop, { timeout: 600 });
+      } else {
+        window.setTimeout(startLoop, 250);
+      }
+    };
+
+    if (document.readyState === "complete") {
+      scheduleIdle();
+    } else {
+      window.addEventListener("load", scheduleIdle, { once: true });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("load", scheduleIdle);
+      window.cancelAnimationFrame(raf);
+    };
   }, [autoRotateSpeed, isVisible, isDragging]);
 
   useEffect(() => {
@@ -131,8 +157,11 @@ export default function OrbitGlobe({
       style={{
         position: "relative",
         width: "100%",
+        height: "100%",
         aspectRatio: "1 / 1",
         maxWidth: "420px",
+        maxHeight: "420px",
+        minHeight: "280px",
       }}
     >
       <svg

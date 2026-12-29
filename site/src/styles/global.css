@@ -599,7 +599,7 @@ body.has-alpine-header .site-header:not(.is-scrolled) .nav-links a[aria-current=
 @media (max-width: 767px) {
   .alpine-page-header {
     height: auto;
-    min-height: 158px;
+    min-height: 210px;
     padding-top: 78px;
     padding-bottom: 1.65rem;
   }
@@ -1216,13 +1216,14 @@ pre code,
   --border-strong: rgba(244, 239, 230, 0.17);
   --ink-charcoal: #f4efe6;
   --ink-slate: #aab7b0;
-  --ink-muted: #76867e;
+  --ink-muted: #91a199;
   --bg-canvas: #040907;
   --bg-trench: #09140f;
   --bg-surface: #09140f;
   --bg-elevated: #0d1b14;
   --ink-primary: #f4efe6;
   --ink-secondary: #aab7b0;
+  --accent-sunrise: #f5b562;
   --status-ok: #34d399;
   --font-serif: "Playfair Display", Georgia, serif;
 }
@@ -1231,7 +1232,6 @@ pre code,
 :root[data-theme="dark"] body {
   background-color: var(--bg-obsidian-base);
   background-image: var(--bg-forest-wash);
-  background-attachment: fixed;
   color: var(--ink-primary);
 }
 
@@ -1248,7 +1248,7 @@ pre code,
   --border-strong: rgba(14, 22, 18, 0.18);
   --ink-charcoal: #0e1612;
   --ink-slate: #3f4b44;
-  --ink-muted: #5a6760;
+  --ink-muted: #4a5650;
   --bg-canvas: #f5f4f0;
   --bg-trench: #ffffff;
   --bg-surface: #ffffff;

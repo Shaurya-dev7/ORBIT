@@ -71,6 +71,33 @@ if (!fs.existsSync(rootVercel)) {
   fail("Missing site/vercel.json");
 }
 
+// Validate RFC 9309 named AI crawler policies in robots.txt
+const robotsPath = path.join(distDir, "robots.txt");
+if (fs.existsSync(robotsPath)) {
+  const robots = fs.readFileSync(robotsPath, "utf8");
+  for (const bot of ["Googlebot", "Bingbot", "OAI-SearchBot", "Claude-SearchBot", "PerplexityBot"]) {
+    if (!robots.includes(`User-agent: ${bot}`)) {
+      fail(`robots.txt missing explicit User-agent: ${bot}`);
+    }
+  }
+}
+
+// Validate seo-registry.ts uniqueness (zero duplicate primaryKeyword, title, or description)
+const seoRegistryPath = path.resolve(import.meta.dirname, "../src/data/seo-registry.ts");
+if (!fs.existsSync(seoRegistryPath)) {
+  fail("Missing site/src/data/seo-registry.ts");
+} else {
+  const rawReg = fs.readFileSync(seoRegistryPath, "utf8");
+  const pkMatches = [...rawReg.matchAll(/primaryKeyword:\s*"([^"]+)"/g)].map((m) => m[1].toLowerCase());
+  const pkSeen = new Set();
+  for (const pk of pkMatches) {
+    if (pkSeen.has(pk)) {
+      fail(`seo-registry.ts duplicate primaryKeyword: "${pk}"`);
+    }
+    pkSeen.add(pk);
+  }
+}
+
 // Validate rss.xml
 const rssPath = path.join(distDir, "rss.xml");
 if (fs.existsSync(rssPath)) {

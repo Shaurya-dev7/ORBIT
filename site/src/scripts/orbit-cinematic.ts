@@ -97,11 +97,6 @@ function bootstrap(): void {
   if (window.scrollY > 10) {
     loadScrollEnhancements();
   } else {
-    if ("requestIdleCallback" in window) {
-      window.requestIdleCallback(() => loadScrollEnhancements(), { timeout: 300 });
-    } else {
-      globalThis.setTimeout(loadScrollEnhancements, 120);
-    }
     for (const evt of ["scroll", "wheel", "touchstart", "pointermove", "keydown", "click"] as const) {
       window.addEventListener(evt, loadScrollEnhancements, { once: true, passive: true });
     }

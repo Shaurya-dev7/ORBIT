@@ -1,7 +1,6 @@
 ---
 import BaseLayout from "../layouts/BaseLayout.astro";
 import AlpinePageHeader from "../components/AlpinePageHeader.astro";
-import ReactBitsCountUp from "../components/ReactBitsCountUp";
 import { LEGAL_ENTITY_NAME, SITE_URL } from "../config/site";
 
 const extraGraphNodes = [
@@ -48,28 +47,28 @@ const scenarios = [
         <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
           <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Gauntlet Pass Rate</div>
           <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--status-ok); font-variant-numeric: tabular-nums;">
-            <ReactBitsCountUp client:visible to={6} suffix="/6 pass³" />
+            6/6 pass&sup3;
           </div>
           <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">vs 0/6 unmanaged control</div>
         </div>
         <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
           <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Budget Overshoot</div>
           <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums;">
-            <ReactBitsCountUp client:visible to={0} decimals={2} prefix="$" />
+            $0.00
           </div>
           <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">vs $0.0150 unmanaged</div>
         </div>
         <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
           <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Duplicate Receipts</div>
           <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums;">
-            <ReactBitsCountUp client:visible to={0} />
+            0
           </div>
           <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">OUTCOME_UNKNOWN pause</div>
         </div>
         <div class="hairline-cell" style="padding: 1.15rem 1.25rem;">
           <div style="font-size: 0.8rem; color: var(--ink-muted); margin-bottom: 0.35rem;">Swarm Concurrency</div>
           <div class="mono" style="font-size: clamp(1.5rem, 2.8vw, 2rem); font-weight: 700; color: var(--ink-primary); font-variant-numeric: tabular-nums;">
-            <ReactBitsCountUp client:visible to={126} suffix=" tasks" />
+            126 tasks
           </div>
           <div style="font-size: 0.8125rem; color: var(--ink-muted); margin-top: 0.25rem;">39.18 MB total RSS</div>
         </div>

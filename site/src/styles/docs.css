@@ -26,6 +26,16 @@
   transition: background-color 180ms ease, color 180ms ease;
 }
 
+.docs-error-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 260px;
+}
+
+.docs-article-stack > article.panel-surface:nth-of-type(n+4) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
 .docs-portal-shell[data-docs-theme="night"] {
   --docs-canvas: #0a0d13;
   --docs-rail: #0e121a;
@@ -636,6 +646,11 @@
   border-radius: 4px;
   max-width: 100%;
   overflow-x: auto;
+}
+
+.docs-portal-shell pre.mono code {
+  background: transparent !important;
+  color: var(--docs-code-ink) !important;
 }
 
 /* ── 4. Ctrl+K Search Modal & Ask AI Drawer ─────────────────────────────── */

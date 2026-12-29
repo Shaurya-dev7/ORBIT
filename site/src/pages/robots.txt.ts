@@ -3,41 +3,45 @@ import { SITE_URL } from "../config/site";
 
 export const prerender = true;
 
-export const GET: APIRoute = () => {
-  const origin = SITE_URL.replace(/\/+$/, "");
-  const body = `User-agent: *
-Allow: /
+const SHARED_RULES = `Allow: /
 Disallow: /app/
 Disallow: /api/
-Disallow: /404/
+Disallow: /404/`;
 
-# AI Search & Answer Engine Crawlers (explicitly permitted)
-User-agent: OAI-SearchBot
-Allow: /
+// Per RFC 9309, named User-agent groups override User-agent: *,
+// so Disallow rules MUST be repeated inside every named group.
+const AI_AND_SEARCH_BOTS = [
+  "Googlebot",
+  "Bingbot",
+  "Applebot",
+  "OAI-SearchBot",
+  "ChatGPT-User",
+  "GPTBot",
+  "Claude-SearchBot",
+  "Claude-User",
+  "ClaudeBot",
+  "Claude-Web",
+  "PerplexityBot",
+  "Perplexity-User",
+  "Google-Extended",
+  "Applebot-Extended",
+];
 
-User-agent: ChatGPT-User
-Allow: /
+export const GET: APIRoute = () => {
+  const origin = SITE_URL.replace(/\/+$/, "");
+  const namedBlocks = AI_AND_SEARCH_BOTS.map(
+    (bot) => `User-agent: ${bot}\n${SHARED_RULES}`,
+  ).join("\n\n");
 
-User-agent: ClaudeBot
-Allow: /
+  const body = `User-agent: *
+${SHARED_RULES}
 
-User-agent: Claude-SearchBot
-Allow: /
-
-User-agent: Claude-User
-Allow: /
-
-User-agent: Claude-Web
-Allow: /
-
-User-agent: PerplexityBot
-Allow: /
-
-User-agent: Google-Extended
-Allow: /
+# Explicit Search, Answer Engine & AI Retrieval Crawler Policy (RFC 9309)
+${namedBlocks}
 
 Sitemap: ${origin}/sitemap-index.xml
 # LLMs-Txt: ${origin}/llms.txt
+# LLMs-Full-Txt: ${origin}/llms-full.txt
 `;
 
   return new Response(body, {

@@ -8,6 +8,7 @@ import {
   PUBLIC_SITE_CONFIG_URL,
   SITE_URL,
 } from "../config/site";
+import { SEO_REGISTRY } from "../data/seo-registry";
 
 export interface BreadcrumbItem {
   name: string;
@@ -36,6 +37,9 @@ const {
   extraGraphNodes = [],
 } = Astro.props;
 
+const seoEntry = SEO_REGISTRY[path];
+const effectiveTitle = seoEntry?.title ?? title;
+const effectiveDescription = seoEntry?.description ?? description;
 const canonicalUrl = new URL(path, SITE_URL).toString();
 const ogImageUrl = new URL("/og-image.png", SITE_URL).toString();
 const orgId = new URL("/#organization", SITE_URL).toString();
@@ -90,8 +94,9 @@ const graph: Record<string, unknown>[] = [
     "@type": "WebPage",
     "@id": canonicalUrl,
     url: canonicalUrl,
-    name: title,
-    description,
+    name: effectiveTitle,
+    description: effectiveDescription,
+    ...(seoEntry ? { dateModified: seoEntry.lastModified, keywords: [seoEntry.primaryKeyword, ...seoEntry.secondaryKeywords].join(", ") } : {}),
     isPartOf: { "@id": siteId },
   },
 ];
@@ -123,9 +128,9 @@ const jsonLd = JSON.stringify({
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>{title}</title>
+    <title>{effectiveTitle}</title>
     <script is:inline src="/theme-init.js"></script>
-    <meta name="description" content={description} />
+    <meta name="description" content={effectiveDescription} />
     <link rel="canonical" href={canonicalUrl} />
     <meta name="theme-color" content="#0A0D13" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -137,19 +142,20 @@ const jsonLd = JSON.stringify({
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="ORBIT" />
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
+    <meta property="og:title" content={effectiveTitle} />
+    <meta property="og:description" content={effectiveDescription} />
     <meta property="og:url" content={canonicalUrl} />
     <meta property="og:image" content={ogImageUrl} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
 
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content={title} />
-    <meta name="twitter:description" content={description} />
+    <meta name="twitter:title" content={effectiveTitle} />
+    <meta name="twitter:description" content={effectiveDescription} />
     <meta name="twitter:image" content={ogImageUrl} />
 
     <script type="application/ld+json" set:html={jsonLd} />
+    <slot name="head" />
   </head>
   <body class={hasAlpineHeader ? "has-alpine-header" : ""} data-orbit-api-base={publicApiBase}>
     <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -392,16 +398,21 @@ const jsonLd = JSON.stringify({
         el.addEventListener("focus", trigger, { passive: true, once: true });
       };
       document.querySelectorAll('a[href^="/app/"]').forEach(bindPrefetch);
+      // Skip /app/ prefetch and remote site-config fetch on standalone localhost preview
+      // to avoid spurious 404 console errors when the Cloud Worker is not mounted.
+      const isLocalPreview = /^(127\.0\.0\.1|localhost)$/i.test(window.location.hostname);
       const idleWarm = () => {
-        prefetchDoc("/app/");
-        prefetchDoc("/app/docs");
+        if (!isLocalPreview) {
+          prefetchDoc("/app/");
+          prefetchDoc("/app/docs");
+        }
       };
       if (typeof window.requestIdleCallback === "function") {
         window.requestIdleCallback(idleWarm, { timeout: 2500 });
       } else {
         globalThis.setTimeout(idleWarm, 1800);
       }
-      if (apiBase) {
+      if (apiBase && !isLocalPreview) {
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 3000);
         fetch(`${apiBase}/api/public/site-config`, { signal: controller.signal })
