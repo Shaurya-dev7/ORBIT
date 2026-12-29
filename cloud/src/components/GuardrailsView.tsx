@@ -1,8 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { Check, ShieldCheck } from "lucide-react";
+import { Check, Info, ShieldCheck, X } from "lucide-react";
+import {
+  COMPLIANCE_EXPLAINERS,
+  COMPLIANCE_PRESETS,
+  COMPLIANCE_PRESET_MAP,
+  normalizePiiMode,
+  normalizePiiPreset,
+  type PiiModeId,
+  type PiiPresetId,
+} from "../lib/complianceCatalog";
 
-export type PiiPresetId = "dpdp" | "gdpr" | "hipaa" | "all";
-export type PiiModeId = "mask" | "refuse";
+export type { PiiPresetId, PiiModeId };
 
 export interface GuardrailsViewProps {
   initialPreset: string;
@@ -19,49 +27,12 @@ export interface GuardrailsViewProps {
   onOpenProjects: () => void;
 }
 
-const PRESETS: Array<{
-  id: PiiPresetId;
-  title: string;
-  description: string;
-}> = [
-  {
-    id: "dpdp",
-    title: "India DPDP",
-    description: "Aadhaar, PAN, Indian phone numbers & personal identifiers.",
-  },
-  {
-    id: "gdpr",
-    title: "EU GDPR",
-    description: "EU emails, IBANs, national IDs, IP addresses & personal data.",
-  },
-  {
-    id: "hipaa",
-    title: "US HIPAA",
-    description: "SSNs, MRNs, patient names & clinical PHI.",
-  },
-  {
-    id: "all",
-    title: "Strict All",
-    description: "Combines DPDP, GDPR, HIPAA + API keys & private credentials.",
-  },
-];
-
 const CAP_PRESETS = [
   { label: "No cap", value: "" },
   { label: "$10", value: "10" },
   { label: "$25", value: "25" },
   { label: "$100", value: "100" },
 ];
-
-function normalizePreset(v: string): PiiPresetId {
-  const s = v.toLowerCase();
-  if (s === "gdpr" || s === "hipaa" || s === "all" || s === "dpdp") return s;
-  return "dpdp";
-}
-
-function normalizeMode(v: string): PiiModeId {
-  return v.toLowerCase() === "refuse" || v.toLowerCase() === "block" ? "refuse" : "mask";
-}
 
 export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
   initialPreset,
@@ -72,18 +43,19 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
   onSave,
   onOpenProjects,
 }) => {
-  const [preset, setPreset] = useState<PiiPresetId>(() => normalizePreset(initialPreset));
-  const [mode, setMode] = useState<PiiModeId>(() => normalizeMode(initialMode));
+  const [preset, setPreset] = useState<PiiPresetId>(() => normalizePiiPreset(initialPreset));
+  const [mode, setMode] = useState<PiiModeId>(() => normalizePiiMode(initialMode));
   const [dailyCap, setDailyCap] = useState(initialDailyCapUsd);
   const [loopHealing, setLoopHealing] = useState(initialLoopHealing);
+  const [inspectedPresetId, setInspectedPresetId] = useState<PiiPresetId | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
-    setPreset(normalizePreset(initialPreset));
+    setPreset(normalizePiiPreset(initialPreset));
   }, [initialPreset]);
 
   useEffect(() => {
-    setMode(normalizeMode(initialMode));
+    setMode(normalizePiiMode(initialMode));
   }, [initialMode]);
 
   useEffect(() => {
@@ -94,10 +66,11 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
     setLoopHealing(initialLoopHealing);
   }, [initialLoopHealing]);
 
-  const activePresetTitle = PRESETS.find((p) => p.id === preset)?.title ?? "India DPDP";
+  const activePresetTitle = COMPLIANCE_PRESET_MAP[preset]?.title ?? "India DPDP";
+  const inspectedPreset = inspectedPresetId ? COMPLIANCE_PRESET_MAP[inspectedPresetId] : null;
   const isDirty =
-    preset !== normalizePreset(initialPreset) ||
-    mode !== normalizeMode(initialMode) ||
+    preset !== normalizePiiPreset(initialPreset) ||
+    mode !== normalizePiiMode(initialMode) ||
     dailyCap.trim() !== initialDailyCapUsd.trim() ||
     loopHealing !== initialLoopHealing;
 
@@ -119,7 +92,16 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
       {/* Clean Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
         <div>
-          <h1 style={{ margin: 0, fontSize: "1.55rem", fontWeight: 650, letterSpacing: "-0.02em", color: "var(--ink-primary)" }}>
+          <h1
+            style={{
+              margin: 0,
+              fontFamily: "var(--font-serif)",
+              fontSize: "clamp(1.65rem, 2.6vw, 2.05rem)",
+              fontWeight: 600,
+              letterSpacing: "-0.02em",
+              color: "var(--ink-primary)",
+            }}
+          >
             Guardrails
           </h1>
           <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--ink-secondary)" }}>
@@ -137,8 +119,8 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
             fontSize: 12,
             fontWeight: 500,
             color: "var(--accent-brand)",
-            background: "rgba(229, 169, 92, 0.12)",
-            border: "1px solid rgba(229, 169, 92, 0.3)",
+            background: "var(--accent-brand-soft)",
+            border: "1px solid var(--accent-brand-border)",
           }}
         >
           <ShieldCheck size={13} aria-hidden="true" />
@@ -148,13 +130,22 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
 
       {/* 4 Selectable 2x2 Compliance Cards */}
       <section className="acct-card" style={{ padding: "20px 22px", display: "grid", gap: 14 }}>
-        <div>
-          <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--ink-primary)" }}>
-            Compliance preset
-          </h2>
-          <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--ink-muted)" }}>
-            Choose which sensitive identifiers are detected on inbound prompts and outbound streams.
-          </p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
+          <div>
+            <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, color: "var(--ink-primary)" }}>
+              Compliance preset
+            </h2>
+            <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--ink-muted)" }}>
+              Choose which sensitive identifiers are detected on inbound prompts and outbound streams.
+            </p>
+          </div>
+          <a
+            href="/app/docs#compliance"
+            className="proj-inline-link"
+            style={{ fontSize: 12.5 }}
+          >
+            Read full Compliance &amp; PII guide in Docs
+          </a>
         </div>
 
         <div
@@ -162,18 +153,28 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
           aria-label="Compliance preset"
           style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}
         >
-          {PRESETS.map((p) => {
+          {COMPLIANCE_PRESETS.map((p) => {
             const active = preset === p.id;
+            const inspecting = inspectedPresetId === p.id;
             return (
-              <button
+              <div
                 key={p.id}
-                type="button"
                 role="radio"
+                tabIndex={busy ? -1 : 0}
                 aria-checked={active}
-                disabled={busy}
+                aria-disabled={busy}
                 onClick={() => {
+                  if (busy) return;
                   setPreset(p.id);
                   setSavedNotice(false);
+                }}
+                onKeyDown={(e) => {
+                  if (busy) return;
+                  if (e.key === " " || e.key === "Enter") {
+                    e.preventDefault();
+                    setPreset(p.id);
+                    setSavedNotice(false);
+                  }
                 }}
                 style={{
                   textAlign: "left",
@@ -182,10 +183,10 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
                   background: active ? "var(--accent-brand-soft)" : "var(--bg-elevated)",
                   border: active
                     ? "1px solid var(--accent-brand)"
-                    : "1px solid rgba(244, 234, 213, 0.1)",
+                    : "1px solid var(--border-hairline)",
                   cursor: busy ? "not-allowed" : "pointer",
                   display: "grid",
-                  gap: 6,
+                  gap: 8,
                   transition: "border-color 140ms ease, background-color 140ms ease",
                 }}
               >
@@ -193,28 +194,158 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
                   <span style={{ fontSize: 14, fontWeight: 600, color: "var(--ink-primary)" }}>
                     {p.title}
                   </span>
-                  {active && (
-                    <span
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    {active && (
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 4,
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: "var(--accent-brand)",
+                        }}
+                      >
+                        <Check size={13} aria-hidden="true" /> Selected
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`Learn more about ${p.title}`}
+                      aria-expanded={inspecting}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInspectedPresetId((cur) => (cur === p.id ? null : p.id));
+                      }}
                       style={{
                         display: "inline-flex",
                         alignItems: "center",
                         gap: 4,
+                        padding: "2px 7px",
+                        borderRadius: 999,
+                        border: inspecting
+                          ? "1px solid var(--accent-brand-border)"
+                          : "1px solid var(--border-hairline)",
+                        background: inspecting ? "var(--accent-brand-soft)" : "transparent",
+                        color: inspecting ? "var(--ink-primary)" : "var(--ink-muted)",
                         fontSize: 11,
-                        fontWeight: 600,
-                        color: "var(--accent-brand)",
+                        fontWeight: 500,
+                        cursor: "pointer",
                       }}
                     >
-                      <Check size={13} aria-hidden="true" /> Selected
-                    </span>
-                  )}
+                      <Info size={11} aria-hidden="true" />
+                      Learn more
+                    </button>
+                  </div>
                 </div>
                 <span style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
-                  {p.description}
+                  {p.summary}
                 </span>
-              </button>
+                <span className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
+                  {p.jurisdiction}
+                </span>
+              </div>
             );
           })}
         </div>
+
+        {/* Inline Preset Detail Drawer */}
+        {inspectedPreset && (
+          <div
+            data-testid="compliance-preset-detail"
+            style={{
+              padding: "16px 18px",
+              borderRadius: 10,
+              background: "var(--glass-bg, var(--bg-inset))",
+              border: "1px solid var(--accent-brand-border)",
+              display: "grid",
+              gap: 12,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: "var(--ink-primary)" }}>
+                  {inspectedPreset.title}
+                </div>
+                <div className="mono" style={{ fontSize: 11.5, color: "var(--accent-brand)", marginTop: 2 }}>
+                  {inspectedPreset.lawTitle}
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close compliance details"
+                onClick={() => setInspectedPresetId(null)}
+                style={{
+                  background: "transparent",
+                  border: 0,
+                  color: "var(--ink-muted)",
+                  cursor: "pointer",
+                  padding: 4,
+                }}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gap: 4 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-primary)" }}>
+                Who needs it
+              </div>
+              <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, color: "var(--ink-secondary)" }}>
+                {inspectedPreset.whoNeedsIt}
+              </p>
+            </div>
+
+            <div style={{ display: "grid", gap: 6 }}>
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--ink-primary)" }}>
+                What gets detected &amp; masked
+              </div>
+              <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 3, fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                {inspectedPreset.whatDetected.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                gap: 10,
+              }}
+            >
+              <div style={{ padding: "10px 12px", borderRadius: 8, background: "var(--bg-code)", border: "1px solid var(--bg-code-border)" }}>
+                <div className="mono" style={{ fontSize: 10.5, color: "var(--status-danger)", marginBottom: 4 }}>
+                  BEFORE (RAW INPUT)
+                </div>
+                <code className="mono" style={{ fontSize: 11.5, color: "var(--bg-code-ink)", wordBreak: "break-word" }}>
+                  {inspectedPreset.exampleBefore}
+                </code>
+              </div>
+              <div style={{ padding: "10px 12px", borderRadius: 8, background: "var(--bg-code)", border: "1px solid var(--bg-code-border)" }}>
+                <div className="mono" style={{ fontSize: 10.5, color: "var(--status-ok)", marginBottom: 4 }}>
+                  AFTER (ORBIT MASKED)
+                </div>
+                <code className="mono" style={{ fontSize: 11.5, color: "var(--bg-code-ink)", wordBreak: "break-word" }}>
+                  {inspectedPreset.exampleAfter}
+                </code>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <span style={{ fontSize: 11.5, color: "var(--ink-muted)" }}>
+                {COMPLIANCE_EXPLAINERS.disclaimer}
+              </span>
+              <a
+                href="/app/docs#compliance"
+                className="proj-inline-link"
+                style={{ fontSize: 12.5, whiteSpace: "nowrap" }}
+              >
+                Read full Compliance &amp; PII guide in Docs
+              </a>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Enforcement Mode & Spend Controls */}
@@ -251,8 +382,8 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
           </div>
           <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-muted)" }}>
             {mode === "mask"
-              ? "Detected PII is tokenized before calling upstream providers and restored safely on exit."
-              : "Requests containing detected PII are rejected immediately with HTTP 422 before calling any provider."}
+              ? COMPLIANCE_EXPLAINERS.maskVsBlock.mask
+              : COMPLIANCE_EXPLAINERS.maskVsBlock.block}
           </p>
         </div>
 
@@ -323,7 +454,7 @@ export const GuardrailsView: React.FC<GuardrailsViewProps> = ({
               4-tier loop self-healing
             </div>
             <div style={{ fontSize: 12.5, color: "var(--ink-muted)", marginTop: 2 }}>
-              Detects repeated identical tool/LLM bursts, nudges oscillating agents, and pauses runaway loops to protect your credits.
+              {COMPLIANCE_EXPLAINERS.loopHealing}
             </div>
           </div>
         </label>

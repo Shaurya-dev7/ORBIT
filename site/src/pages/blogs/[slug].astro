@@ -57,7 +57,7 @@ const extraGraphNodes = [
     subtitle={post.summary}
   />
 
-  <section class="section-band">
+  <section class="section-band blog-article-band">
     <div class="container">
       <div class="article-layout">
         <!-- Sticky Desktop TOC / Collapsible Mobile TOC -->
@@ -198,13 +198,29 @@ const extraGraphNodes = [
       align-items: start;
     }
 
+    :global(:root[data-theme="dark"]) .blog-article-band {
+      background-color: #040907;
+      background-image:
+        radial-gradient(64% 52% at 14% 8%, rgba(16, 185, 129, 0.14), transparent 62%),
+        radial-gradient(48% 42% at 88% 12%, rgba(20, 83, 62, 0.22), transparent 60%),
+        radial-gradient(56% 48% at 50% 96%, rgba(16, 185, 129, 0.08), transparent 64%);
+      background-attachment: fixed;
+    }
+
     .article-toc-desktop {
       position: sticky;
       top: 6rem;
       padding: 1.15rem;
       border: 1px solid var(--border-hairline);
-      border-radius: 8px;
+      border-radius: 10px;
       background: var(--bg-alabaster);
+    }
+
+    :global(:root[data-theme="dark"]) .article-toc-desktop {
+      background: rgba(12, 26, 20, 0.56);
+      border-color: rgba(244, 239, 230, 0.1);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
     }
 
     .article-toc-links {

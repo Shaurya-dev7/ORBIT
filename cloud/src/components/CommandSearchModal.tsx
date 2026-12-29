@@ -56,13 +56,19 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) {
       setQuery("");
       setActiveIdx(0);
+      if (prevFocusRef.current) {
+        prevFocusRef.current.focus();
+        prevFocusRef.current = null;
+      }
       return;
     }
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 10);
     return () => window.clearTimeout(timer);
   }, [open]);

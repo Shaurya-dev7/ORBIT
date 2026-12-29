@@ -26,7 +26,10 @@ import {
   ProjectDetailView,
   type ProjectDetailTab,
   type ProjectMemoryItem,
+  type ProjectUpdatePayload,
 } from "./ProjectDetailView";
+import type { ProjectConnectionTestResult } from "./ProjectKeysPanel";
+import type { GatewayRunRecord } from "../lib/consoleApi";
 
 export interface ProjectsDirectoryViewProps {
   summary: ConsoleSummary | null;
@@ -43,16 +46,13 @@ export interface ProjectsDirectoryViewProps {
   }) => Promise<ConsoleProject | void>;
   onUpdateProject: (
     projectId: string,
-    payload: {
-      name?: string;
-      daily_budget_nano_usd?: number | null;
-      protection_enabled?: boolean;
-      default_model?: string | null;
-      pinned_provider_key_ids?: string[] | null;
-      status?: "active" | "paused";
-    },
+    payload: ProjectUpdatePayload,
   ) => Promise<void>;
   onDeleteProject: (projectId: string, force?: boolean) => Promise<void>;
+  onTestConnection?: (projectId: string) => Promise<ProjectConnectionTestResult>;
+  onLoadGatewayRuns?: (projectId: string) => Promise<GatewayRunRecord[]>;
+  onOpenLiveRuns?: () => void;
+  workspaceGuardrailLabel?: string;
   onGenerateKey: (projectId: string, name: string) => Promise<void | { plaintext_key?: string }>;
   onRevealKey: (keyId: string) => Promise<string>;
   onRevokeKey: (keyId: string) => Promise<void>;
@@ -90,6 +90,10 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
   onCreateProject,
   onUpdateProject,
   onDeleteProject,
+  onTestConnection,
+  onLoadGatewayRuns,
+  onOpenLiveRuns,
+  workspaceGuardrailLabel,
   onGenerateKey,
   onRevealKey,
   onRevokeKey,
@@ -176,6 +180,10 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
         onDeleteMemoryKey={onDeleteMemoryKey}
         onClearMemory={onClearMemory}
         onLoadLogs={onLoadLogs}
+        onTestConnection={onTestConnection}
+        onLoadGatewayRuns={onLoadGatewayRuns}
+        onOpenLiveRuns={onOpenLiveRuns}
+        workspaceGuardrailLabel={workspaceGuardrailLabel}
         onUpdateProject={onUpdateProject}
         onDeleteProject={async (pid, force) => {
           await onDeleteProject(pid, force);
@@ -270,6 +278,36 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
     }
   };
 
+  const statusCounts = useMemo(() => {
+    let active = 0;
+    let paused = 0;
+    for (const p of projects) {
+      if (p.status === "paused") paused += 1;
+      else active += 1;
+    }
+    return { all: projects.length, active, paused };
+  }, [projects]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      const sel = selectedProjectId
+        ? projects.find((p) => p.project_id === selectedProjectId) ?? null
+        : null;
+      if (sel) {
+        url.searchParams.set("project", sel.slug);
+        url.searchParams.set("tab", selectedTab);
+      } else {
+        url.searchParams.delete("project");
+        url.searchParams.delete("tab");
+      }
+      window.history.replaceState({}, "", url.toString());
+    } catch {
+      // ignore history errors
+    }
+  }, [selectedProjectId, selectedTab, projects]);
+
   const deleteActiveKeys = deleteTarget
     ? activeKeyCountByProject[deleteTarget.project_id] ?? 0
     : 0;
@@ -290,16 +328,18 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
           <h1
             style={{
               margin: 0,
-              fontSize: "1.35rem",
+              fontFamily: "var(--font-serif)",
+              fontSize: "clamp(1.75rem, 2.8vw, 2.15rem)",
               fontWeight: 600,
               color: "var(--ink-primary)",
-              letterSpacing: "-0.015em",
+              letterSpacing: "-0.02em",
+              lineHeight: 1.1,
             }}
           >
             Projects
           </h1>
-          <p style={{ margin: "0.2rem 0 0", fontSize: "0.83rem", color: "var(--ink-secondary)" }}>
-            Isolate API keys, spend caps, routing rules, and memory per app.
+          <p style={{ margin: "0.25rem 0 0", fontSize: "0.84rem", color: "var(--ink-secondary)" }}>
+            Isolate agent API keys, routing policies, spend ceilings, and project memory.
           </p>
         </div>
 
@@ -363,7 +403,7 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
             />
           </div>
 
-          <div className="dash-seg-group" role="group" aria-label="Filter by project status">
+          <div className="dash-seg-group" role="tablist" aria-label="Filter by project status">
             {(
               [
                 ["all", "All"],
@@ -374,11 +414,15 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
               <button
                 key={val}
                 type="button"
+                role="tab"
                 className={`dash-seg-btn ${statusFilter === val ? "is-active" : ""}`}
-                aria-pressed={statusFilter === val}
+                aria-selected={statusFilter === val}
                 onClick={() => setStatusFilter(val)}
               >
-                {label}
+                <span>{label}</span>{" "}
+                <span className="mono" style={{ opacity: 0.72, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
+                  {statusCounts[val]}
+                </span>
               </button>
             ))}
           </div>
@@ -416,7 +460,7 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
               ? "Create your first project to generate a scoped API key, set optional spend caps, and isolate agent memory."
               : "Try clearing the search query or switching the status filter."}
           </div>
-          {projects.length === 0 && (
+          {projects.length === 0 ? (
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
@@ -424,6 +468,18 @@ export const ProjectsDirectoryView: React.FC<ProjectsDirectoryViewProps> = ({
               style={{ marginTop: "0.4rem", minHeight: 34, fontSize: "0.8rem" }}
             >
               <Plus size={14} /> New project
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setSearch("");
+                setStatusFilter("all");
+              }}
+              className="btn"
+              style={{ marginTop: "0.4rem", minHeight: 34, fontSize: "0.8rem" }}
+            >
+              Reset filters
             </button>
           )}
         </div>

@@ -1,6 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  BookOpen,
   Check,
   Copy,
   Cpu,
@@ -10,11 +9,16 @@ import {
   Search,
   Server,
   ShieldAlert,
+  ShieldCheck,
   Terminal,
 } from "lucide-react";
+import {
+  COMPLIANCE_EXPLAINERS,
+  COMPLIANCE_PRESETS,
+} from "../lib/complianceCatalog";
+import { CloudTopHeader } from "./CloudTopHeader";
 import { OrbitB2BFooter } from "./OrbitB2BFooter";
 import { TechIcon } from "./TechIcons";
-import { ThemeToggle } from "./ThemeToggle";
 import "./OrbitCloudDocs.css";
 
 interface OrbitCloudDocsProps {
@@ -26,6 +30,7 @@ interface OrbitCloudDocsProps {
 }
 
 type SdkLang = "python" | "typescript" | "curl";
+type ErrorCategory = "all" | "auth" | "billing" | "recovery";
 
 const QUICKSTART_SNIPPETS: Record<SdkLang, string> = {
   python: `import os, requests
@@ -116,59 +121,127 @@ const MCP_TOOLS = [
   { name: "orbit_diagnose_error", desc: "Look up root cause and remediation for any ORBIT error code." },
 ];
 
-const ERROR_CODES = [
+interface ErrorCodeEntry {
+  status: string;
+  code: string;
+  category: Exclude<ErrorCategory, "all">;
+  tone: "danger" | "warn";
+  cause: string;
+  fix: string;
+}
+
+const ERROR_CODES: ErrorCodeEntry[] = [
   {
     status: "401",
     code: "AUTH_DENIED",
+    category: "auth",
+    tone: "danger",
     cause: "Missing or invalid Neon Auth JWT or orb_... API key.",
     fix: "Sign in again or mint a fresh scoped orb_... key in the API Keys tab.",
   },
   {
     status: "402",
     code: "TENANT_CREDITS_EXHAUSTED",
+    category: "billing",
+    tone: "danger",
     cause: "Prepaid NanoUsd balance reached $0.00 hard stop.",
     fix: "Top up a prepaid pack (INR via Razorpay/UPI or USD via Dodo) in Wallet.",
   },
   {
     status: "403",
     code: "ONBOARDING_REQUIRED",
+    category: "auth",
+    tone: "danger",
     cause: "Account has not completed Stage 2 workspace onboarding & DPDP consent.",
     fix: "Complete Workspace Onboarding in the Cloud portal before minting API keys.",
   },
   {
     status: "403",
     code: "CAPABILITY_DENIED",
+    category: "auth",
+    tone: "danger",
     cause: "Task requested a tool or network capability outside its blueprint ceiling.",
     fix: "Grant the required capability explicitly on the agent blueprint (INV-06).",
   },
   {
     status: "409",
     code: "STALE_EPOCH",
+    category: "recovery",
+    tone: "warn",
     cause: "Worker reported state with an outdated attempt_epoch after preemption.",
     fix: "Discard stale worker state; the kernel already fenced the old attempt (INV-02).",
   },
   {
     status: "409",
     code: "OUTCOME_UNKNOWN_PAUSED",
+    category: "recovery",
+    tone: "warn",
     cause: "Worker crashed while an external side effect was IN_FLIGHT.",
     fix: "Reconcile via POST /v1/effects/{id}/resolve or orbit_approve_effect (INV-05).",
   },
   {
     status: "422",
     code: "BYOK_KEY_REQUIRED",
+    category: "auth",
+    tone: "warn",
     cause: "No encrypted provider key stored for the requested upstream model.",
     fix: "Save your provider API key in the BYOK Vault tab (AES-256-GCM encrypted).",
   },
 ];
 
-const NAV_SECTIONS = [
-  { id: "quickstart", label: "Quickstart (5 min)", icon: Terminal },
-  { id: "byok", label: "BYOK Vault & Providers", icon: Lock },
-  { id: "auth", label: "API Keys & Auth", icon: KeyRound },
-  { id: "mcp", label: "MCP Server", icon: Cpu },
-  { id: "gateway", label: "HTTP Gateway", icon: Server },
-  { id: "budgets", label: "Budgets & NanoUsd", icon: CreditCard },
-  { id: "errors", label: "Error Codes", icon: ShieldAlert },
+const ERROR_FILTERS: Array<{ id: ErrorCategory; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "auth", label: "Auth & Keys" },
+  { id: "billing", label: "Billing" },
+  { id: "recovery", label: "Recovery" },
+];
+
+const NAV_GROUPS = [
+  {
+    label: "Get Started",
+    items: [{ id: "quickstart", label: "Quickstart (5 min)", icon: Terminal }],
+  },
+  {
+    label: "Architecture & Keys",
+    items: [
+      { id: "byok", label: "BYOK Vault & Providers", icon: Lock },
+      { id: "auth", label: "API Keys & Auth", icon: KeyRound },
+    ],
+  },
+  {
+    label: "Integrations & MCP",
+    items: [{ id: "mcp", label: "MCP Server", icon: Cpu }],
+  },
+  {
+    label: "API & Metering",
+    items: [
+      { id: "gateway", label: "HTTP Gateway", icon: Server },
+      { id: "budgets", label: "Budgets & NanoUsd", icon: CreditCard },
+      { id: "compliance", label: "Compliance & PII Shield", icon: ShieldCheck },
+    ],
+  },
+  {
+    label: "Troubleshooting",
+    items: [
+      { id: "errors", label: "Error Codes", icon: ShieldAlert, count: ERROR_CODES.length },
+    ],
+  },
+] as const;
+
+const SDK_CHIPS: ReadonlyArray<{
+  name: "python" | "typescript" | "rust" | "mcp" | "openai" | "anthropic" | "langgraph" | "terminal";
+  label: string;
+  target: string;
+  lang?: SdkLang;
+}> = [
+  { name: "python", label: "Python", target: "quickstart", lang: "python" },
+  { name: "typescript", label: "TypeScript", target: "quickstart", lang: "typescript" },
+  { name: "rust", label: "Rust", target: "gateway" },
+  { name: "mcp", label: "MCP", target: "mcp" },
+  { name: "openai", label: "OpenAI", target: "byok" },
+  { name: "anthropic", label: "Anthropic", target: "byok" },
+  { name: "langgraph", label: "LangGraph", target: "gateway" },
+  { name: "terminal", label: "cURL", target: "quickstart", lang: "curl" },
 ];
 
 const HASH_SECTION_MAP: Record<string, string> = {
@@ -179,6 +252,11 @@ const HASH_SECTION_MAP: Record<string, string> = {
   gateway: "gateway",
   capabilities: "gateway",
   budgets: "budgets",
+  compliance: "compliance",
+  dpdp: "compliance",
+  gdpr: "compliance",
+  hipaa: "compliance",
+  pii: "compliance",
   errors: "errors",
 };
 
@@ -190,9 +268,11 @@ export function OrbitCloudDocs({
   onOpenAuth,
 }: OrbitCloudDocsProps) {
   const [query, setQuery] = useState("");
+  const [errorCategory, setErrorCategory] = useState<ErrorCategory>("all");
   const [sdkLang, setSdkLang] = useState<SdkLang>("python");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState("quickstart");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const syncHash = () => {
@@ -209,6 +289,22 @@ export function OrbitCloudDocs({
     return () => window.removeEventListener("hashchange", syncHash);
   }, []);
 
+  useEffect(() => {
+    const handleKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (!isTyping && e.key === "/") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, []);
+
   const copyText = (id: string, text: string) => {
     if (!navigator.clipboard?.writeText) return;
     navigator.clipboard
@@ -222,15 +318,18 @@ export function OrbitCloudDocs({
 
   const filteredErrors = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return ERROR_CODES;
-    return ERROR_CODES.filter(
-      (e) =>
+    return ERROR_CODES.filter((e) => {
+      const catOk = errorCategory === "all" || e.category === errorCategory;
+      if (!catOk) return false;
+      if (!q) return true;
+      return (
         e.code.toLowerCase().includes(q) ||
         e.status.includes(q) ||
         e.cause.toLowerCase().includes(q) ||
-        e.fix.toLowerCase().includes(q),
-    );
-  }, [query]);
+        e.fix.toLowerCase().includes(q)
+      );
+    });
+  }, [query, errorCategory]);
 
   const jumpTo = (id: string) => {
     setActiveSection(id);
@@ -238,150 +337,100 @@ export function OrbitCloudDocs({
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const focusSearch = () => {
+    searchInputRef.current?.focus();
+    searchInputRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
+  const handleChipClick = (chip: (typeof SDK_CHIPS)[number]) => {
+    if (chip.lang) {
+      setSdkLang(chip.lang);
+    }
+    jumpTo(chip.target);
+  };
+
+  const ctaLabel = needsOnboarding
+    ? "Complete Profile"
+    : isAuthenticated
+      ? "Open Console"
+      : "Get Started";
+
   return (
     <div className="ocd-page">
-      <div className="ocd-header">
-        <header className="ocd-nav">
-          <div className="ocd-nav-left">
-            <button type="button" className="ocd-brand" onClick={onBackHome}>
-              <span className="ocd-brand-mark" aria-hidden="true">
-                <Lock size={15} strokeWidth={1.75} />
-              </span>
-              <span>ORBIT</span>
-            </button>
-          </div>
+      <CloudTopHeader
+        siteBaseUrl={siteBaseUrl}
+        active="docs"
+        onGoHome={onBackHome}
+        onOpenDocs={() => jumpTo("quickstart")}
+        onSearchClick={focusSearch}
+        ctaLabel={ctaLabel}
+        onCtaClick={() => onOpenAuth("signup")}
+      />
+      <div className="cloud-top-header-spacer" aria-hidden="true" />
 
-          <nav className="ocd-nav-center" aria-label="Primary site navigation">
-            <a href={`${siteBaseUrl}/`} className="ocd-nav-link">
-              Platform
-            </a>
-            <button type="button" className="ocd-nav-link is-active" aria-current="page">
-              Docs
-            </button>
-            <a href={`${siteBaseUrl}/pricing/`} className="ocd-nav-link">
-              Pricing
-            </a>
-            <a href="/app/use-cases" className="ocd-nav-link">
-              Use Cases
-            </a>
-            <a href={`${siteBaseUrl}/blogs/`} className="ocd-nav-link">
-              Resources
-            </a>
-          </nav>
-
-          <div className="ocd-nav-right">
-            <ThemeToggle />
-            <button type="button" className="ocd-nav-cta" onClick={() => onOpenAuth("signup")}>
-              <span>
-                {needsOnboarding
-                  ? "Complete Profile"
-                  : isAuthenticated
-                    ? "Open Console"
-                    : "Get Started"}
-              </span>
-            </button>
-          </div>
-        </header>
-
-        <div className="ocd-subbar" role="navigation" aria-label="Documentation sections">
-          <div className="ocd-subbar-links">
-            {NAV_SECTIONS.slice(0, 5).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`ocd-nav-link${activeSection === item.id ? " is-active" : ""}`}
-                style={{ fontSize: 12.5, padding: "4px 10px" }}
-                onClick={() => jumpTo(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="ocd-nav-link"
-            style={{ fontSize: 12.5, padding: "4px 10px" }}
-            onClick={() => jumpTo("errors")}
-          >
-            Errors ({ERROR_CODES.length})
-          </button>
-        </div>
-
-        <section className="ocd-hero">
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(126px, 1fr))", gap: 10, marginBottom: 20 }}>
-            {(
-              [
-                { name: "python", label: "Python", target: "quickstart" },
-                { name: "typescript", label: "TypeScript", target: "quickstart" },
-                { name: "rust", label: "Rust", target: "gateway" },
-                { name: "mcp", label: "MCP", target: "mcp" },
-                { name: "openai", label: "OpenAI", target: "byok" },
-                { name: "anthropic", label: "Anthropic", target: "byok" },
-                { name: "langgraph", label: "LangGraph", target: "gateway" },
-                { name: "terminal", label: "cURL", target: "quickstart" },
-              ] as const
-            ).map((item) => (
-              <button
-                key={item.name}
-                type="button"
-                className="ocd-tech-card"
-                onClick={() => jumpTo(item.target)}
-              >
-                <span className="orbit-tech-icon-wrap">
-                  <TechIcon name={item.name} size={18} />
-                </span>
-                <span style={{ fontSize: 13, fontWeight: 600, color: "var(--ink-primary)" }}>
-                  {item.label}
-                </span>
-              </button>
-            ))}
-          </div>
-          <span className="ocd-badge">
-            <BookOpen size={12} strokeWidth={1.75} aria-hidden="true" />
-            <span>ORBIT Cloud Documentation · {ERROR_CODES.length} error references</span>
-          </span>
-          <h1 className="ocd-h1">Developer &amp; Operator Guide</h1>
-          <p className="ocd-sub">
-            Configure per-tenant AES-256-GCM BYOK keys, mint scoped orb_... tokens, connect AI IDEs via Streamable HTTP MCP, and enforce zero-overshoot NanoUsd budgets.
-          </p>
-          <div className="ocd-search-wrap">
-            <Search size={16} className="ocd-search-icon" aria-hidden="true" />
+      <div className="ocd-shell">
+        <aside className="ocd-sidebar" aria-label="Documentation navigation">
+          <div className="ocd-search-field">
+            <Search size={14} className="ocd-search-glyph" aria-hidden="true" />
             <input
+              ref={searchInputRef}
               type="search"
               className="ocd-search-input"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter error codes, status (e.g. 402, BYOK, STALE_EPOCH)..."
-              aria-label="Filter documentation error codes"
+              onChange={(e) => {
+                const next = e.target.value;
+                setQuery(next);
+                const q = next.trim().toLowerCase();
+                if (!q) return;
+                const matchesCompliance = COMPLIANCE_PRESETS.some(
+                  (p) =>
+                    p.title.toLowerCase().includes(q) ||
+                    p.keywords.some((kw) => kw.includes(q) || q.includes(kw)),
+                );
+                if (matchesCompliance) {
+                  setActiveSection("compliance");
+                  document.getElementById("doc-compliance")?.scrollIntoView({ behavior: "smooth", block: "start" });
+                } else {
+                  setActiveSection("errors");
+                }
+              }}
+              placeholder="Search errors, status…"
+              aria-label="Search documentation error codes"
             />
+            <kbd className="ocd-search-kbd" aria-hidden="true">/</kbd>
           </div>
-        </section>
-      </div>
 
-      <main className="ocd-shell">
-        <aside className="ocd-sidebar" aria-label="Documentation sections">
-          <nav className="ocd-toc">
-            <span className="ocd-toc-label">On this page</span>
-            {NAV_SECTIONS.map((sec) => {
-              const Icon = sec.icon;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  className={`ocd-toc-link${activeSection === sec.id ? " is-active" : ""}`}
-                  onClick={() => jumpTo(sec.id)}
-                >
-                  <Icon size={15} aria-hidden="true" />
-                  <span>{sec.label}</span>
-                </button>
-              );
-            })}
+          <nav className="ocd-toc" aria-label="Documentation sections">
+            {NAV_GROUPS.map((group) => (
+              <div key={group.label} className="ocd-toc-group">
+                <span className="ocd-toc-label">{group.label}</span>
+                {group.items.map((sec) => {
+                  const Icon = sec.icon;
+                  const count = "count" in sec ? sec.count : undefined;
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      className={`ocd-toc-link${activeSection === sec.id ? " is-active" : ""}`}
+                      aria-current={activeSection === sec.id ? "true" : undefined}
+                      onClick={() => jumpTo(sec.id)}
+                    >
+                      <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+                      <span className="ocd-toc-link-text">{sec.label}</span>
+                      {count !== undefined && (
+                        <span className="ocd-toc-badge">{count}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </nav>
 
           <div className="ocd-side-cta">
             <h3>Ready to run agents?</h3>
             <p>
-              Sign in with Neon Auth, encrypt your first provider key, and mint a scoped orb_... key in under 2 minutes.
+              Encrypt your first provider key and mint a scoped orb_... key in under 2 minutes.
             </p>
             <button type="button" className="ocd-side-btn" onClick={() => onOpenAuth("signup")}>
               <span>Launch Workspace</span>
@@ -389,9 +438,36 @@ export function OrbitCloudDocs({
           </div>
         </aside>
 
-        <div className="ocd-content">
-          {/* 1. Quickstart */}
-          <section id="doc-quickstart" className="ocd-card">
+        <main className="ocd-main">
+          <header className="ocd-hero">
+            <span className="ocd-eyebrow">
+              ORBIT Cloud Documentation · {ERROR_CODES.length} error references
+            </span>
+            <h1 className="ocd-h1">Developer &amp; Operator Guide</h1>
+            <p className="ocd-sub">
+              Configure per-tenant AES-256-GCM BYOK keys, mint scoped orb_... tokens, connect AI IDEs via Streamable HTTP MCP, and enforce zero-overshoot NanoUsd budgets.
+            </p>
+
+            <div className="ocd-sdk-bar" role="group" aria-label="SDK and integration shortcuts">
+              {SDK_CHIPS.map((chip) => {
+                const isLangActive = chip.lang !== undefined && sdkLang === chip.lang;
+                return (
+                  <button
+                    key={chip.name}
+                    type="button"
+                    className={`ocd-sdk-chip${isLangActive ? " is-active" : ""}`}
+                    onClick={() => handleChipClick(chip)}
+                  >
+                    <TechIcon name={chip.name} size={15} />
+                    <span>{chip.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </header>
+
+          {/* 01. Quickstart */}
+          <section id="doc-quickstart" className="ocd-section">
             <span className="ocd-section-eyebrow">01 · Quickstart</span>
             <h2>First Governed Call in 5 Minutes</h2>
             <p>
@@ -452,8 +528,8 @@ export function OrbitCloudDocs({
             </div>
           </section>
 
-          {/* 2. BYOK Vault */}
-          <section id="doc-byok" className="ocd-card">
+          {/* 02. BYOK Vault */}
+          <section id="doc-byok" className="ocd-section">
             <span className="ocd-section-eyebrow">02 · Zero-Knowledge Vault</span>
             <h2>BYOK Encryption &amp; 24 Provider Presets</h2>
             <p>
@@ -468,23 +544,23 @@ export function OrbitCloudDocs({
             </div>
           </section>
 
-          {/* 3. API Keys & Auth */}
-          <section id="doc-auth" className="ocd-card">
+          {/* 03. API Keys & Auth */}
+          <section id="doc-auth" className="ocd-section">
             <span className="ocd-section-eyebrow">03 · Identity &amp; Isolation</span>
             <h2>API Keys &amp; Onboarding Gate</h2>
             <p>
               User sessions authenticate via Neon Managed Better Auth JWTs. Programmatic clients authenticate with tenant-scoped <code>orb_...</code> API keys passed via <code>Authorization: Bearer orb_...</code> or <code>X-Orbit-Api-Key</code>.
             </p>
             <div className="ocd-callout">
-              <ShieldAlert size={17} className="ocd-callout-icon" aria-hidden="true" />
+              <ShieldAlert size={16} className="ocd-callout-icon" aria-hidden="true" />
               <div>
                 <strong>One-Time Reveal:</strong> Plaintext <code>orb_...</code> tokens are shown only once at creation time. Store them in <code>$ORBIT_API_KEY</code> and never commit raw keys to Git.
               </div>
             </div>
           </section>
 
-          {/* 4. MCP Server */}
-          <section id="doc-mcp" className="ocd-card">
+          {/* 04. MCP Server */}
+          <section id="doc-mcp" className="ocd-section">
             <span className="ocd-section-eyebrow">04 · Streamable HTTP MCP</span>
             <h2>Connect Claude, Cursor, or Windsurf</h2>
             <p>
@@ -529,8 +605,8 @@ export function OrbitCloudDocs({
             </div>
           </section>
 
-          {/* 5. HTTP Gateway */}
-          <section id="doc-gateway" className="ocd-card">
+          {/* 05. HTTP Gateway */}
+          <section id="doc-gateway" className="ocd-section">
             <span className="ocd-section-eyebrow">05 · Control Plane API</span>
             <h2>Core HTTP v1 Endpoints</h2>
             <div className="ocd-table-wrap">
@@ -571,8 +647,8 @@ export function OrbitCloudDocs({
             </div>
           </section>
 
-          {/* 6. Budgets & NanoUsd */}
-          <section id="doc-budgets" className="ocd-card">
+          {/* 06. Budgets & NanoUsd */}
+          <section id="doc-budgets" className="ocd-section">
             <span className="ocd-section-eyebrow">06 · Metering &amp; Billing</span>
             <h2>Atomic NanoUsd Budgets &amp; Rates</h2>
             <p>
@@ -621,13 +697,134 @@ export function OrbitCloudDocs({
             </div>
           </section>
 
-          {/* 7. Error Codes */}
-          <section id="doc-errors" className="ocd-card">
+          {/* 06. Compliance & PII Shield */}
+          <section id="doc-compliance" className="ocd-section">
+            <span className="ocd-section-eyebrow">06 · Compliance &amp; PII Shield</span>
+            <h2>India DPDP, EU GDPR, US HIPAA &amp; Strict All</h2>
+            <p>
+              Choose a compliance preset per workspace or override per project. ORBIT enforces technical PII detection and masking before prompts leave the kernel and across live streamed responses.
+            </p>
+
+            <div className="ocd-table-wrap" style={{ marginBottom: 24 }}>
+              <table className="ocd-table">
+                <thead>
+                  <tr>
+                    <th>Preset</th>
+                    <th>Jurisdiction / Law</th>
+                    <th>Best For</th>
+                    <th>Identifiers Protected</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {COMPLIANCE_PRESETS.map((p) => (
+                    <tr key={p.id}>
+                      <td>
+                        <strong>{p.title}</strong>
+                      </td>
+                      <td>
+                        <strong>{p.jurisdiction}</strong>
+                        <br />
+                        <span style={{ fontSize: 12.5 }}>{p.lawTitle}</span>
+                      </td>
+                      <td>{p.bestFor}</td>
+                      <td>{p.summary}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display: "grid", gap: 16, marginBottom: 24 }}>
+              {COMPLIANCE_PRESETS.map((p) => (
+                <div
+                  key={`ex-${p.id}`}
+                  style={{
+                    padding: "16px 18px",
+                    borderRadius: 10,
+                    background: "var(--glass-bg)",
+                    border: "1px solid var(--border-hairline)",
+                    display: "grid",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8 }}>
+                    <strong style={{ fontSize: 14.5, color: "var(--ink-primary)" }}>{p.title}</strong>
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--accent-brand)" }}>
+                      {p.jurisdiction}
+                    </span>
+                  </div>
+                  <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.55, color: "var(--ink-secondary)" }}>
+                    {p.whoNeedsIt}
+                  </p>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+                    <div className="ocd-code-box" style={{ padding: "10px 12px" }}>
+                      <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--status-danger)", marginBottom: 4 }}>
+                        BEFORE (RAW INPUT)
+                      </div>
+                      <code style={{ background: "transparent", border: 0, padding: 0, fontSize: 12, color: "var(--bg-code-ink)" }}>
+                        {p.exampleBefore}
+                      </code>
+                    </div>
+                    <div className="ocd-code-box" style={{ padding: "10px 12px" }}>
+                      <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--status-ok)", marginBottom: 4 }}>
+                        AFTER (ORBIT MASKED)
+                      </div>
+                      <code style={{ background: "transparent", border: 0, padding: 0, fontSize: 12, color: "var(--bg-code-ink)" }}>
+                        {p.exampleAfter}
+                      </code>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="ocd-steps" style={{ marginBottom: 16 }}>
+              <div className="ocd-step">
+                <h3>Mask (Recommended) vs. Block</h3>
+                <p>
+                  {COMPLIANCE_EXPLAINERS.maskVsBlock.mask} {COMPLIANCE_EXPLAINERS.maskVsBlock.block}
+                </p>
+              </div>
+              <div className="ocd-step">
+                <h3>Bidirectional Streaming SSE Protection</h3>
+                <p>{COMPLIANCE_EXPLAINERS.streamingSse}</p>
+              </div>
+              <div className="ocd-step" style={{ gridColumn: "1 / -1" }}>
+                <h3>4-Tier Loop Self-Healing</h3>
+                <p>{COMPLIANCE_EXPLAINERS.loopHealing}</p>
+              </div>
+            </div>
+
+            <div className="ocd-callout">
+              <ShieldAlert size={16} className="ocd-callout-icon" aria-hidden="true" />
+              <div>
+                <strong>Disclaimer:</strong> {COMPLIANCE_EXPLAINERS.disclaimer}
+              </div>
+            </div>
+          </section>
+
+          {/* 07. Error Codes */}
+          <section id="doc-errors" className="ocd-section">
             <span className="ocd-section-eyebrow">07 · Troubleshooting</span>
             <h2>Common Error Codes</h2>
             <p>
-              Use the search bar at the top of the page to filter by HTTP status, error code, or keyword.
+              Filter by category or press <code>/</code> to search by HTTP status, error code, or keyword.
             </p>
+
+            <div className="ocd-filter-row" role="group" aria-label="Filter error codes by category">
+              {ERROR_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`ocd-filter-pill${errorCategory === f.id ? " is-active" : ""}`}
+                  aria-pressed={errorCategory === f.id}
+                  onClick={() => setErrorCategory(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
             <div className="ocd-table-wrap">
               <table className="ocd-table">
                 <thead>
@@ -646,7 +843,9 @@ export function OrbitCloudDocs({
                     filteredErrors.map((err) => (
                       <tr key={err.code}>
                         <td>
-                          <span className="ocd-status-tag">{err.status}</span>
+                          <span className={`ocd-status-tag is-${err.tone}`}>
+                            {err.status}
+                          </span>
                         </td>
                         <td>
                           <code>{err.code}</code>
@@ -663,10 +862,10 @@ export function OrbitCloudDocs({
               </table>
             </div>
           </section>
-        </div>
-      </main>
+        </main>
+      </div>
+
       <OrbitB2BFooter siteBaseUrl={siteBaseUrl} />
     </div>
   );
 }
-

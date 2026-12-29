@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight, Download, RefreshCw, ShieldAlert } from "lucide-react";
+import { Activity, ChevronLeft, ChevronRight, Coins, Download, RefreshCw, ShieldAlert, ShieldCheck, Wallet } from "lucide-react";
 import type { TenantDashboardData } from "../lib/consoleApi";
 import { getProviderHealthMeta } from "../lib/providerHealth";
 import { type DisplayUnit, formatMoney, formatSignedMoney, formatTokens } from "../lib/units";
@@ -25,7 +25,7 @@ export interface DashboardViewProps {
   onRefresh: () => void;
   onOpenRecharge: () => void;
   onOpenProject?: (projectId: string) => void;
-  onNavigate?: (section: "provider-keys" | "api-keys" | "projects" | "guardrails" | "credits") => void;
+  onNavigate?: (section: "provider-keys" | "api-keys" | "projects" | "guardrails" | "credits" | "console") => void;
   onVerifyKey: (keyId: string) => Promise<void>;
   onRenameKey: (keyId: string, name: string) => Promise<void>;
   onRenameOrbitKey: (keyId: string, name: string) => Promise<void>;
@@ -179,6 +179,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const [keyTab, setKeyTab] = useState<"provider" | "orbit">("provider");
   const [keyPage, setKeyPage] = useState(1);
+  const [showRevokedOrbitKeys, setShowRevokedOrbitKeys] = useState(false);
   const [incidentFilter, setIncidentFilter] = useState<
     "all" | "crash" | "failover" | "loop" | "pii" | "budget"
   >("all");
@@ -190,6 +191,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [ledgerFilter, setLedgerFilter] = useState<"all" | "recharge" | "deduction">("all");
   const [ledgerPage, setLedgerPage] = useState(1);
   const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date>(() => new Date());
+  const [exportState, setExportState] = useState<"idle" | "done">("idle");
+  const [customDateError, setCustomDateError] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (data && !loading) {
+      setLastUpdatedAt(new Date());
+    }
+  }, [data, loading]);
+
+  const lastUpdatedLabel = useMemo(() => {
+    const secs = Math.max(0, Math.floor((Date.now() - lastUpdatedAt.getTime()) / 1000));
+    if (secs < 45) return "Updated just now";
+    const mins = Math.floor(secs / 60);
+    if (mins < 60) return `Updated ${mins}m ago`;
+    return `Updated ${Math.floor(mins / 60)}h ago`;
+  }, [lastUpdatedAt, data, loading]);
 
   const incidentCounts = useMemo(() => {
     const c = { all: 0, crash: 0, failover: 0, loop: 0, pii: 0, budget: 0 };
@@ -271,6 +289,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
 
   const runsLabel = kpis.total_runs === 1 ? "1 run" : `${kpis.total_runs.toLocaleString("en-US")} runs`;
+  const activeOrbitKeys = (data.orbit_api_key_stats ?? []).filter((ak) => !ak.revoked);
+  const revokedOrbitKeys = (data.orbit_api_key_stats ?? []).filter((ak) => ak.revoked);
+  const visibleOrbitKeys = showRevokedOrbitKeys ? data.orbit_api_key_stats : activeOrbitKeys;
   const p50Label = kpis.p50_latency_ms > 0 ? `p50 ${kpis.p50_latency_ms}ms` : "p50 —";
   const recoveredTotal = kpis.crashes_recovered + kpis.failovers_recovered;
   const hasSavings = kpis.estimated_saved_nano_usd > 0 || kpis.loops_stopped > 0 || kpis.pii_masked_count > 0;
@@ -279,14 +300,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
       {/* Clean 2-Row Operational Header & Control Bar */}
+      {loading && (
+        <div
+          aria-hidden="true"
+          style={{
+            height: 2,
+            width: "100%",
+            borderRadius: 999,
+            background: "linear-gradient(90deg, transparent, var(--accent-emerald-bright), transparent)",
+            opacity: 0.75,
+          }}
+        />
+      )}
       <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
-        <div>
-          <h1 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 650, color: "var(--ink-primary)", letterSpacing: "-0.02em" }}>
-            Overview
-          </h1>
-          <p style={{ margin: "0.2rem 0 0", fontSize: "0.84rem", color: "var(--ink-secondary)" }}>
-            Balance, provider spend, request throughput, and reliability across your workspace.
-          </p>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "0.5rem" }}>
+          <div>
+            <h1
+              style={{
+                margin: 0,
+                fontFamily: "var(--font-serif)",
+                fontSize: "clamp(1.75rem, 2.8vw, 2.15rem)",
+                fontWeight: 600,
+                color: "var(--ink-primary)",
+                letterSpacing: "-0.02em",
+                lineHeight: 1.1,
+              }}
+            >
+              Overview
+            </h1>
+            <p style={{ margin: "0.25rem 0 0", fontSize: "0.84rem", color: "var(--ink-secondary)" }}>
+              Balance, provider spend, request throughput, and reliability across your workspace.
+            </p>
+          </div>
+          <span
+            className="mono"
+            title={lastUpdatedAt.toLocaleString()}
+            style={{ fontSize: "0.72rem", color: "var(--ink-muted)", fontVariantNumeric: "tabular-nums" }}
+          >
+            {loading ? "Refreshing…" : lastUpdatedLabel}
+          </span>
         </div>
 
         <div
@@ -313,22 +365,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               ))}
             </div>
             {range === "custom" && (
-              <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+              <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
                 <input
                   type="date"
+                  aria-label="Start date"
                   value={customFrom}
-                  onChange={(e) => onCustomDatesChange(e.target.value, customTo)}
-                  className="input"
-                  style={{ minHeight: 32, padding: "0 0.5rem" }}
+                  onChange={(e) => {
+                    const nextFrom = e.target.value;
+                    if (customTo && nextFrom && nextFrom > customTo) {
+                      setCustomDateError("Start date must be before end date.");
+                    } else {
+                      setCustomDateError(null);
+                    }
+                    onCustomDatesChange(nextFrom, customTo);
+                  }}
+                  className="input mono"
+                  style={{ minHeight: 32, padding: "0 0.5rem", fontSize: "0.76rem" }}
                 />
-                <span style={{ color: "var(--ink-muted)" }}>to</span>
+                <span style={{ color: "var(--ink-muted)", fontSize: "0.78rem" }}>to</span>
                 <input
                   type="date"
+                  aria-label="End date"
                   value={customTo}
-                  onChange={(e) => onCustomDatesChange(customFrom, e.target.value)}
-                  className="input"
-                  style={{ minHeight: 32, padding: "0 0.5rem" }}
+                  onChange={(e) => {
+                    const nextTo = e.target.value;
+                    if (customFrom && nextTo && customFrom > nextTo) {
+                      setCustomDateError("End date must be after start date.");
+                    } else {
+                      setCustomDateError(null);
+                    }
+                    onCustomDatesChange(customFrom, nextTo);
+                  }}
+                  className="input mono"
+                  style={{ minHeight: 32, padding: "0 0.5rem", fontSize: "0.76rem" }}
                 />
+                {customDateError && (
+                  <span role="alert" style={{ fontSize: "0.72rem", color: "var(--status-danger)" }}>
+                    {customDateError}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -372,20 +447,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               className="dash-seg-btn"
+              disabled={loading}
               style={{
                 minHeight: 32,
+                minWidth: 88,
                 padding: "0 0.65rem",
                 border: "1px solid var(--border-hairline)",
                 background: "var(--bg-inset)",
                 display: "inline-flex",
                 alignItems: "center",
+                justifyContent: "center",
                 gap: "0.35rem",
+                opacity: loading ? 0.72 : 1,
+                cursor: loading ? "wait" : "pointer",
               }}
               onClick={onRefresh}
               aria-label="Refresh dashboard"
             >
-              <RefreshCw size={13} aria-hidden="true" />
-              <span>Refresh</span>
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                style={{
+                  transition: "transform 400ms ease",
+                  transform: loading ? "rotate(180deg)" : "none",
+                }}
+              />
+              <span>{loading ? "Syncing…" : "Refresh"}</span>
             </button>
           </div>
         </div>
@@ -396,8 +483,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* KPI 1: ORBIT Balance */}
         <div className="card" data-testid="kpi-orbit-balance" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
           <div>
-            <div style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
-              ORBIT balance
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+              <span style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+                ORBIT balance
+              </span>
+              <span className="orbit-icon-well orbit-icon-well--bronze" aria-hidden="true">
+                <Wallet size={15} strokeWidth={1.75} />
+              </span>
             </div>
             <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
               {formatMoney(kpis.orbit_balance_nano_usd, unit, inrPerUsd)}
@@ -429,21 +521,24 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="card" data-testid="kpi-provider-bill" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
           <div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
-              <span style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
                 Est. provider spend
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: "0.66rem",
+                    padding: "0.08rem 0.36rem",
+                    borderRadius: "4px",
+                    background: "var(--glass-well)",
+                    border: "1px solid var(--glass-border)",
+                    color: kpis.tokens_exact_ratio >= 0.9 ? "var(--ink-secondary)" : "var(--accent-brand)",
+                  }}
+                >
+                  {kpis.tokens_exact_ratio >= 0.9 ? "Exact" : "Est."}
+                </span>
               </span>
-              <span
-                className="mono"
-                style={{
-                  fontSize: "0.68rem",
-                  padding: "0.08rem 0.38rem",
-                  borderRadius: "4px",
-                  background: "var(--bg-inset)",
-                  border: "1px solid rgba(244, 234, 213, 0.1)",
-                  color: kpis.tokens_exact_ratio >= 0.9 ? "var(--ink-secondary)" : "var(--accent-brand)",
-                }}
-              >
-                {kpis.tokens_exact_ratio >= 0.9 ? "Exact" : "Est."}
+              <span className="orbit-icon-well" aria-hidden="true">
+                <Coins size={15} strokeWidth={1.75} />
               </span>
             </div>
             <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
@@ -467,8 +562,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* KPI 3: Requests */}
         <div className="card" data-testid="kpi-work-completed" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
           <div>
-            <div style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
-              Requests
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+              <span style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+                Requests
+              </span>
+              <span className="orbit-icon-well orbit-icon-well--emerald" aria-hidden="true">
+                <Activity size={15} strokeWidth={1.75} />
+              </span>
             </div>
             <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
               {kpis.total_requests.toLocaleString("en-US")} reqs
@@ -482,8 +582,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* KPI 4: Reliability */}
         <div className="card" data-testid="kpi-crashes-failovers" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
           <div>
-            <div style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
-              Reliability
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+              <span style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+                Reliability
+              </span>
+              <span
+                className={`orbit-icon-well ${recoveredTotal > 0 ? "orbit-icon-well--emerald" : ""}`}
+                aria-hidden="true"
+              >
+                <ShieldCheck size={15} strokeWidth={1.75} />
+              </span>
             </div>
             <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
               {recoveredTotal === 0 ? "0 issues" : `${recoveredTotal.toLocaleString("en-US")} recovered`}
@@ -496,7 +604,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* Section 2: 4 Interactive Charts */}
-      <DashboardCharts data={data} unit={unit} inrPerUsd={inrPerUsd} />
+      <DashboardCharts
+        data={data}
+        unit={unit}
+        inrPerUsd={inrPerUsd}
+        onSwitchTo30d={() => onRangeChange("30d")}
+        onOpenConsole={onNavigate ? () => onNavigate("console") : undefined}
+        onOpenProviderKeys={onNavigate ? () => onNavigate("provider-keys") : undefined}
+      />
 
       {/* Section 3: Named API Keys Health & Work Table */}
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
@@ -521,10 +636,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={() => { setKeyTab("orbit"); setKeyPage(1); }}
               className={`dash-seg-btn ${keyTab === "orbit" ? "is-active" : ""}`}
             >
-              ORBIT access keys ({data.orbit_api_key_stats.length})
+              ORBIT access keys ({activeOrbitKeys.length})
             </button>
           </div>
         </div>
+        {keyTab === "orbit" && revokedOrbitKeys.length > 0 && (
+          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              className="mono"
+              aria-pressed={showRevokedOrbitKeys}
+              onClick={() => {
+                setShowRevokedOrbitKeys((v) => !v);
+                setKeyPage(1);
+              }}
+              style={{
+                background: "transparent",
+                border: 0,
+                padding: 0,
+                color: "var(--ink-muted)",
+                fontSize: "0.74rem",
+                cursor: "pointer",
+                textDecoration: "underline",
+                textUnderlineOffset: "3px",
+              }}
+            >
+              {showRevokedOrbitKeys
+                ? `Hide revoked (${revokedOrbitKeys.length})`
+                : `Show revoked (${revokedOrbitKeys.length})`}
+            </button>
+          </div>
+        )}
 
         {keyTab === "provider" ? (
           <>
@@ -663,65 +805,94 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {data.orbit_api_key_stats
-                  .slice((keyPage - 1) * KEY_PAGE_SIZE, keyPage * KEY_PAGE_SIZE)
-                  .map((ak) => (
-                    <tr
-                      key={ak.key_id}
-                      className="dash-clickable-row"
-                      onClick={() =>
-                        ak.project_id && onOpenProject
-                          ? onOpenProject(ak.project_id)
-                          : onNavigate?.("api-keys")
-                      }
-                      style={{ borderBottom: "1px solid var(--border-hairline)" }}
-                    >
-                      <td style={{ padding: "0.55rem 0.5rem" }}>
-                        <strong style={{ color: "var(--ink-primary)" }}>{ak.name}</strong>{" "}
-                        <span className="mono" style={{ color: "var(--ink-muted)", fontSize: "0.72rem" }}>
-                          ({ak.role})
-                        </span>
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                        {ak.project_name ?? "All projects"}
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.requests}</td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.projects_touched}</td>
-                      <td style={{ padding: "0.55rem 0.5rem", color: ak.revoked ? "var(--status-danger)" : "var(--status-ok)" }}>
-                        {ak.revoked ? "Revoked" : "Active"}
-                      </td>
-                      <td style={{ padding: "0.55rem 0.5rem", textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
-                        {!ak.revoked && (
-                          <ActionMenu
-                            ariaLabel={`Actions for ${ak.name}`}
-                            items={[
-                              {
-                                id: "rename",
-                                label: "Rename",
-                                onSelect: () => {
-                                  const next = window.prompt("Rename access key:", ak.name);
-                                  if (next && next.trim()) void onRenameOrbitKey(ak.key_id, next.trim());
+                {visibleOrbitKeys.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} style={{ padding: "1.25rem", textAlign: "center", color: "var(--ink-muted)" }}>
+                      No active ORBIT access keys found.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleOrbitKeys
+                    .slice((keyPage - 1) * KEY_PAGE_SIZE, keyPage * KEY_PAGE_SIZE)
+                    .map((ak) => (
+                      <tr
+                        key={ak.key_id}
+                        className="dash-clickable-row"
+                        onClick={() =>
+                          ak.project_id && onOpenProject
+                            ? onOpenProject(ak.project_id)
+                            : onNavigate?.("api-keys")
+                        }
+                        style={{
+                          borderBottom: "1px solid var(--border-hairline)",
+                          opacity: ak.revoked ? 0.68 : 1,
+                        }}
+                      >
+                        <td style={{ padding: "0.55rem 0.5rem" }}>
+                          <strong style={{ color: "var(--ink-primary)" }}>{ak.name}</strong>{" "}
+                          <span className="mono" style={{ color: "var(--ink-muted)", fontSize: "0.72rem" }}>
+                            ({ak.role})
+                          </span>
+                        </td>
+                        <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                          {ak.project_name ?? "All projects"}
+                        </td>
+                        <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.requests}</td>
+                        <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.projects_touched}</td>
+                        <td style={{ padding: "0.55rem 0.5rem" }}>
+                          {ak.revoked ? (
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                fontSize: "0.7rem",
+                                fontWeight: 600,
+                                padding: "0.1rem 0.48rem",
+                                borderRadius: "999px",
+                                background: "var(--status-danger-bg)",
+                                border: "1px solid var(--status-danger-border)",
+                                color: "var(--status-danger)",
+                              }}
+                            >
+                              Revoked
+                            </span>
+                          ) : (
+                            <span style={{ color: "var(--status-ok)", fontWeight: 500 }}>Active</span>
+                          )}
+                        </td>
+                        <td style={{ padding: "0.55rem 0.5rem", textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                          {!ak.revoked && (
+                            <ActionMenu
+                              ariaLabel={`Actions for ${ak.name}`}
+                              items={[
+                                {
+                                  id: "rename",
+                                  label: "Rename",
+                                  onSelect: () => {
+                                    const next = window.prompt("Rename access key:", ak.name);
+                                    if (next && next.trim()) void onRenameOrbitKey(ak.key_id, next.trim());
+                                  },
                                 },
-                              },
-                              {
-                                id: "revoke",
-                                label: "Revoke key",
-                                danger: true,
-                                dividerBefore: true,
-                                onSelect: () => void onRevokeOrbitKey(ak.key_id),
-                              },
-                            ]}
-                          />
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                                {
+                                  id: "revoke",
+                                  label: "Revoke key",
+                                  danger: true,
+                                  dividerBefore: true,
+                                  onSelect: () => void onRevokeOrbitKey(ak.key_id),
+                                },
+                              ]}
+                            />
+                          )}
+                        </td>
+                      </tr>
+                    ))
+                )}
               </tbody>
             </table>
           </div>
           <Pager
             page={keyPage}
-            total={data.orbit_api_key_stats.length}
+            total={visibleOrbitKeys.length}
             pageSize={KEY_PAGE_SIZE}
             onPageChange={setKeyPage}
           />
@@ -752,14 +923,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 }}
                 className={`dash-seg-btn ${incidentFilter === cat ? "is-active" : ""}`}
               >
-                {cat[0].toUpperCase() + cat.slice(1)} ({incidentCounts[cat]})
+                {cat === "pii" ? "PII" : cat[0].toUpperCase() + cat.slice(1)} ({incidentCounts[cat]})
               </button>
             ))}
           </div>
         </div>
         {filteredIncidents.length === 0 ? (
-          <div style={{ padding: "1.4rem 0", textAlign: "center", color: "var(--ink-muted)", fontSize: "0.82rem" }}>
-            No crashes, failovers, or guardrail blocks in this filter.
+          <div style={{ padding: "1.4rem 0", textAlign: "center", color: "var(--ink-muted)", fontSize: "0.82rem", display: "grid", gap: 8, justifyItems: "center" }}>
+            <span>No crashes, failovers, or guardrail blocks in this filter.</span>
+            {incidentFilter !== "all" && (
+              <button
+                type="button"
+                className="proj-inline-link"
+                onClick={() => {
+                  setIncidentFilter("all");
+                  setIncidentPage(1);
+                }}
+              >
+                Reset filter
+              </button>
+            )}
           </div>
         ) : (
           <>
@@ -785,6 +968,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           <tr
                             className="dash-clickable-row"
                             tabIndex={0}
+                            aria-expanded={isExpanded}
                             onClick={() => setExpandedIncidentIdx(isExpanded ? null : absIdx)}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " ") {
@@ -796,6 +980,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           >
                             <td style={{ padding: "0.55rem 0.5rem", whiteSpace: "nowrap" }}>
                               <span
+                                className="severity-pill"
+                                data-severity={inc.category.toLowerCase()}
                                 style={{
                                   display: "inline-flex",
                                   alignItems: "center",
@@ -803,20 +989,48 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                                   padding: "2px 8px",
                                   borderRadius: 999,
                                   fontSize: 11,
-                                  fontWeight: 500,
-                                  background: "rgba(229, 169, 92, 0.12)",
-                                  border: "1px solid rgba(229, 169, 92, 0.28)",
-                                  color: "var(--accent-brand)",
+                                  fontWeight: 600,
+                                  background:
+                                    /error|fail|blocked|denied|crash/i.test(inc.category)
+                                      ? "var(--status-danger-bg)"
+                                      : /warn|limit|retry|pause/i.test(inc.category)
+                                        ? "var(--status-warn-bg)"
+                                        : "var(--status-ok-bg)",
+                                  border:
+                                    /error|fail|blocked|denied|crash/i.test(inc.category)
+                                      ? "1px solid var(--status-danger-border)"
+                                      : /warn|limit|retry|pause/i.test(inc.category)
+                                        ? "1px solid var(--status-warn-border)"
+                                        : "1px solid var(--status-ok-border)",
+                                  color:
+                                    /error|fail|blocked|denied|crash/i.test(inc.category)
+                                      ? "var(--status-danger)"
+                                      : /warn|limit|retry|pause/i.test(inc.category)
+                                        ? "var(--status-warn)"
+                                        : "var(--status-ok)",
                                 }}
                               >
-                                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--accent-brand)" }} aria-hidden="true" />
+                                <span
+                                  style={{
+                                    width: 6,
+                                    height: 6,
+                                    borderRadius: "50%",
+                                    background:
+                                      /error|fail|blocked|denied|crash/i.test(inc.category)
+                                        ? "var(--status-danger)"
+                                        : /warn|limit|retry|pause/i.test(inc.category)
+                                          ? "var(--status-warn)"
+                                          : "var(--status-ok)",
+                                  }}
+                                  aria-hidden="true"
+                                />
                                 {inc.category}
                               </span>
                             </td>
                             <td className="mono" style={{ padding: "0.55rem 0.5rem", color: "var(--ink-primary)", fontSize: 12 }}>
                               {inc.raw_error_code || inc.category.toUpperCase()}
                             </td>
-                            <td style={{ padding: "0.55rem 0.5rem", color: "#c9d0dc" }}>
+                            <td style={{ padding: "0.55rem 0.5rem", color: "var(--ink-secondary)" }}>
                               <span>{explained.title}</span>
                               {inc.saved_nano_usd > 0 && (
                                 <span className="mono" style={{ color: "var(--status-ok)", marginLeft: 8, fontSize: 11.5 }}>
@@ -997,7 +1211,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.82rem", gap: 8 }}>
                           <span style={{ fontWeight: 600 }}>{p.name}</span>
-                          <span className="mono" style={{ color: "#c9d0dc", display: "inline-flex", alignItems: "center", gap: 6, fontVariantNumeric: "tabular-nums" }}>
+                          <span className="mono" style={{ color: "var(--ink-secondary)", display: "inline-flex", alignItems: "center", gap: 6, fontVariantNumeric: "tabular-nums" }}>
                             {formatMoney(p.daily_spent_nano_usd, unit, inrPerUsd)} /{" "}
                             {p.daily_budget_nano_usd != null
                               ? formatMoney(p.daily_budget_nano_usd, unit, inrPerUsd)
@@ -1048,10 +1262,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               className="btn"
-              style={{ minHeight: 30, padding: "0 0.65rem", fontSize: "0.75rem" }}
-              onClick={onExportCsv}
+              style={{ minHeight: 30, minWidth: 102, padding: "0 0.65rem", fontSize: "0.75rem", justifyContent: "center" }}
+              onClick={() => {
+                onExportCsv();
+                setExportState("done");
+                window.setTimeout(() => setExportState("idle"), 1600);
+              }}
             >
-              <Download size={12} /> Export CSV
+              <Download size={12} /> {exportState === "done" ? "Exported" : "Export CSV"}
             </button>
             {onNavigate && (
               <button

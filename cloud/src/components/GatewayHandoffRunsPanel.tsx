@@ -36,6 +36,18 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
   onRefresh,
 }) => {
   const [activeRun, setActiveRun] = useState<GatewayRunRecord | null>(null);
+  const [page, setPage] = useState(1);
+  const [copiedDigest, setCopiedDigest] = useState(false);
+  const PAGE_SIZE = 8;
+
+  React.useEffect(() => {
+    if (!activeRun) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setActiveRun(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [activeRun]);
 
   const runsById = useMemo(() => {
     const map = new Map<string, GatewayRunRecord>();
@@ -150,7 +162,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
               </tr>
             </thead>
             <tbody>
-              {runs.map((run) => {
+              {runs.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((run) => {
                 const taint = isTainted(run.taint_state);
                 const projLabel = run.project_id
                   ? (projectNameById.get(run.project_id) ?? run.project_id)
@@ -167,25 +179,25 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                     <td className="mono" style={{ padding: "0.55rem 0.6rem", color: "var(--ink-primary)" }}>
                       {run.run_id}
                     </td>
-                    <td style={{ padding: "0.55rem 0.6rem", color: "#D1D5DB" }}>{projLabel}</td>
+                    <td style={{ padding: "0.55rem 0.6rem", color: "var(--ink-secondary)" }}>{projLabel}</td>
                     <td className="mono" style={{ padding: "0.55rem 0.6rem" }}>
                       {run.role ? (
                         <span
                           style={{
                             padding: "0.12rem 0.45rem",
                             borderRadius: "4px",
-                            background: "rgba(229, 169, 92, 0.14)",
-                            border: "1px solid rgba(229, 169, 92, 0.3)",
+                            background: "var(--accent-brand-soft)",
+                            border: "1px solid var(--accent-brand-border)",
                             color: "var(--accent-brand)",
                           }}
                         >
                           {run.role}
                         </span>
                       ) : (
-                        <span style={{ color: "#64748B" }}>—</span>
+                        <span style={{ color: "var(--ink-muted)" }}>—</span>
                       )}
                     </td>
-                    <td style={{ padding: "0.55rem 0.6rem", color: "#D1D5DB" }}>
+                    <td style={{ padding: "0.55rem 0.6rem", color: "var(--ink-secondary)" }}>
                       {run.selected_key_name ?? run.selected_provider}
                     </td>
                     <td className="mono" style={{ padding: "0.55rem 0.6rem", color: "var(--ink-secondary)" }}>
@@ -245,7 +257,7 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                           })}
                         </div>
                       ) : (
-                        <span style={{ color: "#64748B" }}>root</span>
+                        <span style={{ color: "var(--ink-muted)" }}>root</span>
                       )}
                     </td>
                   </tr>
@@ -253,6 +265,21 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
               })}
             </tbody>
           </table>
+          {runs.length > PAGE_SIZE && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 10, fontSize: 12, color: "var(--ink-muted)" }}>
+              <span className="mono">
+                Showing {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, runs.length)} of {runs.length}
+              </span>
+              <div style={{ display: "inline-flex", gap: 6 }}>
+                <button type="button" className="btn" style={{ minHeight: 28, fontSize: 12 }} disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  Previous
+                </button>
+                <button type="button" className="btn" style={{ minHeight: 28, fontSize: 12 }} disabled={page >= Math.ceil(runs.length / PAGE_SIZE)} onClick={() => setPage((p) => p + 1)}>
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -355,19 +382,30 @@ export const GatewayHandoffRunsPanel: React.FC<GatewayHandoffRunsPanelProps> = (
                 );
               })()}
               {activeRun.artifact_digest ? (
-                <span
+                <button
+                  type="button"
                   className="mono"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(`orbit://artifact/${activeRun.artifact_digest}`);
+                      setCopiedDigest(true);
+                      window.setTimeout(() => setCopiedDigest(false), 1500);
+                    } catch {
+                      // silent
+                    }
+                  }}
                   style={{
                     fontSize: "0.72rem",
                     padding: "0.18rem 0.5rem",
                     borderRadius: "6px",
-                    background: "var(--border-hairline)",
+                    background: "var(--bg-inset)",
                     border: "1px solid var(--border-hairline)",
                     color: "var(--ink-primary)",
+                    cursor: "pointer",
                   }}
                 >
-                  orbit://artifact/{activeRun.artifact_digest}
-                </span>
+                  {copiedDigest ? "Copied artifact URI" : `orbit://artifact/${activeRun.artifact_digest}`}
+                </button>
               ) : null}
             </div>
 

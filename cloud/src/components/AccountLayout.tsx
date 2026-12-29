@@ -9,6 +9,8 @@ import {
   KeyRound,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plug,
   Search,
   ShieldAlert,
@@ -141,6 +143,25 @@ export function AccountLayout({
   children,
 }: AccountLayoutProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem("orbit-sidebar-collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
+  const toggleSidebarCollapsed = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("orbit-sidebar-collapsed", String(next));
+      } catch {
+        // Storage unavailable
+      }
+      return next;
+    });
+  };
   const [avatarMenuOpen, setAvatarMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [confirmSignOutOpen, setConfirmSignOutOpen] = useState(false);
@@ -328,28 +349,44 @@ export function AccountLayout({
   const renderSidebarBody = () => (
     <div className="acct-rail-inner">
       <div className="acct-rail-scroll" onKeyDown={handleSidebarKeyDown}>
-        <div className="acct-ws-card">
-          <div className="acct-ws-monogram" aria-hidden="true">
-            {wsMonogram}
+        <div className="acct-ws-header-row">
+          <div className="acct-ws-card" title={wsDisplay}>
+            <div className="acct-ws-monogram" aria-hidden="true">
+              {wsMonogram}
+            </div>
+            <div className="acct-ws-meta" style={{ minWidth: 0, flex: 1 }}>
+              <div className="acct-ws-name">{wsDisplay}</div>
+              <div className="acct-ws-sub">{wsSublabel}</div>
+            </div>
+            {workspaces.length > 1 && (
+              <select
+                aria-label="Switch workspace"
+                className="acct-ws-select"
+                value={activeWorkspaceId || tenantId}
+                onChange={(e) => onSwitchWorkspace(e.target.value)}
+              >
+                {workspaces.map((w) => (
+                  <option key={w.tenant_id} value={w.tenant_id}>
+                    {w.is_personal ? `Personal (${w.tenant_id})` : `${w.tenant_id} (${w.role})`}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <div className="acct-ws-name">{wsDisplay}</div>
-            <div className="acct-ws-sub">{wsSublabel}</div>
-          </div>
-          {workspaces.length > 1 && (
-            <select
-              aria-label="Switch workspace"
-              className="acct-ws-select"
-              value={activeWorkspaceId || tenantId}
-              onChange={(e) => onSwitchWorkspace(e.target.value)}
-            >
-              {workspaces.map((w) => (
-                <option key={w.tenant_id} value={w.tenant_id}>
-                  {w.is_personal ? `Personal (${w.tenant_id})` : `${w.tenant_id} (${w.role})`}
-                </option>
-              ))}
-            </select>
-          )}
+          <button
+            type="button"
+            className="acct-collapse-btn"
+            onClick={toggleSidebarCollapsed}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!sidebarCollapsed}
+            title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen size={15} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <PanelLeftClose size={15} strokeWidth={1.75} aria-hidden="true" />
+            )}
+          </button>
         </div>
 
         {navGroups.map((group) => (
@@ -366,12 +403,15 @@ export function AccountLayout({
                     type="button"
                     className={`acct-nav-item ${isActive ? "is-active" : ""}`}
                     aria-current={isActive ? "page" : undefined}
+                    aria-label={sidebarCollapsed ? item.label : undefined}
+                    title={sidebarCollapsed ? item.label : undefined}
                     onClick={() => handleNavClick(item.key)}
                   >
                     <span className="acct-nav-icon">{item.icon}</span>
-                    <span style={{ flex: 1, textAlign: "left" }}>{item.label}</span>
+                    <span className="acct-nav-label" style={{ flex: 1, textAlign: "left" }}>{item.label}</span>
                     {item.liveDot && (
                       <span
+                        className="acct-nav-livedot"
                         aria-label="Live stream connected"
                         style={{
                           width: 7,
@@ -402,35 +442,48 @@ export function AccountLayout({
         <button
           type="button"
           className="acct-nav-item"
+          aria-label={sidebarCollapsed ? "Cloud Home" : undefined}
+          title={sidebarCollapsed ? "Cloud Home" : undefined}
           onClick={() => {
             setDrawerOpen(false);
             onGoHome();
           }}
         >
           <span className="acct-nav-icon">
-            <Home size={15} strokeWidth={1.6} aria-hidden="true" />
+            <Home size={16} strokeWidth={1.75} aria-hidden="true" />
           </span>
-          <span>&larr; Cloud Home</span>
+          <span className="acct-nav-label">Cloud Home</span>
         </button>
         <button
           type="button"
           className="acct-nav-item acct-signout-btn"
+          aria-label={sidebarCollapsed ? "Sign out" : undefined}
+          title={sidebarCollapsed ? "Sign out" : undefined}
           onClick={() => {
             setDrawerOpen(false);
             setConfirmSignOutOpen(true);
           }}
         >
           <span className="acct-nav-icon">
-            <LogOut size={15} strokeWidth={1.6} aria-hidden="true" />
+            <LogOut size={16} strokeWidth={1.75} aria-hidden="true" />
           </span>
-          <span>Sign out</span>
+          <span className="acct-nav-label">Sign out</span>
         </button>
       </div>
     </div>
   );
 
   return (
-    <div className="acct-shell">
+    <div
+      className="acct-shell orbit-glass-shell"
+      data-sidebar-collapsed={sidebarCollapsed ? "true" : "false"}
+    >
+      <div className="orbit-glass-backdrop" aria-hidden="true">
+        <span className="orbit-glass-orb orbit-glass-orb--emerald" />
+        <span className="orbit-glass-orb orbit-glass-orb--bronze" />
+        <span className="orbit-glass-orb orbit-glass-orb--crimson" />
+        <span className="orbit-glass-grain" />
+      </div>
       <a href="#account-main-content" className="acct-skip-link">
         Skip to main content
       </a>

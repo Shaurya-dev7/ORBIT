@@ -8,16 +8,23 @@ interface DashboardChartsProps {
   data: TenantDashboardData;
   unit: DisplayUnit;
   inrPerUsd: number;
+  onSwitchTo30d?: () => void;
+  onOpenConsole?: () => void;
+  onOpenProviderKeys?: () => void;
 }
 
 export const DashboardCharts: React.FC<DashboardChartsProps> = ({
   data,
   unit,
   inrPerUsd,
+  onSwitchTo30d,
+  onOpenConsole,
+  onOpenProviderKeys,
 }) => {
   const [activityMetric, setActivityMetric] = useState<ActivityMetric>("requests");
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [safetyHoverIdx, setSafetyHoverIdx] = useState<number | null>(null);
+  const [activeFeeIdx, setActiveFeeIdx] = useState<number | null>(null);
 
   const buckets = data.timeseries ?? [];
   const maxActivity = Math.max(
@@ -58,10 +65,10 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
       bd.storage_gb_day,
   );
   const bdItems = [
-    { label: "Gateway Calls", value: bd.gateway_calls, color: "var(--accent-brand)" },
-    { label: "Durable Steps", value: bd.durable_steps, color: "var(--status-ok)" },
-    { label: "Security / PII Checks", value: bd.security_checks, color: "#38bdf8" },
-    { label: "Sandbox Compute", value: bd.sandbox_compute, color: "#a78bfa" },
+    { label: "Gateway Calls", value: bd.gateway_calls, color: "#10b981" },
+    { label: "Durable Steps", value: bd.durable_steps, color: "#e7dfd1" },
+    { label: "Security / PII Checks", value: bd.security_checks, color: "#e0283a" },
+    { label: "Sandbox Compute", value: bd.sandbox_compute, color: "#2dd4bf" },
     { label: "Storage (GB-Day)", value: bd.storage_gb_day, color: "#64748b" },
   ];
   const rawTotalDeducted = bdItems.reduce((s, it) => s + it.value, 0);
@@ -125,12 +132,35 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
         </div>
 
         {buckets.length === 0 ? (
-          <div className="mono" style={{ padding: "2rem 0", textAlign: "center", color: "#8F99AD", fontSize: "0.8rem" }}>
-            No activity recorded in this window yet.
+          <div style={{ padding: "2rem 1rem", textAlign: "center", display: "grid", gap: 8, justifyItems: "center" }}>
+            <div style={{ fontSize: "0.86rem", fontWeight: 500, color: "var(--ink-primary)" }}>
+              No activity in this period
+            </div>
+            <div style={{ fontSize: "0.76rem", color: "var(--ink-muted)", maxWidth: 340 }}>
+              Try expanding the timeframe to 30D or send a governed test call from Console.
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 4 }}>
+              {onSwitchTo30d && (
+                <button type="button" className="btn" style={{ minHeight: 30, fontSize: "0.75rem" }} onClick={onSwitchTo30d}>
+                  Switch to 30D
+                </button>
+              )}
+              {onOpenConsole && (
+                <button type="button" className="btn btn-primary" style={{ minHeight: 30, fontSize: "0.75rem" }} onClick={onOpenConsole}>
+                  Open Console
+                </button>
+              )}
+            </div>
           </div>
         ) : (
           <div style={{ position: "relative" }}>
             <svg viewBox="0 0 460 168" style={{ width: "100%", height: "168px", display: "block" }}>
+              <defs>
+                <linearGradient id="orbitEmeraldBarGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="var(--accent-emerald-bright)" />
+                  <stop offset="100%" stopColor="var(--accent-emerald)" stopOpacity="0.72" />
+                </linearGradient>
+              </defs>
               {/* 4 Horizontal Hairline Gridlines + Right-Aligned Y-Axis Ticks */}
               {[0, 1, 2, 3].map((step) => {
                 const ratio = step / 3;
@@ -188,9 +218,21 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                 return (
                   <g
                     key={b.bucket_ts}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${xLabel}: ${b.requests} requests, ${formatTokens(b.tokens_in + b.tokens_out)} tokens`}
                     onMouseEnter={() => setHoverIdx(i)}
                     onMouseLeave={() => setHoverIdx(null)}
-                    style={{ cursor: "pointer" }}
+                    onFocus={() => setHoverIdx(i)}
+                    onBlur={() => setHoverIdx(null)}
+                    onClick={() => setHoverIdx(hoverIdx === i ? null : i)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setHoverIdx(hoverIdx === i ? null : i);
+                      }
+                    }}
+                    style={{ cursor: "pointer", outline: "none" }}
                   >
                     <rect
                       x={x}
@@ -198,8 +240,8 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                       width={barW}
                       height={h}
                       rx={5}
-                      fill={hoverIdx === i ? "var(--accent-brand)" : "var(--accent-brand)"}
-                      opacity={hoverIdx === i ? 1 : 0.88}
+                      fill="url(#orbitEmeraldBarGrad)"
+                      opacity={hoverIdx === i ? 1 : 0.9}
                     />
                     {showLabel && (
                       <text
@@ -286,7 +328,19 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
               const errPct = ((k.upstream_errors_5xx + k.auth_quota_errors) / tot) * 100;
               const isInvalid = k.health_status === "invalid_key";
               return (
-                <div key={k.key_id}>
+                <div
+                  key={k.key_id}
+                  role={onOpenProviderKeys ? "button" : undefined}
+                  tabIndex={onOpenProviderKeys ? 0 : undefined}
+                  onClick={onOpenProviderKeys}
+                  onKeyDown={(e) => {
+                    if (onOpenProviderKeys && (e.key === "Enter" || e.key === " ")) {
+                      e.preventDefault();
+                      onOpenProviderKeys();
+                    }
+                  }}
+                  style={{ cursor: onOpenProviderKeys ? "pointer" : "default", borderRadius: 6, padding: "2px 4px", margin: "-2px -4px" }}
+                >
                   <div
                     style={{
                       display: "flex",
@@ -310,8 +364,8 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
                             gap: "0.25rem",
                             fontSize: "0.68rem",
                             color: "var(--status-danger)",
-                            background: "rgba(239, 68, 68, 0.12)",
-                            border: "1px solid rgba(239, 68, 68, 0.28)",
+                            background: "var(--status-danger-bg)",
+                            border: "1px solid var(--status-danger-border)",
                             borderRadius: "999px",
                             padding: "0.05rem 0.4rem",
                           }}
@@ -363,9 +417,6 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
             style={{
               padding: "1.65rem 1rem",
               textAlign: "center",
-              background: "var(--bg-inset)",
-              border: "1px dashed var(--border-hairline)",
-              borderRadius: "8px",
             }}
           >
             <div style={{ fontSize: "0.84rem", fontWeight: 500, color: "var(--ink-primary)" }}>
@@ -430,7 +481,7 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
       </div>
 
       {/* Chart 4: ORBIT Fee Breakdown */}
-      <div className="card" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+      <div className="card" style={{ display: "flex", flexDirection: "column", gap: "0.85rem", paddingBottom: "1.25rem" }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: "0.95rem", color: "var(--ink-primary)" }}>
             ORBIT fee breakdown
@@ -450,17 +501,21 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           }}
         >
           {rawTotalDeducted === 0 ? (
-            <div style={{ width: "100%", background: "rgba(229, 169, 92, 0.16)" }} />
+            <div style={{ width: "100%", background: "var(--accent-emerald-soft)" }} />
           ) : (
-            bdItems.map((it) => {
+            bdItems.map((it, idx) => {
               const pct = (it.value / totalDeducted) * 100;
               if (pct <= 0) return null;
               return (
                 <div
                   key={it.label}
+                  onMouseEnter={() => setActiveFeeIdx(idx)}
+                  onMouseLeave={() => setActiveFeeIdx(null)}
                   style={{
                     width: `${pct}%`,
                     background: it.color,
+                    opacity: activeFeeIdx === null || activeFeeIdx === idx ? 1 : 0.35,
+                    transition: "opacity 140ms ease",
                   }}
                   title={`${it.label}: ${formatMoney(it.value, unit, inrPerUsd)} (${pct.toFixed(1)}%)`}
                 />
@@ -469,19 +524,28 @@ export const DashboardCharts: React.FC<DashboardChartsProps> = ({
           )}
         </div>
         <div style={{ display: "grid", gap: "0.15rem" }}>
-          {bdItems.map((it) => {
+          {bdItems.map((it, idx) => {
             const pct = rawTotalDeducted > 0 ? (it.value / totalDeducted) * 100 : 0;
+            const isHighlighted = activeFeeIdx === idx;
             return (
               <div
                 key={it.label}
+                tabIndex={0}
+                onMouseEnter={() => setActiveFeeIdx(idx)}
+                onMouseLeave={() => setActiveFeeIdx(null)}
+                onFocus={() => setActiveFeeIdx(idx)}
+                onBlur={() => setActiveFeeIdx(null)}
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
                   fontSize: "0.8rem",
-                  padding: "0.38rem 0.15rem",
+                  padding: "0.38rem 0.25rem",
+                  borderRadius: 4,
+                  background: isHighlighted ? "var(--bg-inset)" : "transparent",
                   borderBottom: "1px solid var(--border-hairline)",
                   fontVariantNumeric: "tabular-nums",
+                  transition: "background-color 140ms ease",
                 }}
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem", color: "var(--ink-secondary)" }}>

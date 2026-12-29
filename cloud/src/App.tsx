@@ -2588,8 +2588,42 @@ function AppInner() {
           loading={consoleLoading}
           unit={unit}
           inrPerUsd={92.83}
-          apiBaseUrl={bootstrap?.orbit_api_base_url || `${window.location.origin}/api/v1`}
+          apiBaseUrl={
+            bootstrap?.orbit_api_base_url && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(bootstrap.orbit_api_base_url)
+              ? bootstrap.orbit_api_base_url
+              : `${window.location.origin}/v1`
+          }
           mcpUrl={`${window.location.origin}/api/mcp`}
+          workspaceGuardrailLabel={
+            bootstrap?.guardrails?.pii_preset
+              ? `${bootstrap.guardrails.pii_preset.toUpperCase()} (${(bootstrap.guardrails.pii_mode || "mask") === "refuse" ? "Block" : "Mask"})`
+              : "India DPDP (Mask)"
+          }
+          onOpenLiveRuns={() => handleAccountNav("runs")}
+          onLoadGatewayRuns={async (projectId) => {
+            const res = await consoleApi.listGatewayRuns({ project_id: projectId, limit: 25 });
+            return res.runs ?? [];
+          }}
+          onTestConnection={async () => {
+            const started = Date.now();
+            const res = await cloudFetch("/api/cloud/test-call", { method: "POST" });
+            const data = (await res.json().catch(() => ({}))) as {
+              ok?: boolean;
+              latency_ms?: number;
+              message?: string;
+              error?: string;
+            };
+            const latencyMs = data.latency_ms ?? Date.now() - started;
+            return {
+              ok: res.ok && Boolean(data.ok),
+              latency_ms: latencyMs,
+              summary:
+                data.message ||
+                (res.ok && data.ok
+                  ? `Project connection verified in ${latencyMs}ms.`
+                  : data.error || `Connection test returned HTTP ${res.status}.`),
+            };
+          }}
           onCreateProject={async (input) => {
             const created = await consoleApi.createProject(input);
             if (created?.project_id) {
@@ -2701,9 +2735,14 @@ function AppInner() {
       {accountNav === "console" && (
         <ConsoleCommandCenter
           summary={consoleSummary}
+          loading={consoleLoading}
           unit={unit}
           inrPerUsd={92.83}
-          apiBaseUrl={bootstrap?.orbit_api_base_url || `${window.location.origin}/api/v1`}
+          apiBaseUrl={
+            bootstrap?.orbit_api_base_url && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/i.test(bootstrap.orbit_api_base_url)
+              ? bootstrap.orbit_api_base_url
+              : `${window.location.origin}/v1`
+          }
           mcpUrl={`${window.location.origin}/api/mcp`}
           guardrailsLabel={
             bootstrap?.guardrails?.pii_preset

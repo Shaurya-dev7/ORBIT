@@ -47,7 +47,7 @@ describe("Batch 8: Light mode theme engine, B2B fonts, centered Docs header & cr
     }
   });
 
-  it("renders OrbitCloudDocs with centered 3-column nav, sub-bar, and all 8 upgraded TechIcons", () => {
+  it("renders OrbitCloudDocs with unified CloudTopHeader, no redundant sub-bar, semantic status pills, and all 8 upgraded TechIcons", () => {
     const html = renderToStaticMarkup(
       <OrbitCloudDocs
         siteBaseUrl="https://orbitkernel.dev"
@@ -55,11 +55,13 @@ describe("Batch 8: Light mode theme engine, B2B fonts, centered Docs header & cr
         onOpenAuth={vi.fn()}
       />,
     );
-    expect(html).toContain("ocd-nav-left");
-    expect(html).toContain("ocd-nav-center");
-    expect(html).toContain("ocd-nav-right");
-    expect(html).toContain("ocd-subbar");
-    expect(html).toContain("orbit-tech-icon-wrap");
+    expect(html).toContain("cloud-top-header");
+    expect(html).toContain("cloud-top-left");
+    expect(html).toContain("cloud-top-center");
+    expect(html).toContain("cloud-top-right");
+    expect(html).not.toContain("ocd-subbar");
+    expect(html).toContain("ocd-status-tag is-danger");
+    expect(html).toContain("ocd-status-tag is-warn");
     expect(html).toContain("Platform");
     expect(html).toContain("Docs");
     expect(html).toContain("Pricing");
