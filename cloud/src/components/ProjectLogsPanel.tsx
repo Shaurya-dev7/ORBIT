@@ -48,8 +48,8 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
           inline
             ? {
                 width: "100%",
-                background: "#0E1117",
-                border: "1px solid rgba(244, 234, 213, 0.12)",
+                background: "var(--bg-surface)",
+                border: "1px solid var(--border-hairline)",
                 borderRadius: "8px",
                 padding: "1.1rem",
                 display: "flex",
@@ -59,8 +59,8 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
             : {
                 width: "min(640px, 100vw)",
                 height: "100%",
-                background: "#0E1117",
-                borderLeft: "1px solid rgba(244, 234, 213, 0.14)",
+                background: "var(--bg-surface)",
+                borderLeft: "1px solid var(--border-hairline)",
                 display: "flex",
                 flexDirection: "column",
                 overflow: "hidden",
@@ -81,16 +81,16 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                   alignItems: "center",
                   gap: "0.5rem",
                   padding: "1.1rem 1.2rem 0.85rem",
-                  background: "#0E1117",
+                  background: "var(--bg-surface)",
                   borderBottom: "1px solid rgba(244, 234, 213, 0.1)",
                 }
           }
         >
           <div>
-            <h3 style={{ margin: 0, fontSize: "1.02rem", color: "#F4EAD5" }}>
+            <h3 style={{ margin: 0, fontSize: "1.02rem", color: "var(--ink-primary)" }}>
               Project Logs · {project.name}
             </h3>
-            <div className="mono" style={{ fontSize: "0.72rem", color: "#8B95A5", marginTop: 2 }}>
+            <div className="mono" style={{ fontSize: "0.72rem", color: "var(--ink-muted)", marginTop: 2 }}>
               slug: {project.slug} · {criticalCount} critical · {warningCount} warnings
             </div>
           </div>
@@ -137,21 +137,21 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                 border:
                   severityFilter === val
                     ? val === "critical"
-                      ? "1px solid #EF4444"
-                      : "1px solid #E5A95C"
-                    : "1px solid rgba(244, 234, 213, 0.14)",
+                      ? "1px solid var(--status-danger)"
+                      : "1px solid var(--accent-brand)"
+                    : "1px solid var(--border-hairline)",
                 background:
                   severityFilter === val
                     ? val === "critical"
                       ? "rgba(239, 68, 68, 0.18)"
                       : "rgba(229, 169, 92, 0.16)"
-                    : "#08090C",
+                    : "var(--bg-inset)",
                 color:
                   severityFilter === val
                     ? val === "critical"
-                      ? "#FCA5A5"
-                      : "#F4EAD5"
-                    : "#8B95A5",
+                      ? "var(--status-danger)"
+                      : "var(--ink-primary)"
+                    : "var(--ink-muted)",
                 cursor: "pointer",
               }}
             >
@@ -193,7 +193,7 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
         </div>
 
         {error && (
-          <div role="alert" style={{ padding: "0.65rem", borderRadius: "6px", background: "rgba(239,68,68,0.12)", color: "#FCA5A5", fontSize: "0.78rem" }}>
+          <div role="alert" style={{ padding: "0.65rem", borderRadius: "6px", background: "rgba(239,68,68,0.12)", color: "var(--status-danger)", fontSize: "0.78rem" }}>
             {error}
           </div>
         )}
@@ -208,7 +208,7 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
               borderRadius: "7px",
               background: "rgba(239, 68, 68, 0.14)",
               border: "1px solid rgba(239, 68, 68, 0.4)",
-              color: "#FCA5A5",
+              color: "var(--status-danger)",
               fontSize: "0.78rem",
             }}
           >
@@ -218,11 +218,11 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
         )}
 
         {loading && logs.length === 0 ? (
-          <div className="mono" style={{ fontSize: "0.78rem", color: "#8B95A5" }}>
+          <div className="mono" style={{ fontSize: "0.78rem", color: "var(--ink-muted)" }}>
             Loading project logs…
           </div>
         ) : logs.length === 0 ? (
-          <div style={{ padding: "1rem", borderRadius: "8px", background: "#08090C", border: "1px dashed rgba(244,234,213,0.14)", color: "#8B95A5", fontSize: "0.8rem" }}>
+          <div style={{ padding: "1rem", borderRadius: "8px", background: "var(--bg-inset)", border: "1px dashed var(--border-hairline)", color: "var(--ink-muted)", fontSize: "0.8rem" }}>
             No matching log events recorded for this project yet.
           </div>
         ) : (
@@ -243,12 +243,12 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                       ? "rgba(239, 68, 68, 0.08)"
                       : isWarning
                         ? "rgba(245, 158, 11, 0.07)"
-                        : "#08090C",
-                    border: "1px solid rgba(244, 234, 213, 0.08)",
+                        : "var(--bg-inset)",
+                    border: "1px solid var(--border-hairline)",
                     borderLeft: isCritical
-                      ? "4px solid #EF4444"
+                      ? "4px solid var(--status-danger)"
                       : isWarning
-                        ? "4px solid #F59E0B"
+                        ? "4px solid var(--status-warn)"
                         : "4px solid rgba(148, 163, 184, 0.35)",
                     cursor: "pointer",
                     display: "flex",
@@ -269,7 +269,7 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                             fontWeight: 700,
                             padding: "0.1rem 0.42rem",
                             borderRadius: "4px",
-                            background: "#EF4444",
+                            background: "var(--status-danger)",
                             color: "#FFFFFF",
                           }}
                         >
@@ -287,32 +287,32 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                             padding: "0.1rem 0.42rem",
                             borderRadius: "4px",
                             background: "rgba(245, 158, 11, 0.2)",
-                            color: "#FBBF24",
+                            color: "var(--status-warn)",
                           }}
                         >
                           <AlertTriangle size={10} /> WARNING
                         </span>
                       ) : (
-                        <span className="mono" style={{ fontSize: "0.66rem", color: "#94A3B8" }}>
+                        <span className="mono" style={{ fontSize: "0.66rem", color: "var(--ink-secondary)" }}>
                           INFO
                         </span>
                       )}
                       {entry.code ? (
-                        <code className="mono" style={{ fontSize: "0.74rem", color: "#F4EAD5" }}>
+                        <code className="mono" style={{ fontSize: "0.74rem", color: "var(--ink-primary)" }}>
                           {entry.code}
                         </code>
                       ) : null}
                       {entry.api_key_name ? (
-                        <span className="mono" style={{ fontSize: "0.68rem", color: "#E5A95C" }}>
+                        <span className="mono" style={{ fontSize: "0.68rem", color: "var(--accent-brand)" }}>
                           key: {entry.api_key_name}
                         </span>
                       ) : null}
                     </div>
-                    <span className="mono" style={{ fontSize: "0.68rem", color: "#8B95A5" }}>
+                    <span className="mono" style={{ fontSize: "0.68rem", color: "var(--ink-muted)" }}>
                       {entry.timestamp.slice(0, 19).replace("T", " ")}
                     </span>
                   </div>
-                  <div style={{ fontSize: "0.78rem", color: "#E5E7EB" }}>{entry.message}</div>
+                  <div style={{ fontSize: "0.78rem", color: "var(--ink-primary)" }}>{entry.message}</div>
                   {isOpen && (
                     <pre
                       className="mono"
@@ -320,8 +320,8 @@ export const ProjectLogsPanel: React.FC<ProjectLogsPanelProps> = ({
                         margin: "0.25rem 0 0",
                         padding: "0.55rem",
                         borderRadius: "5px",
-                        background: "#05070B",
-                        color: "#B0B8C9",
+                        background: "var(--bg-inset)",
+                        color: "var(--ink-secondary)",
                         fontSize: "0.7rem",
                         overflowX: "auto",
                       }}

@@ -1,28 +1,229 @@
-:root {
+:root,
+:root[data-theme="dark"] {
   color-scheme: dark;
-  /* Dusk Horizon Obsidian & Titanium-Bronze (Matched to ORBIT Cloud Home) */
-  --bg-paper: #08090c;
-  --bg-alabaster: #11141c;
-  --bg-stone: #181c27;
-  --border-hairline: rgba(244, 234, 213, 0.13);
-  --border-strong: rgba(244, 234, 213, 0.28);
-  --bg-alpine-night: #0b0d13;
-  --bg-charcoal: #0b0d13;
-  --bg-charcoal-elevated: #151924;
-  --ink-ivory: #f5f6f8;
+
+  /* Canonical Batch 8 Semantic Surfaces (Dark — Obsidian / Forest / Emerald / Crimson) */
+  --bg-canvas: #060709;
+  --bg-surface: #0e1117;
+  --bg-elevated: #141822;
+  --bg-inset: #151924;
+  --bg-code: #0a0d12;
+  --bg-code-ink: #e5e9f0;
+  --bg-code-border: rgba(244, 234, 213, 0.12);
+
+  --border-hairline: rgba(244, 234, 213, 0.11);
+  --border-strong: rgba(244, 234, 213, 0.22);
+
   --ink-primary: #f5f6f8;
   --ink-secondary: #b7becb;
-  --text-secondary: #b7becb;
-  --ink-muted: #8a93a4;
-  --accent-sunrise: #e5984b;
-  --accent-lavender: #f4ead5;
-  --accent-lavender-deep: #c67d48;
-  --status-ok: #4ade80;
-  --danger: #f87171;
+  --ink-muted: #8b94a6;
+
+  --btn-primary-bg: #f5f1e6;
+  --btn-primary-ink: #08090c;
+  --btn-primary-hover: #ffffff;
+  --btn-secondary-bg: #141822;
+  --btn-secondary-ink: #f5f6f8;
+  --btn-secondary-hover: #1c2230;
+
+  --accent-brand: #e5a95c;
+  --accent-brand-soft: rgba(229, 169, 92, 0.12);
+  --accent-brand-border: rgba(229, 169, 92, 0.28);
+
+  --status-ok: #10b981;
+  --status-ok-bg: rgba(16, 185, 129, 0.12);
+  --status-ok-border: rgba(16, 185, 129, 0.28);
+  --status-danger: #e0283a;
+  --status-danger-bg: rgba(224, 40, 58, 0.13);
+  --status-danger-border: rgba(224, 40, 58, 0.30);
+  --status-warn: #f59e0b;
+  --status-warn-bg: rgba(245, 158, 11, 0.13);
+  --status-warn-border: rgba(245, 158, 11, 0.28);
+
+  --scrim-bg: rgba(4, 6, 10, 0.72);
+  --shadow-popover: 0 18px 42px rgba(0, 0, 0, 0.55);
+
+  /* Compatibility Aliases -> Canonical Semantic Tokens */
+  --obsidian: var(--bg-canvas);
+  --charcoal-forest: #080f0c;
+  --forest-deep: #0c2119;
+  --crimson: var(--status-danger);
+  --crimson-soft: rgba(210, 32, 52, 0.24);
+  --emerald: var(--status-ok);
+  --emerald-soft: rgba(16, 128, 84, 0.26);
+
+  --bg-paper: var(--bg-canvas);
+  --bg-alabaster: var(--bg-surface);
+  --bg-stone: var(--bg-inset);
+  --bg-alpine-night: #08090c;
+  --bg-charcoal: var(--bg-surface);
+  --bg-charcoal-elevated: var(--bg-elevated);
+  --ink-ivory: #f8f6f0;
+  --text-secondary: var(--ink-secondary);
+
+  --accent-sunrise: var(--status-ok);
+  --accent-lavender: #f8f6f0;
+  --accent-lavender-deep: #0c2119;
+  --status-ok-dark: #34d399;
+  --danger: var(--status-danger);
+  --danger-ink: #f87171;
+
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 14px;
-  --font-display: "Impact", "Arial Narrow", "Segoe UI", sans-serif;
-  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-display: "Anton", "Impact", "Arial Narrow", sans-serif;
+  --font-serif: "Playfair Display", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* Canonical Batch 8 Semantic Surfaces (Light — Warm Editorial Alabaster + B2B Green / Red) */
+  --bg-canvas: #f5f4f0;
+  --bg-surface: #ffffff;
+  --bg-elevated: #faf9f6;
+  --bg-inset: #eceae3;
+  --bg-code: #f0eee8;
+  --bg-code-ink: #1c212b;
+  --bg-code-border: #dcd9cf;
+
+  --border-hairline: #dfddd4;
+  --border-strong: #c6c3b8;
+
+  --ink-primary: #111318;
+  --ink-secondary: #434b59;
+  --ink-muted: #5f6878;
+
+  --btn-primary-bg: #111318;
+  --btn-primary-ink: #ffffff;
+  --btn-primary-hover: #252a35;
+  --btn-secondary-bg: #ffffff;
+  --btn-secondary-ink: #111318;
+  --btn-secondary-hover: #f2f0ea;
+
+  --accent-brand: #9a5b13;
+  --accent-brand-soft: rgba(154, 91, 19, 0.09);
+  --accent-brand-border: rgba(154, 91, 19, 0.24);
+
+  --status-ok: #047857;
+  --status-ok-bg: rgba(4, 120, 87, 0.10);
+  --status-ok-border: rgba(4, 120, 87, 0.24);
+  --status-danger: #c81e32;
+  --status-danger-bg: rgba(200, 30, 50, 0.09);
+  --status-danger-border: rgba(200, 30, 50, 0.24);
+  --status-warn: #b45309;
+  --status-warn-bg: rgba(180, 83, 9, 0.10);
+  --status-warn-border: rgba(180, 83, 9, 0.24);
+
+  --scrim-bg: rgba(17, 19, 24, 0.42);
+  --shadow-popover: 0 12px 32px rgba(17, 19, 24, 0.10), 0 2px 6px rgba(17, 19, 24, 0.05);
+
+  /* Compatibility Aliases -> Canonical Semantic Tokens */
+  --obsidian: var(--bg-canvas);
+  --charcoal-forest: #eef2ef;
+  --forest-deep: #e2eee7;
+  --crimson: var(--status-danger);
+  --crimson-soft: rgba(200, 30, 50, 0.10);
+  --emerald: var(--status-ok);
+  --emerald-soft: rgba(4, 120, 87, 0.10);
+
+  --bg-paper: var(--bg-canvas);
+  --bg-alabaster: var(--bg-surface);
+  --bg-stone: var(--bg-inset);
+  --bg-alpine-night: var(--bg-surface);
+  --bg-charcoal: var(--bg-surface);
+  --bg-charcoal-elevated: var(--bg-elevated);
+  --ink-ivory: #111318;
+  --text-secondary: var(--ink-secondary);
+
+  --accent-sunrise: var(--status-ok);
+  --accent-lavender: #111318;
+  --accent-lavender-deep: #e2eee7;
+  --status-ok-dark: #047857;
+  --danger: var(--status-danger);
+  --danger-ink: #b91c1c;
+}
+
+/* Polished 2-State Light / Dark Pill Switch */
+.orbit-theme-toggle {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  width: 58px;
+  height: 30px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-inset);
+  color: var(--ink-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  vertical-align: middle;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.orbit-theme-toggle:hover {
+  border-color: var(--border-strong);
+}
+
+.orbit-theme-toggle:focus-visible {
+  outline: 2px solid var(--accent-brand);
+  outline-offset: 2px;
+}
+
+.orbit-theme-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease, border-color 160ms ease;
+  pointer-events: none;
+}
+
+.orbit-theme-toggle[data-theme-state="dark"] .orbit-theme-thumb {
+  transform: translateX(28px);
+}
+
+.orbit-theme-slot {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 24px;
+  color: var(--ink-muted);
+  transition: color 180ms ease;
+}
+
+.orbit-theme-slot.is-active {
+  color: var(--ink-primary);
+}
+
+/* Uniform Optical-Weight Container for TechIcons */
+.orbit-tech-icon-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  flex-shrink: 0;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+
+@media (max-width: 860px) {
+  .uc-editorial-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
 }

@@ -260,13 +260,19 @@ describe("ORBIT Cloud Google OAuth & Profile Onboarding Lifecycle", () => {
       ),
     );
     for (const label of [
-      "Profile",
       "Dashboard",
       "Console",
+      "Live runs",
+      "Approvals",
+      "Projects",
       "API keys",
       "Provider keys",
-      "Projects",
+      "MCP connect",
+      "Guardrails",
       "Usage credits",
+      "Plan &amp; invoices",
+      "Members",
+      "Profile",
       "Cloud Home",
       "Sign out",
     ]) {

@@ -240,8 +240,8 @@ client = OpenAI(base_url="https://api.orbitkernel.dev/v1", api_key=ORBIT_KEY)`,
     category: "Runtime",
     pubDate: "2026-12-23",
     readingTime: "7 min read",
-    image: "/assets/orbit-cinematic/feature-gateway-swarm.webp",
-    imageAlt: "Orbital multi-agent swarm router and telemetry ring in dark obsidian",
+    image: "/assets/orbit-cinematic/blog-126-agents-39mb.svg",
+    imageAlt: "ORBIT Rust kernel telemetry plate showing 126 concurrent AI agents running in 39.18 MB RSS",
     invariants: ["39.18 MB RSS", "183ms Failover", "2.18ms Wasm"],
     sections: [
       {

@@ -130,18 +130,18 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
           gap: "0.5rem",
           padding: "0.6rem 0.75rem",
           borderRadius: "6px",
-          background: "#08090C",
+          background: "var(--bg-inset)",
           border: "1px solid rgba(244, 234, 213, 0.1)",
         }}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
-            <strong style={{ fontSize: "0.82rem", color: "#F4EAD5" }}>{k.name}</strong>
-            <code className="mono" style={{ fontSize: "0.75rem", color: "#E5A95C" }}>
+            <strong style={{ fontSize: "0.82rem", color: "var(--ink-primary)" }}>{k.name}</strong>
+            <code className="mono" style={{ fontSize: "0.75rem", color: "var(--accent-brand)" }}>
               {maskKey(k)}
             </code>
           </div>
-          <div className="mono" style={{ fontSize: "0.68rem", color: "#8B95A5" }}>
+          <div className="mono" style={{ fontSize: "0.68rem", color: "var(--ink-muted)" }}>
             created {k.created_at.slice(0, 10)}
             {k.last_used_at ? ` · last used ${k.last_used_at.slice(0, 10)}` : " · never used"}
           </div>
@@ -181,7 +181,7 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
           <button
             type="button"
             className="btn btn-sm"
-            style={{ color: "#F87171" }}
+            style={{ color: "var(--status-danger)" }}
             disabled={busy || submitting}
             onClick={async () => {
               setActionError(null);
@@ -212,7 +212,7 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 16, fontWeight: 600, display: "flex", alignItems: "center", gap: 8 }}>
-            <KeyRound size={16} color="#E5A95C" />
+            <KeyRound size={16} color="var(--accent-brand)" />
             Project API Keys (<code>orb_proj_...</code>)
           </h2>
           <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--ink-secondary)" }}>
@@ -237,7 +237,7 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
             borderRadius: "6px",
             background: "rgba(248, 113, 113, 0.12)",
             border: "1px solid rgba(248, 113, 113, 0.4)",
-            color: "#FCA5A5",
+            color: "var(--status-danger)",
             fontSize: 13,
           }}
         >
@@ -250,16 +250,16 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
         <div
           style={{
             padding: "1rem",
-            background: "#08090C",
+            background: "var(--bg-inset)",
             borderRadius: "8px",
-            border: "1px dashed rgba(244, 234, 213, 0.16)",
+            border: "1px dashed var(--border-hairline)",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             flexWrap: "wrap",
             gap: 10,
             fontSize: 13,
-            color: "#B0B8C9",
+            color: "var(--ink-secondary)",
           }}
         >
           <span>Create a project first so your API key is isolated and locked to it.</span>
@@ -276,9 +276,9 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
             flexWrap: "wrap",
             alignItems: "center",
             padding: "0.85rem",
-            background: "#08090C",
+            background: "var(--bg-inset)",
             borderRadius: "8px",
-            border: "1px solid rgba(244, 234, 213, 0.12)",
+            border: "1px solid var(--border-hairline)",
           }}
         >
           <select
@@ -336,16 +336,16 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <strong style={{ fontSize: 13, color: "#F4EAD5" }}>
+                    <strong style={{ fontSize: 13, color: "var(--ink-primary)" }}>
                       {proj ? proj.name : pid}
                     </strong>
                     {proj && (
-                      <code className="mono" style={{ fontSize: 11, color: "#8B95A5" }}>
+                      <code className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
                         {proj.slug}
                       </code>
                     )}
                   </div>
-                  <span className="mono" style={{ fontSize: 11, color: "#8B95A5" }}>
+                  <span className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
                     {keysForProj.length} {keysForProj.length === 1 ? "key" : "keys"}
                   </span>
                 </div>
@@ -363,7 +363,7 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
           style={{
             border: "1px solid rgba(229, 169, 92, 0.28)",
             borderRadius: "8px",
-            background: "#08090C",
+            background: "var(--bg-inset)",
             overflow: "hidden",
           }}
         >
@@ -379,7 +379,7 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
               padding: "0.7rem 0.9rem",
               background: "transparent",
               border: 0,
-              color: "#E5A95C",
+              color: "var(--accent-brand)",
               fontSize: 13,
               fontWeight: 600,
               cursor: "pointer",
@@ -389,7 +389,7 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
               {showGlobal ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               Advanced: Global Workspace Keys (Multi-Project)
             </span>
-            <span className="mono" style={{ fontSize: 11, color: "#8B95A5" }}>
+            <span className="mono" style={{ fontSize: 11, color: "var(--ink-muted)" }}>
               {globalKeys.length} {globalKeys.length === 1 ? "key" : "keys"}
             </span>
           </button>
@@ -404,11 +404,11 @@ export const ApiKeysView: React.FC<ApiKeysViewProps> = ({
                   borderRadius: "6px",
                   background: "rgba(229, 169, 92, 0.1)",
                   border: "1px solid rgba(229, 169, 92, 0.3)",
-                  color: "#F4EAD5",
+                  color: "var(--ink-primary)",
                   fontSize: 12,
                 }}
               >
-                <AlertTriangle size={14} color="#E5A95C" style={{ flexShrink: 0 }} />
+                <AlertTriangle size={14} color="var(--accent-brand)" style={{ flexShrink: 0 }} />
                 <span>
                   Global keys (<code>orb_ws_...</code>) require <code>X-Orbit-Project</code> and can access every project in this workspace.
                 </span>

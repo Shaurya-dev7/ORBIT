@@ -1,9 +1,11 @@
-import React, { useState } from "react";
-import { Download, RefreshCw, ShieldAlert } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, RefreshCw, ShieldAlert } from "lucide-react";
 import type { TenantDashboardData } from "../lib/consoleApi";
 import { getProviderHealthMeta } from "../lib/providerHealth";
 import { type DisplayUnit, formatMoney, formatSignedMoney, formatTokens } from "../lib/units";
+import { ActionMenu } from "./ActionMenu";
 import { DashboardCharts } from "./DashboardCharts";
+import { formatLedgerTime } from "./UsageCreditsView";
 
 export interface DashboardViewProps {
   data: TenantDashboardData | null;
@@ -22,6 +24,8 @@ export interface DashboardViewProps {
   onProjectChange: (projectId: string) => void;
   onRefresh: () => void;
   onOpenRecharge: () => void;
+  onOpenProject?: (projectId: string) => void;
+  onNavigate?: (section: "provider-keys" | "api-keys" | "projects" | "guardrails" | "credits") => void;
   onVerifyKey: (keyId: string) => Promise<void>;
   onRenameKey: (keyId: string, name: string) => Promise<void>;
   onRenameOrbitKey: (keyId: string, name: string) => Promise<void>;
@@ -29,11 +33,130 @@ export interface DashboardViewProps {
   onExportCsv: () => Promise<void>;
 }
 
+const INCIDENT_PAGE_SIZE = 8;
+const MODEL_PAGE_SIZE = 8;
+const PROJECT_PAGE_SIZE = 8;
+const KEY_PAGE_SIZE = 8;
+const LEDGER_PAGE_SIZE = 10;
+
+function explainIncident(
+  rawCode: string | null | undefined,
+  fallback: string,
+): {
+  title: string;
+  actionLabel?: string;
+  actionTarget?: "provider-keys" | "projects" | "guardrails";
+} {
+  const c = (rawCode ?? "").toUpperCase();
+  if (c.includes("PROVIDER_KEY_MISSING")) {
+    return {
+      title: "No active provider key matched this request",
+      actionLabel: "Fix in Provider keys",
+      actionTarget: "provider-keys",
+    };
+  }
+  if (c.includes("ALL_PROVIDERS_EXHAUSTED")) {
+    return {
+      title: "All eligible provider keys failed or were rate-limited",
+      actionLabel: "Check Provider keys",
+      actionTarget: "provider-keys",
+    };
+  }
+  if (c.includes("ROLE_NOT_MAPPED")) {
+    return {
+      title: "Requested X-Orbit-Role is not mapped in project routing",
+      actionLabel: "Open Projects",
+      actionTarget: "projects",
+    };
+  }
+  if (c.includes("VELOCITY_WATCHDOG") || c.includes("LOOP")) {
+    return {
+      title: "Loop/velocity circuit breaker paused a runaway burst",
+      actionLabel: "Review Guardrails",
+      actionTarget: "guardrails",
+    };
+  }
+  return { title: fallback };
+}
+
+function classifyLedgerRow(entryType: string, operation: string, delta: number): {
+  label: string;
+  color: string;
+  bg: string;
+  border: string;
+} {
+  const s = `${entryType} ${operation}`.toLowerCase();
+  if (s.includes("refund")) {
+    return { label: "Refund", color: "var(--status-ok)", bg: "rgba(16, 185, 129, 0.12)", border: "rgba(16, 185, 129, 0.28)" };
+  }
+  if (s.includes("recharge") || s.includes("topup") || delta > 0) {
+    return { label: "Top-up", color: "#7dd3fc", bg: "rgba(56, 189, 248, 0.12)", border: "rgba(56, 189, 248, 0.28)" };
+  }
+  return { label: "Usage", color: "var(--status-warn)", bg: "rgba(245, 158, 11, 0.12)", border: "rgba(245, 158, 11, 0.28)" };
+}
+
+function Pager({
+  page,
+  total,
+  pageSize,
+  onPageChange,
+}: {
+  page: number;
+  total: number;
+  pageSize: number;
+  onPageChange: (next: number) => void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return null;
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, total);
+  return (
+    <div
+      style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: 10,
+        paddingTop: 10,
+        fontSize: 12,
+        color: "var(--ink-muted)",
+      }}
+    >
+      <span className="mono">
+        Showing {start}–{end} of {total}
+      </span>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+        <button
+          type="button"
+          className="btn"
+          style={{ minHeight: 28, padding: "0 8px", fontSize: 12 }}
+          disabled={page <= 1}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+        >
+          <ChevronLeft size={13} /> Previous
+        </button>
+        <span className="mono">
+          {page} / {totalPages}
+        </span>
+        <button
+          type="button"
+          className="btn"
+          style={{ minHeight: 28, padding: "0 8px", fontSize: 12 }}
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+        >
+          Next <ChevronRight size={13} />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export const DashboardView: React.FC<DashboardViewProps> = ({
   data,
   loading,
   error,
-  advancedMode,
+  advancedMode: _advancedMode,
   unit,
   onUnitChange,
   inrPerUsd,
@@ -46,6 +169,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onProjectChange,
   onRefresh,
   onOpenRecharge,
+  onOpenProject,
+  onNavigate,
   onVerifyKey,
   onRenameKey,
   onRenameOrbitKey,
@@ -53,22 +178,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onExportCsv,
 }) => {
   const [keyTab, setKeyTab] = useState<"provider" | "orbit">("provider");
+  const [keyPage, setKeyPage] = useState(1);
   const [incidentFilter, setIncidentFilter] = useState<
     "all" | "crash" | "failover" | "loop" | "pii" | "budget"
   >("all");
-  const [ledgerFilter, setLedgerFilter] = useState<"all" | "recharge" | "deduction">("all");
+  const [incidentPage, setIncidentPage] = useState(1);
   const [expandedIncidentIdx, setExpandedIncidentIdx] = useState<number | null>(null);
+  const [showUnusedModels, setShowUnusedModels] = useState(false);
+  const [modelPage, setModelPage] = useState(1);
+  const [projectPage, setProjectPage] = useState(1);
+  const [ledgerFilter, setLedgerFilter] = useState<"all" | "recharge" | "deduction">("all");
+  const [ledgerPage, setLedgerPage] = useState(1);
+  const [expandedLedgerId, setExpandedLedgerId] = useState<string | null>(null);
+
+  const incidentCounts = useMemo(() => {
+    const c = { all: 0, crash: 0, failover: 0, loop: 0, pii: 0, budget: 0 };
+    for (const inc of data?.incident_feed ?? []) {
+      c.all += 1;
+      if (inc.category in c) c[inc.category as keyof typeof c] += 1;
+    }
+    return c;
+  }, [data?.incident_feed]);
 
   if (loading && !data) {
     return (
-      <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
-        <div className="card" style={{ height: 64, opacity: 0.6 }}>
-          Loading dashboard metrics...
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "0.75rem" }}>
-          {[1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="card" style={{ height: 110, opacity: 0.5 }} />
+      <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }} aria-busy="true">
+        <span className="sr-only">Loading dashboard metrics...</span>
+        <div className="dash-skel" style={{ height: 56 }} />
+        <div className="dash-kpi-grid">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="dash-skel" style={{ height: 118 }} />
           ))}
+        </div>
+        <div className="dash-charts-grid">
+          <div className="dash-skel" style={{ height: 220 }} />
+          <div className="dash-skel" style={{ height: 220 }} />
         </div>
       </div>
     );
@@ -85,10 +229,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           gap: 10,
         }}
       >
-        <div style={{ fontWeight: 600, fontSize: 14, color: "#FCA5A5" }}>
+        <div style={{ fontWeight: 600, fontSize: 14, color: "var(--status-danger)" }}>
           Unable to load dashboard
         </div>
-        <p style={{ margin: 0, color: "#8B95A5", fontSize: 13 }}>{error}</p>
+        <p style={{ margin: 0, color: "var(--ink-muted)", fontSize: 13 }}>{error}</p>
         {error.includes("not found") && (
           <p style={{ margin: 0, color: "#9AA3B2", fontSize: 12.5 }}>
             Your local <code>orbitd</code> binary may be from an older build — restart it with{" "}
@@ -107,8 +251,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   if (!data || !data.kpis) {
     return (
       <div className="card" style={{ borderColor: "var(--border-hairline)", padding: "1.5rem" }}>
-        <div style={{ fontWeight: 600, color: "#f5f6f8" }}>Dashboard metrics unavailable</div>
-        <p style={{ color: "#b7becb", fontSize: "0.86rem" }}>
+        <div style={{ fontWeight: 600, color: "var(--ink-primary)" }}>Dashboard metrics unavailable</div>
+        <p style={{ color: "var(--ink-secondary)", fontSize: "0.86rem" }}>
           The backend returned an incomplete dashboard payload. Try refreshing or check that orbitd is up to date.
         </p>
         <button type="button" className="btn btn-primary" onClick={onRefresh}>
@@ -126,229 +270,227 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     ledgerFilter === "all" ? true : row.entry_type === ledgerFilter,
   );
 
+  const runsLabel = kpis.total_runs === 1 ? "1 run" : `${kpis.total_runs.toLocaleString("en-US")} runs`;
+  const p50Label = kpis.p50_latency_ms > 0 ? `p50 ${kpis.p50_latency_ms}ms` : "p50 —";
+  const recoveredTotal = kpis.crashes_recovered + kpis.failovers_recovered;
+  const hasSavings = kpis.estimated_saved_nano_usd > 0 || kpis.loops_stopped > 0 || kpis.pii_masked_count > 0;
+  const hasBalanceCap = kpis.enforce_credits && kpis.orbit_balance_nano_usd > 0;
+
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
-      <h1 className="sr-only">Dashboard</h1>
-      {/* Global Filter Bar */}
-      <div
-        className="card"
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "0.75rem",
-          background: "#0C0E13",
-        }}
-      >
-        <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap", alignItems: "center" }}>
-          {(["today", "7d", "30d", "custom"] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => onRangeChange(r)}
-              className="mono"
-              style={{
-                padding: "0.35rem 0.65rem",
-                fontSize: "0.76rem",
-                borderRadius: "5px",
-                border: "1px solid #1F232D",
-                background: range === r ? "#F5F6F8" : "#08090C",
-                color: range === r ? "#08090C" : "#B0B8C9",
-                cursor: "pointer",
-              }}
-            >
-              {r === "today" ? "Today" : r.toUpperCase()}
-            </button>
-          ))}
-          {range === "custom" && (
-            <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
-              <input
-                type="date"
-                value={customFrom}
-                onChange={(e) => onCustomDatesChange(e.target.value, customTo)}
-                className="input"
-                style={{ minHeight: 34, padding: "0 0.5rem" }}
-              />
-              <span style={{ color: "#8F99AD" }}>→</span>
-              <input
-                type="date"
-                value={customTo}
-                onChange={(e) => onCustomDatesChange(customFrom, e.target.value)}
-                className="input"
-                style={{ minHeight: 34, padding: "0 0.5rem" }}
-              />
-            </div>
-          )}
+    <div style={{ display: "flex", flexDirection: "column", gap: "1.1rem" }}>
+      {/* Clean 2-Row Operational Header & Control Bar */}
+      <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
+        <div>
+          <h1 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 650, color: "var(--ink-primary)", letterSpacing: "-0.02em" }}>
+            Overview
+          </h1>
+          <p style={{ margin: "0.2rem 0 0", fontSize: "0.84rem", color: "var(--ink-secondary)" }}>
+            Balance, provider spend, request throughput, and reliability across your workspace.
+          </p>
         </div>
 
-        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-          <select
-            aria-label="Filter by project"
-            value={projectId}
-            onChange={(e) => onProjectChange(e.target.value)}
-            className="input"
-            style={{ minHeight: 36, minWidth: 160 }}
-          >
-            <option value="all">All Projects</option>
-            {data.project_summaries.map((p) => (
-              <option key={p.project_id} value={p.project_id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-
-          <div
-            role="group"
-            aria-label="Display currency unit"
-            style={{
-              display: "inline-flex",
-              border: "1px solid #1F232D",
-              borderRadius: "6px",
-              overflow: "hidden",
-            }}
-          >
-            {(
-              [
-                ["coins", "ORBIT Coins"],
-                ["usd", "USD ($)"],
-                ["inr", "INR (₹)"],
-              ] as const
-            ).map(([u, label]) => (
-              <button
-                key={u}
-                type="button"
-                onClick={() => onUnitChange(u)}
-                className="mono"
-                style={{
-                  padding: "0.35rem 0.6rem",
-                  fontSize: "0.75rem",
-                  border: "none",
-                  background: unit === u ? "#F5F6F8" : "#08090C",
-                  color: unit === u ? "#08090C" : "#B0B8C9",
-                  cursor: "pointer",
-                }}
-              >
-                {label}
-              </button>
-            ))}
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "0.6rem",
+          }}
+        >
+          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+            <div className="dash-seg-group" role="group" aria-label="Time range">
+              {(["today", "7d", "30d", "custom"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => onRangeChange(r)}
+                  className={`dash-seg-btn ${range === r ? "is-active" : ""}`}
+                  aria-pressed={range === r}
+                >
+                  {r === "today" ? "Today" : r === "custom" ? "Custom" : r.toUpperCase()}
+                </button>
+              ))}
+            </div>
+            {range === "custom" && (
+              <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }}>
+                <input
+                  type="date"
+                  value={customFrom}
+                  onChange={(e) => onCustomDatesChange(e.target.value, customTo)}
+                  className="input"
+                  style={{ minHeight: 32, padding: "0 0.5rem" }}
+                />
+                <span style={{ color: "var(--ink-muted)" }}>to</span>
+                <input
+                  type="date"
+                  value={customTo}
+                  onChange={(e) => onCustomDatesChange(customFrom, e.target.value)}
+                  className="input"
+                  style={{ minHeight: 32, padding: "0 0.5rem" }}
+                />
+              </div>
+            )}
           </div>
 
-          <button
-            type="button"
-            className="btn"
-            style={{ minHeight: 36, padding: "0 0.7rem", fontSize: "0.8rem" }}
-            onClick={onRefresh}
-          >
-            <RefreshCw size={14} /> Refresh
-          </button>
+          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+            <select
+              aria-label="Filter by project"
+              value={projectId}
+              onChange={(e) => onProjectChange(e.target.value)}
+              className="input"
+              style={{ minHeight: 32, width: 196, padding: "0 0.65rem", fontSize: "0.78rem" }}
+            >
+              <option value="all">All projects</option>
+              {data.project_summaries.map((p) => (
+                <option key={p.project_id} value={p.project_id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+
+            <div className="dash-seg-group" role="group" aria-label="Display currency unit">
+              {(
+                [
+                  ["coins", "Coins"],
+                  ["usd", "USD"],
+                  ["inr", "INR"],
+                ] as const
+              ).map(([u, label]) => (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() => onUnitChange(u)}
+                  className={`dash-seg-btn ${unit === u ? "is-active" : ""}`}
+                  aria-pressed={unit === u}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="dash-seg-btn"
+              style={{
+                minHeight: 32,
+                padding: "0 0.65rem",
+                border: "1px solid var(--border-hairline)",
+                background: "var(--bg-inset)",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.35rem",
+              }}
+              onClick={onRefresh}
+              aria-label="Refresh dashboard"
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Section 1: Top 5 KPI Cards */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-          gap: "0.85rem",
-        }}
-      >
-        {/* KPI 1 */}
-        <div className="card" data-testid="kpi-orbit-balance">
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-            ORBIT RECHARGE LEFT
+      {/* Balanced 4-Column KPI Strip (zero orphan card) */}
+      <div className="dash-kpi-grid">
+        {/* KPI 1: ORBIT Balance */}
+        <div className="card" data-testid="kpi-orbit-balance" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
+          <div>
+            <div style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+              ORBIT balance
+            </div>
+            <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
+              {formatMoney(kpis.orbit_balance_nano_usd, unit, inrPerUsd)}
+            </div>
           </div>
-          <div className="mono" style={{ fontSize: "1.4rem", fontWeight: 700, marginTop: "0.3rem" }}>
-            {formatMoney(kpis.orbit_balance_nano_usd, unit, inrPerUsd)}
-          </div>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "0.55rem" }}>
-            <span className="mono" style={{ fontSize: "0.7rem", color: "#10B981" }}>
-              {kpis.enforce_credits ? "$0.00 Hard-Stop" : "Soft Tracking"}
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+            <span style={{ fontSize: "0.74rem", color: hasBalanceCap ? "var(--status-ok)" : "var(--ink-muted)" }}>
+              {kpis.enforce_credits ? "Prepaid hard-stop" : "No daily hard-stop"}
             </span>
             <button
               type="button"
               onClick={onOpenRecharge}
-              className="mono"
               style={{
-                padding: "0.2rem 0.5rem",
-                fontSize: "0.72rem",
-                borderRadius: "4px",
-                background: "#F5F6F8",
-                color: "#08090C",
+                padding: "0.26rem 0.65rem",
+                fontSize: "0.75rem",
+                fontWeight: 600,
+                borderRadius: "6px",
+                background: "var(--btn-primary-bg)", color: "var(--btn-primary-ink)",
                 border: "none",
                 cursor: "pointer",
-                fontWeight: 600,
               }}
             >
-              + Recharge
+              Recharge
             </button>
           </div>
         </div>
 
-        {/* KPI 2 */}
-        <div className="card" data-testid="kpi-provider-bill">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-              APPROX AI PROVIDER BILL
+        {/* KPI 2: Est. Provider Spend (with Saved by ORBIT folded cleanly in footer) */}
+        <div className="card" data-testid="kpi-provider-bill" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.4rem" }}>
+              <span style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+                Est. provider spend
+              </span>
+              <span
+                className="mono"
+                style={{
+                  fontSize: "0.68rem",
+                  padding: "0.08rem 0.38rem",
+                  borderRadius: "4px",
+                  background: "var(--bg-inset)",
+                  border: "1px solid rgba(244, 234, 213, 0.1)",
+                  color: kpis.tokens_exact_ratio >= 0.9 ? "var(--ink-secondary)" : "var(--accent-brand)",
+                }}
+              >
+                {kpis.tokens_exact_ratio >= 0.9 ? "Exact" : "Est."}
+              </span>
+            </div>
+            <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
+              {formatMoney(kpis.approx_provider_bill_nano_usd, unit, inrPerUsd)}
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.22rem", fontSize: "0.74rem" }}>
+            <span className="mono" style={{ color: "var(--ink-secondary)" }}>
+              {formatTokens(kpis.tokens_in)} in · {formatTokens(kpis.tokens_out)} out · {formatTokens(kpis.tokens_cached)} cached
             </span>
             <span
+              data-testid="kpi-money-saved"
               className="mono"
-              style={{
-                fontSize: "0.66rem",
-                padding: "0.1rem 0.35rem",
-                borderRadius: "4px",
-                background: "#181C27",
-                color: kpis.tokens_exact_ratio >= 0.9 ? "#10B981" : "#F59E0B",
-              }}
+              style={{ color: hasSavings ? "var(--status-ok)" : "var(--ink-muted)", fontSize: "0.71rem", whiteSpace: "nowrap" }}
             >
-              {kpis.tokens_exact_ratio >= 0.9 ? "Exact" : "Est."}
+              Saved {formatMoney(kpis.estimated_saved_nano_usd, unit, inrPerUsd)} · {kpis.loops_stopped} loops · {kpis.pii_masked_count} PII
             </span>
           </div>
-          <div className="mono" style={{ fontSize: "1.4rem", fontWeight: 700, marginTop: "0.3rem" }}>
-            {formatMoney(kpis.approx_provider_bill_nano_usd, unit, inrPerUsd)}
+        </div>
+
+        {/* KPI 3: Requests */}
+        <div className="card" data-testid="kpi-work-completed" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
+          <div>
+            <div style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+              Requests
+            </div>
+            <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
+              {kpis.total_requests.toLocaleString("en-US")} reqs
+            </div>
           </div>
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#B0B8C9", marginTop: "0.45rem" }}>
-            Est. via ORBIT · {formatTokens(kpis.tokens_in)} in / {formatTokens(kpis.tokens_out)} out /{" "}
-            {formatTokens(kpis.tokens_cached)} cached
+          <div className="mono" style={{ fontSize: "0.74rem", color: "var(--ink-secondary)" }}>
+            {runsLabel} · {kpis.success_rate_pct.toFixed(1)}% ok · {p50Label}
           </div>
         </div>
 
-        {/* KPI 3 */}
-        <div className="card" data-testid="kpi-work-completed">
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-            TOTAL WORK COMPLETED
+        {/* KPI 4: Reliability */}
+        <div className="card" data-testid="kpi-crashes-failovers" style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: "0.65rem", padding: "1.05rem 1.15rem", minHeight: 136 }}>
+          <div>
+            <div style={{ fontSize: "0.78rem", fontWeight: 500, color: "var(--ink-secondary)" }}>
+              Reliability
+            </div>
+            <div className="mono" style={{ fontSize: "1.45rem", fontWeight: 600, marginTop: "0.28rem", color: "var(--ink-primary)" }}>
+              {recoveredTotal === 0 ? "0 issues" : `${recoveredTotal.toLocaleString("en-US")} recovered`}
+            </div>
           </div>
-          <div className="mono" style={{ fontSize: "1.4rem", fontWeight: 700, marginTop: "0.3rem" }}>
-            {kpis.total_requests.toLocaleString("en-US")} reqs
-          </div>
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#B0B8C9", marginTop: "0.45rem" }}>
-            {kpis.total_runs} runs · {kpis.success_rate_pct.toFixed(1)}% ok · p50 {kpis.p50_latency_ms}ms
-          </div>
-        </div>
-
-        {/* KPI 4 */}
-        <div className="card" data-testid="kpi-crashes-failovers">
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-            CRASHES &amp; FAILOVERS
-          </div>
-          <div className="mono" style={{ fontSize: "1.4rem", fontWeight: 700, marginTop: "0.3rem" }}>
-            {(kpis.crashes_recovered + kpis.failovers_recovered).toLocaleString("en-US")} recovered
-          </div>
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#10B981", marginTop: "0.45rem" }}>
-            {kpis.failovers_recovered} key failovers · {kpis.crashes_recovered} crashes · 0 duplicates
-          </div>
-        </div>
-
-        {/* KPI 5 */}
-        <div className="card" data-testid="kpi-money-saved">
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-            MONEY SAVED BY ORBIT
-          </div>
-          <div className="mono" style={{ fontSize: "1.4rem", fontWeight: 700, marginTop: "0.3rem", color: "#10B981" }}>
-            {formatMoney(kpis.estimated_saved_nano_usd, unit, inrPerUsd)}
-          </div>
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#B0B8C9", marginTop: "0.45rem" }}>
-            {kpis.loops_stopped} loops stopped · {kpis.pii_masked_count} PII masked
+          <div className="mono" style={{ fontSize: "0.71rem", color: recoveredTotal > 0 ? "var(--status-ok)" : "var(--ink-muted)", whiteSpace: "nowrap" }}>
+            {kpis.failovers_recovered} failovers · {kpis.crashes_recovered} crashes · 0 dupes
           </div>
         </div>
       </div>
@@ -359,466 +501,663 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Section 3: Named API Keys Health & Work Table */}
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-          <h3 style={{ margin: 0, fontSize: "1rem" }}>Named API Keys Health &amp; Work</h3>
-          <div style={{ display: "flex", gap: "0.35rem" }}>
+          <h3 style={{ margin: 0, fontSize: "0.98rem", fontWeight: 600, color: "var(--ink-primary)" }}>
+            Named API keys health &amp; work
+          </h3>
+          <div className="dash-seg-group" role="tablist" aria-label="Key type">
             <button
               type="button"
-              onClick={() => setKeyTab("provider")}
-              className="mono"
-              style={{
-                padding: "0.32rem 0.65rem",
-                fontSize: "0.75rem",
-                borderRadius: "5px",
-                border: "1px solid #1F232D",
-                background: keyTab === "provider" ? "#F5F6F8" : "#08090C",
-                color: keyTab === "provider" ? "#08090C" : "#B0B8C9",
-                cursor: "pointer",
-              }}
+              role="tab"
+              aria-selected={keyTab === "provider"}
+              onClick={() => { setKeyTab("provider"); setKeyPage(1); }}
+              className={`dash-seg-btn ${keyTab === "provider" ? "is-active" : ""}`}
             >
-              AI Provider Keys ({data.provider_key_stats.length})
+              Provider keys ({data.provider_key_stats.length})
             </button>
             <button
               type="button"
-              onClick={() => setKeyTab("orbit")}
-              className="mono"
-              style={{
-                padding: "0.32rem 0.65rem",
-                fontSize: "0.75rem",
-                borderRadius: "5px",
-                border: "1px solid #1F232D",
-                background: keyTab === "orbit" ? "#F5F6F8" : "#08090C",
-                color: keyTab === "orbit" ? "#08090C" : "#B0B8C9",
-                cursor: "pointer",
-              }}
+              role="tab"
+              aria-selected={keyTab === "orbit"}
+              onClick={() => { setKeyTab("orbit"); setKeyPage(1); }}
+              className={`dash-seg-btn ${keyTab === "orbit" ? "is-active" : ""}`}
             >
-              ORBIT Access Keys ({data.orbit_api_key_stats.length})
+              ORBIT access keys ({data.orbit_api_key_stats.length})
             </button>
           </div>
         </div>
 
         {keyTab === "provider" ? (
+          <>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem", fontVariantNumeric: "tabular-nums" }}>
               <thead>
-                <tr className="mono" style={{ textAlign: "left", color: "#8F99AD", borderBottom: "1px solid #1F232D" }}>
-                  <th style={{ padding: "0.5rem" }}>Key</th>
-                  <th style={{ padding: "0.5rem" }}>Reqs / Share</th>
-                  <th style={{ padding: "0.5rem" }}>Tokens (In/Out)</th>
-                  <th style={{ padding: "0.5rem" }}>429 / 5xx / Failovers</th>
-                  <th style={{ padding: "0.5rem" }}>p50 / p95</th>
-                  <th style={{ padding: "0.5rem" }}>Approx Cost &amp; Remaining</th>
-                  <th style={{ padding: "0.5rem" }}>Actions</th>
+                <tr style={{ textAlign: "left", color: "var(--ink-muted)", borderBottom: "1px solid var(--border-hairline)" }}>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Key</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Reqs / share</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Tokens (in/out)</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>429 / 5xx / failovers</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>p50 / p95</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Approx cost</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500, textAlign: "right" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {data.provider_key_stats.length === 0 ? (
                   <tr>
-                    <td colSpan={7} style={{ padding: "1.25rem", textAlign: "center", color: "#8F99AD" }}>
+                    <td colSpan={7} style={{ padding: "1.25rem", textAlign: "center", color: "var(--ink-muted)" }}>
                       No AI provider keys configured yet.
                     </td>
                   </tr>
                 ) : (
-                  data.provider_key_stats.map((k) => {
-                    const health = getProviderHealthMeta(k.enabled, k.health_status);
-                    return (
-                    <tr key={k.key_id} style={{ borderBottom: "1px solid #1F232D" }}>
-                      <td style={{ padding: "0.55rem 0.5rem" }}>
-                        <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-                          <span
-                            aria-hidden="true"
-                            style={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: "50%",
-                              background: health.dotColor,
-                              flexShrink: 0,
-                            }}
-                          />
-                          <span style={{ fontWeight: 600 }}>{k.name}</span>
-                          <span
-                            className="mono"
-                            style={{
-                              fontSize: "0.68rem",
-                              padding: "0.1rem 0.4rem",
-                              borderRadius: "999px",
-                              background: health.pillBg,
-                              border: `1px solid ${health.pillBorder}`,
-                              color: health.pillColor,
-                            }}
-                          >
-                            {health.label}
-                          </span>
-                        </div>
-                        <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD", marginTop: "0.15rem" }}>
-                          {k.provider} · {k.key_hint} · #{k.priority_rank + 1} · {k.enabled ? "ON" : "PAUSED"}
-                        </div>
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                        {k.requests} ({k.traffic_share_pct.toFixed(0)}%)
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                        {formatTokens(k.tokens_in)} / {formatTokens(k.tokens_out)}
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                        {k.rate_limited_429} / {k.upstream_errors_5xx} / {k.failovers_away}
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                        {k.p50_ms}ms / {k.p95_ms}ms
-                      </td>
-                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                        <div>{formatMoney(k.approx_cost_nano_usd, unit, inrPerUsd)}</div>
-                        {k.estimated_remaining_nano_usd != null && (
-                          <div style={{ fontSize: "0.7rem", color: "#10B981" }}>
-                            Rem: {formatMoney(k.estimated_remaining_nano_usd, unit, inrPerUsd)}
-                          </div>
-                        )}
-                      </td>
-                      <td style={{ padding: "0.55rem 0.5rem" }}>
-                        <div style={{ display: "flex", gap: "0.35rem" }}>
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem" }}
-                            onClick={() => onVerifyKey(k.key_id)}
-                          >
-                            Test
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem" }}
-                            onClick={() => {
-                              const next = window.prompt("Rename provider key:", k.name);
-                              if (next && next.trim()) void onRenameKey(k.key_id, next.trim());
-                            }}
-                          >
-                            Rename
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                    );
-                  })
+                  data.provider_key_stats
+                    .slice((keyPage - 1) * KEY_PAGE_SIZE, keyPage * KEY_PAGE_SIZE)
+                    .map((k) => {
+                      const health = getProviderHealthMeta(k.enabled, k.health_status);
+                      return (
+                        <tr
+                          key={k.key_id}
+                          className="dash-clickable-row"
+                          onClick={() => onNavigate?.("provider-keys")}
+                          style={{ borderBottom: "1px solid var(--border-hairline)" }}
+                        >
+                          <td style={{ padding: "0.55rem 0.5rem" }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                              <span
+                                aria-hidden="true"
+                                style={{ width: 7, height: 7, borderRadius: "50%", background: health.dotColor, flexShrink: 0 }}
+                              />
+                              <span style={{ fontWeight: 600, color: "var(--ink-primary)" }}>{k.name}</span>
+                              <span
+                                style={{
+                                  fontSize: "0.68rem",
+                                  padding: "0.08rem 0.42rem",
+                                  borderRadius: "999px",
+                                  background: health.pillBg,
+                                  border: `1px solid ${health.pillBorder}`,
+                                  color: health.pillColor,
+                                }}
+                              >
+                                {health.label}
+                              </span>
+                            </div>
+                            <div className="mono" style={{ fontSize: "0.71rem", color: "var(--ink-muted)", marginTop: "0.15rem" }}>
+                              {k.provider} · {k.key_hint} · #{k.priority_rank + 1} · {k.enabled ? "On" : "Paused"}
+                            </div>
+                          </td>
+                          <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                            {k.requests} ({k.traffic_share_pct.toFixed(0)}%)
+                          </td>
+                          <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                            {formatTokens(k.tokens_in)} / {formatTokens(k.tokens_out)}
+                          </td>
+                          <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                            {k.rate_limited_429} / {k.upstream_errors_5xx} / {k.failovers_away}
+                          </td>
+                          <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                            {k.p50_ms}ms / {k.p95_ms}ms
+                          </td>
+                          <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                            <div>{formatMoney(k.approx_cost_nano_usd, unit, inrPerUsd)}</div>
+                            {k.estimated_remaining_nano_usd != null && (
+                              <div style={{ fontSize: "0.7rem", color: "var(--status-ok)" }}>
+                                Rem: {formatMoney(k.estimated_remaining_nano_usd, unit, inrPerUsd)}
+                              </div>
+                            )}
+                          </td>
+                          <td style={{ padding: "0.55rem 0.5rem", textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: "inline-flex", gap: "0.35rem", alignItems: "center" }}>
+                              <button
+                                type="button"
+                                className="btn"
+                                style={{ minHeight: 28, padding: "0 0.55rem", fontSize: "0.72rem" }}
+                                onClick={() => onVerifyKey(k.key_id)}
+                              >
+                                Test
+                              </button>
+                              <ActionMenu
+                                ariaLabel={`Actions for ${k.name}`}
+                                items={[
+                                  {
+                                    id: "rename",
+                                    label: "Rename",
+                                    onSelect: () => {
+                                      const next = window.prompt("Rename provider key:", k.name);
+                                      if (next && next.trim()) void onRenameKey(k.key_id, next.trim());
+                                    },
+                                  },
+                                  {
+                                    id: "open-vault",
+                                    label: "Open in Provider keys",
+                                    onSelect: () => onNavigate?.("provider-keys"),
+                                  },
+                                ]}
+                              />
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
                 )}
               </tbody>
             </table>
           </div>
+          <Pager
+            page={keyPage}
+            total={data.provider_key_stats.length}
+            pageSize={KEY_PAGE_SIZE}
+            onPageChange={setKeyPage}
+          />
+          </>
         ) : (
+          <>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem", fontVariantNumeric: "tabular-nums" }}>
               <thead>
-                <tr className="mono" style={{ textAlign: "left", color: "#8F99AD", borderBottom: "1px solid #1F232D" }}>
-                  <th style={{ padding: "0.5rem" }}>Access Key</th>
-                  <th style={{ padding: "0.5rem" }}>Project Scope</th>
-                  <th style={{ padding: "0.5rem" }}>Total Calls</th>
-                  <th style={{ padding: "0.5rem" }}>Projects Touched</th>
-                  <th style={{ padding: "0.5rem" }}>Status</th>
-                  <th style={{ padding: "0.5rem" }}>Actions</th>
+                <tr style={{ textAlign: "left", color: "var(--ink-muted)", borderBottom: "1px solid var(--border-hairline)" }}>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Access key</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Project scope</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Total calls</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Projects touched</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500 }}>Status</th>
+                  <th style={{ padding: "0.5rem", fontWeight: 500, textAlign: "right" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {data.orbit_api_key_stats.map((ak) => (
-                  <tr key={ak.key_id} style={{ borderBottom: "1px solid #1F232D" }}>
-                    <td style={{ padding: "0.55rem 0.5rem" }}>
-                      <strong>{ak.name}</strong>{" "}
-                      <span className="mono" style={{ color: "#8F99AD", fontSize: "0.72rem" }}>
-                        ({ak.role})
-                      </span>
-                    </td>
-                    <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
-                      {ak.project_name ?? "All Projects"}
-                    </td>
-                    <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.requests}</td>
-                    <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.projects_touched}</td>
-                    <td className="mono" style={{ padding: "0.55rem 0.5rem", color: ak.revoked ? "#F87171" : "#10B981" }}>
-                      {ak.revoked ? "Revoked" : "Active"}
-                    </td>
-                    <td style={{ padding: "0.55rem 0.5rem" }}>
-                      {!ak.revoked && (
-                        <div style={{ display: "flex", gap: "0.35rem" }}>
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem" }}
-                            onClick={() => {
-                              const next = window.prompt("Rename access key:", ak.name);
-                              if (next && next.trim()) void onRenameOrbitKey(ak.key_id, next.trim());
-                            }}
-                          >
-                            Rename
-                          </button>
-                          <button
-                            type="button"
-                            className="btn"
-                            style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem", color: "#F87171" }}
-                            onClick={() => onRevokeOrbitKey(ak.key_id)}
-                          >
-                            Revoke
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {data.orbit_api_key_stats
+                  .slice((keyPage - 1) * KEY_PAGE_SIZE, keyPage * KEY_PAGE_SIZE)
+                  .map((ak) => (
+                    <tr
+                      key={ak.key_id}
+                      className="dash-clickable-row"
+                      onClick={() =>
+                        ak.project_id && onOpenProject
+                          ? onOpenProject(ak.project_id)
+                          : onNavigate?.("api-keys")
+                      }
+                      style={{ borderBottom: "1px solid var(--border-hairline)" }}
+                    >
+                      <td style={{ padding: "0.55rem 0.5rem" }}>
+                        <strong style={{ color: "var(--ink-primary)" }}>{ak.name}</strong>{" "}
+                        <span className="mono" style={{ color: "var(--ink-muted)", fontSize: "0.72rem" }}>
+                          ({ak.role})
+                        </span>
+                      </td>
+                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>
+                        {ak.project_name ?? "All projects"}
+                      </td>
+                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.requests}</td>
+                      <td className="mono" style={{ padding: "0.55rem 0.5rem" }}>{ak.projects_touched}</td>
+                      <td style={{ padding: "0.55rem 0.5rem", color: ak.revoked ? "var(--status-danger)" : "var(--status-ok)" }}>
+                        {ak.revoked ? "Revoked" : "Active"}
+                      </td>
+                      <td style={{ padding: "0.55rem 0.5rem", textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                        {!ak.revoked && (
+                          <ActionMenu
+                            ariaLabel={`Actions for ${ak.name}`}
+                            items={[
+                              {
+                                id: "rename",
+                                label: "Rename",
+                                onSelect: () => {
+                                  const next = window.prompt("Rename access key:", ak.name);
+                                  if (next && next.trim()) void onRenameOrbitKey(ak.key_id, next.trim());
+                                },
+                              },
+                              {
+                                id: "revoke",
+                                label: "Revoke key",
+                                danger: true,
+                                dividerBefore: true,
+                                onSelect: () => void onRevokeOrbitKey(ak.key_id),
+                              },
+                            ]}
+                          />
+                        )}
+                      </td>
+                    </tr>
+                  ))}
               </tbody>
             </table>
           </div>
+          <Pager
+            page={keyPage}
+            total={data.orbit_api_key_stats.length}
+            pageSize={KEY_PAGE_SIZE}
+            onPageChange={setKeyPage}
+          />
+          </>
         )}
       </section>
 
-      {/* Section 4: Crash, Recovery & Protection Log */}
+      {/* Section 4: Crash, Recovery & Protection Log (Structured + Paginated + Click-to-Inspect) */}
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-            <ShieldAlert size={17} color="#E5984B" />
-            <h3 style={{ margin: 0, fontSize: "1rem" }}>Crash, Recovery &amp; Protection Log</h3>
+            <ShieldAlert size={16} color="var(--accent-brand)" aria-hidden="true" />
+            <h3 style={{ margin: 0, fontSize: "0.98rem", fontWeight: 600, color: "var(--ink-primary)" }}>
+              Crash, recovery &amp; protection log
+            </h3>
           </div>
-          <div style={{ display: "flex", gap: "0.3rem", flexWrap: "wrap" }}>
+          <div className="dash-seg-group" role="tablist" aria-label="Filter protection log">
             {(["all", "crash", "failover", "loop", "pii", "budget"] as const).map((cat) => (
               <button
                 key={cat}
                 type="button"
-                onClick={() => setIncidentFilter(cat)}
-                className="mono"
-                style={{
-                  padding: "0.28rem 0.55rem",
-                  fontSize: "0.72rem",
-                  borderRadius: "5px",
-                  border: "1px solid #1F232D",
-                  background: incidentFilter === cat ? "#F5F6F8" : "#08090C",
-                  color: incidentFilter === cat ? "#08090C" : "#B0B8C9",
-                  cursor: "pointer",
+                role="tab"
+                aria-selected={incidentFilter === cat}
+                onClick={() => {
+                  setIncidentFilter(cat);
+                  setIncidentPage(1);
+                  setExpandedIncidentIdx(null);
                 }}
+                className={`dash-seg-btn ${incidentFilter === cat ? "is-active" : ""}`}
               >
-                {cat.toUpperCase()}
+                {cat[0].toUpperCase() + cat.slice(1)} ({incidentCounts[cat]})
               </button>
             ))}
           </div>
         </div>
         {filteredIncidents.length === 0 ? (
-          <div className="mono" style={{ padding: "1.25rem 0", textAlign: "center", color: "#8F99AD", fontSize: "0.8rem" }}>
+          <div style={{ padding: "1.4rem 0", textAlign: "center", color: "var(--ink-muted)", fontSize: "0.82rem" }}>
             No crashes, failovers, or guardrail blocks in this filter.
           </div>
         ) : (
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
-            {filteredIncidents.map((inc, idx) => (
-              <div
-                key={`${inc.ts}-${idx}`}
-                style={{
-                  padding: "0.65rem 0.85rem",
-                  background: "#0C0E13",
-                  borderRadius: "6px",
-                  border: "1px solid #1F232D",
-                  fontSize: "0.82rem",
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "0.5rem" }}>
-                  <div>
-                    <span className="mono" style={{ color: "#E5984B", marginRight: "0.5rem", fontSize: "0.74rem" }}>
-                      [{inc.category.toUpperCase()}]
-                    </span>
-                    <span>{inc.plain_summary}</span>
-                  </div>
-                  <div style={{ display: "flex", gap: "0.6rem", alignItems: "center" }}>
-                    {inc.saved_nano_usd > 0 && (
-                      <span className="mono" style={{ color: "#10B981", fontSize: "0.75rem" }}>
-                        Saved {formatMoney(inc.saved_nano_usd, unit, inrPerUsd)}
-                      </span>
-                    )}
-                    {advancedMode && (
-                      <button
-                        type="button"
-                        className="mono"
-                        style={{
-                          fontSize: "0.7rem",
-                          background: "transparent",
-                          border: "1px solid #1F232D",
-                          color: "#8F99AD",
-                          borderRadius: "4px",
-                          padding: "0.15rem 0.4rem",
-                          cursor: "pointer",
-                        }}
-                        onClick={() => setExpandedIncidentIdx(expandedIncidentIdx === idx ? null : idx)}
-                      >
-                        {expandedIncidentIdx === idx ? "Hide Raw" : "Raw"}
-                      </button>
-                    )}
-                  </div>
-                </div>
-                {advancedMode && expandedIncidentIdx === idx && (
-                  <div className="mono" style={{ marginTop: "0.4rem", fontSize: "0.72rem", color: "#8F99AD" }}>
-                    task_id={inc.task_id ?? "none"} · epoch={inc.attempt_epoch ?? 0} · error_code=
-                    {inc.raw_error_code ?? "none"} · ts={inc.ts}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+          <>
+            <div style={{ overflowX: "auto" }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem", fontVariantNumeric: "tabular-nums" }}>
+                <thead>
+                  <tr style={{ textAlign: "left", color: "var(--ink-muted)", borderBottom: "1px solid var(--border-hairline)" }}>
+                    <th style={{ padding: "0.45rem 0.5rem", fontWeight: 500 }}>Severity</th>
+                    <th style={{ padding: "0.45rem 0.5rem", fontWeight: 500 }}>Error / event</th>
+                    <th style={{ padding: "0.45rem 0.5rem", fontWeight: 500 }}>Plain-English explanation</th>
+                    <th style={{ padding: "0.45rem 0.5rem", fontWeight: 500, textAlign: "right" }}>Time</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredIncidents
+                    .slice((incidentPage - 1) * INCIDENT_PAGE_SIZE, incidentPage * INCIDENT_PAGE_SIZE)
+                    .map((inc, localIdx) => {
+                      const absIdx = (incidentPage - 1) * INCIDENT_PAGE_SIZE + localIdx;
+                      const isExpanded = expandedIncidentIdx === absIdx;
+                      const explained = explainIncident(inc.raw_error_code, inc.plain_summary);
+                      return (
+                        <React.Fragment key={`${inc.ts}-${absIdx}`}>
+                          <tr
+                            className="dash-clickable-row"
+                            tabIndex={0}
+                            onClick={() => setExpandedIncidentIdx(isExpanded ? null : absIdx)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setExpandedIncidentIdx(isExpanded ? null : absIdx);
+                              }
+                            }}
+                            style={{ borderBottom: "1px solid rgba(244, 234, 213, 0.05)" }}
+                          >
+                            <td style={{ padding: "0.55rem 0.5rem", whiteSpace: "nowrap" }}>
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 6,
+                                  padding: "2px 8px",
+                                  borderRadius: 999,
+                                  fontSize: 11,
+                                  fontWeight: 500,
+                                  background: "rgba(229, 169, 92, 0.12)",
+                                  border: "1px solid rgba(229, 169, 92, 0.28)",
+                                  color: "var(--accent-brand)",
+                                }}
+                              >
+                                <span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--accent-brand)" }} aria-hidden="true" />
+                                {inc.category}
+                              </span>
+                            </td>
+                            <td className="mono" style={{ padding: "0.55rem 0.5rem", color: "var(--ink-primary)", fontSize: 12 }}>
+                              {inc.raw_error_code || inc.category.toUpperCase()}
+                            </td>
+                            <td style={{ padding: "0.55rem 0.5rem", color: "#c9d0dc" }}>
+                              <span>{explained.title}</span>
+                              {inc.saved_nano_usd > 0 && (
+                                <span className="mono" style={{ color: "var(--status-ok)", marginLeft: 8, fontSize: 11.5 }}>
+                                  Saved {formatMoney(inc.saved_nano_usd, unit, inrPerUsd)}
+                                </span>
+                              )}
+                            </td>
+                            <td title={inc.ts} style={{ padding: "0.55rem 0.5rem", textAlign: "right", color: "var(--ink-muted)", whiteSpace: "nowrap", fontSize: 12 }}>
+                              {formatLedgerTime(inc.ts)}
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr style={{ background: "var(--bg-canvas)", borderBottom: "1px solid var(--border-hairline)" }}>
+                              <td colSpan={4} style={{ padding: "0.7rem 0.9rem" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                                  <div className="mono" style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+                                    {inc.plain_summary} · task_id={inc.task_id ?? "none"} · epoch={inc.attempt_epoch ?? 0} · code={inc.raw_error_code ?? "none"}
+                                  </div>
+                                  {explained.actionLabel && explained.actionTarget && onNavigate && (
+                                    <button
+                                      type="button"
+                                      className="proj-inline-link"
+                                      style={{ color: "var(--accent-brand)" }}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onNavigate(explained.actionTarget!);
+                                      }}
+                                    >
+                                      {explained.actionLabel}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                </tbody>
+              </table>
+            </div>
+            <Pager
+              page={incidentPage}
+              total={filteredIncidents.length}
+              pageSize={INCIDENT_PAGE_SIZE}
+              onPageChange={setIncidentPage}
+            />
+          </>
         )}
       </section>
 
       {/* Section 5: Approx Provider Bill Breakdown (By Model + By Project) */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: "1rem" }}>
-        <div className="card">
-          <h3 style={{ margin: "0 0 0.75rem", fontSize: "1rem" }}>Approx Provider Bill — By Model</h3>
-          {data.model_bill_breakdown.length === 0 ? (
-            <div className="mono" style={{ color: "#8F99AD", fontSize: "0.8rem" }}>No model usage yet.</div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-              {data.model_bill_breakdown.map((m) => (
-                <div
-                  key={`${m.provider}:${m.model}`}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    padding: "0.5rem 0.65rem",
-                    background: "#0C0E13",
-                    borderRadius: "6px",
-                    border: "1px solid #1F232D",
-                    fontSize: "0.8rem",
-                  }}
-                >
-                  <div>
-                    <strong>{m.model}</strong>{" "}
-                    <span className="mono" style={{ color: "#8F99AD", fontSize: "0.7rem" }}>
-                      ({m.provider} · {m.tokens_exact ? "Exact" : "Est."})
-                    </span>
-                    <div className="mono" style={{ fontSize: "0.72rem", color: "#B0B8C9" }}>
-                      {formatTokens(m.tokens_in)} in / {formatTokens(m.tokens_out)} out · ${m.input_rate_per_1m_usd}/1M
-                    </div>
-                  </div>
-                  <div className="mono" style={{ fontWeight: 600 }}>
-                    {formatMoney(m.approx_cost_nano_usd, unit, inrPerUsd)}
-                  </div>
+        {(() => {
+          const sortedModels = [...data.model_bill_breakdown].sort(
+            (a, b) => b.approx_cost_nano_usd - a.approx_cost_nano_usd,
+          );
+          const usedModels = sortedModels.filter(
+            (m) => m.approx_cost_nano_usd > 0 || m.tokens_in > 0 || m.tokens_out > 0,
+          );
+          const unusedCount = sortedModels.length - usedModels.length;
+          const visibleModels = showUnusedModels ? sortedModels : usedModels;
+          const maxModelCost = Math.max(1, ...visibleModels.map((m) => m.approx_cost_nano_usd));
+          return (
+            <div className="card" style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0, fontSize: "0.98rem", fontWeight: 600, color: "var(--ink-primary)" }}>
+                  Approx provider bill — by model
+                </h3>
+                {unusedCount > 0 && (
+                  <button
+                    type="button"
+                    className="proj-inline-link mono"
+                    style={{ fontSize: 11.5 }}
+                    onClick={() => {
+                      setShowUnusedModels((v) => !v);
+                      setModelPage(1);
+                    }}
+                  >
+                    {showUnusedModels ? "Hide unused" : `Show unused models (${unusedCount})`}
+                  </button>
+                )}
+              </div>
+              {visibleModels.length === 0 ? (
+                <div style={{ color: "var(--ink-muted)", fontSize: "0.82rem", padding: "0.5rem 0" }}>
+                  No active model spend in this period.
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="card">
-          <h3 style={{ margin: "0 0 0.75rem", fontSize: "1rem" }}>Daily Spend vs. Cap — By Project</h3>
-          {data.project_summaries.length === 0 ? (
-            <div className="mono" style={{ color: "#8F99AD", fontSize: "0.8rem" }}>No projects created yet.</div>
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "0.6rem" }}>
-              {data.project_summaries.map((p) => {
-                const cap = p.daily_budget_nano_usd ?? 0;
-                const pct = cap > 0 ? Math.min(100, (p.daily_spent_nano_usd / cap) * 100) : 0;
-                return (
-                  <div key={p.project_id} style={{ padding: "0.5rem 0.65rem", background: "#0C0E13", borderRadius: "6px", border: "1px solid #1F232D" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.82rem" }}>
-                      <strong>{p.name}</strong>
-                      <span className="mono" style={{ color: "#B0B8C9" }}>
-                        {formatMoney(p.daily_spent_nano_usd, unit, inrPerUsd)} /{" "}
-                        {p.daily_budget_nano_usd != null
-                          ? formatMoney(p.daily_budget_nano_usd, unit, inrPerUsd)
-                          : "Uncapped"}
-                      </span>
-                    </div>
-                    {cap > 0 && (
-                      <div style={{ height: 6, background: "#08090C", borderRadius: 3, marginTop: "0.35rem", overflow: "hidden" }}>
-                        <div style={{ width: `${pct}%`, height: "100%", background: pct >= 95 ? "#EF4444" : "#10B981" }} />
-                      </div>
-                    )}
+              ) : (
+                <>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+                    {visibleModels
+                      .slice((modelPage - 1) * MODEL_PAGE_SIZE, modelPage * MODEL_PAGE_SIZE)
+                      .map((m) => {
+                        const pct = Math.min(100, (m.approx_cost_nano_usd / maxModelCost) * 100);
+                        return (
+                          <div
+                            key={`${m.provider}:${m.model}`}
+                            className="dash-clickable-row"
+                            onClick={() => onNavigate?.("provider-keys")}
+                            style={{
+                              padding: "0.55rem 0.7rem",
+                              background: "var(--bg-inset)",
+                              borderRadius: "7px",
+                              border: "1px solid var(--border-hairline)",
+                              fontSize: "0.8rem",
+                              display: "grid",
+                              gap: 4,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <span style={{ color: "var(--ink-primary)", fontWeight: 500 }}>
+                                {m.model}{" "}
+                                <span className="mono" style={{ color: "var(--ink-muted)", fontSize: "0.7rem" }}>
+                                  {m.provider}
+                                </span>
+                              </span>
+                              <span className="mono" style={{ fontWeight: 600, color: "var(--ink-primary)", fontVariantNumeric: "tabular-nums" }}>
+                                {formatMoney(m.approx_cost_nano_usd, unit, inrPerUsd)}
+                              </span>
+                            </div>
+                            <div className="mono" style={{ fontSize: "0.71rem", color: "var(--ink-muted)", fontVariantNumeric: "tabular-nums" }}>
+                              {formatTokens(m.tokens_in)} in · {formatTokens(m.tokens_out)} out · {m.tokens_exact ? "Exact" : "Est."}
+                            </div>
+                            {m.approx_cost_nano_usd > 0 && (
+                              <div style={{ height: 4, borderRadius: 999, background: "var(--border-hairline)", overflow: "hidden" }}>
+                                <div style={{ width: `${pct}%`, height: "100%", background: "var(--accent-brand)" }} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                   </div>
-                );
-              })}
+                  <Pager
+                    page={modelPage}
+                    total={visibleModels.length}
+                    pageSize={MODEL_PAGE_SIZE}
+                    onPageChange={setModelPage}
+                  />
+                </>
+              )}
             </div>
+          );
+        })()}
+
+        <div className="card" style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+          <h3 style={{ margin: 0, fontSize: "0.98rem", fontWeight: 600, color: "var(--ink-primary)" }}>
+            Daily spend vs. cap — by project
+          </h3>
+          {data.project_summaries.length === 0 ? (
+            <div style={{ color: "var(--ink-muted)", fontSize: "0.82rem" }}>No projects created yet.</div>
+          ) : (
+            <>
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                {data.project_summaries
+                  .slice((projectPage - 1) * PROJECT_PAGE_SIZE, projectPage * PROJECT_PAGE_SIZE)
+                  .map((p) => {
+                    const cap = p.daily_budget_nano_usd ?? 0;
+                    const pct = cap > 0 ? Math.min(100, (p.daily_spent_nano_usd / cap) * 100) : 0;
+                    return (
+                      <button
+                        key={p.project_id}
+                        type="button"
+                        className="dash-clickable-row"
+                        onClick={() =>
+                          onOpenProject
+                            ? onOpenProject(p.project_id)
+                            : onNavigate?.("projects")
+                        }
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          padding: "0.6rem 0.75rem",
+                          background: "var(--bg-inset)",
+                          borderRadius: "7px",
+                          border: "1px solid var(--border-hairline)",
+                          color: "var(--ink-primary)",
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: "0.82rem", gap: 8 }}>
+                          <span style={{ fontWeight: 600 }}>{p.name}</span>
+                          <span className="mono" style={{ color: "#c9d0dc", display: "inline-flex", alignItems: "center", gap: 6, fontVariantNumeric: "tabular-nums" }}>
+                            {formatMoney(p.daily_spent_nano_usd, unit, inrPerUsd)} /{" "}
+                            {p.daily_budget_nano_usd != null
+                              ? formatMoney(p.daily_budget_nano_usd, unit, inrPerUsd)
+                              : "No daily cap"}
+                          </span>
+                        </div>
+                        {cap > 0 && (
+                          <div style={{ height: 5, background: "var(--border-hairline)", borderRadius: 999, marginTop: "0.4rem", overflow: "hidden" }}>
+                            <div style={{ width: `${pct}%`, height: "100%", background: pct >= 95 ? "var(--status-danger)" : "var(--status-ok)" }} />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+              <Pager
+                page={projectPage}
+                total={data.project_summaries.length}
+                pageSize={PROJECT_PAGE_SIZE}
+                onPageChange={setProjectPage}
+              />
+            </>
           )}
         </div>
       </div>
 
-      {/* Section 6: ORBIT Recharge & Coin Deduction Audit Ledger */}
+      {/* Section 6: ORBIT Recharge & Coin Deduction Audit Ledger (10/page + Unified Formatting) */}
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "0.85rem" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-          <h3 style={{ margin: 0, fontSize: "1rem" }}>ORBIT Recharge &amp; Deduction Audit Ledger</h3>
-          <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
-            {(["all", "recharge", "deduction"] as const).map((lf) => (
-              <button
-                key={lf}
-                type="button"
-                onClick={() => setLedgerFilter(lf)}
-                className="mono"
-                style={{
-                  padding: "0.28rem 0.55rem",
-                  fontSize: "0.72rem",
-                  borderRadius: "5px",
-                  border: "1px solid #1F232D",
-                  background: ledgerFilter === lf ? "#F5F6F8" : "#08090C",
-                  color: ledgerFilter === lf ? "#08090C" : "#B0B8C9",
-                  cursor: "pointer",
-                }}
-              >
-                {lf === "all" ? "All" : lf === "recharge" ? "Recharges" : "Deductions"}
-              </button>
-            ))}
+          <h3 style={{ margin: 0, fontSize: "0.98rem", fontWeight: 600, color: "var(--ink-primary)" }}>
+            ORBIT recharge &amp; deduction audit ledger
+          </h3>
+          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+            <div className="dash-seg-group" role="tablist" aria-label="Filter ledger">
+              {(["all", "recharge", "deduction"] as const).map((lf) => (
+                <button
+                  key={lf}
+                  type="button"
+                  role="tab"
+                  aria-selected={ledgerFilter === lf}
+                  onClick={() => { setLedgerFilter(lf); setLedgerPage(1); }}
+                  className={`dash-seg-btn ${ledgerFilter === lf ? "is-active" : ""}`}
+                >
+                  {lf === "all" ? "All" : lf === "recharge" ? "Recharges" : "Deductions"}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               className="btn"
-              style={{ minHeight: 32, padding: "0 0.65rem", fontSize: "0.76rem" }}
+              style={{ minHeight: 30, padding: "0 0.65rem", fontSize: "0.75rem" }}
               onClick={onExportCsv}
             >
-              <Download size={13} /> Export CSV
+              <Download size={12} /> Export CSV
             </button>
+            {onNavigate && (
+              <button
+                type="button"
+                className="proj-inline-link"
+                style={{ color: "var(--accent-brand)", fontSize: "0.78rem" }}
+                onClick={() => onNavigate("credits")}
+              >
+                View full credits
+              </button>
+            )}
           </div>
         </div>
 
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8rem", fontVariantNumeric: "tabular-nums" }}>
             <thead>
-              <tr className="mono" style={{ textAlign: "left", color: "#8F99AD", borderBottom: "1px solid #1F232D" }}>
-                <th style={{ padding: "0.5rem" }}>Time &amp; Entry</th>
-                <th style={{ padding: "0.5rem" }}>Type</th>
-                <th style={{ padding: "0.5rem" }}>Description / Ref</th>
-                <th style={{ padding: "0.5rem" }}>Delta</th>
-                <th style={{ padding: "0.5rem" }}>Balance After</th>
+              <tr style={{ textAlign: "left", color: "var(--ink-muted)", borderBottom: "1px solid var(--border-hairline)" }}>
+                <th style={{ padding: "0.5rem", fontWeight: 500 }}>Time</th>
+                <th style={{ padding: "0.5rem", fontWeight: 500 }}>Type</th>
+                <th style={{ padding: "0.5rem", fontWeight: 500 }}>Description</th>
+                <th style={{ padding: "0.5rem", fontWeight: 500, textAlign: "right" }}>Delta</th>
+                <th style={{ padding: "0.5rem", fontWeight: 500, textAlign: "right" }}>Balance after</th>
               </tr>
             </thead>
             <tbody>
               {filteredLedger.length === 0 ? (
                 <tr>
-                  <td colSpan={5} style={{ padding: "1.25rem", textAlign: "center", color: "#8F99AD" }}>
+                  <td colSpan={5} style={{ padding: "1.25rem", textAlign: "center", color: "var(--ink-muted)" }}>
                     No ledger entries in this range.
                   </td>
                 </tr>
               ) : (
-                filteredLedger.map((row) => (
-                  <tr key={row.entry_id} style={{ borderBottom: "1px solid #1F232D" }}>
-                    <td className="mono" style={{ padding: "0.5rem", fontSize: "0.74rem", color: "#B0B8C9" }}>
-                      {row.ts.slice(0, 19).replace("T", " ")}
-                    </td>
-                    <td className="mono" style={{ padding: "0.5rem", fontSize: "0.74rem" }}>
-                      {row.entry_type} ({row.operation})
-                    </td>
-                    <td style={{ padding: "0.5rem" }}>
-                      {row.unit_rate_label}
-                      {row.task_or_ref && (
-                        <span className="mono" style={{ color: "#8F99AD", fontSize: "0.7rem", marginLeft: "0.4rem" }}>
-                          [{row.task_or_ref}]
-                        </span>
-                      )}
-                    </td>
-                    <td
-                      className="mono"
-                      style={{
-                        padding: "0.5rem",
-                        fontWeight: 600,
-                        color: row.delta_nano_usd >= 0 ? "#10B981" : "#F5F6F8",
-                      }}
-                    >
-                      {formatSignedMoney(row.delta_nano_usd, unit, inrPerUsd)}
-                    </td>
-                    <td className="mono" style={{ padding: "0.5rem" }}>
-                      {formatMoney(row.balance_after_nano_usd, unit, inrPerUsd)}
-                    </td>
-                  </tr>
-                ))
+                filteredLedger
+                  .slice((ledgerPage - 1) * LEDGER_PAGE_SIZE, ledgerPage * LEDGER_PAGE_SIZE)
+                  .map((row) => {
+                    const meta = classifyLedgerRow(row.entry_type, row.operation, row.delta_nano_usd);
+                    const isOpen = expandedLedgerId === row.entry_id;
+                    return (
+                      <React.Fragment key={row.entry_id}>
+                        <tr
+                          className="dash-clickable-row"
+                          onClick={() => setExpandedLedgerId(isOpen ? null : row.entry_id)}
+                          style={{ borderBottom: "1px solid rgba(244, 234, 213, 0.05)" }}
+                        >
+                          <td title={row.ts} style={{ padding: "0.5rem", fontSize: "0.75rem", color: "var(--ink-muted)", whiteSpace: "nowrap" }}>
+                            {formatLedgerTime(row.ts)}
+                          </td>
+                          <td style={{ padding: "0.5rem", whiteSpace: "nowrap" }}>
+                            <span
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: 6,
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                fontSize: 11,
+                                fontWeight: 500,
+                                color: meta.color,
+                                background: meta.bg,
+                                border: `1px solid ${meta.border}`,
+                              }}
+                            >
+                              <span style={{ width: 6, height: 6, borderRadius: "50%", background: meta.color }} aria-hidden="true" />
+                              {meta.label}
+                            </span>
+                          </td>
+                          <td style={{ padding: "0.5rem", color: "var(--ink-secondary)" }}>
+                            {row.unit_rate_label}
+                          </td>
+                          <td
+                            className="mono"
+                            style={{
+                              padding: "0.5rem",
+                              textAlign: "right",
+                              fontWeight: 600,
+                              color: row.delta_nano_usd >= 0 ? "var(--status-ok)" : "var(--status-warn)",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {formatSignedMoney(row.delta_nano_usd, unit, inrPerUsd)}
+                          </td>
+                          <td className="mono" style={{ padding: "0.5rem", textAlign: "right", color: "#c9d0dc", whiteSpace: "nowrap" }}>
+                            {formatMoney(row.balance_after_nano_usd, unit, inrPerUsd)}
+                          </td>
+                        </tr>
+                        {isOpen && row.task_or_ref && (
+                          <tr style={{ background: "var(--bg-canvas)", borderBottom: "1px solid var(--border-hairline)" }}>
+                            <td colSpan={5} className="mono" style={{ padding: "0.5rem 0.75rem", fontSize: 11.5, color: "var(--ink-secondary)" }}>
+                              ref: {row.task_or_ref} · operation: {row.operation}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  })
               )}
             </tbody>
           </table>
         </div>
+        <Pager
+          page={ledgerPage}
+          total={filteredLedger.length}
+          pageSize={LEDGER_PAGE_SIZE}
+          onPageChange={setLedgerPage}
+        />
       </section>
     </div>
   );

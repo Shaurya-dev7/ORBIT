@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { AccountLayout } from "../src/components/AccountLayout";
 import { ConsoleView } from "../src/components/ConsoleView";
 import { DashboardView } from "../src/components/DashboardView";
 import type { ConsoleSummary, TenantDashboardData } from "../src/lib/consoleApi";
@@ -275,7 +276,9 @@ describe("ORBIT Units & Frontend Console + Dashboard Views", () => {
     expect(html2).toContain("Auto-Failover Active (#1 → #2)");
     // Roles are managed on agents, not displayed on provider keys/models.
     expect(html2).not.toContain("roles: planner");
-    expect(html2).toContain("$25.00");
+    // Wallet balance banner was moved to top bar / Dashboard KPIs in Batch 2.
+    expect(html2).not.toContain("ORBIT PROTECTION WALLET");
+    expect(html2).toContain('aria-label="Actions for OpenAI Primary"');
   });
 
   it("renders all 6 DashboardView sections across Coins/USD/INR and Simple/Advanced modes", () => {
@@ -339,7 +342,7 @@ describe("ORBIT Units & Frontend Console + Dashboard Views", () => {
       />,
     );
     expect(inrAdvHtml).toContain("₹2,320.75");
-    expect(inrAdvHtml).toContain("Raw");
+    expect(inrAdvHtml).toContain("Plain-English explanation");
   });
 
   it("renders DashboardView loading skeleton and error recovery cleanly", () => {
@@ -435,8 +438,149 @@ describe("ORBIT Units & Frontend Console + Dashboard Views", () => {
     expect(html).toContain("Not Tested");
     expect(html).toContain("#64748B");
     expect(html).toContain("Invalid Key");
-    expect(html).toContain("#EF4444");
+    expect(html).toContain("var(--status-danger)");
     expect(html).toContain("Live");
-    expect(html).toContain("#10B981");
+    expect(html).toContain("var(--status-ok)");
+  });
+
+  it("restores all 15 sidebar items in 3 groups with pinned footer and zero duplicate top nav", () => {
+    const baseProps = {
+      onSelectNav: vi.fn(),
+      onGoHome: vi.fn(),
+      onSignOut: vi.fn(),
+      fullName: "Shaurya Deep",
+      email: "shaurya@orbitkernel.dev",
+      accountType: "individual" as const,
+      workspaceName: "ORBIT Dev",
+      tenantId: "u_test_1",
+      memberCount: 2,
+      pendingApprovalsCount: 3,
+      workspaces: [{ tenant_id: "u_test_1", role: "owner", is_personal: true }],
+      activeWorkspaceId: "u_test_1",
+      onSwitchWorkspace: vi.fn(),
+      balanceLabel: "25,000 Coins",
+      advancedMode: false,
+      onToggleAdvancedMode: vi.fn(),
+    };
+
+    const html = renderToStaticMarkup(
+      <AccountLayout {...baseProps} activeNav="dashboard">
+        <div>overview-body</div>
+      </AccountLayout>,
+    );
+    expect(html).not.toContain("Quick workspace navigation");
+    expect(html).not.toContain("Profile sections");
+    for (const label of [
+      "Dashboard",
+      "Console",
+      "Live runs",
+      "Approvals",
+      "Projects",
+      "API keys",
+      "Provider keys",
+      "MCP connect",
+      "Guardrails",
+      "Usage credits",
+      "Plan &amp; invoices",
+      "Members",
+      "Profile",
+      "Cloud Home",
+      "Sign out",
+    ]) {
+      expect(html).toContain(label);
+    }
+    expect(html).toContain("is-amber");
+
+    const profileHtml = renderToStaticMarkup(
+      <AccountLayout {...baseProps} activeNav="profile">
+        <div>profile-body</div>
+      </AccountLayout>,
+    );
+    expect(profileHtml).toContain("Profile sections");
+
+    for (const legacyKey of ["api-keys", "console", "guardrails"] as const) {
+      const legacyHtml = renderToStaticMarkup(
+        <AccountLayout {...baseProps} activeNav={legacyKey}>
+          <div>legacy-{legacyKey}</div>
+        </AccountLayout>,
+      );
+      expect(legacyHtml).toContain(`legacy-${legacyKey}`);
+    }
+  });
+
+  it("renders balanced 4-card KPI strip, proper pluralization, p50 — when 0ms, and real legend dots", () => {
+    const noop = vi.fn().mockResolvedValue(undefined);
+    const sparse: TenantDashboardData = {
+      ...BASE_DASHBOARD,
+      kpis: {
+        ...BASE_DASHBOARD.kpis,
+        enforce_credits: false,
+        total_runs: 1,
+        p50_latency_ms: 0,
+        crashes_recovered: 0,
+        failovers_recovered: 0,
+        loops_stopped: 0,
+        pii_masked_count: 0,
+        estimated_saved_nano_usd: 0,
+      },
+      timeseries: [
+        {
+          ...BASE_DASHBOARD.timeseries[0],
+          crashes_recovered: 0,
+          failovers: 0,
+          loops_stopped: 0,
+          pii_masked: 0,
+          outcome_unknown_paused: 0,
+        },
+      ],
+      provider_key_stats: [
+        {
+          ...BASE_DASHBOARD.provider_key_stats[0],
+          key_id: "pvk_bad",
+          name: "fake key",
+          requests: 0,
+          succeeded: 0,
+          rate_limited_429: 0,
+          health_status: "invalid_key",
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <DashboardView
+        data={sparse}
+        loading={false}
+        error={null}
+        advancedMode={false}
+        unit="coins"
+        onUnitChange={noop}
+        inrPerUsd={92.83}
+        range="7d"
+        onRangeChange={noop}
+        customFrom=""
+        customTo=""
+        onCustomDatesChange={noop}
+        projectId="all"
+        onProjectChange={noop}
+        onRefresh={noop}
+        onOpenRecharge={noop}
+        onVerifyKey={noop}
+        onRenameKey={noop}
+        onRenameOrbitKey={noop}
+        onRevokeOrbitKey={noop}
+        onExportCsv={noop}
+      />,
+    );
+    expect(html).toContain("dash-kpi-grid");
+    expect(html).toContain("No daily hard-stop");
+    expect(html).toContain("1 run ·");
+    expect(html).not.toContain("1 runs");
+    expect(html).toContain("p50 —");
+    expect(html).not.toContain("p50 0ms");
+    expect(html).toContain("0 issues");
+    expect(html).not.toContain("(green)");
+    expect(html).not.toContain("(amber)");
+    expect(html).not.toContain("(red)");
+    expect(html).toContain("Invalid key");
+    expect(html).toContain("No incidents recorded in this period");
   });
 });

@@ -100,16 +100,25 @@ export function createCloudApi(opts: CloudApiClientOptions) {
 
     const body = (await res.json().catch(() => ({}))) as {
       code?: string;
-      error?: string;
+      error?: string | { code?: string; message?: string };
       message?: string;
+      detail?: string;
     };
 
     if (!res.ok) {
-      const code = body.code || body.error || `HTTP_${res.status}`;
+      const nestedErr = typeof body.error === "object" && body.error !== null ? body.error : null;
+      const code =
+        body.code ||
+        nestedErr?.code ||
+        (typeof body.error === "string" ? body.error : undefined) ||
+        `HTTP_${res.status}`;
+      const serverMsg = body.message || nestedErr?.message || body.detail;
       const msg =
         res.status >= 502
           ? "ORBIT Cloud backend is temporarily unreachable. Please retry in a moment."
-          : body.message || `Request failed (${res.status})`;
+          : serverMsg
+            ? `${serverMsg} (${code})`
+            : `Request failed (${res.status})`;
       throw new ApiClientError(res.status, code, msg, res.headers?.get?.("retry-after") ?? null);
     }
 
@@ -298,11 +307,15 @@ export function createCloudApi(opts: CloudApiClientOptions) {
         method: "GET",
         signal,
       }),
-    replayExecution: <T = Record<string, unknown>>(executionId: string, idempotencyKey?: string) =>
+    replayExecution: <T = Record<string, unknown>>(
+      executionId: string,
+      idempotencyKey?: string,
+      mode: "recorded_replay" | "hybrid_fork" | "live" = "recorded_replay",
+    ) =>
       request<T>(`/api/cloud/executions/${encodeURIComponent(executionId)}/replay`, {
         method: "POST",
         headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined,
-        body: JSON.stringify({}),
+        body: JSON.stringify({ mode }),
       }),
     steerTask: <T = Record<string, unknown>>(
       taskId: string,
@@ -314,11 +327,15 @@ export function createCloudApi(opts: CloudApiClientOptions) {
         headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined,
         body: JSON.stringify(directive),
       }),
-    cancelTask: <T = Record<string, unknown>>(taskId: string, idempotencyKey?: string) =>
+    cancelTask: <T = Record<string, unknown>>(
+      taskId: string,
+      idempotencyKey?: string,
+      reason = "Cancelled by operator from ORBIT Cloud",
+    ) =>
       request<T>(`/api/cloud/tasks/${encodeURIComponent(taskId)}/cancel`, {
         method: "POST",
         headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined,
-        body: JSON.stringify({}),
+        body: JSON.stringify({ reason, force: false }),
       }),
     exportAuditLog: <
       T = {

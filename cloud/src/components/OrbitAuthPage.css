@@ -1,141 +1,295 @@
-/* ORBIT Cloud Auth — Dusk Horizon Obsidian & Titanium-Bronze */
+/* ORBIT Cloud Auth — Semantic Dark / Light Execution Kernel */
+
+.oap-page {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+}
 
 .oap-shell {
   min-height: 100vh;
   display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  background: #08090c;
-  color: #f5f6f8;
+  grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr);
+  background: var(--bg-canvas);
 }
 
-/* Left Dusk Showcase Panel */
+/* ── Left Kernel Showcase (Always Rich Obsidian Contrast) ──────────────── */
 .oap-left {
   position: relative;
   overflow: hidden;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  gap: 2rem;
   padding: clamp(2rem, 4vw, 3.25rem);
-  background: radial-gradient(
-      120% 90% at 30% 90%,
-      rgba(198, 125, 72, 0.35) 0%,
-      rgba(22, 25, 34, 0.94) 62%,
-      #08090c 100%
-    ),
-    #08090c;
+  background: #06070a;
   color: #f5f6f8;
-  border-right: 1px solid rgba(244, 234, 213, 0.12);
+  border-right: 1px solid var(--border-hairline);
 }
 
-.oap-left-aurora {
+.oap-grid-bg {
   position: absolute;
   inset: 0;
+  background-image: radial-gradient(rgba(244, 234, 213, 0.11) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(ellipse 75% 70% at 50% 42%, #000 18%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 70% at 50% 42%, #000 18%, transparent 100%);
   pointer-events: none;
   z-index: 0;
 }
 
-.oap-left-aurora::before {
-  content: "";
+.oap-glow {
   position: absolute;
-  top: -15%;
-  left: -15%;
-  width: 75%;
-  height: 55%;
+  top: 22%;
+  left: 50%;
+  width: 520px;
+  height: 520px;
+  transform: translate(-50%, -25%);
   border-radius: 999px;
-  background: radial-gradient(circle, rgba(229, 152, 75, 0.16) 0%, transparent 70%);
-  filter: blur(80px);
+  background: radial-gradient(
+    circle,
+    rgba(229, 169, 92, 0.13) 0%,
+    rgba(229, 169, 92, 0.04) 40%,
+    transparent 70%
+  );
+  filter: blur(40px);
+  pointer-events: none;
+  z-index: 0;
 }
 
-.oap-wave-svg {
-  position: absolute;
-  inset: 18% -10% 14% -10%;
-  width: 120%;
-  height: 68%;
-  z-index: 1;
-  pointer-events: none;
-  opacity: 0.55;
+.oap-left-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
 }
 
 .oap-brand {
-  position: relative;
-  z-index: 2;
   display: inline-flex;
   align-items: center;
   gap: 0.65rem;
-  font-size: 1rem;
+  font-size: 0.96rem;
   font-weight: 700;
   letter-spacing: 0.2em;
   color: #f5f6f8;
   text-decoration: none;
 }
 
-.oap-brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 9999px;
-  border: 1px solid rgba(229, 152, 75, 0.65);
-  background: rgba(229, 152, 75, 0.14);
+.oap-kernel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: #a5adbc;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(17, 20, 28, 0.8);
+  border: 1px solid rgba(244, 234, 213, 0.1);
+}
+
+.oap-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.7);
+}
+
+/* Concentric Orbital Kernel Visual */
+.oap-visual-wrap {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem 0;
+}
+
+.oap-orbit-system {
+  position: relative;
+  width: 248px;
+  height: 248px;
+  display: grid;
+  place-items: center;
+}
+
+.oap-ring {
+  position: absolute;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 234, 213, 0.12);
+}
+
+.oap-ring-outer {
+  width: 248px;
+  height: 248px;
+  border-style: dashed;
+  border-color: rgba(244, 234, 213, 0.14);
+  animation: oapSpin 42s linear infinite;
+}
+
+.oap-ring-mid {
+  width: 176px;
+  height: 176px;
+  border-color: rgba(229, 169, 92, 0.28);
+  animation: oapSpinReverse 28s linear infinite;
+}
+
+.oap-ring-inner {
+  width: 108px;
+  height: 108px;
+  border-color: rgba(244, 234, 213, 0.24);
+  animation: oapSpin 18s linear infinite;
+}
+
+.oap-node {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #e5a95c;
+  box-shadow: 0 0 12px rgba(229, 169, 92, 0.75);
+}
+
+.oap-node-a { top: -4px; left: 50%; transform: translateX(-50%); }
+.oap-node-b { bottom: 22px; right: 16px; width: 5px; height: 5px; background: #f4ead5; box-shadow: 0 0 8px rgba(244, 234, 213, 0.6); }
+.oap-node-c { top: 50%; right: -4px; transform: translateY(-50%); }
+.oap-node-d { bottom: -4px; left: 50%; transform: translateX(-50%); background: #10b981; box-shadow: 0 0 10px rgba(16, 185, 129, 0.8); }
+
+.oap-core {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  border-radius: 999px;
   display: grid;
   place-items: center;
   color: #f4ead5;
+  background: #11141c;
+  border: 1px solid rgba(229, 169, 92, 0.5);
+  box-shadow: 0 0 0 8px rgba(229, 169, 92, 0.06), 0 8px 28px rgba(0, 0, 0, 0.55);
 }
 
-.oap-quote-wrap {
+@keyframes oapSpin { to { transform: rotate(360deg); } }
+@keyframes oapSpinReverse { to { transform: rotate(-360deg); } }
+
+.oap-left-copy {
   position: relative;
   z-index: 2;
-  max-width: 44ch;
-  padding: 1.25rem 1.35rem;
-  border-radius: 12px;
-  background: rgba(17, 20, 28, 0.78);
-  border: 1px solid rgba(244, 234, 213, 0.14);
-  backdrop-filter: blur(10px);
+  max-width: 460px;
+  display: grid;
+  gap: 0.9rem;
 }
 
-.oap-quote {
-  margin: 0 0 0.65rem;
-  font-size: clamp(0.98rem, 1.35vw, 1.12rem);
-  line-height: 1.55;
-  color: #f5f6f8;
-  font-weight: 500;
-}
-
-.oap-quote-author {
-  font-size: 0.8rem;
-  color: #e5984b;
+.oap-editorial-headline {
+  margin: 0;
+  font-size: clamp(1.45rem, 2.25vw, 1.95rem);
   font-weight: 600;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: -0.028em;
+  line-height: 1.18;
+  color: #f5f6f8;
 }
 
-/* Right Obsidian Auth Form Panel */
+.oap-editorial-sub {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: #a5adbc;
+}
+
+.oap-ledger {
+  margin-top: 0.35rem;
+  display: grid;
+  gap: 0.7rem;
+  border-top: 1px solid rgba(244, 234, 213, 0.08);
+  padding-top: 1rem;
+}
+
+.oap-ledger-row {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 0.65rem;
+  align-items: start;
+}
+
+.oap-ledger-idx {
+  font-size: 11px;
+  color: #e5a95c;
+  padding-top: 2px;
+}
+
+.oap-ledger-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #f5f6f8;
+}
+
+.oap-ledger-detail {
+  font-size: 0.79rem;
+  color: #8b95a5;
+  line-height: 1.45;
+  margin-top: 1px;
+}
+
+.oap-left-foot {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #6b7688;
+  padding-top: 1rem;
+  border-top: 1px solid rgba(244, 234, 213, 0.07);
+}
+
+/* ── Right Auth Panel (Fully Theme-Aware) ──────────────────────────────── */
 .oap-right {
   position: relative;
   display: flex;
   flex-direction: column;
   padding: clamp(1.5rem, 3.5vw, 2.75rem);
-  background: #0b0d13;
-  color: #f5f6f8;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
 }
 
 .oap-top-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 1rem;
   margin-bottom: 1.5rem;
 }
 
 .oap-back-link {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  font-size: 0.875rem;
+  gap: 0.35rem;
+  font-size: 0.86rem;
   font-weight: 500;
-  color: rgba(245, 246, 248, 0.8);
+  color: var(--ink-secondary);
   text-decoration: none;
-  min-height: 36px;
+  background: transparent;
+  border: 0;
+  padding: 6px 0;
+  cursor: pointer;
+  transition: color 140ms ease;
 }
 
 .oap-back-link:hover {
-  color: #f4ead5;
+  color: var(--ink-primary);
+}
+
+.oap-trust-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
 }
 
 .oap-center {
@@ -144,52 +298,92 @@
   place-items: center;
 }
 
-.oap-box {
+.oap-card {
   width: 100%;
-  max-width: 416px;
+  max-width: 412px;
   display: grid;
-  gap: 0.9rem;
-  background: #11141c;
-  border: 1px solid rgba(244, 234, 213, 0.14);
-  border-radius: 16px;
-  padding: 1.75rem;
+  gap: 1rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  padding: 1.85rem;
+  box-shadow: var(--shadow-popover);
+}
+
+.oap-card-head {
+  display: grid;
+  gap: 0.3rem;
 }
 
 .oap-title {
   margin: 0;
-  font-size: 1.65rem;
+  font-size: 1.45rem;
   font-weight: 700;
   letter-spacing: -0.025em;
-  color: #f5f6f8;
+  color: var(--ink-primary);
 }
 
 .oap-sub {
-  margin: -0.35rem 0 0.35rem;
-  font-size: 0.9rem;
-  color: #b7becb;
+  margin: 0;
+  font-size: 0.87rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.oap-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-hairline);
+}
+
+.oap-mode-tab {
+  min-height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.oap-mode-tab.is-active {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.oap-oauth-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
 }
 
 .oap-oauth-btn {
   width: 100%;
-  min-height: 46px;
-  border-radius: 10px;
-  border: 1px solid rgba(244, 234, 213, 0.22);
-  background: #181c27;
-  color: #f5f6f8;
-  font-size: 0.92rem;
-  font-weight: 600;
+  min-height: 40px;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--btn-secondary-bg);
+  color: var(--btn-secondary-ink);
+  font-size: 0.86rem;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.65rem;
+  gap: 0.5rem;
   cursor: pointer;
-  transition: background-color 150ms ease, transform 150ms ease, border-color 150ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease;
 }
 
 .oap-oauth-btn:hover:not(:disabled) {
-  background: #222838;
-  border-color: #e5984b;
-  transform: translateY(-1px);
+  background: var(--btn-secondary-hover);
+  border-color: var(--accent-brand-border);
 }
 
 .oap-oauth-btn:disabled {
@@ -197,15 +391,34 @@
   cursor: not-allowed;
 }
 
+.oap-primary-btn {
+  width: 100%;
+  min-height: 42px;
+  border-radius: 9px;
+  border: 0;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.oap-primary-btn:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+}
+
+.oap-primary-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
 .oap-divider {
   display: flex;
   align-items: center;
   gap: 0.75rem;
-  margin: 0.25rem 0;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #8a93a4;
+  font-size: 0.74rem;
+  color: var(--ink-muted);
 }
 
 .oap-divider::before,
@@ -213,15 +426,27 @@
   content: "";
   flex: 1;
   height: 1px;
-  background: rgba(244, 234, 213, 0.14);
+  background: var(--border-hairline);
+}
+
+.oap-form {
+  display: grid;
+  gap: 0.78rem;
+}
+
+.oap-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.35rem;
 }
 
 .oap-field-label {
   display: block;
-  font-size: 0.82rem;
-  font-weight: 600;
-  color: #f5f6f8;
-  margin-bottom: 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  margin-bottom: 0.35rem;
 }
 
 .oap-input-wrap {
@@ -232,55 +457,106 @@
 
 .oap-input-icon {
   position: absolute;
-  left: 0.9rem;
-  color: #8a93a4;
+  left: 0.85rem;
+  color: var(--ink-muted);
   pointer-events: none;
   display: grid;
   place-items: center;
-  z-index: 1;
 }
 
-.oap-input-wrap input.oap-input,
-.oap-input {
+.oap-input-wrap .oap-input {
   width: 100%;
-  min-height: 46px;
-  padding: 0 2.6rem 0 2.75rem;
-  border-radius: 10px;
-  border: 1px solid rgba(244, 234, 213, 0.2);
-  background: #0c0f16;
-  color: #f5f6f8;
-  font-size: 0.9rem;
+  min-height: 41px;
+  padding: 0 0.9rem 0 2.65rem;
+  border-radius: 9px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-inset);
+  color: var(--ink-primary);
+  font-size: 0.88rem;
   outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
-input.oap-input.oap-input--plain,
-.oap-input--plain {
-  padding: 0 0.95rem;
+.oap-input-wrap .oap-input--plain {
+  padding-left: 0.9rem;
 }
 
-.oap-input:focus {
-  border-color: #e5984b;
-  box-shadow: 0 0 0 3px rgba(229, 152, 75, 0.2);
+.oap-input-wrap .oap-input--pw {
+  padding-right: 2.65rem;
 }
+
+.oap-input-wrap .oap-input--otp {
+  padding-left: 0.9rem;
+  padding-right: 0.9rem;
+  letter-spacing: 0.28em;
+  font-size: 1.05rem;
+  text-align: center;
+}
+
+.oap-input-wrap .oap-input:focus {
+  border-color: var(--accent-brand);
+  background: var(--bg-surface);
+  box-shadow: 0 0 0 3px var(--accent-brand-soft);
+}
+
+.oap-pw-toggle {
+  position: absolute;
+  right: 0.65rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 4px;
+}
+
+.oap-pw-toggle:hover { color: var(--ink-primary); }
 
 .oap-mode-row {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  font-size: 0.82rem;
-  color: #b7becb;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: var(--ink-muted);
 }
 
 .oap-text-btn {
-  background: none;
   border: 0;
-  padding: 0;
-  color: #f4ead5;
-  font-size: 0.82rem;
+  background: transparent;
+  color: var(--accent-brand);
+  font-size: 0.78rem;
   font-weight: 600;
+  padding: 0;
   cursor: pointer;
-  text-decoration: underline;
-  text-underline-offset: 3px;
+}
+
+.oap-text-btn:hover:not(:disabled) { text-decoration: underline; }
+.oap-text-btn--muted { color: var(--ink-muted); }
+
+.oap-error {
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.oap-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 0.65rem 0.8rem;
+  border-radius: 8px;
+  background: var(--status-ok-bg);
+  border: 1px solid var(--status-ok-border);
+  color: var(--status-ok);
+  font-size: 0.82rem;
+  line-height: 1.4;
 }
 
 .oap-consent {
@@ -288,44 +564,39 @@ input.oap-input.oap-input--plain,
   align-items: flex-start;
   gap: 0.55rem;
   font-size: 0.78rem;
-  line-height: 1.5;
-  color: #b7becb;
+  line-height: 1.45;
+  color: var(--ink-muted);
   cursor: pointer;
 }
 
-.oap-consent input {
-  margin-top: 3px;
-  accent-color: #e5984b;
+.oap-consent input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--accent-brand);
 }
 
 .oap-consent a {
-  color: #f4ead5;
-  font-weight: 600;
+  color: var(--ink-secondary);
   text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.oap-error {
-  padding: 0.65rem 0.85rem;
-  border-radius: 8px;
-  background: rgba(248, 113, 113, 0.12);
-  border: 1px solid rgba(248, 113, 113, 0.45);
-  color: #fecaca;
-  font-size: 0.82rem;
+  text-underline-offset: 2px;
 }
 
 .oap-dev-toggle {
-  margin-top: 0.5rem;
-  text-align: center;
-  font-size: 0.76rem;
+  display: flex;
+  justify-content: center;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border-hairline);
 }
 
-@media (max-width: 900px) {
-  .oap-shell {
-    grid-template-columns: 1fr;
-  }
+@media (max-width: 960px) {
+  .oap-shell { grid-template-columns: minmax(0, 1fr); }
+  .oap-left { display: none; }
+  .oap-right { min-height: 100vh; }
+}
 
-  .oap-left {
-    display: none;
+@media (prefers-reduced-motion: reduce) {
+  .oap-ring-outer,
+  .oap-ring-mid,
+  .oap-ring-inner {
+    animation: none;
   }
 }

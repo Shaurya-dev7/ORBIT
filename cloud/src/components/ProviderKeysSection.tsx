@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import { ArrowDown, ArrowUp, KeyRound, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, KeyRound, Pencil, Plus, Power, RefreshCw, Trash2 } from "lucide-react";
 import type { NamedProviderKey } from "../lib/consoleApi";
 import { getProviderHealthMeta } from "../lib/providerHealth";
 import { useUndoableAction } from "../lib/useUndoableAction";
+import { ActionMenu, type ActionMenuItem } from "./ActionMenu";
+import { ConfirmActionModal } from "./ConfirmActionModal";
 import { ProviderSelect, type ProviderOption } from "./ProviderSelect";
 
 export interface ProviderKeysSectionProps {
@@ -54,6 +56,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
   // Role tags are now managed on agents, not on provider keys/models.
   const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
   const [editingKeyName, setEditingKeyName] = useState("");
+  const [deletingKey, setDeletingKey] = useState<NamedProviderKey | null>(null);
   const [testingKeyId, setTestingKeyId] = useState<string | null>(null);
   const [verifyFeedbackById, setVerifyFeedbackById] = useState<
     Record<
@@ -154,7 +157,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
       >
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-            <KeyRound size={18} color="#E5984B" />
+            <KeyRound size={18} color="var(--accent-brand)" />
             <h2 style={{ margin: 0, fontSize: "1.08rem" }}>{title}</h2>
             {autoFailoverActive && (
               <span
@@ -166,14 +169,14 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                   borderRadius: "999px",
                   background: "rgba(16,185,129,0.14)",
                   border: "1px solid rgba(16,185,129,0.35)",
-                  color: "#10B981",
+                  color: "var(--status-ok)",
                 }}
               >
                 Auto-Failover Active (#1 → #{enabledKeys.length})
               </span>
             )}
           </div>
-          <p style={{ margin: "0.25rem 0 0", color: "#B0B8C9", fontSize: "0.84rem" }}>
+          <p style={{ margin: "0.25rem 0 0", color: "var(--ink-secondary)", fontSize: "0.84rem" }}>
             Start with 1 AI key and go live immediately. Click <strong>+ Add Key</strong> to add backup keys (even for the same provider) for automatic failover.
           </p>
         </div>
@@ -190,17 +193,17 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
             gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
             gap: "0.9rem",
             padding: "1.15rem",
-            background: "#0A0C10",
+            background: "var(--bg-code)",
             borderRadius: "10px",
             border: "1px solid rgba(244, 234, 213, 0.1)",
             alignItems: "end",
           }}
         >
-          <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "#B0B8C9" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
             <span>Provider *</span>
             <ProviderSelect providers={providers} value={keyProvider} onChange={setKeyProvider} />
           </div>
-          <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "#B0B8C9" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
             <span>Key Name *</span>
             <input
               type="text"
@@ -211,7 +214,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
               className="input"
             />
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "#B0B8C9" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
             <span>API Key *</span>
             <input
               type="password"
@@ -223,7 +226,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
               className="input"
             />
           </label>
-          <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "#B0B8C9" }}>
+          <label style={{ display: "flex", flexDirection: "column", gap: "0.35rem", fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
             <span>Starting balance on this key ($)</span>
             <input
               type="number"
@@ -276,12 +279,12 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                   flexWrap: "wrap",
                   gap: "0.75rem",
                   padding: "0.75rem 0.9rem",
-                  background: "#0C0E13",
+                  background: "var(--bg-inset)",
                   borderRadius: "8px",
                   border:
-                    health.dotColor === "#EF4444" && k.enabled
+                    health.dotColor === "var(--status-danger)" && k.enabled
                       ? "1px solid rgba(239, 68, 68, 0.38)"
-                      : "1px solid #1F232D",
+                      : "1px solid var(--border-hairline)",
                   opacity: k.enabled ? 1 : 0.65,
                 }}
               >
@@ -292,7 +295,7 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                       width: 9,
                       height: 9,
                       borderRadius: "50%",
-                      background: isTesting ? "#E5984B" : health.dotColor,
+                      background: isTesting ? "var(--accent-brand)" : health.dotColor,
                       flexShrink: 0,
                     }}
                   />
@@ -322,59 +325,35 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                           borderRadius: "999px",
                           background: isTesting ? "rgba(229, 152, 75, 0.14)" : health.pillBg,
                           border: `1px solid ${isTesting ? "rgba(229, 152, 75, 0.4)" : health.pillBorder}`,
-                          color: isTesting ? "#E5984B" : health.pillColor,
+                          color: isTesting ? "var(--accent-brand)" : health.pillColor,
                         }}
                       >
                         {isTesting ? `Testing against ${providerLabel}...` : health.label}
                       </span>
                     </div>
                     {isFailing && effectiveMsg && (
-                      <div style={{ fontSize: "0.76rem", color: "#FCA5A5", marginTop: "0.25rem" }}>
+                      <div style={{ fontSize: "0.76rem", color: "var(--status-danger)", marginTop: "0.25rem" }}>
                         {effectiveStatus === "invalid_key"
                           ? `${providerLabel} rejected this key (${effectiveHttpStatus ?? 401}). Replace or delete it before routing traffic.`
                           : effectiveMsg}
                       </div>
                     )}
                     {false && k.role_tags.length > 0 && (
-                      <div className="mono" style={{ fontSize: "0.72rem", color: "#E5984B" }}>
+                      <div className="mono" style={{ fontSize: "0.72rem", color: "var(--accent-brand)" }}>
                         roles: {k.role_tags.join(", ")}
                       </div>
                     )}
                   </div>
                 </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                  {advancedMode && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ minHeight: 34, padding: "0 0.5rem" }}
-                        onClick={() => void handleMoveKey(idx, -1)}
-                        disabled={idx === 0 || busy}
-                        aria-label={`Move ${k.name} up`}
-                      >
-                        <ArrowUp size={14} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn"
-                        style={{ minHeight: 34, padding: "0 0.5rem" }}
-                        onClick={() => void handleMoveKey(idx, 1)}
-                        disabled={idx === providerKeys.length - 1 || busy}
-                        aria-label={`Move ${k.name} down`}
-                      >
-                        <ArrowDown size={14} />
-                      </button>
-                    </>
-                  )}
                   <button
                     type="button"
                     className="btn"
-                    style={{ minHeight: 34, padding: "0 0.65rem", fontSize: "0.78rem" }}
+                    style={{ minHeight: 32, padding: "0 0.65rem", fontSize: "0.78rem" }}
                     onClick={() => void runAction(() => verifyKeyWithFeedback(k.key_id, providerLabel))}
                     disabled={busy || isTesting}
                   >
-                    <RefreshCw size={13} /> {isTesting ? "Testing..." : "Test Key"}
+                    <RefreshCw size={13} /> {isTesting ? "Testing..." : "Test key"}
                   </button>
                   {editingKeyId === k.key_id ? (
                     <form
@@ -395,13 +374,14 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                         value={editingKeyName}
                         onChange={(e) => setEditingKeyName(e.target.value)}
                         aria-label="New key name"
-                        style={{ minHeight: 34, width: 150, padding: "4px 8px", fontSize: 12.5 }}
+                        autoComplete="off"
+                        style={{ minHeight: 32, width: 150, padding: "4px 8px", fontSize: 12.5 }}
                         autoFocus
                       />
                       <button
                         type="submit"
                         className="btn btn-primary"
-                        style={{ minHeight: 34, padding: "0 0.65rem", fontSize: "0.78rem" }}
+                        style={{ minHeight: 32, padding: "0 0.65rem", fontSize: "0.78rem" }}
                         disabled={busy}
                       >
                         Save
@@ -409,62 +389,99 @@ export const ProviderKeysSection: React.FC<ProviderKeysSectionProps> = ({
                       <button
                         type="button"
                         className="btn"
-                        style={{ minHeight: 34, padding: "0 0.55rem", fontSize: "0.78rem" }}
+                        style={{ minHeight: 32, padding: "0 0.55rem", fontSize: "0.78rem" }}
                         onClick={() => setEditingKeyId(null)}
                       >
                         Cancel
                       </button>
                     </form>
                   ) : (
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ minHeight: 34, padding: "0 0.65rem", fontSize: "0.78rem" }}
-                      onClick={() => {
-                        setEditingKeyId(k.key_id);
-                        setEditingKeyName(k.name);
-                      }}
-                      disabled={busy}
-                    >
-                      Rename
-                    </button>
+                    <ActionMenu
+                      ariaLabel={`Actions for ${k.name}`}
+                      items={[
+                        {
+                          id: "rename",
+                          label: "Rename",
+                          icon: <Pencil size={13} />,
+                          disabled: busy,
+                          onSelect: () => {
+                            setEditingKeyId(k.key_id);
+                            setEditingKeyName(k.name);
+                          },
+                        },
+                        {
+                          id: "toggle",
+                          label: k.enabled ? "Disable" : "Enable",
+                          icon: <Power size={13} />,
+                          disabled: busy,
+                          onSelect: () =>
+                            void runAction(() => {
+                              const prevEnabled = k.enabled;
+                              const nextEnabled = !prevEnabled;
+                              return runUndoable({
+                                label: `${k.name} ${nextEnabled ? "enabled" : "disabled"}`,
+                                execute: () => onToggleProviderKey(k.key_id, nextEnabled),
+                                undo: () => onToggleProviderKey(k.key_id, prevEnabled),
+                                undoSuccessLabel: `${k.name} restored.`,
+                              });
+                            }),
+                        },
+                        ...(advancedMode
+                          ? ([
+                              {
+                                id: "move-up",
+                                label: "Move up",
+                                icon: <ArrowUp size={13} />,
+                                dividerBefore: true,
+                                disabled: idx === 0 || busy,
+                                onSelect: () => void handleMoveKey(idx, -1),
+                              },
+                              {
+                                id: "move-down",
+                                label: "Move down",
+                                icon: <ArrowDown size={13} />,
+                                disabled: idx === providerKeys.length - 1 || busy,
+                                onSelect: () => void handleMoveKey(idx, 1),
+                              },
+                            ] satisfies ActionMenuItem[])
+                          : []),
+                        {
+                          id: "delete",
+                          label: "Delete key…",
+                          icon: <Trash2 size={13} />,
+                          danger: true,
+                          dividerBefore: true,
+                          disabled: busy,
+                          onSelect: () => setDeletingKey(k),
+                        },
+                      ]}
+                    />
                   )}
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ minHeight: 34, padding: "0 0.65rem", fontSize: "0.78rem" }}
-                    onClick={() =>
-                      runAction(() => {
-                        const prevEnabled = k.enabled;
-                        const nextEnabled = !prevEnabled;
-                        return runUndoable({
-                          label: `${k.name} ${nextEnabled ? "enabled" : "disabled"}`,
-                          execute: () => onToggleProviderKey(k.key_id, nextEnabled),
-                          undo: () => onToggleProviderKey(k.key_id, prevEnabled),
-                          undoSuccessLabel: `${k.name} restored.`,
-                        });
-                      })
-                    }
-                    disabled={busy}
-                  >
-                    {k.enabled ? "Disable" : "Enable"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ minHeight: 34, padding: "0 0.55rem", color: "#F87171" }}
-                    onClick={() => runAction(() => onDeleteProviderKey(k.key_id))}
-                    disabled={busy}
-                    aria-label={`Delete ${k.name}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
                 </div>
               </div>
             );
           })}
         </div>
       )}
+
+      <ConfirmActionModal
+        open={Boolean(deletingKey)}
+        title={deletingKey ? `Delete provider key "${deletingKey.name}"?` : "Delete provider key?"}
+        impacts={[
+          "Removes this encrypted provider key from your BYOK vault.",
+          "Projects pinned exclusively to this key will stop routing until another key is added.",
+        ]}
+        safeNote="Your upstream provider account and billing are unaffected."
+        confirmLabel="Delete key"
+        busy={busy}
+        onCancel={() => setDeletingKey(null)}
+        onConfirm={async () => {
+          if (!deletingKey) return;
+          const targetId = deletingKey.key_id;
+          await runAction(() => onDeleteProviderKey(targetId));
+          setDeletingKey(null);
+        }}
+      />
     </section>
   );
 };

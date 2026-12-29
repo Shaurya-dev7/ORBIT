@@ -120,8 +120,8 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
       style={{
         gridColumn: "1 / -1",
         borderRadius: "8px",
-        border: "1px solid rgba(244, 234, 213, 0.12)",
-        background: "#08090C",
+        border: "1px solid var(--border-hairline)",
+        background: "var(--bg-inset)",
         overflow: "hidden",
       }}
     >
@@ -138,7 +138,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
           padding: "0.6rem 0.85rem",
           background: "transparent",
           border: 0,
-          color: "#F4EAD5",
+          color: "var(--ink-primary)",
           fontSize: "0.8rem",
           fontWeight: 600,
           cursor: "pointer",
@@ -149,7 +149,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
           {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           Advanced Routing &amp; Keys
         </span>
-        <span className="mono" style={{ fontSize: "0.7rem", color: "#8B95A5", fontWeight: 400 }}>
+        <span className="mono" style={{ fontSize: "0.7rem", color: "var(--ink-muted)", fontWeight: 400 }}>
           {pinnedSummary} · {routingMode === "advanced_role_routing" ? "Role Routing" : "Auto-Failover"}
         </span>
       </button>
@@ -158,7 +158,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
         <div
           style={{
             padding: "0.85rem",
-            borderTop: "1px solid rgba(244, 234, 213, 0.08)",
+            borderTop: "1px solid var(--border-hairline)",
             display: "flex",
             flexDirection: "column",
             gap: "0.9rem",
@@ -191,7 +191,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
             {keyScope === "pin" && (
               <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap", marginTop: "0.15rem" }}>
                 {providerKeys.length === 0 ? (
-                  <span style={{ color: "#8B95A5", fontSize: "0.75rem" }}>
+                  <span style={{ color: "var(--ink-muted)", fontSize: "0.75rem" }}>
                     Add an AI provider key first to pin keys to this project.
                   </span>
                 ) : (
@@ -213,9 +213,9 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
                           padding: "0.3rem 0.6rem",
                           borderRadius: "6px",
                           border: checked
-                            ? "1px solid #E5A95C"
-                            : "1px solid rgba(244, 234, 213, 0.14)",
-                          background: checked ? "rgba(229, 169, 92, 0.12)" : "#0E1117",
+                            ? "1px solid var(--accent-brand)"
+                            : "1px solid var(--border-hairline)",
+                          background: checked ? "rgba(229, 169, 92, 0.12)" : "var(--bg-surface)",
                           fontSize: "0.75rem",
                           cursor: "pointer",
                         }}
@@ -231,8 +231,8 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
                             );
                           }}
                         />
-                        <span style={{ color: "#F3F4F6", fontWeight: 500 }}>{pk.name}</span>
-                        <span className="mono" style={{ color: "#8B95A5" }}>
+                        <span style={{ color: "var(--ink-primary)", fontWeight: 500 }}>{pk.name}</span>
+                        <span className="mono" style={{ color: "var(--ink-muted)" }}>
                           ({pk.provider})
                         </span>
                         <span
@@ -277,7 +277,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
               />
               <span>
                 <strong>Allow Model Override</strong>
-                <span style={{ display: "block", color: "#8B95A5", fontSize: "0.72rem" }}>
+                <span style={{ display: "block", color: "var(--ink-muted)", fontSize: "0.72rem" }}>
                   Off by default so agents or prompt injections cannot bypass your pinned keys.
                 </span>
               </span>
@@ -298,13 +298,13 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
                   fontSize: "0.74rem",
                   border:
                     routingMode === "simple_auto_failover"
-                      ? "1px solid #E5A95C"
-                      : "1px solid rgba(244, 234, 213, 0.14)",
+                      ? "1px solid var(--accent-brand)"
+                      : "1px solid var(--border-hairline)",
                   background:
                     routingMode === "simple_auto_failover"
                       ? "rgba(229, 169, 92, 0.16)"
-                      : "#0E1117",
-                  color: routingMode === "simple_auto_failover" ? "#F4EAD5" : "#8B95A5",
+                      : "var(--bg-surface)",
+                  color: routingMode === "simple_auto_failover" ? "var(--ink-primary)" : "var(--ink-muted)",
                   cursor: "pointer",
                 }}
               >
@@ -320,13 +320,13 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
                   fontSize: "0.74rem",
                   border:
                     routingMode === "advanced_role_routing"
-                      ? "1px solid #E5A95C"
-                      : "1px solid rgba(244, 234, 213, 0.14)",
+                      ? "1px solid var(--accent-brand)"
+                      : "1px solid var(--border-hairline)",
                   background:
                     routingMode === "advanced_role_routing"
                       ? "rgba(229, 169, 92, 0.16)"
-                      : "#0E1117",
-                  color: routingMode === "advanced_role_routing" ? "#F4EAD5" : "#8B95A5",
+                      : "var(--bg-surface)",
+                  color: routingMode === "advanced_role_routing" ? "var(--ink-primary)" : "var(--ink-muted)",
                   cursor: "pointer",
                 }}
               >
@@ -353,8 +353,8 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
                         padding: "0.18rem 0.45rem",
                         fontSize: "0.68rem",
                         borderRadius: "4px",
-                        border: "1px solid rgba(244, 234, 213, 0.16)",
-                        background: "#0E1117",
+                        border: "1px solid var(--border-hairline)",
+                        background: "var(--bg-surface)",
                         color: "#D1D5DB",
                         cursor: "pointer",
                       }}
@@ -374,7 +374,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
               </div>
 
               {roleRows.length === 0 ? (
-                <div style={{ color: "#8B95A5", fontSize: "0.74rem" }}>
+                <div style={{ color: "var(--ink-muted)", fontSize: "0.74rem" }}>
                   Click a preset above (e.g. <code>+ researcher</code>, <code>+ coder</code>) to route roles to dedicated keys.
                 </div>
               ) : (
@@ -440,7 +440,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
                         type="button"
                         className="btn"
                         aria-label={`Remove role ${row.role || idx + 1}`}
-                        style={{ minHeight: 32, padding: "0 0.45rem", color: "#F87171" }}
+                        style={{ minHeight: 32, padding: "0 0.45rem", color: "var(--status-danger)" }}
                         onClick={() => onRoleRowsChange(roleRows.filter((_, i) => i !== idx))}
                       >
                         <Trash2 size={13} />
@@ -453,7 +453,7 @@ export const ProjectRoutingEditor: React.FC<ProjectRoutingEditorProps> = ({
           )}
 
           {validationError ? (
-            <div role="alert" style={{ color: "#FCA5A5", fontSize: "0.75rem" }}>
+            <div role="alert" style={{ color: "var(--status-danger)", fontSize: "0.75rem" }}>
               {validationError}
             </div>
           ) : null}

@@ -18,53 +18,53 @@ export function getProviderHealthMeta(
       label: "Disabled",
       pillBg: "rgba(100, 116, 139, 0.14)",
       pillBorder: "rgba(100, 116, 139, 0.35)",
-      pillColor: "#94A3B8",
+      pillColor: "var(--ink-secondary)",
     };
   }
   const s = (lastHealthStatus ?? "").trim().toLowerCase();
   if (s === "live" || s === "verified") {
     return {
-      dotColor: "#10B981",
+      dotColor: "var(--status-ok)",
       label: typeof latencyMs === "number" && latencyMs > 0 ? `Live · ${latencyMs}ms` : "Live",
       pillBg: "rgba(16, 185, 129, 0.14)",
       pillBorder: "rgba(16, 185, 129, 0.35)",
-      pillColor: "#34D399",
+      pillColor: "var(--status-ok)",
     };
   }
   if (s === "rate_limited") {
     return {
-      dotColor: "#F59E0B",
+      dotColor: "var(--status-warn)",
       label: "Live (Rate-Limited)",
       pillBg: "rgba(245, 158, 11, 0.14)",
       pillBorder: "rgba(245, 158, 11, 0.35)",
-      pillColor: "#FBBF24",
+      pillColor: "var(--status-warn)",
     };
   }
   if (s === "invalid_key") {
     return {
-      dotColor: "#EF4444",
+      dotColor: "var(--status-danger)",
       label: httpStatus ? `Invalid Key (${httpStatus})` : "Invalid Key",
       pillBg: "rgba(239, 68, 68, 0.14)",
       pillBorder: "rgba(239, 68, 68, 0.4)",
-      pillColor: "#FCA5A5",
+      pillColor: "var(--status-danger)",
     };
   }
   if (s === "out_of_credits") {
     return {
-      dotColor: "#EF4444",
+      dotColor: "var(--status-danger)",
       label: "Out of Credits",
       pillBg: "rgba(239, 68, 68, 0.14)",
       pillBorder: "rgba(239, 68, 68, 0.4)",
-      pillColor: "#FCA5A5",
+      pillColor: "var(--status-danger)",
     };
   }
   if (s === "provider_error" || s === "unreachable") {
     return {
-      dotColor: "#F59E0B",
+      dotColor: "var(--status-warn)",
       label: "Not Responding",
       pillBg: "rgba(245, 158, 11, 0.14)",
       pillBorder: "rgba(245, 158, 11, 0.35)",
-      pillColor: "#FBBF24",
+      pillColor: "var(--status-warn)",
     };
   }
   return {
@@ -72,6 +72,6 @@ export function getProviderHealthMeta(
     label: "Not Tested",
     pillBg: "rgba(100, 116, 139, 0.14)",
     pillBorder: "rgba(100, 116, 139, 0.32)",
-    pillColor: "#94A3B8",
+    pillColor: "var(--ink-secondary)",
   };
 }

@@ -218,6 +218,8 @@ function serveUnifiedStatic(req, res) {
   fs.createReadStream(candidate).pipe(res);
 }
 
+const PROXY_AGENT = new http.Agent({ keepAlive: true, maxSockets: 64 });
+
 function proxyHttp(req, res, targetPort, overridePath) {
   const fwdHeaders = { ...req.headers, host: `127.0.0.1:${targetPort}` };
   const proxyReq = http.request(
@@ -227,6 +229,7 @@ function proxyHttp(req, res, targetPort, overridePath) {
       path: overridePath ?? req.url,
       method: req.method,
       headers: fwdHeaders,
+      agent: PROXY_AGENT,
     },
     (proxyRes) => {
       res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
@@ -390,6 +393,9 @@ async function main() {
       waitForUrl(`http://127.0.0.1:${CLOUD_VITE_PORT}/app/`, "Cloud Vite"),
       waitForUrl(`http://127.0.0.1:${SITE_ASTRO_PORT}/`, "Site Astro"),
     ]);
+    // Background warm-up so the first B2B -> Cloud click is pre-transformed in Vite
+    void fetch(`http://127.0.0.1:${CLOUD_VITE_PORT}/app/`).catch(() => {});
+    void fetch(`http://127.0.0.1:${CLOUD_VITE_PORT}/app/docs`).catch(() => {});
   } else if (!fs.existsSync(path.join(root, "dist", "web-unified", "index.html"))) {
     throw new Error("Unified build missing. Run `npm run build:web` before `npm run preview:unified`.");
   }
@@ -433,6 +439,29 @@ async function main() {
       res.writeHead(302, { location: `/app/onboarding${reqUrl.search}` });
       res.end();
       return;
+    }
+    // Unify human docs routes onto Cloud Docs (/app/docs) while preserving /docs/*.json
+    if (!p.endsWith(".json")) {
+      if (p === "/docs" || p === "/docs/") {
+        res.writeHead(302, { location: `/app/docs${reqUrl.search}` });
+        res.end();
+        return;
+      }
+      if (p === "/docs/quickstart" || p === "/docs/quickstart/") {
+        res.writeHead(302, { location: `/app/docs${reqUrl.search}#quickstart` });
+        res.end();
+        return;
+      }
+      if (p === "/docs/capabilities" || p === "/docs/capabilities/") {
+        res.writeHead(302, { location: `/app/docs${reqUrl.search}#capabilities` });
+        res.end();
+        return;
+      }
+      if (p === "/docs/errors" || p === "/docs/errors/") {
+        res.writeHead(302, { location: `/app/docs${reqUrl.search}#errors` });
+        res.end();
+        return;
+      }
     }
     if (isPreview) {
       return serveUnifiedStatic(req, res);

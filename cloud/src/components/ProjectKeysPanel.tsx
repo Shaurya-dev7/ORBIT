@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, Code2, Copy, KeyRound, Plus, RefreshCw, Sparkles, Terminal, Trash2 } from "lucide-react";
 import type { ConsoleProject, NamedOrbitApiKey } from "../lib/consoleApi";
 import { parseProjectRoutingConfig } from "../lib/consoleApi";
+import { ActionMenu } from "./ActionMenu";
 
 export type QuickConnectMode = "code" | "prompt" | "mcp";
 
@@ -201,15 +202,15 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
         flexDirection: "column",
         gap: "0.9rem",
         padding: "0.9rem",
-        background: "#08090C",
+        background: "var(--bg-inset)",
         borderRadius: "8px",
-        border: "1px solid rgba(244, 234, 213, 0.12)",
+        border: "1px solid var(--border-hairline)",
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "0.45rem" }}>
-          <KeyRound size={15} color="#E5A95C" />
-          <strong style={{ fontSize: "0.86rem", color: "#F4EAD5" }}>
+          <KeyRound size={15} color="var(--accent-brand)" />
+          <strong style={{ fontSize: "0.86rem", color: "var(--ink-primary)" }}>
             Project Keys · {project.name} ({activeKeys.length})
           </strong>
         </div>
@@ -238,7 +239,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             borderRadius: "6px",
             background: "rgba(248, 113, 113, 0.12)",
             border: "1px solid rgba(248, 113, 113, 0.4)",
-            color: "#FCA5A5",
+            color: "var(--status-danger)",
             fontSize: "0.76rem",
           }}
         >
@@ -272,6 +273,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             type="text"
             className="input"
             aria-label="New project API key label"
+            autoComplete="off"
             autoFocus
             placeholder="Key label (e.g. Dev Laptop, Prod API)"
             value={newKeyName}
@@ -297,7 +299,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
       )}
 
       {activeKeys.length === 0 ? (
-        <div style={{ fontSize: "0.78rem", color: "#8B95A5" }}>
+        <div style={{ fontSize: "0.78rem", color: "var(--ink-muted)" }}>
           No active keys locked to this project yet. Click <strong>+ Generate New Key</strong> above.
         </div>
       ) : (
@@ -317,79 +319,82 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                   gap: "0.5rem",
                   padding: "0.55rem 0.7rem",
                   borderRadius: "6px",
-                  background: isSelected ? "rgba(229, 169, 92, 0.08)" : "#0E1117",
+                  background: isSelected ? "rgba(229, 169, 92, 0.08)" : "var(--bg-surface)",
                   border: isSelected
                     ? "1px solid rgba(229, 169, 92, 0.4)"
-                    : "1px solid rgba(244, 234, 213, 0.08)",
+                    : "1px solid var(--border-hairline)",
                   cursor: "pointer",
                 }}
               >
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-                    <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "#F4EAD5" }}>{k.name}</span>
-                    <code className="mono" style={{ fontSize: "0.74rem", color: "#E5A95C" }}>
+                    <span style={{ fontSize: "0.8rem", fontWeight: 600, color: "var(--ink-primary)" }}>{k.name}</span>
+                    <code className="mono" style={{ fontSize: "0.74rem", color: "var(--accent-brand)" }}>
                       {formatMasked(k)}
                     </code>
                   </div>
-                  <div className="mono" style={{ fontSize: "0.68rem", color: "#8B95A5" }}>
+                  <div className="mono" style={{ fontSize: "0.68rem", color: "var(--ink-muted)" }}>
                     created {k.created_at.slice(0, 10)}
                     {k.last_used_at ? ` · last used ${k.last_used_at.slice(0, 10)}` : " · never used"}
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+                <div style={{ display: "flex", gap: "0.35rem", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
                   <button
                     type="button"
                     className="btn"
                     style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem" }}
                     disabled={busy || !retrievable}
-                    title={retrievable ? "Copy full decrypted key to clipboard" : "Legacy key — click Generate Replacement"}
+                    title={retrievable ? "Copy full decrypted key to clipboard" : "Legacy key — click Rotate key"}
                     onClick={() => void copyRawKey(k)}
                   >
                     {copiedId === `key:${k.key_id}` ? <Check size={12} /> : <Copy size={12} />}
-                    {copiedId === `key:${k.key_id}` ? "Copied" : "Copy Key"}
+                    {copiedId === `key:${k.key_id}` ? "Copied" : "Copy key"}
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem" }}
-                    disabled={busy || submitting}
-                    onClick={async () => {
-                      setActionError(null);
-                      setSubmitting(true);
-                      try {
-                        await onRotateKey(k.key_id);
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message : "Failed to rotate key";
-                        setActionError(msg);
-                        onNotify?.(msg, "error");
-                      } finally {
-                        setSubmitting(false);
-                      }
-                    }}
-                  >
-                    <RefreshCw size={11} /> Revoke &amp; Generate New
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ minHeight: 28, padding: "0 0.5rem", fontSize: "0.72rem", color: "#F87171" }}
-                    disabled={busy || submitting}
-                    onClick={async () => {
-                      setActionError(null);
-                      setSubmitting(true);
-                      try {
-                        await onRevokeKey(k.key_id);
-                      } catch (err) {
-                        const msg = err instanceof Error ? err.message : "Failed to revoke key";
-                        setActionError(msg);
-                        onNotify?.(msg, "error");
-                      } finally {
-                        setSubmitting(false);
-                      }
-                    }}
-                  >
-                    <Trash2 size={11} /> Revoke
-                  </button>
+                  <ActionMenu
+                    ariaLabel={`Actions for ${k.name}`}
+                    items={[
+                      {
+                        id: "rotate",
+                        label: "Rotate key",
+                        icon: <RefreshCw size={13} />,
+                        disabled: busy || submitting,
+                        onSelect: async () => {
+                          setActionError(null);
+                          setSubmitting(true);
+                          try {
+                            await onRotateKey(k.key_id);
+                          } catch (err) {
+                            const msg = err instanceof Error ? err.message : "Failed to rotate key";
+                            setActionError(msg);
+                            onNotify?.(msg, "error");
+                          } finally {
+                            setSubmitting(false);
+                          }
+                        },
+                      },
+                      {
+                        id: "revoke",
+                        label: "Revoke key",
+                        icon: <Trash2 size={13} />,
+                        danger: true,
+                        dividerBefore: true,
+                        disabled: busy || submitting,
+                        onSelect: async () => {
+                          setActionError(null);
+                          setSubmitting(true);
+                          try {
+                            await onRevokeKey(k.key_id);
+                          } catch (err) {
+                            const msg = err instanceof Error ? err.message : "Failed to revoke key";
+                            setActionError(msg);
+                            onNotify?.(msg, "error");
+                          } finally {
+                            setSubmitting(false);
+                          }
+                        },
+                      },
+                    ]}
+                  />
                 </div>
               </div>
             );
@@ -404,7 +409,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
           flexDirection: "column",
           gap: "0.6rem",
           paddingTop: "0.6rem",
-          borderTop: "1px solid rgba(244, 234, 213, 0.08)",
+          borderTop: "1px solid var(--border-hairline)",
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
@@ -420,9 +425,9 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                 padding: "0.3rem 0.65rem",
                 fontSize: "0.73rem",
                 borderRadius: "5px",
-                border: mode === "code" ? "1px solid #E5A95C" : "1px solid rgba(244, 234, 213, 0.14)",
-                background: mode === "code" ? "rgba(229, 169, 92, 0.16)" : "#0E1117",
-                color: mode === "code" ? "#F4EAD5" : "#8B95A5",
+                border: mode === "code" ? "1px solid var(--accent-brand)" : "1px solid var(--border-hairline)",
+                background: mode === "code" ? "rgba(229, 169, 92, 0.16)" : "var(--bg-surface)",
+                color: mode === "code" ? "var(--ink-primary)" : "var(--ink-muted)",
                 cursor: "pointer",
               }}
             >
@@ -439,9 +444,9 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                 padding: "0.3rem 0.65rem",
                 fontSize: "0.73rem",
                 borderRadius: "5px",
-                border: mode === "prompt" ? "1px solid #E5A95C" : "1px solid rgba(244, 234, 213, 0.14)",
-                background: mode === "prompt" ? "rgba(229, 169, 92, 0.16)" : "#0E1117",
-                color: mode === "prompt" ? "#F4EAD5" : "#8B95A5",
+                border: mode === "prompt" ? "1px solid var(--accent-brand)" : "1px solid var(--border-hairline)",
+                background: mode === "prompt" ? "rgba(229, 169, 92, 0.16)" : "var(--bg-surface)",
+                color: mode === "prompt" ? "var(--ink-primary)" : "var(--ink-muted)",
                 cursor: "pointer",
               }}
             >
@@ -458,9 +463,9 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                 padding: "0.3rem 0.65rem",
                 fontSize: "0.73rem",
                 borderRadius: "5px",
-                border: mode === "mcp" ? "1px solid #E5A95C" : "1px solid rgba(244, 234, 213, 0.14)",
-                background: mode === "mcp" ? "rgba(229, 169, 92, 0.16)" : "#0E1117",
-                color: mode === "mcp" ? "#F4EAD5" : "#8B95A5",
+                border: mode === "mcp" ? "1px solid var(--accent-brand)" : "1px solid var(--border-hairline)",
+                background: mode === "mcp" ? "rgba(229, 169, 92, 0.16)" : "var(--bg-surface)",
+                color: mode === "mcp" ? "var(--ink-primary)" : "var(--ink-muted)",
                 cursor: "pointer",
               }}
             >
@@ -468,7 +473,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
             </button>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}>
-            <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", fontSize: "0.7rem", color: "#8B95A5", cursor: "pointer" }}>
+            <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem", fontSize: "0.7rem", color: "var(--ink-muted)", cursor: "pointer" }}>
               <input
                 type="checkbox"
                 aria-label="Use ORBIT_API_KEY environment variable in snippets"
@@ -504,11 +509,11 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                   borderRadius: "999px",
                   border:
                     providerKeyMode === "vault"
-                      ? "1px solid #E5A95C"
-                      : "1px solid rgba(244, 234, 213, 0.14)",
+                      ? "1px solid var(--accent-brand)"
+                      : "1px solid var(--border-hairline)",
                   background:
                     providerKeyMode === "vault" ? "rgba(229, 169, 92, 0.16)" : "transparent",
-                  color: providerKeyMode === "vault" ? "#F4EAD5" : "#8B95A5",
+                  color: providerKeyMode === "vault" ? "var(--ink-primary)" : "var(--ink-muted)",
                   cursor: "pointer",
                 }}
               >
@@ -526,11 +531,11 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                   borderRadius: "999px",
                   border:
                     providerKeyMode === "ephemeral"
-                      ? "1px solid #E5A95C"
-                      : "1px solid rgba(244, 234, 213, 0.14)",
+                      ? "1px solid var(--accent-brand)"
+                      : "1px solid var(--border-hairline)",
                   background:
                     providerKeyMode === "ephemeral" ? "rgba(229, 169, 92, 0.16)" : "transparent",
-                  color: providerKeyMode === "ephemeral" ? "#F4EAD5" : "#8B95A5",
+                  color: providerKeyMode === "ephemeral" ? "var(--ink-primary)" : "var(--ink-muted)",
                   cursor: "pointer",
                 }}
               >
@@ -538,7 +543,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
               </button>
             </div>
             {providerKeyMode === "ephemeral" && (
-              <div className="mono" style={{ fontSize: "0.69rem", color: "#8B95A5" }}>
+              <div className="mono" style={{ fontSize: "0.69rem", color: "var(--ink-muted)" }}>
                 Your provider key travels in RAM per request and is never stored, cached, or logged by ORBIT (projects with pinned Vault keys reject ephemeral headers unless model override is enabled).
               </div>
             )}
@@ -557,9 +562,9 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
                   padding: "0.18rem 0.5rem",
                   fontSize: "0.68rem",
                   borderRadius: "4px",
-                  border: "1px solid rgba(244, 234, 213, 0.12)",
-                  background: codeLang === lang ? "#F4EAD5" : "transparent",
-                  color: codeLang === lang ? "#08090C" : "#8B95A5",
+                  border: "1px solid var(--border-hairline)",
+                  background: codeLang === lang ? "var(--ink-primary)" : "transparent",
+                  color: codeLang === lang ? "var(--btn-primary-ink)" : "var(--ink-muted)",
                   cursor: "pointer",
                 }}
               >
@@ -570,7 +575,7 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
         )}
 
         {!useEnvVar && !selectedKey && (
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#E5A95C" }}>
+          <div className="mono" style={{ fontSize: "0.72rem", color: "var(--accent-brand)" }}>
             No active project key yet — click <strong>+ Generate New Key</strong> above so Copy embeds your real <code>orb_proj_...</code> key.
           </div>
         )}
@@ -580,10 +585,10 @@ export const ProjectKeysPanel: React.FC<ProjectKeysPanelProps> = ({
           style={{
             margin: 0,
             padding: "0.75rem",
-            background: "#0E1117",
+            background: "var(--bg-surface)",
             borderRadius: "6px",
             border: "1px solid rgba(244, 234, 213, 0.1)",
-            color: "#E5E7EB",
+            color: "var(--ink-primary)",
             fontSize: "0.74rem",
             overflowX: "auto",
           }}

@@ -88,20 +88,31 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
     <div style={{ display: "grid", gap: 20 }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
         <div>
-          <div className="acct-eyebrow">KERNEL · HUMAN-IN-THE-LOOP</div>
-          <h1 className="acct-display-title">APPROVALS</h1>
-          <p className="acct-subtitle">
+          <h1 style={{ margin: 0, fontSize: "1.55rem", fontWeight: 650, letterSpacing: "-0.02em", color: "var(--ink-primary)" }}>
+            Approvals
+          </h1>
+          <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--ink-secondary)" }}>
             Resolve uncertain external side effects, pending execution plans, and drifted MCP tool pins.
           </p>
         </div>
         <button
           type="button"
-          className="acct-hairline-btn"
+          className="dash-seg-btn"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            minHeight: 34,
+            padding: "0 12px",
+            border: "1px solid var(--border-hairline)",
+            background: "var(--bg-surface)",
+            borderRadius: 7,
+          }}
           disabled={loading}
           onClick={onRefresh}
         >
-          <RefreshCw size={13} aria-hidden="true" />
-          <span>{loading ? "REFRESHING..." : "REFRESH"}</span>
+          <RefreshCw size={13} className={loading ? "is-spinning" : ""} aria-hidden="true" />
+          <span>{loading ? "Refreshing…" : "Refresh"}</span>
         </button>
       </div>
 
@@ -116,19 +127,19 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
 
       {totalPending === 0 && !loading ? (
         <section className="acct-card" style={{ padding: "28px 22px", display: "grid", gap: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10, color: "#4ADE80", fontWeight: 600 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, color: "var(--status-ok)", fontWeight: 600 }}>
             <CheckCircle2 size={18} strokeWidth={1.6} aria-hidden="true" />
             <span>No pending human-in-the-loop approvals</span>
           </div>
-          <p style={{ margin: 0, fontSize: 13.5, color: "#8B95A5", maxWidth: "56ch", lineHeight: 1.55 }}>
+          <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-muted)", maxWidth: "56ch", lineHeight: 1.55 }}>
             All external side effects are reconciled, and no execution plans or MCP tool pins are awaiting review.
           </p>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 4 }}>
-            <button type="button" className="acct-hairline-btn" onClick={onOpenRuns}>
-              VIEW LIVE RUNS
+            <button type="button" className="btn" style={{ minHeight: 34, fontSize: 13 }} onClick={onOpenRuns}>
+              View live runs
             </button>
-            <button type="button" className="acct-hairline-btn" onClick={onOpenGuardrails}>
-              CONFIGURE GUARDRAILS
+            <button type="button" className="btn" style={{ minHeight: 34, fontSize: 13 }} onClick={onOpenGuardrails}>
+              Configure guardrails
             </button>
           </div>
         </section>
@@ -146,12 +157,12 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
               return (
                 <div key={eff.effect_id} className="acct-kv-row">
                   <div className="acct-kv-label">
-                    <span className="mono" style={{ color: "#E5A95C" }}>
+                    <span className="mono" style={{ color: "var(--accent-brand)" }}>
                       {eff.effect_id}
                     </span>
                   </div>
                   <div className="acct-kv-value" style={{ gap: 10 }}>
-                    <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12.5, color: "#8B95A5" }}>
+                    <div style={{ display: "flex", gap: 12, flexWrap: "wrap", fontSize: 12.5, color: "var(--ink-muted)" }}>
                       <span className="mono">task: {eff.task_id}</span>
                       <span className="mono">epoch: {eff.attempt_epoch}</span>
                       <span className="mono">key: {eff.idempotency_key}</span>
@@ -170,7 +181,7 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
                           flexWrap: "wrap",
                         }}
                       >
-                        <span style={{ fontSize: 13, color: "#F4EAD5" }}>
+                        <span style={{ fontSize: 13, color: "var(--ink-primary)" }}>
                           {confirmEffect.target === "succeeded"
                             ? "Confirm this external mutation already succeeded on the target system?"
                             : "Mark safe to re-execute? Only choose if the remote mutation did NOT occur."}
@@ -240,10 +251,10 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
               <div key={p.plan_id} className="acct-kv-row">
                 <div className="acct-kv-label mono">{p.plan_id}</div>
                 <div className="acct-kv-value" style={{ gap: 10 }}>
-                  <div style={{ fontSize: 14, color: "#F4EAD5" }}>
+                  <div style={{ fontSize: 14, color: "var(--ink-primary)" }}>
                     {p.goal || "Proposed workflow execution plan"}
                   </div>
-                  <div className="mono" style={{ fontSize: 12, color: "#8B95A5" }}>
+                  <div className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
                     Steps: {p.steps?.length ?? 0} · Est. cost: $
                     {((p.estimated_nano_usd ?? 0) / 1_000_000_000).toFixed(4)}
                   </div>
@@ -292,10 +303,10 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
               return (
                 <div key={tName} className="acct-kv-row">
                   <div className="acct-kv-label mono">
-                    <ShieldAlert size={13} color="#E5A95C" aria-hidden="true" /> {tName}
+                    <ShieldAlert size={13} color="var(--accent-brand)" aria-hidden="true" /> {tName}
                   </div>
                   <div className="acct-kv-value" style={{ gap: 10 }}>
-                    <div className="mono" style={{ fontSize: 12, color: "#8B95A5" }}>
+                    <div className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
                       SHA-256: {t.manifest_sha256 || "schema drift detected"}
                     </div>
                     <button

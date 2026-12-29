@@ -1173,3 +1173,68 @@ pre code,
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── Universal Dark / Light Theme Toggle & Overrides ──────────────────── */
+.site-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(14, 18, 27, 0.72);
+  color: #f5f6f8;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.site-theme-btn:hover {
+  border-color: #10b981;
+  color: #34d399;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-paper: #060709;
+  --bg-alabaster: #0e1117;
+  --bg-stone: #151924;
+  --border-hairline: rgba(241, 242, 244, 0.12);
+  --border-strong: rgba(241, 242, 244, 0.24);
+  --ink-charcoal: #f5f6f8;
+  --ink-slate: #b7becb;
+  --ink-muted: #8a93a4;
+  --bg-canvas: #060709;
+  --bg-trench: #0e1117;
+  --bg-surface: #0e1117;
+  --bg-elevated: #151924;
+  --ink-primary: #f5f6f8;
+  --ink-secondary: #b7becb;
+  --status-ok: #34d399;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg-paper: #f7f7f4;
+  --bg-alabaster: #ffffff;
+  --bg-stone: #f0f1ee;
+  --border-hairline: #e2e4e8;
+  --border-strong: #c8cdd6;
+  --ink-charcoal: #111318;
+  --ink-slate: #4b5563;
+  --ink-muted: #5c6575;
+  --bg-canvas: #f7f7f4;
+  --bg-trench: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f0f1ee;
+  --ink-primary: #111318;
+  --ink-secondary: #4b5563;
+  --status-ok: #059669;
+}
+
+:root[data-theme="light"] .site-theme-btn {
+  border-color: #d4d8df;
+  background: #ffffff;
+  color: #111318;
+}

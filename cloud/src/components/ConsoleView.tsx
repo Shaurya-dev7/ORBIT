@@ -201,7 +201,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   onClearProjectMemory,
   onUpsertProjectMemory,
   onDeleteProjectMemoryKey,
-  onOpenRecharge,
+  onOpenRecharge: _onOpenRecharge,
 }) => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [gatewayError, setGatewayError] = useState<ParsedOrbitGatewayError | null>(null);
@@ -597,46 +597,6 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "1.25rem" }}>
-      {/* Top Wallet & Status Strip */}
-      <div
-        className="card"
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "1rem",
-          background: "#0C0E13",
-        }}
-      >
-        <div>
-          <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-            ORBIT PROTECTION WALLET
-          </div>
-          <div style={{ display: "flex", alignItems: "baseline", gap: "0.75rem", marginTop: "0.2rem" }}>
-            <span className="mono" style={{ fontSize: "1.5rem", fontWeight: 700, color: "#F5F6F8" }}>
-              {formatMoney(summary?.wallet?.balance_nano_usd ?? 0, unit, inrPerUsd)}
-            </span>
-            <span
-              className="mono"
-              style={{
-                fontSize: "0.72rem",
-                padding: "0.15rem 0.5rem",
-                borderRadius: "4px",
-                background: "rgba(16,185,129,0.12)",
-                color: "#10B981",
-                border: "1px solid rgba(16,185,129,0.3)",
-              }}
-            >
-              $0.00 Hard-Stop Active
-            </span>
-          </div>
-        </div>
-        <button type="button" className="btn btn-primary" onClick={onOpenRecharge}>
-          + Recharge Credits
-        </button>
-      </div>
-
       {gatewayError && (
         <GatewayErrorJustificationCard
           error={gatewayError}
@@ -652,7 +612,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
             borderRadius: "8px",
             background: "rgba(239,68,68,0.12)",
             border: "1px solid rgba(239,68,68,0.4)",
-            color: "#FCA5A5",
+            color: "var(--status-danger)",
             fontSize: "0.86rem",
           }}
         >
@@ -688,10 +648,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
         >
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-              <ShieldCheck size={18} color="#10B981" />
+              <ShieldCheck size={18} color="var(--status-ok)" />
               <h2 style={{ margin: 0, fontSize: "1.08rem" }}>2. Your Projects &amp; Daily Caps</h2>
             </div>
-            <p style={{ margin: "0.25rem 0 0", color: "#B0B8C9", fontSize: "0.84rem" }}>
+            <p style={{ margin: "0.25rem 0 0", color: "var(--ink-secondary)", fontSize: "0.84rem" }}>
               Isolate spend limits and crash protection per app or experiment (e.g. Research 1, Research 2).
             </p>
           </div>
@@ -710,9 +670,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
               gap: "0.75rem",
               padding: "1rem",
-              background: "#0C0E13",
+              background: "var(--bg-inset)",
               borderRadius: "8px",
-              border: "1px solid #1F232D",
+              border: "1px solid var(--border-hairline)",
             }}
           >
             {projects.length > 0 && (
@@ -786,7 +746,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   className="input"
                 />
               ) : (
-                <span className="mono" style={{ fontSize: "0.74rem", color: "#34D399" }}>
+                <span className="mono" style={{ fontSize: "0.74rem", color: "var(--status-ok)" }}>
                   No limit (Unlimited) — wallet &amp; loop guard still active
                 </span>
               )}
@@ -975,9 +935,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                 }}
                 style={{
                   padding: "0.85rem",
-                  background: "#0C0E13",
+                  background: "var(--bg-inset)",
                   borderRadius: "8px",
-                  border: "1px solid #1F232D",
+                  border: "1px solid var(--border-hairline)",
                   display: "flex",
                   flexDirection: "column",
                   gap: "0.5rem",
@@ -988,7 +948,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   <div>
                     <div style={{ fontWeight: 600 }}>{p.name}</div>
                     <div className="mono" style={{ fontSize: "0.72rem", color: "#8F99AD" }}>
-                      slug: {p.slug} · <span style={{ color: "#E5A95C" }}>Open Project →</span>
+                      slug: {p.slug} · <span style={{ color: "var(--accent-brand)" }}>Open Project →</span>
                     </div>
                   </div>
                   <span
@@ -998,13 +958,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       padding: "0.15rem 0.45rem",
                       borderRadius: "4px",
                       background: p.protection_enabled ? "rgba(16,185,129,0.12)" : "rgba(143,153,173,0.12)",
-                      color: p.protection_enabled ? "#10B981" : "#8F99AD",
+                      color: p.protection_enabled ? "var(--status-ok)" : "#8F99AD",
                     }}
                   >
                     {p.protection_enabled ? "Protected" : "Standard"}
                   </span>
                 </div>
-                <div className="mono" style={{ fontSize: "0.78rem", color: "#B0B8C9" }}>
+                <div className="mono" style={{ fontSize: "0.78rem", color: "var(--ink-secondary)" }}>
                   Today: {formatMoney(p.daily_spent_nano_usd, unit, inrPerUsd)} /{" "}
                   {p.daily_budget_nano_usd != null
                     ? formatMoney(p.daily_budget_nano_usd, unit, inrPerUsd)
@@ -1019,12 +979,12 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       background:
                         p.daily_budget_nano_usd == null
                           ? "rgba(16, 185, 129, 0.08)"
-                          : "rgba(244, 234, 213, 0.06)",
+                          : "var(--border-hairline)",
                       border:
                         p.daily_budget_nano_usd == null
                           ? "1px solid rgba(16, 185, 129, 0.28)"
-                          : "1px solid rgba(244, 234, 213, 0.14)",
-                      color: p.daily_budget_nano_usd == null ? "#34D399" : "#D1D5DB",
+                          : "1px solid var(--border-hairline)",
+                      color: p.daily_budget_nano_usd == null ? "var(--status-ok)" : "#D1D5DB",
                     }}
                   >
                     {p.daily_budget_nano_usd != null
@@ -1036,8 +996,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     style={{
                       padding: "0.14rem 0.45rem",
                       borderRadius: "4px",
-                      background: "rgba(244, 234, 213, 0.06)",
-                      border: "1px solid rgba(244, 234, 213, 0.12)",
+                      background: "var(--border-hairline)",
+                      border: "1px solid var(--border-hairline)",
                       color: "#D1D5DB",
                     }}
                   >
@@ -1057,11 +1017,11 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                           borderRadius: "4px",
                           background: isRoleMode
                             ? "rgba(229, 152, 75, 0.12)"
-                            : "rgba(244, 234, 213, 0.06)",
+                            : "var(--border-hairline)",
                           border: isRoleMode
                             ? "1px solid rgba(229, 152, 75, 0.3)"
-                            : "1px solid rgba(244, 234, 213, 0.12)",
-                          color: isRoleMode ? "#E5984B" : "#D1D5DB",
+                            : "1px solid var(--border-hairline)",
+                          color: isRoleMode ? "var(--accent-brand)" : "#D1D5DB",
                         }}
                       >
                         {isRoleMode
@@ -1078,7 +1038,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                         borderRadius: "4px",
                         background: "rgba(229, 152, 75, 0.1)",
                         border: "1px solid rgba(229, 152, 75, 0.25)",
-                        color: "#E5984B",
+                        color: "var(--accent-brand)",
                       }}
                     >
                       Model: {p.default_model}
@@ -1091,7 +1051,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       borderRadius: "4px",
                       background: "rgba(16, 185, 129, 0.08)",
                       border: "1px solid rgba(16, 185, 129, 0.25)",
-                      color: "#34D399",
+                      color: "var(--status-ok)",
                     }}
                   >
                     Memory: Isolated{typeof memCount === "number" ? ` · ${memCount} entries` : ""}
@@ -1138,9 +1098,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       flexDirection: "column",
                       gap: "0.55rem",
                       padding: "0.7rem",
-                      background: "#08090C",
+                      background: "var(--bg-inset)",
                       borderRadius: "6px",
-                      border: "1px solid rgba(244, 234, 213, 0.12)",
+                      border: "1px solid var(--border-hairline)",
                       marginTop: "0.25rem",
                     }}
                   >
@@ -1190,7 +1150,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                           style={{ minHeight: 30, width: 120, padding: "3px 8px", fontSize: 12 }}
                         />
                       ) : (
-                        <span className="mono" style={{ color: "#34D399", fontSize: "0.72rem" }}>
+                        <span className="mono" style={{ color: "var(--status-ok)", fontSize: "0.72rem" }}>
                           Unlimited
                         </span>
                       )}
@@ -1250,7 +1210,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                           fontSize: "0.66rem",
                           padding: "0.08rem 0.38rem",
                           borderRadius: "999px",
-                          background: "#EF4444",
+                          background: "var(--status-danger)",
                           color: "#FFFFFF",
                           fontWeight: 700,
                         }}
@@ -1327,7 +1287,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       padding: "0 0.6rem",
                       fontSize: "0.76rem",
                       borderColor: "rgba(248, 113, 113, 0.4)",
-                      color: "#FCA5A5",
+                      color: "var(--status-danger)",
                     }}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1430,8 +1390,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
             style={{
               width: "min(460px, 100vw)",
               height: "100%",
-              background: "#0E1117",
-              borderLeft: "1px solid rgba(244, 234, 213, 0.14)",
+              background: "var(--bg-surface)",
+              borderLeft: "1px solid var(--border-hairline)",
               padding: "1.25rem",
               display: "flex",
               flexDirection: "column",
@@ -1442,10 +1402,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <div>
-                <h3 style={{ margin: 0, fontSize: "1rem", color: "#F4EAD5" }}>
+                <h3 style={{ margin: 0, fontSize: "1rem", color: "var(--ink-primary)" }}>
                   Isolated Memory · {memoryDrawerProj.name}
                 </h3>
-                <div className="mono" style={{ fontSize: "0.74rem", color: "#8B95A5", marginTop: 2 }}>
+                <div className="mono" style={{ fontSize: "0.74rem", color: "var(--ink-muted)", marginTop: 2 }}>
                   Namespace: proj:{memoryDrawerProj.slug}:*
                 </div>
               </div>
@@ -1460,13 +1420,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               </button>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
-              <span className="mono" style={{ fontSize: "0.78rem", color: "#B0B8C9" }}>
+              <span className="mono" style={{ fontSize: "0.78rem", color: "var(--ink-secondary)" }}>
                 {memoryLoading ? "Loading..." : `${memoryEntries.length} stored entries`}
               </span>
               <button
                 type="button"
                 className="btn"
-                style={{ minHeight: 32, padding: "0 0.7rem", fontSize: "0.76rem", color: "#F87171" }}
+                style={{ minHeight: 32, padding: "0 0.7rem", fontSize: "0.76rem", color: "var(--status-danger)" }}
                 disabled={memoryLoading || memoryEntries.length === 0}
                 onClick={() => void handleClearMemory()}
               >
@@ -1479,9 +1439,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   style={{
                     padding: "1rem",
                     borderRadius: "8px",
-                    border: "1px solid rgba(244, 234, 213, 0.08)",
-                    background: "#08090C",
-                    color: "#8B95A5",
+                    border: "1px solid var(--border-hairline)",
+                    background: "var(--bg-inset)",
+                    color: "var(--ink-muted)",
                     fontSize: "0.82rem",
                   }}
                 >
@@ -1497,22 +1457,22 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       padding: "0.75rem",
                       borderRadius: "8px",
                       border: "1px solid rgba(244, 234, 213, 0.1)",
-                      background: "#08090C",
+                      background: "var(--bg-inset)",
                       display: "flex",
                       flexDirection: "column",
                       gap: "0.25rem",
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
-                      <span className="mono" style={{ fontSize: "0.8rem", color: "#F4EAD5", fontWeight: 600 }}>
+                      <span className="mono" style={{ fontSize: "0.8rem", color: "var(--ink-primary)", fontWeight: 600 }}>
                         {entry.key}
                       </span>
-                      <span className="mono" style={{ fontSize: "0.7rem", color: "#8B95A5" }}>
+                      <span className="mono" style={{ fontSize: "0.7rem", color: "var(--ink-muted)" }}>
                         {entry.scope}
                       </span>
                     </div>
                     {entry.summary ? (
-                      <div style={{ fontSize: "0.78rem", color: "#B0B8C9" }}>{entry.summary}</div>
+                      <div style={{ fontSize: "0.78rem", color: "var(--ink-secondary)" }}>{entry.summary}</div>
                     ) : null}
                     <div className="mono" style={{ fontSize: "0.7rem", color: "#64748B" }}>
                       updated: {entry.updated_at}
@@ -1529,10 +1489,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
       <section className="card" style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-            <Terminal size={18} color="#F5F6F8" />
+            <Terminal size={18} color="var(--ink-primary)" />
             <h2 style={{ margin: 0, fontSize: "1.08rem" }}>3. Connect &amp; Go Live</h2>
           </div>
-          <p style={{ margin: "0.25rem 0 0", color: "#B0B8C9", fontSize: "0.84rem" }}>
+          <p style={{ margin: "0.25rem 0 0", color: "var(--ink-secondary)", fontSize: "0.84rem" }}>
             Mint a named ORBIT access key (<code className="mono">orb_...</code>) and paste the setup prompt into Cursor, Claude Code, or Lovable.
           </p>
         </div>
@@ -1570,7 +1530,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               Mint ORBIT Key
             </button>
           </div>
-          <div style={{ fontSize: "0.76rem", color: "#8B95A5" }}>
+          <div style={{ fontSize: "0.76rem", color: "var(--ink-muted)" }}>
             All ORBIT API keys are strictly locked to a single project (<code className="mono">orb_proj_...</code>).
           </div>
         </form>
@@ -1581,15 +1541,15 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           <div
             style={{
               padding: "0.9rem 1rem",
-              background: "#0C0E13",
+              background: "var(--bg-inset)",
               borderRadius: "8px",
-              border: "1px dashed rgba(244, 234, 213, 0.16)",
+              border: "1px dashed var(--border-hairline)",
               fontSize: "0.84rem",
               color: "#9AA3B2",
             }}
           >
             No ORBIT access keys minted yet. Name a key above (e.g. Cursor Laptop) and click{" "}
-            <strong style={{ color: "#F4EAD5" }}>Mint ORBIT Key</strong>.
+            <strong style={{ color: "var(--ink-primary)" }}>Mint ORBIT Key</strong>.
           </div>
         ) : (
           (() => {
@@ -1609,9 +1569,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     flexWrap: "wrap",
                     gap: "0.5rem",
                     padding: "0.55rem 0.85rem",
-                    background: "#0C0E13",
+                    background: "var(--bg-inset)",
                     borderRadius: "6px",
-                    border: "1px solid #1F232D",
+                    border: "1px solid var(--border-hairline)",
                     fontSize: "0.82rem",
                   }}
                 >
@@ -1626,11 +1586,11 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                         fontSize: "0.7rem",
                         padding: "0.1rem 0.45rem",
                         borderRadius: "999px",
-                        background: pinnedProj ? "rgba(229, 152, 75, 0.14)" : "rgba(244, 234, 213, 0.08)",
+                        background: pinnedProj ? "rgba(229, 152, 75, 0.14)" : "var(--border-hairline)",
                         border: pinnedProj
                           ? "1px solid rgba(229, 152, 75, 0.38)"
-                          : "1px solid rgba(244, 234, 213, 0.14)",
-                        color: pinnedProj ? "#E5984B" : "#B0B8C9",
+                          : "1px solid var(--border-hairline)",
+                        color: pinnedProj ? "var(--accent-brand)" : "var(--ink-secondary)",
                       }}
                     >
                       {pinnedProj ? `Locked: ${pinnedProj.slug}` : "Workspace-Wide"}
@@ -1698,7 +1658,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     <button
                       type="button"
                       className="btn"
-                      style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem", color: "#F87171" }}
+                      style={{ minHeight: 30, padding: "0 0.55rem", fontSize: "0.75rem", color: "var(--status-danger)" }}
                       onClick={() => runAction(() => onRevokeOrbitKey(ak.key_id))}
                     >
                       Revoke
@@ -1718,9 +1678,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   <div
                     data-testid="global-keys-accordion"
                     style={{
-                      border: "1px solid rgba(244, 234, 213, 0.12)",
+                      border: "1px solid var(--border-hairline)",
                       borderRadius: "8px",
-                      background: "#08090C",
+                      background: "var(--bg-inset)",
                       overflow: "hidden",
                     }}
                   >
@@ -1736,7 +1696,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                         padding: "0.65rem 0.85rem",
                         background: "transparent",
                         border: 0,
-                        color: "#B0B8C9",
+                        color: "var(--ink-secondary)",
                         fontSize: "0.8rem",
                         fontWeight: 600,
                         cursor: "pointer",
@@ -1746,13 +1706,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                         {showGlobalKeys ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         Advanced: Global Workspace Keys (Multi-Project)
                       </span>
-                      <span className="mono" style={{ fontSize: "0.72rem", color: "#8B95A5" }}>
+                      <span className="mono" style={{ fontSize: "0.72rem", color: "var(--ink-muted)" }}>
                         {globalWsKeys.length} {globalWsKeys.length === 1 ? "key" : "keys"}
                       </span>
                     </button>
                     {showGlobalKeys && (
                       <div style={{ padding: "0 0.85rem 0.85rem", display: "flex", flexDirection: "column", gap: "0.45rem" }}>
-                        <p style={{ margin: "0 0 0.25rem", fontSize: "0.75rem", color: "#E5A95C" }}>
+                        <p style={{ margin: "0 0 0.25rem", fontSize: "0.75rem", color: "var(--accent-brand)" }}>
                           Global keys (<code>orb_ws_...</code>) require <code>X-Orbit-Project</code> and can access every project in this workspace.
                         </p>
                         {globalWsKeys.map(renderKeyRow)}
@@ -1795,9 +1755,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                       justifyContent: "space-between",
                       alignItems: "center",
                       padding: "0.45rem 0.85rem",
-                      background: "#0A0C10",
+                      background: "var(--bg-code)",
                       borderRadius: "6px",
-                      border: "1px solid #1A1D26",
+                      border: "1px solid var(--border-hairline)",
                       fontSize: "0.8rem",
                       opacity: 0.65,
                     }}
@@ -1819,9 +1779,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
         <div
           style={{
             padding: "1rem",
-            background: "#0C0E13",
+            background: "var(--bg-inset)",
             borderRadius: "8px",
-            border: "1px solid #1F232D",
+            border: "1px solid var(--border-hairline)",
             display: "flex",
             flexDirection: "column",
             gap: "0.75rem",
@@ -1847,9 +1807,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     padding: "0.35rem 0.7rem",
                     fontSize: "0.75rem",
                     borderRadius: "5px",
-                    border: "1px solid #1F232D",
-                    background: connectTab === id ? "#F5F6F8" : "#08090C",
-                    color: connectTab === id ? "#08090C" : "#B0B8C9",
+                    border: "1px solid var(--border-hairline)",
+                    background: connectTab === id ? "var(--btn-primary-bg)" : "var(--bg-inset)",
+                    color: connectTab === id ? "var(--btn-primary-ink)" : "var(--ink-secondary)",
                     cursor: "pointer",
                   }}
                 >
@@ -1874,11 +1834,11 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
             style={{
               margin: 0,
               padding: "0.85rem",
-              background: "#08090C",
+              background: "var(--bg-inset)",
               borderRadius: "6px",
-              border: "1px solid #1F232D",
+              border: "1px solid var(--border-hairline)",
               fontSize: "0.78rem",
-              color: "#E5E7EB",
+              color: "var(--ink-primary)",
               overflowX: "auto",
             }}
           >

@@ -1,0 +1,227 @@
+---
+import BaseLayout from "../layouts/BaseLayout.astro";
+import { CLOUD_DOCS_URL, CLOUD_PORTAL_URL } from "../config/site";
+
+const cases = [
+  {
+    idx: "01",
+    tag: "Finance",
+    accent: "#e0283a",
+    title: "Financial, billing & checkout agents",
+    challenge:
+      "When an agent crashes mid-flight after calling a payment API, blind retries trigger duplicate charges and silent budget overruns.",
+    enforcement:
+      "ORBIT persists every external side effect as IN_FLIGHT before execution, fences writes with monotonic attempt_epoch, moves ambiguous crashes to OUTCOME_UNKNOWN for human resolution, and enforces atomic NanoUsd $0.00 hard spend caps.",
+    flow: ["Reserve NanoUsd", "Mark IN_FLIGHT", "Epoch Fence", "OUTCOME_UNKNOWN Gate"],
+    guarantee: "Zero blind duplicate retries · $0.00 overshoot",
+  },
+  {
+    idx: "02",
+    tag: "Compliance",
+    accent: "#10b981",
+    title: "Regulated support & healthcare agents",
+    challenge:
+      "Sending Aadhaar, PAN, SSN, IBAN, or card numbers directly into third-party LLM prompts violates DPDP, GDPR, and HIPAA boundaries.",
+    enforcement:
+      "Bidirectional PII tokenization masks sensitive entities before leaving the kernel and restores authorized tokens across both standard JSON and live SSE streams without leaking raw secrets into prompts, logs, or provider memory.",
+    flow: ["Inbound PII Scan", "Tokenize", "Upstream LLM", "Stream Detokenize"],
+    guarantee: "DPDP · GDPR · HIPAA bidirectional masking",
+  },
+  {
+    idx: "03",
+    tag: "Swarms",
+    accent: "#10b981",
+    title: "Multi-agent research & coding swarms",
+    challenge:
+      "Parallel agents starve one another, hit provider 429 outages, lose shared state, or burn credits in runaway rephrased loops.",
+    enforcement:
+      "DRR fair-share scheduling balances tenant and workflow workers, isolates project memory, fails over cleanly across BYOK keys (Website Vault or RAM-only Local .env Pass-Through), and triggers 4-tier loop self-healing automatically.",
+    flow: ["DRR Scheduler", "BYOK Failover", "Isolated Memory", "Loop Watchdog"],
+    guarantee: "Fair-share concurrency · 4-tier loop healing",
+  },
+  {
+    idx: "04",
+    tag: "Security",
+    accent: "#e0283a",
+    title: "Enterprise tool & MCP governance",
+    challenge:
+      "Mutated MCP tool descriptions, rug-pull schema drift, and prompt injections can silently exfiltrate workspace data.",
+    enforcement:
+      "Every MCP tool manifest is pinned by SHA-256 against drift, dynamic taint tracking blocks untrusted context from reaching sensitive sinks, and high-risk actions pause cleanly in Human Approvals.",
+    flow: ["SHA-256 Tool Pin", "Taint Tracking", "Capability Ceiling", "Human Approval"],
+    guarantee: "Default-deny capabilities · Drift quarantine",
+  },
+];
+---
+
+<BaseLayout
+  title="Use Cases — ORBIT"
+  description="Real-world autonomous agent workloads governed by ORBIT: financial checkout fencing, DPDP/GDPR/HIPAA PII masking, multi-agent swarms, and MCP tool governance."
+  path="/use-cases/"
+  breadcrumbs={[
+    { name: "Home", path: "/" },
+    { name: "Use Cases", path: "/use-cases/" },
+  ]}
+>
+  <section class="uc-page">
+    <div class="container">
+      <header class="uc-hero">
+        <h1 class="uc-h1">
+          Production workloads governed <em class="uc-italic">by the kernel.</em>
+        </h1>
+        <p class="uc-lead">
+          Four operational patterns where deterministic control, fencing epochs, and zero-trust boundaries protect real money, data, and uptime.
+        </p>
+      </header>
+
+      <div class="uc-list">
+        {cases.map((item) => (
+          <article class="uc-row">
+            <div class="uc-left">
+              <div class="uc-meta">
+                <span class="mono" style={`color: ${item.accent}; font-weight: 600;`}>{item.idx}</span>
+                <span>{item.tag}</span>
+              </div>
+              <h2 class="uc-title">{item.title}</h2>
+              <div class="mono uc-guarantee" style={`color: ${item.accent};`}>{item.guarantee}</div>
+            </div>
+
+            <div class="uc-right">
+              <p><strong>Challenge:</strong> {item.challenge}</p>
+              <p><strong>ORBIT enforcement:</strong> {item.enforcement}</p>
+              <div class="uc-flow">
+                {item.flow.map((step, i) => (
+                  <span class="mono uc-chip">{i + 1}. {step}</span>
+                ))}
+              </div>
+            </div>
+          </article>
+        ))}
+      </div>
+
+      <section class="uc-cta">
+        <div>
+          <h2 class="uc-cta-title">Run governed agents in your workspace</h2>
+          <p class="uc-cta-sub">Start with your existing BYOK keys or zero-storage Local .env Pass-Through.</p>
+        </div>
+        <div class="uc-cta-actions">
+          <a href={CLOUD_PORTAL_URL} class="btn btn-primary">Open Dashboard</a>
+          <a href={CLOUD_DOCS_URL} class="btn btn-secondary">Read Docs</a>
+        </div>
+      </section>
+    </div>
+  </section>
+
+  <style>
+    .uc-page {
+      padding-block: clamp(64px, 7vw, 112px);
+      background: var(--bg-paper);
+      color: var(--ink-charcoal);
+    }
+    .uc-hero {
+      max-width: 66ch;
+      margin-bottom: 48px;
+    }
+    .uc-h1 {
+      margin: 0;
+      font-size: clamp(2.1rem, 4vw, 3.25rem);
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.06;
+    }
+    .uc-italic {
+      font-family: "Playfair Display", Georgia, serif;
+      font-style: italic;
+      font-weight: 400;
+    }
+    .uc-lead {
+      margin: 16px 0 0;
+      font-size: 1.05rem;
+      line-height: 1.6;
+      color: var(--ink-slate);
+    }
+    .uc-row {
+      display: grid;
+      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+      gap: clamp(20px, 3vw, 48px);
+      padding-block: 36px;
+      border-top: 1px solid var(--border-hairline);
+      align-items: start;
+    }
+    .uc-left {
+      display: grid;
+      gap: 10px;
+    }
+    .uc-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.8rem;
+      color: var(--ink-muted);
+    }
+    .uc-title {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.22;
+    }
+    .uc-guarantee {
+      font-size: 0.78rem;
+    }
+    .uc-right {
+      display: grid;
+      gap: 14px;
+    }
+    .uc-right p {
+      margin: 0;
+      font-size: 0.96rem;
+      line-height: 1.6;
+      color: var(--ink-slate);
+      max-width: 64ch;
+    }
+    .uc-flow {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 4px;
+    }
+    .uc-chip {
+      font-size: 0.75rem;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-hairline);
+      background: var(--bg-alabaster);
+    }
+    .uc-cta {
+      margin-top: 48px;
+      padding-top: 32px;
+      border-top: 1px solid var(--border-hairline);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    .uc-cta-title {
+      margin: 0;
+      font-size: 1.3rem;
+      font-weight: 600;
+    }
+    .uc-cta-sub {
+      margin: 4px 0 0;
+      color: var(--ink-slate);
+      font-size: 0.94rem;
+    }
+    .uc-cta-actions {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    @media (max-width: 860px) {
+      .uc-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+  </style>
+</BaseLayout>

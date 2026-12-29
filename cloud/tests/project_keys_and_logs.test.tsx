@@ -141,8 +141,9 @@ describe("ProjectKeysPanel", () => {
     expect(html).toContain("orb_proj_aa11••••••••bb22");
     expect(html).not.toContain("SECRET_FULL_VALUE");
     expect(html).toContain("Generate New Key");
-    expect(html).toContain("Copy Key");
-    expect(html).toContain("Revoke &amp; Generate New");
+    expect(html).toContain("Copy key");
+    expect(html).toContain('aria-label="Actions for Cursor Prod"');
+    expect(html).not.toContain("Revoke &amp; Generate New");
     expect(html).toContain("Use This Code");
     expect(html).toContain("Use This Prompt");
     expect(html).toContain("Use MCP / IDE Config");
@@ -178,7 +179,7 @@ describe("ProjectLogsPanel", () => {
     expect(html).toContain("PROVIDER_KEY_MISSING");
     expect(html).toContain("Cursor Prod");
     expect(html).toContain("GitHub CI");
-    expect(html).toContain("#EF4444");
+    expect(html).toContain("var(--status-danger)");
   });
 });
 

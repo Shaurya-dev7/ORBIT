@@ -1,6 +1,7 @@
 ---
 import "../styles/global.css";
 import {
+  CLOUD_DOCS_URL,
   CLOUD_PORTAL_URL,
   CONTACT_EMAIL,
   LEGAL_ENTITY_NAME,
@@ -44,10 +45,11 @@ const cloudNavUrl = CLOUD_PORTAL_URL;
 const cloudSignupUrl = CLOUD_PORTAL_URL;
 
 const pillNavItems = [
-  { label: "Home", href: "/", key: "home" },
-  { label: "Blogs", href: "/blogs/", key: "blogs" },
+  { label: "Platform", href: "/", key: "home" },
+  { label: "Docs", href: CLOUD_DOCS_URL, key: "blogs" },
   { label: "Pricing", href: "/pricing/", key: "pricing" },
-  { label: "Contact", href: "/contact/", key: "contact" },
+  { label: "Use Cases", href: "/use-cases/", key: "use-cases" },
+  { label: "Resources", href: "/blogs/", key: "contact" },
 ];
 
 const drawerLinks = [
@@ -55,7 +57,7 @@ const drawerLinks = [
   { idx: "02", label: "Blogs", href: "/blogs/" },
   { idx: "03", label: "Pricing", href: "/pricing/" },
   { idx: "04", label: "Contact", href: "/contact/" },
-  { idx: "05", label: "Visit Cloud ↗", href: cloudNavUrl },
+  { idx: "05", label: "Visit Cloud", href: cloudNavUrl },
 ];
 
 const publicApiBase = (() => {
@@ -122,6 +124,7 @@ const jsonLd = JSON.stringify({
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title}</title>
+    <script is:inline src="/theme-init.js"></script>
     <meta name="description" content={description} />
     <link rel="canonical" href={canonicalUrl} />
     <meta name="theme-color" content="#0A0D13" />
@@ -184,51 +187,32 @@ const jsonLd = JSON.stringify({
                   class={`site-pill-link ${active ? "is-active" : ""}`}
                   aria-current={active ? "page" : undefined}
                 >
-                  {item.key === "home" && (
-                    <svg class="site-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                      <polyline points="9 22 9 12 15 12 15 22" />
-                    </svg>
-                  )}
-                  {item.key === "blogs" && (
-                    <svg class="site-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
-                      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-                      <path d="M10 9H8M16 13H8M16 17H8" />
-                    </svg>
-                  )}
-                  {item.key === "pricing" && (
-                    <svg class="site-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect x="2" y="5" width="20" height="14" rx="2" />
-                      <line x1="2" y1="10" x2="22" y2="10" />
-                    </svg>
-                  )}
-                  {item.key === "contact" && (
-                    <svg class="site-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <rect width="20" height="16" x="2" y="4" rx="2" />
-                      <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                    </svg>
-                  )}
                   <span>{item.label}</span>
                 </a>
               );
             })}
             <span class="site-pill-sep" aria-hidden="true"></span>
             <a href={cloudNavUrl} class="site-pill-cloud" data-orbit-signup-cta>
-              <svg class="site-pill-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" />
-              </svg>
-              <span>Cloud &#8599;</span>
+              <span>Cloud</span>
             </a>
           </nav>
 
           <div class="header-actions">
+            <button
+              id="orbit-theme-toggle"
+              type="button"
+              class="site-theme-btn"
+              aria-label="Toggle dark and light theme"
+              aria-pressed="false"
+            >
+              <span class="site-theme-icon" aria-hidden="true">&#9681;</span>
+            </button>
             <a
               class="mobile-cloud-pill"
               href={cloudNavUrl}
               data-orbit-signup-cta
             >
-              Cloud &#8599;
+              Cloud
             </a>
             <button
               id="mobile-menu-toggle"
@@ -301,7 +285,7 @@ const jsonLd = JSON.stringify({
               <li><a href="/compliance/">Security</a></li>
               <li><a href="/status/">Status</a></li>
               <li><a href="/benchmarks/">Benchmarks</a></li>
-              <li><a href="/docs/">Documentation</a></li>
+              <li><a href={CLOUD_DOCS_URL}>Documentation</a></li>
             </ul>
           </div>
 
@@ -326,6 +310,26 @@ const jsonLd = JSON.stringify({
     </footer>
 
     <script>
+      const themeBtn = document.getElementById("orbit-theme-toggle");
+      const syncThemeBtn = () => {
+        if (!themeBtn) return;
+        const isLight = document.documentElement.dataset.theme === "light";
+        themeBtn.setAttribute("aria-pressed", isLight ? "true" : "false");
+        themeBtn.setAttribute(
+          "aria-label",
+          isLight ? "Switch to dark mode" : "Switch to light mode",
+        );
+      };
+      syncThemeBtn();
+      themeBtn?.addEventListener("click", () => {
+        const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+        document.documentElement.dataset.theme = next;
+        try {
+          window.localStorage.setItem("orbit-theme", next);
+        } catch {}
+        syncThemeBtn();
+      });
+
       const siteHeader = document.getElementById("site-header");
       const updateHeaderScroll = () => {
         if (!siteHeader) return;
@@ -367,6 +371,36 @@ const jsonLd = JSON.stringify({
       });
 
       const apiBase = document.body.dataset.orbitApiBase?.trim() || "";
+      // Hover-intent prefetch & idle warm-up for instant B2B -> Cloud transitions (CSP-safe module)
+      const prefetched = new Set<string>();
+      const prefetchDoc = (href: string) => {
+        if (!href || prefetched.has(href)) return;
+        const clean = href.split("#")[0];
+        if (!clean.startsWith("/app/")) return;
+        prefetched.add(clean);
+        const link = document.createElement("link");
+        link.rel = "prefetch";
+        link.as = "document";
+        link.href = clean;
+        document.head.appendChild(link);
+      };
+      const bindPrefetch = (el: Element) => {
+        const href = el.getAttribute("href") || "";
+        if (!href.startsWith("/app/")) return;
+        const trigger = () => prefetchDoc(href);
+        el.addEventListener("pointerenter", trigger, { passive: true, once: true });
+        el.addEventListener("focus", trigger, { passive: true, once: true });
+      };
+      document.querySelectorAll('a[href^="/app/"]').forEach(bindPrefetch);
+      const idleWarm = () => {
+        prefetchDoc("/app/");
+        prefetchDoc("/app/docs");
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(idleWarm, { timeout: 2500 });
+      } else {
+        globalThis.setTimeout(idleWarm, 1800);
+      }
       if (apiBase) {
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), 3000);

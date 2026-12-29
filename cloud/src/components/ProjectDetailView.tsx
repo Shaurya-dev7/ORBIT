@@ -292,8 +292,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           flexWrap: "wrap",
           gap: "0.75rem",
           padding: "1rem 1.15rem",
-          background: "#0E1117",
-          border: "1px solid rgba(244, 234, 213, 0.12)",
+          background: "var(--bg-surface)",
+          border: "1px solid var(--border-hairline)",
           borderRadius: "10px",
         }}
       >
@@ -311,10 +311,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           >
             <ArrowLeft size={14} /> Back to Projects
           </button>
-          <h2 style={{ margin: 0, fontSize: "1.25rem", color: "#F4EAD5" }}>
+          <h2 style={{ margin: 0, fontSize: "1.25rem", color: "var(--ink-primary)" }}>
             {project.name}
           </h2>
-          <div className="mono" style={{ fontSize: "0.76rem", color: "#8B95A5" }}>
+          <div className="mono" style={{ fontSize: "0.76rem", color: "var(--ink-muted)" }}>
             slug: {project.slug} · Today: ${spentUsd} / {budgetLabel} ·{" "}
             {project.protection_enabled ? "Guard ON" : "Guard Paused"}
           </div>
@@ -326,9 +326,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               fontSize: "0.72rem",
               padding: "0.2rem 0.55rem",
               borderRadius: "999px",
-              border: isPaused ? "1px solid #E5A95C" : "1px solid rgba(16, 185, 129, 0.35)",
+              border: isPaused ? "1px solid var(--accent-brand)" : "1px solid rgba(16, 185, 129, 0.35)",
               background: isPaused ? "rgba(229, 169, 92, 0.16)" : "rgba(16, 185, 129, 0.12)",
-              color: isPaused ? "#E5A95C" : "#34D399",
+              color: isPaused ? "var(--accent-brand)" : "var(--status-ok)",
             }}
           >
             {isPaused ? "PAUSED" : "ACTIVE"}
@@ -339,8 +339,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               fontSize: "0.72rem",
               padding: "0.2rem 0.55rem",
               borderRadius: "999px",
-              border: "1px solid rgba(244, 234, 213, 0.14)",
-              color: "#F4EAD5",
+              border: "1px solid var(--border-hairline)",
+              color: "var(--ink-primary)",
             }}
           >
             {activeKeyCount} {activeKeyCount === 1 ? "Key" : "Keys"}
@@ -352,7 +352,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               padding: "0.2rem 0.55rem",
               borderRadius: "999px",
               border: "1px solid rgba(229, 169, 92, 0.3)",
-              color: "#E5A95C",
+              color: "var(--accent-brand)",
             }}
           >
             Memory: Isolated
@@ -366,9 +366,9 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 fontSize: "0.72rem",
                 padding: "0.2rem 0.55rem",
                 borderRadius: "999px",
-                border: "1px solid #EF4444",
+                border: "1px solid var(--status-danger)",
                 background: "rgba(239, 68, 68, 0.18)",
-                color: "#FCA5A5",
+                color: "var(--status-danger)",
                 cursor: "pointer",
               }}
             >
@@ -402,7 +402,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               padding: "0 0.65rem",
               fontSize: "0.76rem",
               borderColor: "rgba(248, 113, 113, 0.45)",
-              color: "#FCA5A5",
+              color: "var(--status-danger)",
             }}
           >
             <Trash2 size={13} /> Delete
@@ -438,12 +438,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               borderColor:
                 tab === id
                   ? id === "logs" && logsCritical > 0
-                    ? "#EF4444"
-                    : "#E5A95C"
-                  : "rgba(244, 234, 213, 0.14)",
+                    ? "var(--status-danger)"
+                    : "var(--accent-brand)"
+                  : "var(--border-hairline)",
               background:
-                tab === id ? "rgba(229, 169, 92, 0.14)" : "#0E1117",
-              color: tab === id ? "#F4EAD5" : "#8B95A5",
+                tab === id ? "rgba(229, 169, 92, 0.14)" : "var(--bg-surface)",
+              color: tab === id ? "var(--ink-primary)" : "var(--ink-muted)",
             }}
           >
             <Icon size={14} /> {label}
@@ -472,8 +472,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         <div
           data-testid="project-memory-tab"
           style={{
-            background: "#0E1117",
-            border: "1px solid rgba(244, 234, 213, 0.12)",
+            background: "var(--bg-surface)",
+            border: "1px solid var(--border-hairline)",
             borderRadius: "8px",
             padding: "1.1rem",
             display: "flex",
@@ -483,10 +483,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
             <div>
-              <h3 style={{ margin: 0, fontSize: "0.98rem", color: "#F4EAD5" }}>
+              <h3 style={{ margin: 0, fontSize: "0.98rem", color: "var(--ink-primary)" }}>
                 Isolated Memory &amp; Project Prompts
               </h3>
-              <div className="mono" style={{ fontSize: "0.72rem", color: "#8B95A5", marginTop: 2 }}>
+              <div className="mono" style={{ fontSize: "0.72rem", color: "var(--ink-muted)", marginTop: 2 }}>
                 Namespace: proj:{project.slug}: · {memEntries.length} entries
               </div>
             </div>
@@ -508,7 +508,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     minHeight: 34,
                     fontSize: "0.78rem",
                     borderColor: "rgba(248, 113, 113, 0.45)",
-                    color: "#FCA5A5",
+                    color: "var(--status-danger)",
                   }}
                 >
                   <Trash2 size={13} /> Clear All Project Memory
@@ -523,8 +523,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                       minHeight: 34,
                       fontSize: "0.76rem",
                       background: "rgba(239, 68, 68, 0.22)",
-                      borderColor: "#EF4444",
-                      color: "#FCA5A5",
+                      borderColor: "var(--status-danger)",
+                      color: "var(--status-danger)",
                     }}
                     onClick={async () => {
                       await onClearMemory(project.project_id);
@@ -553,15 +553,15 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               onSubmit={handleSaveMemory}
               style={{
                 padding: "0.85rem",
-                background: "#08090C",
-                border: "1px solid rgba(244, 234, 213, 0.12)",
+                background: "var(--bg-inset)",
+                border: "1px solid var(--border-hairline)",
                 borderRadius: "6px",
                 display: "flex",
                 flexDirection: "column",
                 gap: "0.6rem",
               }}
             >
-              <label style={{ display: "flex", flexDirection: "column", gap: "0.25rem", fontSize: "0.78rem", color: "#B0B8C9" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: "0.25rem", fontSize: "0.78rem", color: "var(--ink-secondary)" }}>
                 Key (e.g. system_prompt, research_rules)
                 <input
                   type="text"
@@ -572,7 +572,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   required
                 />
               </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: "0.25rem", fontSize: "0.78rem", color: "#B0B8C9" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: "0.25rem", fontSize: "0.78rem", color: "var(--ink-secondary)" }}>
                 Content
                 <textarea
                   className="input"
@@ -585,7 +585,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 />
               </label>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
-                <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.74rem", color: "#8B95A5" }}>
+                <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.74rem", color: "var(--ink-muted)" }}>
                   <input
                     type="checkbox"
                     checked={memPinned}
@@ -606,11 +606,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           )}
 
           {memLoading ? (
-            <div className="mono" style={{ fontSize: "0.78rem", color: "#8B95A5" }}>
+            <div className="mono" style={{ fontSize: "0.78rem", color: "var(--ink-muted)" }}>
               Loading isolated memory...
             </div>
           ) : memEntries.length === 0 ? (
-            <div style={{ padding: "1.2rem", textAlign: "center", color: "#8B95A5", fontSize: "0.84rem", border: "1px dashed rgba(244, 234, 213, 0.12)", borderRadius: "6px" }}>
+            <div style={{ padding: "1.2rem", textAlign: "center", color: "var(--ink-muted)", fontSize: "0.84rem", border: "1px dashed var(--border-hairline)", borderRadius: "6px" }}>
               No memory entries or project prompts saved yet under <code>proj:{project.slug}:</code>.
             </div>
           ) : (
@@ -620,7 +620,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   key={`${entry.scope}:${entry.scope_id}:${entry.key}`}
                   style={{
                     padding: "0.75rem",
-                    background: "#08090C",
+                    background: "var(--bg-inset)",
                     border: "1px solid rgba(244, 234, 213, 0.1)",
                     borderRadius: "6px",
                     display: "flex",
@@ -631,21 +631,21 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 >
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-                      <code className="mono" style={{ color: "#F4EAD5", fontSize: "0.82rem", fontWeight: 600 }}>
+                      <code className="mono" style={{ color: "var(--ink-primary)", fontSize: "0.82rem", fontWeight: 600 }}>
                         {entry.key}
                       </code>
                       {entry.tags?.includes("pinned") && (
-                        <span className="mono" style={{ fontSize: "0.66rem", color: "#E5A95C", border: "1px solid rgba(229, 169, 92, 0.35)", borderRadius: "4px", padding: "0 0.35rem" }}>
+                        <span className="mono" style={{ fontSize: "0.66rem", color: "var(--accent-brand)", border: "1px solid rgba(229, 169, 92, 0.35)", borderRadius: "4px", padding: "0 0.35rem" }}>
                           pinned
                         </span>
                       )}
                       {entry.version != null && (
-                        <span className="mono" style={{ fontSize: "0.66rem", color: "#8B95A5" }}>
+                        <span className="mono" style={{ fontSize: "0.66rem", color: "var(--ink-muted)" }}>
                           v{entry.version}
                         </span>
                       )}
                     </div>
-                    <div style={{ fontSize: "0.78rem", color: "#B0B8C9", marginTop: "0.25rem", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                    <div style={{ fontSize: "0.78rem", color: "var(--ink-secondary)", marginTop: "0.25rem", whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
                       {entry.value_preview || entry.summary || "(empty)"}
                     </div>
                   </div>
@@ -653,7 +653,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                     type="button"
                     className="btn"
                     aria-label={`Delete memory ${entry.key}`}
-                    style={{ minHeight: 30, padding: "0 0.5rem", borderColor: "rgba(248, 113, 113, 0.35)", color: "#FCA5A5" }}
+                    style={{ minHeight: 30, padding: "0 0.5rem", borderColor: "rgba(248, 113, 113, 0.35)", color: "var(--status-danger)" }}
                     onClick={async () => {
                       await onDeleteMemoryKey(project.project_id, entry.key);
                       onNotify?.(`Deleted memory '${entry.key}'`, "success");
@@ -709,8 +709,8 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
           <form
             onSubmit={handleSaveSettings}
             style={{
-              background: "#0E1117",
-              border: "1px solid rgba(244, 234, 213, 0.12)",
+              background: "var(--bg-surface)",
+              border: "1px solid var(--border-hairline)",
               borderRadius: "8px",
               padding: "1.1rem",
               display: "flex",
@@ -718,11 +718,11 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               gap: "0.85rem",
             }}
           >
-            <h3 style={{ margin: 0, fontSize: "0.98rem", color: "#F4EAD5" }}>
+            <h3 style={{ margin: 0, fontSize: "0.98rem", color: "var(--ink-primary)" }}>
               Project Settings
             </h3>
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "0.75rem" }}>
-              <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.78rem", color: "#B0B8C9" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.78rem", color: "var(--ink-secondary)" }}>
                 Project Name
                 <input
                   type="text"
@@ -732,7 +732,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   required
                 />
               </label>
-              <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.78rem", color: "#B0B8C9" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: "0.3rem", fontSize: "0.78rem", color: "var(--ink-secondary)" }}>
                 Default Model (optional)
                 <input
                   type="text"
@@ -744,7 +744,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               </label>
             </div>
             <div style={{ display: "flex", gap: "1.2rem", flexWrap: "wrap", alignItems: "center" }}>
-              <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.76rem", color: "#B0B8C9" }}>
+              <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.76rem", color: "var(--ink-secondary)" }}>
                 <input
                   type="checkbox"
                   checked={editHasBudget}
@@ -764,7 +764,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                   style={{ width: 140 }}
                 />
               )}
-              <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.76rem", color: "#B0B8C9" }}>
+              <label className="mono" style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", fontSize: "0.76rem", color: "var(--ink-secondary)" }}>
                 <input
                   type="checkbox"
                   checked={editProtection}
@@ -775,7 +775,7 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
             </div>
             {providerKeys.length > 0 && (
               <div style={{ display: "flex", flexDirection: "column", gap: "0.4rem" }}>
-                <div className="mono" style={{ fontSize: "0.74rem", color: "#8B95A5" }}>
+                <div className="mono" style={{ fontSize: "0.74rem", color: "var(--ink-muted)" }}>
                   Pinned Provider Keys (leave all unchecked to allow all workspace keys)
                 </div>
                 <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
@@ -792,10 +792,10 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                           fontSize: "0.72rem",
                           borderRadius: "5px",
                           border: checked
-                            ? "1px solid #E5A95C"
-                            : "1px solid rgba(244, 234, 213, 0.14)",
-                          background: checked ? "rgba(229, 169, 92, 0.16)" : "#08090C",
-                          color: checked ? "#F4EAD5" : "#8B95A5",
+                            ? "1px solid var(--accent-brand)"
+                            : "1px solid var(--border-hairline)",
+                          background: checked ? "rgba(229, 169, 92, 0.16)" : "var(--bg-inset)",
+                          color: checked ? "var(--ink-primary)" : "var(--ink-muted)",
                           cursor: "pointer",
                         }}
                       >
@@ -826,13 +826,13 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
               gap: "0.65rem",
             }}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", color: "#FCA5A5" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", color: "var(--status-danger)" }}>
               <ShieldAlert size={16} />
               <h3 style={{ margin: 0, fontSize: "0.96rem" }}>Danger Zone</h3>
             </div>
-            <p style={{ margin: 0, fontSize: "0.8rem", color: "#B0B8C9" }}>
+            <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
               Deleting this project immediately revokes all <code>orb_proj_...</code> API keys scoped to it and wipes all isolated memory under <code>proj:{project.slug}:</code>. Type{" "}
-              <code style={{ color: "#FCA5A5" }}>{project.slug}</code> to confirm.
+              <code style={{ color: "var(--status-danger)" }}>{project.slug}</code> to confirm.
             </p>
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
               <input
@@ -850,12 +850,12 @@ export const ProjectDetailView: React.FC<ProjectDetailViewProps> = ({
                 disabled={deleting || deleteSlugInput.trim() !== project.slug}
                 onClick={handleConfirmDelete}
                 style={{
-                  borderColor: "#EF4444",
+                  borderColor: "var(--status-danger)",
                   background:
                     deleteSlugInput.trim() === project.slug
                       ? "rgba(239, 68, 68, 0.25)"
                       : "transparent",
-                  color: "#FCA5A5",
+                  color: "var(--status-danger)",
                 }}
               >
                 <Trash2 size={14} /> {deleting ? "Deleting..." : "Delete Project"}

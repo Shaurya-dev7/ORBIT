@@ -94,6 +94,9 @@ export default defineConfig(({ mode }) => {
     base: "/app/",
     appType: "spa",
     plugins: [react()],
+    optimizeDeps: {
+      include: ["react", "react-dom", "lucide-react"],
+    },
     build: {
       outDir: "dist/client",
       emptyOutDir: true,
@@ -106,14 +109,23 @@ export default defineConfig(({ mode }) => {
             if (id.includes("node_modules/lucide-react/")) {
               return "vendor-icons";
             }
-            if (id.includes("/components/OrbitCloudLanding") || id.includes("/components/OrbitAuthPage") || id.includes("/components/OrbitCloudDocs")) {
-              return "cloud-landing";
+            if (id.includes("/components/OrbitCloudDocs")) {
+              return "chunk-docs";
             }
-            if (id.includes("/components/DashboardView") || id.includes("/components/DashboardCharts") || id.includes("/components/ConsoleView") || id.includes("/components/LiveRunsView") || id.includes("/components/ApprovalsView")) {
-              return "cloud-ops";
+            if (id.includes("/components/OrbitAuthPage")) {
+              return "chunk-auth";
+            }
+            if (id.includes("/components/OrbitCloudLanding")) {
+              return "chunk-landing";
+            }
+            if (id.includes("/components/DashboardView") || id.includes("/components/DashboardCharts")) {
+              return "chunk-dashboard";
+            }
+            if (id.includes("/components/ConsoleView") || id.includes("/components/LiveRunsView") || id.includes("/components/ApprovalsView")) {
+              return "chunk-ops";
             }
             if (id.includes("/components/AccountLayout") || id.includes("/components/ProfileSettingsView") || id.includes("/components/OnboardingProfile")) {
-              return "cloud-account";
+              return "chunk-account";
             }
           },
         },
@@ -123,6 +135,16 @@ export default defineConfig(({ mode }) => {
       port: 5173,
       strictPort: true,
       host: "127.0.0.1",
+      warmup: {
+        clientFiles: [
+          "./src/main.tsx",
+          "./src/App.tsx",
+          "./src/components/OrbitCloudLanding.tsx",
+          "./src/components/OrbitCloudDocs.tsx",
+          "./src/components/AccountLayout.tsx",
+          "./src/components/DashboardView.tsx",
+        ],
+      },
       proxy,
     },
   };

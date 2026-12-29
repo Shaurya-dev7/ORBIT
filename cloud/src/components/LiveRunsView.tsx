@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
-import { RefreshCw, RotateCcw, Send, X, XCircle } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Copy, Eye, RefreshCw, RotateCcw, Send, X, XCircle } from "lucide-react";
 import type { CloudStreamStatus } from "../lib/useCloudStream";
+import { ActionMenu } from "./ActionMenu";
 import { VirtualList } from "./VirtualList";
 
 export interface ActiveAgentRunItem {
@@ -54,6 +55,71 @@ interface LiveRunsViewProps {
   gatewayRunsPanel?: React.ReactNode;
 }
 
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0ms";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const totalSec = ms / 1000;
+  if (totalSec < 60) return `${totalSec.toFixed(1)}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  const remSec = Math.round(totalSec % 60);
+  if (totalMin < 60) return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const remMin = totalMin % 60;
+  return remMin > 0 ? `${hours}h ${remMin}m` : `${hours}h`;
+}
+
+export function formatCompactId(id: string): string {
+  if (id.length <= 16) return id;
+  return `${id.slice(0, 8)}…${id.slice(-6)}`;
+}
+
+function getStatusMeta(rawStatus: string): {
+  label: string;
+  pillClass: string;
+  dotColor: string;
+  pulse?: boolean;
+} {
+  const s = rawStatus.toLowerCase();
+  if (s === "completed" || s === "succeeded" || s === "done") {
+    return { label: "Completed", pillClass: "is-completed", dotColor: "var(--status-ok)" };
+  }
+  if (s === "failed" || s === "error" || s === "cancelled" || s === "canceled") {
+    return {
+      label: s === "cancelled" || s === "canceled" ? "Cancelled" : "Failed",
+      pillClass: "is-failed",
+      dotColor: "var(--status-danger)",
+    };
+  }
+  if (s === "running" || s === "in_progress" || s === "active") {
+    return { label: "Running", pillClass: "is-running", dotColor: "#38bdf8", pulse: true };
+  }
+  if (s === "paused" || s === "waiting_approval" || s === "outcome_unknown") {
+    return { label: "Paused", pillClass: "is-paused", dotColor: "var(--status-warn)" };
+  }
+  const label = rawStatus ? rawStatus[0].toUpperCase() + rawStatus.slice(1).toLowerCase() : "Unknown";
+  return { label, pillClass: "is-neutral", dotColor: "var(--ink-muted)" };
+}
+
+function formatRelativeTime(iso: string | undefined): string | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return null;
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  return `${Math.floor(diffHr / 24)}d ago`;
+}
+
+const RUNS_PAGE_SIZE = 10;
+
+function isTerminalStatus(status: string): boolean {
+  const s = status.toLowerCase();
+  return s === "completed" || s === "failed" || s === "cancelled" || s === "canceled" || s === "succeeded";
+}
+
 export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
   workflows,
   loading,
@@ -69,6 +135,8 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
 }) => {
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedWf, setSelectedWf] = useState<WorkflowItem | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string>("");
   const [events, setEvents] = useState<ExecutionEventItem[]>([]);
@@ -78,6 +146,7 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
   const [drawerMsg, setDrawerMsg] = useState<string | null>(null);
   const [drawerErr, setDrawerErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const reqTokenRef = useRef(0);
 
   useEffect(() => {
     const onEsc = (e: KeyboardEvent) => {
@@ -89,6 +158,35 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
     return () => window.removeEventListener("keydown", onEsc);
   }, [selectedWf]);
 
+  const counts = useMemo(() => {
+    const c = { all: workflows.length, running: 0, paused: 0, completed: 0, failed: 0 };
+    for (const w of workflows) {
+      const s = w.status.toLowerCase();
+      if (s === "running") c.running += 1;
+      else if (s === "paused") c.paused += 1;
+      else if (s === "completed") c.completed += 1;
+      else if (s === "failed") c.failed += 1;
+    }
+    return c;
+  }, [workflows]);
+
+  const loadEventsForId = async (targetId: string) => {
+    const token = ++reqTokenRef.current;
+    setEventsLoading(true);
+    setDrawerErr(null);
+    try {
+      const evs = await onLoadEvents(targetId);
+      if (reqTokenRef.current !== token) return;
+      setEvents(evs);
+    } catch (e) {
+      if (reqTokenRef.current !== token) return;
+      setDrawerErr(e instanceof Error ? e.message : "Failed to load execution timeline");
+      setEvents([]);
+    } finally {
+      if (reqTokenRef.current === token) setEventsLoading(false);
+    }
+  };
+
   const openInspector = async (wf: WorkflowItem) => {
     const primaryTask = wf.active_agents?.[0]?.task_id ?? wf.workflow_id;
     setSelectedWf(wf);
@@ -96,15 +194,17 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
     setConfirmCancel(false);
     setDrawerMsg(null);
     setDrawerErr(null);
-    setEventsLoading(true);
+    setEvents([]);
+    await loadEventsForId(primaryTask);
+  };
+
+  const copyWorkflowId = async (id: string) => {
     try {
-      const evs = await onLoadEvents(wf.workflow_id);
-      setEvents(evs);
-    } catch (e) {
-      setDrawerErr(e instanceof Error ? e.message : "Failed to load execution timeline");
-      setEvents([]);
-    } finally {
-      setEventsLoading(false);
+      await navigator.clipboard.writeText(id);
+      setCopiedId(id);
+      window.setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600);
+    } catch {
+      // Clipboard unavailable in restricted context
     }
   };
 
@@ -130,144 +230,329 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
         : "Offline";
   const streamColor =
     streamStatus === "connected"
-      ? "#4ADE80"
+      ? "var(--status-ok)"
       : streamStatus === "reconnecting"
-        ? "#E5A95C"
-        : "#8B95A5";
+        ? "var(--accent-brand)"
+        : "var(--ink-muted)";
 
   return (
     <div style={{ display: "grid", gap: 20 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-end",
+          gap: 12,
+          flexWrap: "wrap",
+        }}
+      >
         <div>
-          <div className="acct-eyebrow">KERNEL · LIVE EXECUTION</div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <h1 className="acct-display-title" style={{ marginBottom: 0 }}>
-              LIVE RUNS
+          <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+            <h1
+              style={{
+                margin: 0,
+                fontSize: "1.55rem",
+                fontWeight: 650,
+                letterSpacing: "-0.02em",
+                color: "var(--ink-primary)",
+              }}
+            >
+              Live runs
             </h1>
-            <span className="badge" style={{ cursor: "default" }}>
+            <span
+              className="live-status-pill"
+              style={{
+                background:
+                  streamStatus === "connected"
+                    ? "rgba(16, 185, 129, 0.12)"
+                    : streamStatus === "reconnecting"
+                      ? "rgba(229, 169, 92, 0.12)"
+                      : "var(--bg-elevated)",
+                border: `1px solid ${
+                  streamStatus === "connected"
+                    ? "rgba(16, 185, 129, 0.28)"
+                    : streamStatus === "reconnecting"
+                      ? "rgba(229, 169, 92, 0.3)"
+                      : "var(--border-hairline)"
+                }`,
+                color: streamColor,
+              }}
+            >
               <span
-                style={{
-                  width: 7,
-                  height: 7,
-                  borderRadius: "50%",
-                  background: streamColor,
-                }}
+                className="live-dot"
+                style={{ background: streamColor }}
                 aria-hidden="true"
               />
               <span>{streamLabel}</span>
             </span>
           </div>
-          <p className="acct-subtitle" style={{ marginTop: 6 }}>
-            Inspect active agent workflows, causal crash-recovery timelines, $0 replay, and mid-flight steering.
+          <p style={{ margin: "6px 0 0", fontSize: 13.5, color: "var(--ink-secondary)" }}>
+            Inspect active agent workflows, crash-recovery timelines, $0 replay, and mid-flight steering.
           </p>
         </div>
 
         <button
           type="button"
-          className="acct-hairline-btn"
+          className="dash-seg-btn"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "6px 12px",
+            border: "1px solid var(--border-hairline)",
+            background: "var(--bg-surface)",
+            borderRadius: 7,
+          }}
           disabled={loading}
           onClick={onRefresh}
         >
-          <RefreshCw size={13} aria-hidden="true" />
-          <span>{loading ? "REFRESHING..." : "REFRESH"}</span>
+          <RefreshCw size={13} className={loading ? "is-spinning" : ""} aria-hidden="true" />
+          <span>{loading ? "Refreshing…" : "Refresh"}</span>
         </button>
       </div>
 
       {error && (
-        <div role="alert" className="console-banner-err">
-          {error}
+        <div
+          role="alert"
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            padding: "10px 14px",
+            borderRadius: 8,
+            background: "rgba(239, 68, 68, 0.1)",
+            border: "1px solid rgba(239, 68, 68, 0.32)",
+            color: "var(--status-danger)",
+            fontSize: 13,
+          }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            className="btn"
+            style={{ minHeight: 28, fontSize: 12, padding: "0 10px" }}
+            onClick={onRefresh}
+          >
+            Retry
+          </button>
         </div>
       )}
 
-      <div style={{ display: "flex", gap: 10, justifyContent: "space-between", flexWrap: "wrap" }}>
-        <div className="acct-seg-group" role="tablist" aria-label="Filter runs by status">
+      <div style={{ display: "flex", gap: 10, justifyContent: "space-between", alignItems: "center", flexWrap: "wrap" }}>
+        <div className="dash-seg-group" role="tablist" aria-label="Filter runs by status">
           {(["all", "running", "paused", "completed", "failed"] as const).map((s) => (
             <button
               key={s}
               type="button"
               role="tab"
               aria-selected={statusFilter === s}
-              className={`acct-seg-btn ${statusFilter === s ? "is-active" : ""}`}
-              onClick={() => setStatusFilter(s)}
+              className={`dash-seg-btn ${statusFilter === s ? "is-active" : ""}`}
+              onClick={() => {
+                setStatusFilter(s);
+                setPage(1);
+              }}
             >
-              {s[0].toUpperCase() + s.slice(1)}
+              <span>{s[0].toUpperCase() + s.slice(1)}</span>{" "}
+              <span className="mono" style={{ opacity: 0.72, fontSize: 11, fontVariantNumeric: "tabular-nums" }}>
+                {counts[s]}
+              </span>
             </button>
           ))}
         </div>
 
         <input
           type="search"
-          aria-label="Search workflow or task ID"
-          className="acct-input mono"
-          style={{ maxWidth: 280 }}
-          placeholder="Filter by workflow or task ID..."
+          aria-label="Filter by workflow or task ID"
+          className="input mono"
+          style={{ maxWidth: 290, minHeight: 34, fontSize: 12.5, padding: "0 10px" }}
+          placeholder="Filter by workflow or task ID…"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
         />
       </div>
 
-      {filtered.length === 0 ? (
+      {loading && workflows.length === 0 ? (
+        <section className="acct-card" style={{ padding: 16, display: "grid", gap: 10 }} aria-busy="true">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="dash-skel" style={{ height: 42 }} />
+          ))}
+        </section>
+      ) : filtered.length === 0 ? (
         <section className="acct-card" style={{ padding: "28px 22px", display: "grid", gap: 12 }}>
-          <div style={{ fontSize: 15, fontWeight: 600, color: "#F4EAD5" }}>
-            No matching runs yet
+          <div style={{ fontSize: 15, fontWeight: 600, color: "var(--ink-primary)" }}>
+            {workflows.length > 0 ? "No workflows match this filter" : "No runs recorded yet"}
           </div>
-          <p style={{ margin: 0, fontSize: 13.5, color: "#8B95A5", maxWidth: "56ch", lineHeight: 1.55 }}>
-            Connect an agent via your scoped <code className="mono">orb_...</code> API key or MCP endpoint to stream live executions here.
+          <p style={{ margin: 0, fontSize: 13.5, color: "var(--ink-secondary)", maxWidth: "56ch", lineHeight: 1.55 }}>
+            {workflows.length > 0
+              ? "Try switching status tabs or clearing your search query to see all workflow runs."
+              : "Connect an agent via your scoped orb_... API key or MCP endpoint to stream live executions here."}
           </p>
-          <button
-            type="button"
-            className="acct-solid-btn"
-            style={{ width: "fit-content" }}
-            onClick={onOpenConnect}
-          >
-            CONNECT AGENT / API KEYS
-          </button>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {workflows.length > 0 ? (
+              <button
+                type="button"
+                className="btn"
+                style={{ minHeight: 34, fontSize: 13 }}
+                onClick={() => {
+                  setStatusFilter("all");
+                  setSearch("");
+                }}
+              >
+                Clear filter
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ minHeight: 34, fontSize: 13 }}
+                onClick={onOpenConnect}
+              >
+                Connect agent / API keys
+              </button>
+            )}
+          </div>
         </section>
       ) : (
         <section className="acct-card" aria-label="Workflow runs">
           <div className="table-wrap">
-            <table>
+            <table style={{ fontVariantNumeric: "tabular-nums" }}>
               <thead>
                 <tr>
                   <th>Workflow</th>
                   <th>Status</th>
                   <th>Progress</th>
-                  <th>Active Agent / Provider</th>
+                  <th>Active agent / provider</th>
                   <th>Elapsed</th>
-                  <th>Action</th>
+                  <th style={{ textAlign: "right" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((wf) => {
+                {filtered
+                  .slice((page - 1) * RUNS_PAGE_SIZE, page * RUNS_PAGE_SIZE)
+                  .map((wf) => {
                   const agent = wf.active_agents?.[0];
+                  const statusMeta = getStatusMeta(wf.status);
+                  const total = Math.max(1, wf.total_tasks || 0);
+                  const okPct = Math.min(100, Math.max(0, (wf.completed_tasks / total) * 100));
+                  const failPct = Math.min(100 - okPct, Math.max(0, (wf.failed_tasks / total) * 100));
+                  const progressLabel =
+                    wf.failed_tasks > 0
+                      ? `${wf.completed_tasks}/${wf.total_tasks} · ${wf.failed_tasks} failed`
+                      : `${wf.completed_tasks}/${wf.total_tasks} done`;
+                  const rel = formatRelativeTime(wf.started_at);
+                  const isCopied = copiedId === wf.workflow_id;
+
                   return (
-                    <tr key={wf.workflow_id}>
-                      <td className="mono">{wf.workflow_id}</td>
+                    <tr
+                      key={wf.workflow_id}
+                      className="live-row-clickable"
+                      onClick={() => void openInspector(wf)}
+                    >
                       <td>
-                        <span className="badge" style={{ cursor: "default" }}>
-                          {wf.status}
+                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                          <span
+                            className="mono"
+                            title={wf.workflow_id}
+                            style={{ fontSize: 12.5, color: "var(--ink-primary)" }}
+                          >
+                            {formatCompactId(wf.workflow_id)}
+                          </span>
+                          <button
+                            type="button"
+                            aria-label={`Copy workflow ID ${wf.workflow_id}`}
+                            title={isCopied ? "Copied" : "Copy workflow ID"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void copyWorkflowId(wf.workflow_id);
+                            }}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              width: 22,
+                              height: 22,
+                              borderRadius: 4,
+                              border: 0,
+                              background: "transparent",
+                              color: isCopied ? "var(--status-ok)" : "var(--ink-muted)",
+                              cursor: "pointer",
+                            }}
+                          >
+                            {isCopied ? <Check size={12} /> : <Copy size={12} />}
+                          </button>
+                        </div>
+                        {rel && (
+                          <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 1 }}>
+                            {rel}
+                          </div>
+                        )}
+                      </td>
+                      <td>
+                        <span className={`live-status-pill ${statusMeta.pillClass}`}>
+                          <span
+                            className="live-dot"
+                            style={{ background: statusMeta.dotColor }}
+                            aria-hidden="true"
+                          />
+                          <span>{statusMeta.label}</span>
                         </span>
                       </td>
-                      <td className="mono">
-                        {Math.round(wf.progress_pct)}% ({wf.completed_tasks}/{wf.total_tasks})
+                      <td>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <div className="live-prog-track" aria-hidden="true">
+                            {okPct > 0 && <div className="live-prog-ok" style={{ width: `${okPct}%` }} />}
+                            {failPct > 0 && <div className="live-prog-fail" style={{ width: `${failPct}%` }} />}
+                          </div>
+                          <span className="mono" style={{ fontSize: 12, color: "#c9d0dc" }}>
+                            {progressLabel}
+                          </span>
+                        </div>
                       </td>
-                      <td className="mono" style={{ fontSize: 12, color: "#8B95A5" }}>
+                      <td className="mono" style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
                         {agent
                           ? `${agent.agent_id} · e${agent.attempt_epoch} · ${agent.provider || "auto"}`
                           : "—"}
                       </td>
-                      <td className="mono">
-                        {(wf.elapsed_ms / 1000).toFixed(1)}s
-                        {wf.eta_ms ? ` (ETA ${(wf.eta_ms / 1000).toFixed(0)}s)` : ""}
+                      <td
+                        className="mono"
+                        title={`${(wf.elapsed_ms / 1000).toFixed(2)}s`}
+                        style={{ fontSize: 12.5, color: "#c9d0dc" }}
+                      >
+                        {formatDurationMs(wf.elapsed_ms)}
+                        {wf.eta_ms ? ` · ETA ${formatDurationMs(wf.eta_ms)}` : ""}
                       </td>
-                      <td>
-                        <button
-                          type="button"
-                          className="acct-hairline-btn"
-                          onClick={() => void openInspector(wf)}
-                        >
-                          INSPECT
-                        </button>
+                      <td style={{ textAlign: "right" }} onClick={(e) => e.stopPropagation()}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ minHeight: 28, padding: "0 10px", fontSize: 12 }}
+                            onClick={() => void openInspector(wf)}
+                          >
+                            Inspect
+                          </button>
+                          <ActionMenu
+                            ariaLabel={`Actions for ${wf.workflow_id}`}
+                            items={[
+                              {
+                                id: "inspect",
+                                label: "Inspect timeline",
+                                icon: <Eye size={13} />,
+                                onSelect: () => void openInspector(wf),
+                              },
+                              {
+                                id: "copy",
+                                label: "Copy workflow ID",
+                                icon: <Copy size={13} />,
+                                onSelect: () => void copyWorkflowId(wf.workflow_id),
+                              },
+                            ]}
+                          />
+                        </div>
                       </td>
                     </tr>
                   );
@@ -275,6 +560,52 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
               </tbody>
             </table>
           </div>
+          {filtered.length > RUNS_PAGE_SIZE && (
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: 10,
+                padding: "10px 14px",
+                borderTop: "1px solid var(--border-hairline)",
+                fontSize: 12,
+                color: "var(--ink-muted)",
+              }}
+            >
+              <span className="mono">
+                Showing {(page - 1) * RUNS_PAGE_SIZE + 1}–
+                {Math.min(page * RUNS_PAGE_SIZE, filtered.length)} of {filtered.length}
+              </span>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ minHeight: 28, padding: "0 8px", fontSize: 12 }}
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={13} /> Previous
+                </button>
+                <span className="mono">
+                  {page} / {Math.max(1, Math.ceil(filtered.length / RUNS_PAGE_SIZE))}
+                </span>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ minHeight: 28, padding: "0 8px", fontSize: 12 }}
+                  disabled={page >= Math.ceil(filtered.length / RUNS_PAGE_SIZE)}
+                  onClick={() =>
+                    setPage((p) =>
+                      Math.min(Math.ceil(filtered.length / RUNS_PAGE_SIZE), p + 1),
+                    )
+                  }
+                >
+                  Next <ChevronRight size={13} />
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -283,8 +614,9 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
           style={{
             position: "fixed",
             inset: 0,
-            background: "rgba(0, 0, 0, 0.72)",
-            zIndex: 80,
+            background: "rgba(4, 6, 10, 0.72)",
+            backdropFilter: "blur(2px)",
+            zIndex: 60,
             display: "flex",
             justifyContent: "flex-end",
           }}
@@ -297,8 +629,8 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
             style={{
               width: "min(540px, 100vw)",
               height: "100%",
-              background: "#0B0D13",
-              borderLeft: "1px solid rgba(244, 234, 213, 0.14)",
+              background: "var(--bg-code)",
+              borderLeft: "1px solid var(--border-hairline)",
               padding: 24,
               overflowY: "auto",
               display: "grid",
@@ -309,15 +641,18 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
               <div>
-                <div className="acct-eyebrow">TRACE &amp; CONTROL</div>
-                <div className="mono" style={{ fontSize: 14, color: "#F4EAD5", marginTop: 4 }}>
+                <div style={{ fontSize: 11.5, color: "var(--ink-muted)", fontWeight: 500 }}>
+                  Trace &amp; control
+                </div>
+                <div className="mono" style={{ fontSize: 13.5, color: "var(--ink-primary)", marginTop: 4 }}>
                   {selectedWf.workflow_id}
                 </div>
               </div>
               <button
                 type="button"
                 aria-label="Close trace drawer"
-                className="acct-hairline-btn"
+                className="btn"
+                style={{ minHeight: 32, padding: "0 8px" }}
                 onClick={() => setSelectedWf(null)}
               >
                 <X size={15} />
@@ -333,26 +668,52 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
               )}
             </div>
 
-            <div className="acct-card" style={{ padding: 14, display: "grid", gap: 8 }}>
-              <div className="mono" style={{ fontSize: 12, color: "#8B95A5" }}>
+            <div className="acct-card" style={{ padding: 14, display: "grid", gap: 10 }}>
+              <div className="mono" style={{ fontSize: 12, color: "var(--ink-secondary)" }}>
                 Task: {selectedTaskId} · Status: {selectedWf.status} · Epoch:{" "}
                 {selectedWf.active_agents?.[0]?.attempt_epoch ?? 1}
               </div>
 
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
+              {selectedWf.active_agents && selectedWf.active_agents.length > 1 && (
+                <select
+                  aria-label="Select task in workflow"
+                  className="input mono"
+                  value={selectedTaskId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedTaskId(nextId);
+                    void loadEventsForId(nextId);
+                  }}
+                  style={{ minHeight: 32, fontSize: 12 }}
+                >
+                  {selectedWf.active_agents.map((a) => (
+                    <option key={a.task_id} value={a.task_id}>
+                      {a.agent_id} ({a.task_id.slice(0, 8)}…) · {a.state}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {isTerminalStatus(selectedWf.status) ? (
+                <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.45 }}>
+                  This run has finished. You can replay it at $0 or inspect its timeline below.
+                </div>
+              ) : null}
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 2 }}>
                 <button
                   type="button"
-                  className="acct-hairline-btn"
+                  className="btn"
+                  style={{ minHeight: 32, fontSize: 12.5 }}
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
                     setDrawerMsg(null);
                     setDrawerErr(null);
                     try {
-                      await onReplayExecution(selectedWf.workflow_id);
+                      await onReplayExecution(selectedTaskId);
                       setDrawerMsg("$0 Recorded Replay triggered.");
-                      const evs = await onLoadEvents(selectedWf.workflow_id);
-                      setEvents(evs);
+                      await loadEventsForId(selectedTaskId);
                     } catch (e) {
                       setDrawerErr(e instanceof Error ? e.message : "Replay failed");
                     } finally {
@@ -361,98 +722,104 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
                   }}
                 >
                   <RotateCcw size={13} aria-hidden="true" />
-                  <span>$0 RECORDED REPLAY</span>
+                  <span>$0 recorded replay</span>
                 </button>
 
-                {!confirmCancel ? (
-                  <button
-                    type="button"
-                    className="acct-hairline-btn"
-                    onClick={() => setConfirmCancel(true)}
-                  >
-                    <XCircle size={13} aria-hidden="true" />
-                    <span>CANCEL TASK</span>
-                  </button>
-                ) : (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                {!isTerminalStatus(selectedWf.status) &&
+                  (!confirmCancel ? (
                     <button
                       type="button"
-                      className="btn btn-danger btn-sm"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        setDrawerErr(null);
-                        try {
-                          await onCancelTask(selectedTaskId);
-                          setConfirmCancel(false);
-                          setDrawerMsg(`Cancelled ${selectedTaskId}.`);
-                        } catch (e) {
-                          setDrawerErr(e instanceof Error ? e.message : "Cancel failed");
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
+                      className="btn"
+                      style={{ minHeight: 32, fontSize: 12.5 }}
+                      onClick={() => setConfirmCancel(true)}
                     >
-                      CONFIRM CANCEL
+                      <XCircle size={13} aria-hidden="true" />
+                      <span>Cancel run</span>
                     </button>
-                    <button
-                      type="button"
-                      className="acct-hairline-btn"
-                      disabled={busy}
-                      onClick={() => setConfirmCancel(false)}
-                    >
-                      ABORT
-                    </button>
-                  </div>
-                )}
+                  ) : (
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          setDrawerErr(null);
+                          try {
+                            await onCancelTask(selectedTaskId);
+                            setConfirmCancel(false);
+                            setDrawerMsg(`Cancelled ${selectedTaskId}.`);
+                          } catch (e) {
+                            setDrawerErr(e instanceof Error ? e.message : "Cancel failed");
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Cancel run
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ minHeight: 30, fontSize: 12 }}
+                        disabled={busy}
+                        onClick={() => setConfirmCancel(false)}
+                      >
+                        Keep running
+                      </button>
+                    </div>
+                  ))}
               </div>
             </div>
 
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!steerInput.trim()) return;
-                setBusy(true);
-                setDrawerMsg(null);
-                setDrawerErr(null);
-                try {
-                  await onSteerTask(selectedTaskId, steerInput.trim());
-                  setSteerInput("");
-                  setDrawerMsg("Steering directive delivered to active task.");
-                } catch (err) {
-                  setDrawerErr(err instanceof Error ? err.message : "Steering failed");
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              style={{ display: "grid", gap: 8 }}
-            >
-              <label className="acct-kv-label" htmlFor="steer-msg">
-                MID-FLIGHT STEERING DIRECTIVE
-              </label>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input
-                  id="steer-msg"
-                  className="acct-input"
-                  value={steerInput}
-                  onChange={(e) => setSteerInput(e.target.value)}
-                  placeholder="Switch approach or constrain scope..."
-                />
-                <button type="submit" className="acct-solid-btn" disabled={busy || !steerInput.trim()}>
-                  <Send size={13} aria-hidden="true" />
-                  <span>STEER</span>
-                </button>
-              </div>
-            </form>
+            {!isTerminalStatus(selectedWf.status) && (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!steerInput.trim()) return;
+                  setBusy(true);
+                  setDrawerMsg(null);
+                  setDrawerErr(null);
+                  try {
+                    await onSteerTask(selectedTaskId, steerInput.trim());
+                    setSteerInput("");
+                    setDrawerMsg("Steering directive delivered to active task.");
+                  } catch (err) {
+                    setDrawerErr(err instanceof Error ? err.message : "Steering failed");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+                style={{ display: "grid", gap: 8 }}
+              >
+                <label style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-secondary)" }} htmlFor="steer-msg">
+                  Mid-flight steering directive
+                </label>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input
+                    id="steer-msg"
+                    className="input"
+                    style={{ flex: 1, minHeight: 36 }}
+                    value={steerInput}
+                    onChange={(e) => setSteerInput(e.target.value)}
+                    placeholder="Switch approach or constrain scope…"
+                  />
+                  <button type="submit" className="btn btn-primary" disabled={busy || !steerInput.trim()}>
+                    <Send size={13} aria-hidden="true" />
+                    <span>Steer</span>
+                  </button>
+                </div>
+              </form>
+            )}
 
             <div>
-              <div className="acct-kv-label" style={{ marginBottom: 8 }}>
-                CAUSAL EVENT TIMELINE ({events.length})
+              <div style={{ fontSize: 12, fontWeight: 500, color: "var(--ink-secondary)", marginBottom: 8 }}>
+                Causal event timeline ({events.length})
               </div>
               {eventsLoading ? (
-                <div style={{ fontSize: 13, color: "#8B95A5" }}>Loading timeline...</div>
+                <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>Loading timeline…</div>
               ) : events.length === 0 ? (
-                <div style={{ fontSize: 13, color: "#8B95A5" }}>No execution events recorded.</div>
+                <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>No execution events recorded.</div>
               ) : (
                 <VirtualList
                   items={events}
@@ -470,23 +837,23 @@ export const LiveRunsView: React.FC<LiveRunsViewProps> = ({
                           padding: "10px 12px",
                           marginBottom: 8,
                           borderRadius: 8,
-                          background: "#0E1117",
+                          background: "var(--bg-surface)",
                           border: isAlert
                             ? "1px solid rgba(229, 169, 92, 0.45)"
-                            : "1px solid rgba(244, 234, 213, 0.08)",
+                            : "1px solid var(--border-hairline)",
                           fontSize: 12.5,
                         }}
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                          <span className="mono" style={{ color: isAlert ? "#E5A95C" : "#F4EAD5" }}>
+                          <span className="mono" style={{ color: isAlert ? "var(--accent-brand)" : "var(--ink-primary)" }}>
                             {ev.kind}
                           </span>
-                          <span className="mono" style={{ color: "#8B95A5" }}>
+                          <span className="mono" style={{ color: "var(--ink-muted)" }}>
                             {ev.attempt_epoch ? `e${ev.attempt_epoch}` : ""}
                           </span>
                         </div>
                         {ev.ts && (
-                          <div className="mono" style={{ fontSize: 11, color: "#8B95A5", marginTop: 3 }}>
+                          <div className="mono" style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 3 }}>
                             {ev.ts}
                           </div>
                         )}
