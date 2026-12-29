@@ -2247,8 +2247,8 @@ function AppInner() {
               await cloudApi.approvePlan(planId, { approved });
               await loadApprovals();
             }}
-            onApproveToolPin={async (toolName) => {
-              await cloudApi.approveToolPin(toolName, {});
+            onApproveToolPin={async (toolId, pinnedDefinitionDigest) => {
+              await cloudApi.approveToolPin(toolId, pinnedDefinitionDigest);
               await loadApprovals();
             }}
             onOpenRuns={() => handleAccountNav("runs")}

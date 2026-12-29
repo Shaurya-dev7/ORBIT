@@ -534,7 +534,12 @@ export class OrbitClient {
     display_name: string;
     quota?: Record<string, unknown>;
   }): Promise<TenantRecord> {
-    return this.requestJson<TenantRecord>("POST", "/v1/tenants", req);
+    const res = await this.requestJson<{ tenant: TenantRecord }>(
+      "POST",
+      "/v1/tenants",
+      req,
+    );
+    return res.tenant;
   }
 
   async listTenants(): Promise<TenantRecord[]> {

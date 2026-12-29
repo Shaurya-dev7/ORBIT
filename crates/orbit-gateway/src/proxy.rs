@@ -834,14 +834,28 @@ impl BudgetCoordinator {
         Ok(res.estimated)
     }
 
-    /// Prunes cached task/workflow budget tiers that have no active in-flight reservations.
+    /// Prunes cached task/workflow budget tiers that have neither active in-flight
+    /// reservations nor recorded spend. Tiers with non-zero `spent` are retained so
+    /// cumulative `INV-04` budget accounting can never reset to zero.
     pub fn prune_inactive(&mut self) {
         let active_tasks: std::collections::HashSet<TaskId> =
             self.active.values().map(|r| r.task_id).collect();
         let active_wfs: std::collections::HashSet<WorkflowId> =
             self.active.values().map(|r| r.workflow_id).collect();
-        self.tasks.retain(|id, _| active_tasks.contains(id));
-        self.workflows.retain(|id, _| active_wfs.contains(id));
+        let has_usage = |d: BudgetDelta| {
+            d.cost_nano_usd.as_u64() > 0
+                || d.input_tokens > 0
+                || d.output_tokens > 0
+                || d.model_calls > 0
+                || d.tool_calls > 0
+                || d.runtime_seconds > 0
+        };
+        self.tasks.retain(|id, tier| {
+            active_tasks.contains(id) || has_usage(tier.reserved) || has_usage(tier.spent)
+        });
+        self.workflows.retain(|id, tier| {
+            active_wfs.contains(id) || has_usage(tier.reserved) || has_usage(tier.spent)
+        });
     }
 
     /// Returns total committed/spent `NanoUsd` for a workflow (used in tests/metrics).
@@ -7835,5 +7849,53 @@ mod coderabbit_audit_tests {
                 "expected email redacted in {field}, got {txt}"
             );
         }
+    }
+
+    #[test]
+    fn budget_coordinator_prune_retains_nonzero_spent_above_4096() {
+        use orbit_core::NanoUsd;
+        let fleet_limits = BudgetLimits {
+            cost_nano_usd: Some(NanoUsd::new(10_000_000_000).expect("nano")),
+            input_tokens: Some(1_000_000),
+            output_tokens: Some(1_000_000),
+            model_calls: Some(10_000),
+            tool_calls: Some(10_000),
+            runtime_seconds: Some(10_000),
+        };
+        let mut coord =
+            BudgetCoordinator::new(fleet_limits, BudgetThresholds::default()).expect("coord");
+
+        // Record committed spend on a workflow that is now momentarily idle (no active reservation).
+        let hot_wf = WorkflowId::from_uuid(Uuid::new_v4());
+        let hot_task = TaskId::from_uuid(Uuid::new_v4());
+        let res_id = ReservationId::from_uuid(Uuid::new_v4());
+        let delta = BudgetDelta {
+            cost_nano_usd: NanoUsd::new(500_000).expect("nano"),
+            input_tokens: 100,
+            output_tokens: 50,
+            model_calls: 1,
+            tool_calls: 0,
+            runtime_seconds: 1,
+        };
+        coord
+            .reserve(res_id, hot_wf, hot_task, fleet_limits, fleet_limits, delta)
+            .expect("reserve hot");
+        coord.settle(res_id, delta).expect("settle hot");
+        assert_eq!(coord.workflow_spent_nano_usd(hot_wf), 500_000);
+
+        // Push >4,096 zero-spend entries to force prune_inactive().
+        for _ in 0..4_105 {
+            let wf = WorkflowId::from_uuid(Uuid::new_v4());
+            let task = TaskId::from_uuid(Uuid::new_v4());
+            let r = ReservationId::from_uuid(Uuid::new_v4());
+            coord
+                .reserve(r, wf, task, fleet_limits, fleet_limits, BudgetDelta::ZERO)
+                .expect("reserve zero");
+            coord.release(r).expect("release zero");
+        }
+
+        // Trigger prune again explicitly and verify the idle workflow's spent counter was NEVER wiped.
+        coord.prune_inactive();
+        assert_eq!(coord.workflow_spent_nano_usd(hot_wf), 500_000);
     }
 }

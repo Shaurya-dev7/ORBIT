@@ -502,6 +502,32 @@ pub(super) fn caller_action(
     }
 }
 
+fn enforce_resource_tenant_owner(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    owner: Option<TenantId>,
+    rid: Option<Uuid>,
+) -> Result<(), ApiError> {
+    match owner {
+        Some(owner_tenant) if owner_tenant != principal.tenant_id => Err(ApiError::from_state(
+            StateError::Core(CoreError::TenantAccessDenied {
+                principal_tenant: principal.tenant_id.to_string(),
+                target_tenant: owner_tenant.to_string(),
+            }),
+            rid,
+        )),
+        Some(_) => Ok(()),
+        None if state.auth_config.mode == crate::auth::AuthMode::Local => Ok(()),
+        None => Err(ApiError::from_state(
+            StateError::Core(CoreError::TenantAccessDenied {
+                principal_tenant: principal.tenant_id.to_string(),
+                target_tenant: "unknown".to_string(),
+            }),
+            rid,
+        )),
+    }
+}
+
 pub(super) async fn require_task_access(
     state: &AppState,
     principal: &AuthPrincipal,
@@ -511,26 +537,35 @@ pub(super) async fn require_task_access(
 ) -> Result<(), ApiError> {
     authorize_action(principal, &principal.tenant_id, action)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    if let Some(owner) = state
+    let owner = state
         .store
         .get_task_tenant(task_id)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        if owner != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner.to_string(),
-                }),
-                rid,
-            ));
-        }
-    }
-    Ok(())
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(state, principal, owner, rid)
 }
 
 pub(super) async fn require_workflow_access(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    workflow_id: WorkflowId,
+    action: AuthAction,
+    rid: Option<Uuid>,
+) -> Result<(), ApiError> {
+    authorize_action(principal, &principal.tenant_id, action)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let owner = state
+        .store
+        .get_workflow_tenant(workflow_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(state, principal, owner, rid)
+}
+
+/// Checks tenant access for create-or-attach workflow routes (e.g. `POST /v1/tasks`):
+/// rejects if the workflow already exists under another tenant, and permits `None`
+/// so a brand-new caller-supplied `workflow_id` can be created and assigned immediately.
+pub(super) async fn require_workflow_access_or_new(
     state: &AppState,
     principal: &AuthPrincipal,
     workflow_id: WorkflowId,
@@ -545,15 +580,7 @@ pub(super) async fn require_workflow_access(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?
     {
-        if owner != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner.to_string(),
-                }),
-                rid,
-            ));
-        }
+        enforce_resource_tenant_owner(state, principal, Some(owner), rid)?;
     }
     Ok(())
 }
@@ -567,23 +594,12 @@ pub(super) async fn require_plan_access(
 ) -> Result<(), ApiError> {
     authorize_action(principal, &principal.tenant_id, action)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    if let Some(owner) = state
+    let owner = state
         .store
         .get_plan_tenant(plan_id)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        if owner != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner.to_string(),
-                }),
-                rid,
-            ));
-        }
-    }
-    Ok(())
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(state, principal, owner, rid)
 }
 
 pub(super) async fn require_tool_access(
@@ -595,23 +611,12 @@ pub(super) async fn require_tool_access(
 ) -> Result<(), ApiError> {
     authorize_action(principal, &principal.tenant_id, action)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    if let Some(owner) = state
+    let owner = state
         .store
         .get_tool_tenant(tool_id)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        if owner != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner.to_string(),
-                }),
-                rid,
-            ));
-        }
-    }
-    Ok(())
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(state, principal, owner, rid)
 }
 
 /// `GET /v1/health/live` — Fast zero-DB liveness probe (`200 OK`).

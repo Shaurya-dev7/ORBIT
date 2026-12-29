@@ -1510,12 +1510,22 @@ pub async fn get_plan(
     Ok(Json(resp))
 }
 
-/// `POST /v1/plans/{plan_id}/approve` — Approve a `paused_for_approval` plan and submit its DAG.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ApprovePlanBody {
+    pub approved: Option<bool>,
+    pub reason: Option<String>,
+}
+
+/// `POST /v1/plans/{plan_id}/approve` — Approve or reject a `paused_for_approval` plan.
+///
+/// Missing body or `approved: true` approves and submits the DAG; `approved: false`
+/// transitions the plan to `rejected` without submitting any tasks.
 pub async fn approve_plan(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthPrincipal>,
     headers: HeaderMap,
     Path(plan_id): Path<String>,
+    body: Option<Json<ApprovePlanBody>>,
 ) -> Result<Json<ExecutionPlanResponse>, ApiError> {
     let rid = req_id(&headers);
     let planner = require_planner(&state, rid)?;
@@ -1532,10 +1542,18 @@ pub async fn approve_plan(
         })?;
     require_plan_access(&state, &principal, parsed_id, AuthAction::ManagePlan, rid).await?;
     let now = OffsetDateTime::now_utc();
-    let resp = planner
-        .approve_plan(parsed_id, now)
-        .await
-        .map_err(|e| ApiError::from_gateway(e, rid))?;
+    let payload = body.map(|Json(b)| b).unwrap_or_default();
+    let resp = if payload.approved == Some(false) {
+        planner
+            .reject_plan(parsed_id, payload.reason, now)
+            .await
+            .map_err(|e| ApiError::from_gateway(e, rid))?
+    } else {
+        planner
+            .approve_plan(parsed_id, now)
+            .await
+            .map_err(|e| ApiError::from_gateway(e, rid))?
+    };
     Ok(Json(resp))
 }
 

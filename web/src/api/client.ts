@@ -233,10 +233,10 @@ export const orbitApi = {
   listModels: () => requestJson<{ models: ModelResponse[] }>("/v1/models"),
   listTenants: () => requestJson<{ tenants: TenantDto[] }>("/v1/tenants"),
   createTenant: (tenantId: string, displayName: string) =>
-    requestJson<TenantDto>("/v1/tenants", {
+    requestJson<{ tenant: TenantDto }>("/v1/tenants", {
       method: "POST",
       body: JSON.stringify({ tenant_id: tenantId, display_name: displayName }),
-    }),
+    }).then((res) => res.tenant),
   listApiKeys: () => requestJson<{ keys: ApiKeyDto[] }>("/v1/auth/keys"),
   createApiKey: (tenantId: string, name: string, roles: string[]) =>
     requestJson<{ key: ApiKeyDto; plaintext_key: string }>("/v1/auth/keys", {

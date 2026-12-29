@@ -393,6 +393,82 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
         })
     }
 
+    /// Rejects a `PausedForApproval` plan without submitting its DAG.
+    pub async fn reject_plan(
+        &self,
+        plan_id: PlanId,
+        reason: Option<String>,
+        now: OffsetDateTime,
+    ) -> Result<ExecutionPlanResponse, GatewayError> {
+        let stored = self
+            .store
+            .get_execution_plan(plan_id)
+            .await?
+            .ok_or(CoreError::PlanNotFound { plan_id })?;
+
+        if stored.plan.status != PlanStatus::PausedForApproval {
+            return Err(CoreError::PlanInvalidState {
+                reason: format!(
+                    "plan {} is {:?}, expected PausedForApproval",
+                    plan_id, stored.plan.status
+                ),
+            }
+            .into());
+        }
+
+        let reject_reason = reason
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .unwrap_or_else(|| "human approval rejected".to_string());
+
+        let mut updated_plan = stored.plan.clone();
+        updated_plan.status = PlanStatus::Rejected;
+        self.store
+            .update_execution_plan(UpdateExecutionPlanParams {
+                plan: updated_plan.clone(),
+                now,
+            })
+            .await?;
+
+        self.store
+            .record_plan_revision(RecordPlanRevisionParams {
+                revision_id: Uuid::new_v4(),
+                plan_id,
+                plan_version: updated_plan.plan_version,
+                planner_model_id: updated_plan.planner_model_id.clone(),
+                status: PlanStatus::Rejected,
+                plan: updated_plan.clone(),
+                reason: Some(reject_reason.clone()),
+                now,
+            })
+            .await?;
+        self.record_plan_event(
+            updated_plan.workflow_id,
+            EventKind::PlanRejected,
+            json!({
+                "plan_id": plan_id,
+                "plan_version": updated_plan.plan_version,
+                "reason": reject_reason,
+            }),
+            now,
+        )
+        .await?;
+
+        let revisions = self
+            .store
+            .list_plan_revisions(plan_id)
+            .await?
+            .into_iter()
+            .map(revision_to_dto)
+            .collect();
+
+        Ok(ExecutionPlanResponse {
+            plan: updated_plan,
+            revisions,
+            submitted_task_ids_by_node: BTreeMap::new(),
+        })
+    }
+
     /// Triggers bounded replanning on a workflow failure while preserving completed outputs
     /// and strictly enforcing `INV-05` (`OUTCOME_UNKNOWN`) and `max_replans`.
     pub async fn replan_workflow(

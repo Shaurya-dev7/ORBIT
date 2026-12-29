@@ -238,14 +238,14 @@ export function createCloudApi(opts: CloudApiClientOptions) {
         body: JSON.stringify(payload),
       }),
     approveToolPin: <T = Record<string, unknown>>(
-      toolName: string,
-      payload: Record<string, unknown> = {},
+      toolId: string,
+      pinnedDefinitionDigest: string,
       idempotencyKey?: string,
     ) =>
-      request<T>(`/api/cloud/tools/${encodeURIComponent(toolName)}/approve-pin`, {
+      request<T>(`/api/cloud/tools/${encodeURIComponent(toolId)}/approve-pin`, {
         method: "POST",
         headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined,
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ pinned_definition_digest: pinnedDefinitionDigest }),
       }),
     listWorkflows: <T = Record<string, unknown>>(
       params?: { status?: string; limit?: number },

@@ -2253,15 +2253,40 @@ async function handleCloudRequestInner(
     path.endsWith("/approve-pin") &&
     req.method === "POST"
   ) {
-    const toolName = decodeURIComponent(
+    const toolId = decodeURIComponent(
       path.slice("/api/cloud/tools/".length, -"/approve-pin".length),
     ).trim();
+    if (!toolId) {
+      return jsonResponse({ error: "INVALID_TOOL_ID", message: "tool_id is required" }, 400);
+    }
     const bodyText = await req.text();
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
+    } catch {
+      return jsonResponse({ error: "INVALID_JSON", message: "invalid JSON body" }, 400);
+    }
+    const digest =
+      typeof parsed.pinned_definition_digest === "string"
+        ? parsed.pinned_definition_digest.trim()
+        : "";
+    if (!digest) {
+      return jsonResponse(
+        {
+          error: "MISSING_DEFINITION_DIGEST",
+          message: "pinned_definition_digest is required to approve a tool pin",
+        },
+        400,
+      );
+    }
     const r = await orbitTenantFetch(
       env,
       user,
-      `/v1/tools/${encodeURIComponent(toolName)}/approve-pin`,
-      { method: "POST", body: bodyText || "{}" },
+      `/v1/tools/${encodeURIComponent(toolId)}/approve-pin`,
+      {
+        method: "POST",
+        body: JSON.stringify({ pinned_definition_digest: digest }),
+      },
       fetchFn,
     );
     return jsonResponse(await r.json().catch(() => ({})), r.status);

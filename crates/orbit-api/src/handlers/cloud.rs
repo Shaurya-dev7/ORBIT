@@ -3435,7 +3435,11 @@ pub async fn rotate_tenant_api_key_handler(
         .map_err(|e| ApiError::from_state(e, rid))?;
 
     if req.revoke_old {
-        let _ = state.store.revoke_api_key(&tid, old.key_id, now).await;
+        if let Err(err) = state.store.revoke_api_key(&tid, old.key_id, now).await {
+            // Best-effort rollback of the newly minted key so we never return 201 with an active old key.
+            let _ = state.store.revoke_api_key(&tid, created.key_id, now).await;
+            return Err(ApiError::from_state(err, rid));
+        }
     }
     record_system_tenant_event(
         &state,

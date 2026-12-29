@@ -347,9 +347,18 @@ pub async fn authenticate_request(
     } else {
         auth.oidc.tenant_claim.as_str()
     };
-    let tenant_id = match claims.get(tenant_claim_name).and_then(Value::as_str) {
+    let tenant_id = match claims
+        .get(tenant_claim_name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => TenantId::new(raw)?,
-        None => TenantId::default_tenant(),
+        None => {
+            return Err(CoreError::Unauthenticated {
+                reason: format!("missing required JWT tenant claim '{tenant_claim_name}'"),
+            });
+        }
     };
 
     let roles_claim_name = if auth.oidc.roles_claim.is_empty() {
@@ -389,4 +398,54 @@ pub async fn authenticate_request(
         roles,
         auth_method: AuthMethod::OidcJwt,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonwebtoken::{encode, EncodingKey, Header};
+
+    #[tokio::test]
+    async fn oidc_jwt_missing_or_blank_tenant_claim_is_rejected() {
+        let secret = "batch1-test-hs256-secret-32-bytes-ok";
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let store = orbit_state::SqliteStore::connect(&dir.path().join("auth_test.db"), false)
+            .await
+            .expect("sqlite");
+        let auth = AuthConfig {
+            mode: AuthMode::OidcJwt,
+            oidc: OidcConfig {
+                hs256_secret: Some(secret.to_string()),
+                tenant_claim: "tenant_id".to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let now = time::OffsetDateTime::now_utc();
+        let exp = (now.unix_timestamp() + 300) as usize;
+
+        for claims in [
+            serde_json::json!({ "sub": "u1", "exp": exp }),
+            serde_json::json!({ "sub": "u1", "tenant_id": "   ", "exp": exp }),
+        ] {
+            let token = encode(
+                &Header::new(Algorithm::HS256),
+                &claims,
+                &EncodingKey::from_secret(secret.as_bytes()),
+            )
+            .expect("encode jwt");
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                axum::http::header::AUTHORIZATION,
+                format!("Bearer {token}").parse().expect("header value"),
+            );
+            let err = authenticate_request(&headers, &store, &auth, None, now)
+                .await
+                .expect_err("JWT without tenant_id must fail closed");
+            assert!(
+                matches!(err, CoreError::Unauthenticated { .. }),
+                "expected Unauthenticated, got {err:?}"
+            );
+        }
+    }
 }

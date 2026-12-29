@@ -120,22 +120,12 @@ pub async fn get_agent(
             rid,
         ));
     }
-    if let Some(owner_tenant) = state
+    let owner_tenant = state
         .store
         .get_agent_tenant(aid)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        if owner_tenant != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner_tenant.to_string(),
-                }),
-                rid,
-            ));
-        }
-    }
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(&state, &principal, owner_tenant, rid)?;
     let mut out = Vec::with_capacity(agents.len());
     for a in agents {
         let card = state
@@ -190,7 +180,7 @@ pub async fn submit_task(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    require_workflow_access(
+    require_workflow_access_or_new(
         &state,
         &principal,
         req.workflow_id,
@@ -225,18 +215,51 @@ pub async fn submit_task(
     )
     .await?;
 
-    state
+    let refund_ref_id = Uuid::new_v4();
+    let refund_submit_credit = |err: StateError| {
+        let state = state.clone();
+        let tenant_id = principal.tenant_id.clone();
+        let charged = credit_debit
+            .entry
+            .as_ref()
+            .map(|entry| entry.amount_nano_usd.abs())
+            .unwrap_or(0);
+        async move {
+            if charged > 0 {
+                let refund_ref = format!("refund:submit_task:{refund_ref_id}");
+                let _ = state
+                    .store
+                    .credit_tenant_balance_idempotent(
+                        &tenant_id,
+                        orbit_core::CreditLedgerKind::Refund,
+                        charged,
+                        Some(&refund_ref),
+                        "Refund failed POST /v1/tasks",
+                        None,
+                        now,
+                    )
+                    .await;
+            }
+            ApiError::from_state(err, rid)
+        }
+    };
+
+    if let Err(e) = state
         .store
         .ensure_workflow(req.workflow_id, &BudgetLimits::default(), now)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+    {
+        return Err(refund_submit_credit(e).await);
+    }
 
     if let Some(policy) = req.supervision_policy {
-        state
+        if let Err(e) = state
             .store
             .set_workflow_supervision_policy(req.workflow_id, policy, now)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
+        {
+            return Err(refund_submit_credit(e).await);
+        }
     }
 
     let auto_steer_topics: Vec<String> = req
@@ -267,37 +290,17 @@ pub async fn submit_task(
         .await
     {
         Ok(s) => s,
-        Err(e) => {
-            let charged = credit_debit
-                .entry
-                .as_ref()
-                .map(|entry| entry.amount_nano_usd.abs())
-                .unwrap_or(0);
-            if charged > 0 {
-                let refund_ref = format!("refund:submit_task:{task_id}");
-                let _ = state
-                    .store
-                    .credit_tenant_balance_idempotent(
-                        &principal.tenant_id,
-                        orbit_core::CreditLedgerKind::Refund,
-                        charged,
-                        Some(&refund_ref),
-                        "Refund failed POST /v1/tasks",
-                        None,
-                        now,
-                    )
-                    .await;
-            }
-            return Err(ApiError::from_state(e, rid));
-        }
+        Err(e) => return Err(refund_submit_credit(e).await),
     };
 
     if !auto_steer_topics.is_empty() {
-        state
+        if let Err(e) = state
             .store
             .set_task_auto_steer_topics(stored.record.id, &auto_steer_topics)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
+        {
+            return Err(refund_submit_credit(e).await);
+        }
     }
 
     // If newly created, admit immediately to Queued and persist traceparent
@@ -309,29 +312,33 @@ pub async fn submit_task(
                 .map(str::to_string)
         });
         if tp.is_some() {
-            state
-                .store
-                .set_task_traceparent(stored.record.id, tp)
-                .await
-                .map_err(|e| ApiError::from_state(e, rid))?;
+            if let Err(e) = state.store.set_task_traceparent(stored.record.id, tp).await {
+                return Err(refund_submit_credit(e).await);
+            }
         }
-        state
+        if let Err(e) = state
             .store
             .transition_task(stored.record.id, TaskTransitionTrigger::Admitted, None, now)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
+        {
+            return Err(refund_submit_credit(e).await);
+        }
     }
     if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
-        state
+        if let Err(e) = state
             .store
             .set_workflow_tenant(stored.record.workflow_id, &principal.tenant_id)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
-        state
+        {
+            return Err(refund_submit_credit(e).await);
+        }
+        if let Err(e) = state
             .store
             .set_task_tenant(stored.record.id, &principal.tenant_id)
             .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
+        {
+            return Err(refund_submit_credit(e).await);
+        }
     }
 
     let refreshed = state
@@ -398,22 +405,12 @@ pub async fn get_task(
         .ok_or_else(|| {
             ApiError::from_state(StateError::NotFound(format!("task {task_id}")), rid)
         })?;
-    if let Some(owner_tenant) = state
+    let owner_tenant = state
         .store
         .get_task_tenant(tid)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        if owner_tenant != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner_tenant.to_string(),
-                }),
-                rid,
-            ));
-        }
-    }
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(&state, &principal, owner_tenant, rid)?;
     Ok(Json(stored_task_to_dto(task)))
 }
 
@@ -429,22 +426,12 @@ pub async fn cancel_task(
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let tid = TaskId::from_uuid(task_id);
-    if let Some(owner_tenant) = state
+    let owner_tenant = state
         .store
         .get_task_tenant(tid)
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-    {
-        if owner_tenant != principal.tenant_id {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::TenantAccessDenied {
-                    principal_tenant: principal.tenant_id.to_string(),
-                    target_tenant: owner_tenant.to_string(),
-                }),
-                rid,
-            ));
-        }
-    }
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(&state, &principal, owner_tenant, rid)?;
     state
         .supervisor
         .cancel_task(tid, req.reason)

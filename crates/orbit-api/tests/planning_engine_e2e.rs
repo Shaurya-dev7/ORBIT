@@ -869,6 +869,98 @@ async fn human_approval_gate_pauses_then_executes_on_approve() {
 }
 
 #[tokio::test]
+async fn approve_plan_with_approved_false_rejects_without_submitting_dag() {
+    let a1 = AgentId::from_uuid(Uuid::new_v4());
+    let plan_json = json!({
+        "tasks": [{
+            "node_key": "deploy",
+            "agent_id": a1.as_uuid().to_string(),
+            "description": "Deploy",
+            "input": { "mode": "complete" },
+            "depends_on": [],
+            "estimated_cost_nano_usd": 100
+        }]
+    })
+    .to_string();
+
+    let harness = TestHarness::start(vec![plan_json]).await;
+    let now = OffsetDateTime::now_utc();
+    harness
+        .store
+        .register_agent(&AgentSpec {
+            agent_id: a1,
+            version: "1.0.0".to_string(),
+            name: "deployer".to_string(),
+            runtime: "mock".to_string(),
+            entrypoint: "orbit_mock_worker".to_string(),
+            capability_ceiling: Default::default(),
+            default_budget: BudgetLimits::default(),
+            checkpoint_schema_version: 1,
+            status: AgentStatus::Active,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    harness
+        .register_model(
+            "planner-std",
+            ModelCostTier::Standard,
+            ModelHealthStatus::Healthy,
+            100,
+        )
+        .await;
+
+    let (status, body) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/plans",
+        Some(
+            serde_json::to_value(&CreatePlanRequest {
+                goal: "gated deploy reject".into(),
+                workflow_id: None,
+                planner_config: PlannerConfig {
+                    require_human_approval: true,
+                    ..Default::default()
+                },
+                capability_ceiling: vec![],
+                available_agent_ids: None,
+                auto_execute: true,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let paused: ExecutionPlanResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(paused.plan.status, PlanStatus::PausedForApproval);
+    assert!(paused.submitted_task_ids_by_node.is_empty());
+
+    let (rej_status, rej_body) = send_req(
+        &harness.base_url,
+        Method::POST,
+        &format!("/v1/plans/{}/approve", paused.plan.plan_id),
+        Some(json!({ "approved": false, "reason": "operator declined" })),
+    )
+    .await;
+    assert_eq!(rej_status, StatusCode::OK, "body={rej_body}");
+    let rejected: ExecutionPlanResponse = serde_json::from_value(rej_body).unwrap();
+    assert_eq!(rejected.plan.status, PlanStatus::Rejected);
+    assert!(rejected.submitted_task_ids_by_node.is_empty());
+
+    let tasks = harness.store.list_tasks(None).await.unwrap();
+    let dag_tasks: Vec<_> = tasks
+        .into_iter()
+        .filter(|t| t.record.agent_id == a1)
+        .collect();
+    assert!(
+        dag_tasks.is_empty(),
+        "rejected plan must not submit any DAG tasks, found {dag_tasks:?}"
+    );
+
+    harness.stop().await;
+}
+
+#[tokio::test]
 async fn bounded_replan_and_inv05_outcome_unknown_block() {
     let a1 = AgentId::from_uuid(Uuid::new_v4());
     let initial_plan = json!({

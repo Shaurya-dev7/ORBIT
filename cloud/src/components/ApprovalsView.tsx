@@ -48,7 +48,7 @@ interface ApprovalsViewProps {
     resolvedStatus: "succeeded" | "failed_safe",
   ) => Promise<void>;
   onApprovePlan: (planId: string, approved: boolean) => Promise<void>;
-  onApproveToolPin: (toolName: string) => Promise<void>;
+  onApproveToolPin: (toolId: string, pinnedDefinitionDigest: string) => Promise<void>;
   onOpenRuns: () => void;
   onOpenGuardrails: () => void;
 }
@@ -76,6 +76,7 @@ type PendingConfirm =
     }
   | {
       kind: "tool";
+      toolId: string;
       name: string;
       sha256?: string;
     };
@@ -227,9 +228,9 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
       return;
     }
 
-    setBusyId(pendingConfirm.name);
+    setBusyId(pendingConfirm.toolId);
     try {
-      await onApproveToolPin(pendingConfirm.name);
+      await onApproveToolPin(pendingConfirm.toolId, pendingConfirm.sha256 ?? "");
       setActionMsg(`Approved new SHA-256 pin for ${pendingConfirm.name}.`);
       setPendingConfirm(null);
     } catch (e) {
@@ -752,6 +753,7 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
                     onClick={() =>
                       setPendingConfirm({
                         kind: "tool",
+                        toolId: t.tool_id || tName,
                         name: tName,
                         sha256: t.manifest_sha256,
                       })
