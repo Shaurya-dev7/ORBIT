@@ -315,7 +315,7 @@ export class TaskContext {
   async toolBatch(
     calls: Array<{
       tool_name: string;
-      step_key?: string;
+      step_key: string;
       arguments: Record<string, unknown>;
     }>,
     maxConcurrency?: number,

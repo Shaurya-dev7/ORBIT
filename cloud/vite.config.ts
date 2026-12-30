@@ -118,6 +118,17 @@ export default defineConfig(({ mode }) => {
             if (id.includes("/components/OrbitCloudLanding")) {
               return "chunk-landing";
             }
+            if (
+              id.includes("/components/ConfirmActionModal") ||
+              id.includes("/components/ToastProvider") ||
+              id.includes("/components/ActionMenu") ||
+              id.includes("/components/OrbitB2BFooter") ||
+              id.includes("/components/SectionErrorBoundary") ||
+              id.includes("/components/ThemeToggle") ||
+              id.includes("/components/VirtualList")
+            ) {
+              return "chunk-ui";
+            }
             if (id.includes("/components/DashboardView") || id.includes("/components/DashboardCharts")) {
               return "chunk-dashboard";
             }

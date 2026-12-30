@@ -79,14 +79,20 @@ export interface ApiErrorResponse {
 
 export interface HealthResponse {
   status: string;
+  version: string;
   sqlite_version: string;
-  sqlite_min_supported: string;
-  sqlite_journal_mode: string;
-  sqlite_synchronous: string;
-  storage_status: string;
-  active_tasks: number;
-  queued_tasks: number;
-  max_concurrency: number;
+  wal_enabled: boolean;
+  active_concurrency: number;
+  queued_count: number;
+  storage?: Record<string, unknown> | null;
+  grpc_enabled?: boolean | null;
+  remote_workers_connected?: number | null;
+  wasm_sandbox_enabled?: boolean | null;
+  oci_sandbox_available?: boolean | null;
+  auth_mode?: string | null;
+  ui_enabled?: boolean | null;
+  configured_providers?: string[] | null;
+  license?: Record<string, unknown> | null;
 }
 
 export interface RegisterAgentRequest {
@@ -257,20 +263,28 @@ export interface PutStateRequest {
   acl?: Record<string, unknown> | null;
 }
 
-export interface StateTxOp {
-  op: "put" | "delete";
-  scope: StateScope;
-  scope_id: string;
-  key: string;
-  value?: unknown;
-  expected_version?: number;
-  conflict_policy?: ConflictPolicy;
-  summary?: string | null;
-  tags?: string[];
-  embedding?: number[] | null;
-  embedding_model?: string | null;
-  ttl_seconds?: number | null;
-}
+export type StateTxOp =
+  | {
+      op: "put";
+      scope: StateScope;
+      scope_id: string;
+      key: string;
+      value: unknown;
+      expected_version?: number;
+      conflict_policy?: ConflictPolicy;
+      acl?: Record<string, unknown> | null;
+      base_value?: unknown;
+      ttl_seconds?: number | null;
+      summary?: string | null;
+      tags?: string[];
+    }
+  | {
+      op: "delete";
+      scope: StateScope;
+      scope_id: string;
+      key: string;
+      expected_version?: number | null;
+    };
 
 export interface StateTxRequest {
   operations: StateTxOp[];
@@ -326,14 +340,35 @@ export interface MetricsSnapshotResponse {
   tasks_failed: number;
   tasks_paused: number;
   task_success_rate: number;
+  recoveries_total: number;
+  recovery_success_rate: number;
+  mean_recovery_time_ms: number;
+  mean_queue_wait_ms: number;
   measured_input_tokens: number;
   measured_output_tokens: number;
   measured_cost_nano_usd: number;
+  estimated_input_tokens: number;
+  estimated_output_tokens: number;
+  estimated_cost_nano_usd: number;
+  tokens_per_successful_task: number;
+  cost_per_successful_task_nano_usd: number;
   llm_calls_total: number;
+  llm_calls_replayed: number;
   tool_calls_total: number;
-  state_conflicts_total: number;
-  queue_depth: number;
-  active_workers: number;
+  tool_calls_replayed: number;
+  llm_calls_per_task: number;
+  tool_calls_per_task: number;
+  replay_avoided_cost_nano_usd: number;
+  gateway_overhead_median_ms: number;
+  gateway_overhead_p95_ms: number;
+  by_model: Array<Record<string, unknown>>;
+  by_tool: Array<Record<string, unknown>>;
+  queue_depth?: number;
+  backpressure_rejections_total?: number;
+  active_workflows_running?: number;
+  per_priority_queued?: Record<string, number>;
+  llm_cache_hits_total?: number;
+  [extra: string]: unknown;
 }
 
 export type IpcMessage =
@@ -460,13 +495,20 @@ export interface ClearSteeringResponse {
   cleared: boolean;
 }
 
+export interface ContextArtifactRef {
+  label: string;
+  digest: string;
+  byte_len: number;
+  content_hint?: string | null;
+}
+
 export interface BuildContextRequest {
   workflow_id: string;
   target_task_id: string;
   target_model_id?: string | null;
   upstream_task_ids?: string[];
   blackboard_keys?: Array<{ scope: StateScope; scope_id: string; key: string }>;
-  artifact_refs?: string[];
+  artifact_refs?: ContextArtifactRef[];
   budget_config?: Record<string, unknown>;
 }
 
@@ -480,23 +522,62 @@ export interface ListContextBundlesResponse {
 
 export type VerificationCheckSpec =
   | { kind: "json_schema"; schema: Record<string, unknown> }
-  | { kind: "required_keywords"; keywords: string[]; case_sensitive?: boolean }
-  | { kind: "numeric_range"; field: string; min?: number; max?: number }
-  | { kind: "llm_judge"; model?: string; rubric: string; pass_threshold?: number }
-  | { kind: "inventory_grounding"; allowed_ids: string[]; strict?: boolean }
-  | { kind: "atomic_claims"; claims_field?: string; evidence_corpus: string[] };
+  | {
+      kind: "required_keywords";
+      must_contain?: string[];
+      must_not_contain?: string[];
+      case_sensitive?: boolean;
+    }
+  | { kind: "numeric_range"; json_pointer: string; min?: number; max?: number }
+  | {
+      kind: "llm_judge";
+      routing_mode: string;
+      rubric: string;
+      acceptance_criteria?: string[];
+      min_score?: number;
+      enforce_cross_family?: boolean;
+      producer_model_id?: string | null;
+      evidence_context_bundle_id?: string | null;
+    }
+  | {
+      kind: "inventory_grounding";
+      allowed_identifiers?: string[];
+      pattern_regex?: string | null;
+      forbid_unlisted?: boolean;
+      max_unlisted?: number;
+    }
+  | {
+      kind: "atomic_claims";
+      routing_mode: string;
+      producer_model_id?: string | null;
+      enforce_cross_family?: boolean;
+      evidence_context_bundle_id: string;
+      max_claims?: number;
+      min_supported_ratio?: number;
+      fail_on_contradiction?: boolean;
+      allow_labeled_estimates?: boolean;
+      custom_rubric?: string | null;
+    };
+
+export type ClaimEntailmentStatus =
+  | "supported"
+  | "unsupported"
+  | "contradicted"
+  | "labeled_estimate";
 
 export interface AtomicClaimVerdict {
-  claim: string;
-  entailed: boolean;
-  evidence_quote?: string | null;
-  confidence?: number;
+  claim_id: string;
+  claim_text: string;
+  span_quote?: string | null;
+  status: ClaimEntailmentStatus;
+  witness_source_id?: string | null;
+  reason: string;
 }
 
 export interface SurgicalRepairDirective {
-  target_span?: string | null;
-  instruction: string;
-  claims?: AtomicClaimVerdict[];
+  preserve_claims?: string[];
+  repair_claims?: AtomicClaimVerdict[];
+  instructions: string;
 }
 
 export interface RunVerificationRequest {
@@ -505,23 +586,36 @@ export interface RunVerificationRequest {
   policy: {
     checks: VerificationCheckSpec[];
     on_failure?: string;
-    max_repair_attempts?: number;
+    max_remediations?: number;
   };
   plan_id?: string | null;
   task_id?: string | null;
+  capability_ceiling?: CapabilityGrantDto[];
 }
 
-export interface VerificationResponse {
+export interface VerificationRecordDto {
   verification_id: string;
   workflow_id: string;
+  plan_id?: string | null;
+  task_id?: string | null;
   verdict: string;
-  checks: Array<Record<string, unknown>>;
-  surgical_repair?: SurgicalRepairDirective | null;
+  policy: Record<string, unknown>;
+  outcomes: Array<Record<string, unknown>>;
+  remediation_count: number;
+  verifier_model_id?: string | null;
+  detail: string;
   created_at: string;
 }
 
+export interface VerificationResponse {
+  verification: VerificationRecordDto;
+  replan_triggered_plan?: Record<string, unknown> | null;
+  feedback_directive?: string | null;
+  surgical_repair?: SurgicalRepairDirective | null;
+}
+
 export interface ListVerificationsResponse {
-  verifications: VerificationResponse[];
+  verifications: VerificationRecordDto[];
 }
 
 export interface ChatCompletionRequest {
@@ -602,9 +696,13 @@ export interface InvokeToolRequest {
 }
 
 export interface InvokeToolResponse {
+  status: string;
   output: unknown;
-  replayed?: boolean;
-  taint_state?: Record<string, unknown>;
+  artifact_ref?: string | null;
+  paged: boolean;
+  replayed: boolean;
+  effect_id?: string | null;
+  task_taint: Record<string, unknown>;
 }
 
 export interface ToolBatchRequest {
@@ -612,15 +710,22 @@ export interface ToolBatchRequest {
   attempt_epoch: number;
   calls: Array<{
     tool_name: string;
-    step_key?: string;
+    step_key: string;
     arguments: Record<string, unknown>;
+    observed_definition_digest?: string | null;
   }>;
   max_concurrency?: number;
 }
 
 export interface ToolBatchResponse {
-  results: Array<Record<string, unknown>>;
+  batch_size: number;
+  effective_concurrency: number;
+  succeeded: number;
+  failed: number;
+  replayed_count: number;
   wall_time_ms: number;
+  task_taint: Record<string, unknown>;
+  results: Array<Record<string, unknown>>;
 }
 
 export interface CompactContextRequest {
@@ -632,10 +737,15 @@ export interface CompactContextRequest {
 }
 
 export interface CompactContextResponse {
-  messages: Array<Record<string, unknown>>;
   stage: string;
+  original_estimated_tokens: number;
+  compacted_estimated_tokens: number;
   tokens_saved: number;
-  artifact_refs?: string[];
+  offloaded_bytes: number;
+  prefix_preserved_count: number;
+  recent_preserved_count: number;
+  offloads: Array<Record<string, unknown>>;
+  messages: Array<Record<string, unknown>>;
 }
 
 export interface QuarantinedExtractPolicy {

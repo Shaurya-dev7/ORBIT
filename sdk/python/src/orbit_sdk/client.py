@@ -1487,7 +1487,7 @@ class AsyncOrbitClient:
             payload["capability_ceiling"] = capability_ceiling
         if available_agent_ids is not None:
             payload["available_agent_ids"] = [str(a) for a in available_agent_ids]
-        resp = await self._client.post("/v1/plans", json=payload)
+        resp = await self._client.post("/v1/plans", json=payload, timeout=max(self._timeout, 240.0))
         _raise_for_orbit_error(resp)
         return ExecutionPlanResponse.model_validate(resp.json())
 
@@ -1517,7 +1517,11 @@ class AsyncOrbitClient:
             "failed_node_key": failed_node_key,
             "failure_reason": reason,
         }
-        resp = await self._client.post(f"/v1/plans/{plan_id}/replan", json=payload)
+        resp = await self._client.post(
+            f"/v1/plans/{plan_id}/replan",
+            json=payload,
+            timeout=max(self._timeout, 240.0),
+        )
         _raise_for_orbit_error(resp)
         return ExecutionPlanResponse.model_validate(resp.json())
 
@@ -1573,7 +1577,11 @@ class AsyncOrbitClient:
             payload["task_id"] = str(task_id)
         if capability_ceiling is not None:
             payload["capability_ceiling"] = capability_ceiling
-        resp = await self._client.post("/v1/verifications/run", json=payload)
+        resp = await self._client.post(
+            "/v1/verifications/run",
+            json=payload,
+            timeout=max(self._timeout, 240.0),
+        )
         _raise_for_orbit_error(resp)
         return VerificationResponse.model_validate(resp.json())
 

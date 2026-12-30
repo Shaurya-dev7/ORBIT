@@ -1,5 +1,6 @@
 import { sendPaymentReceiptEmail } from "./email";
 import { detectOrbitEnv } from "./flags";
+import { readBodyWithLimit } from "./security";
 import { getPlatformSettings } from "./settings";
 import { CloudEnv, errorResponse, jsonResponse } from "./types";
 
@@ -357,7 +358,11 @@ async function processPaymentWebhook(
     return errorResponse("PROVIDER_DISABLED", `${spec.providerLabel} webhook processing is disabled`, 503);
   }
 
-  const rawBody = await req.text();
+  const bodyOrErr = await readBodyWithLimit(req, 524_288);
+  if (bodyOrErr instanceof Response) {
+    return bodyOrErr;
+  }
+  const rawBody = bodyOrErr;
   if (!(await verifyHmacSha256Hex(spec.getSecret(env), rawBody, spec.getSignature(req)))) {
     await recordWebhookDelivery(env, fetchFn, {
       provider: spec.provider,

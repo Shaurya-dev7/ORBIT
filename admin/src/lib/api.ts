@@ -63,6 +63,7 @@ export class AdminApiClient {
       method,
       headers: this.headers(opts?.reason),
       body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: AbortSignal.timeout(15_000),
     });
     const text = await res.text();
     let data: { message?: string; code?: string } = {};

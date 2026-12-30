@@ -171,7 +171,7 @@ function Wait-HttpReady {
 }
 
 # 1. Clear stale listeners on local dev ports
-Clear-StalePortListeners -Ports @($Port, 8080, 8787, 5173, 3000)
+Clear-StalePortListeners -Ports @($Port, 8080, 8787, 5173, 5174, 3000)
 
 # 2. Build orbitd if missing
 if (-not (Test-Path $OrbitdExe)) {
@@ -223,6 +223,7 @@ Write-Host "  Secrets                : Loaded from cloud/.dev.vars & admin/.dev.
 Write-Host ""
 
 $spawnWorker = (-not $NoSpawnVite) -and (-not $NoSpawnWorker)
+$childProcs = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
 
 if ($NoSpawnVite) {
     Write-Host "Run these in additional terminals:" -ForegroundColor Yellow
@@ -233,19 +234,22 @@ if ($NoSpawnVite) {
 } else {
     Write-Host "[dev-stack] Launching Cloud Worker BFF (8787), Cloud Portal (5173), and Admin Console (5174)..." -ForegroundColor Cyan
     if ($spawnWorker) {
-        Start-Process -FilePath "powershell.exe" -WorkingDirectory $CloudDir -ArgumentList @(
+        $p = Start-Process -FilePath "powershell.exe" -PassThru -WorkingDirectory $CloudDir -ArgumentList @(
             "-NoExit", "-NoProfile", "-Command",
             "npx wrangler dev --port 8787 --ip 127.0.0.1"
-        ) | Out-Null
+        )
+        $childProcs.Add($p)
     }
-    Start-Process -FilePath "powershell.exe" -WorkingDirectory $RepoRoot -ArgumentList @(
+    $p = Start-Process -FilePath "powershell.exe" -PassThru -WorkingDirectory $RepoRoot -ArgumentList @(
         "-NoExit", "-NoProfile", "-Command",
         "npm --prefix cloud run dev -- --port 5173"
-    ) | Out-Null
-    Start-Process -FilePath "powershell.exe" -WorkingDirectory $RepoRoot -ArgumentList @(
+    )
+    $childProcs.Add($p)
+    $p = Start-Process -FilePath "powershell.exe" -PassThru -WorkingDirectory $RepoRoot -ArgumentList @(
         "-NoExit", "-NoProfile", "-Command",
         "npm --prefix admin run dev -- --port 5174"
-    ) | Out-Null
+    )
+    $childProcs.Add($p)
 }
 
 $env:ORBIT_BIND_ADDR = "127.0.0.1:$Port"
@@ -266,7 +270,15 @@ $backoffSchedule = @(1, 2, 5)
 $crashCount = 0
 $firstBoot = $true
 
+try {
 while ($true) {
+    # Rotate stderr log if it exceeds 5 MB so restarts do not lose prior crash diagnostics or grow unbounded
+    if (Test-Path $OrbitdStderrLog) {
+        $logItem = Get-Item $OrbitdStderrLog -ErrorAction SilentlyContinue
+        if ($logItem -and $logItem.Length -gt 5MB) {
+            Move-Item -Path $OrbitdStderrLog -Destination "$OrbitdStderrLog.prev" -Force -ErrorAction SilentlyContinue
+        }
+    }
     Write-Host "[dev-stack] Starting orbitd.exe on 127.0.0.1:$Port (stderr -> $OrbitdStderrLog)..." -ForegroundColor Cyan
     $startTime = Get-Date
     $orbitProc = $null
@@ -289,9 +301,7 @@ while ($true) {
             $firstBoot = $false
         }
 
-        while (-not $orbitProc.HasExited) {
-            Start-Sleep -Milliseconds 500
-        }
+        $orbitProc.WaitForExit()
 
         $exitCode = $orbitProc.ExitCode
         $uptimeSeconds = ((Get-Date) - $startTime).TotalSeconds
@@ -310,6 +320,17 @@ while ($true) {
     } finally {
         if ($orbitProc -and -not $orbitProc.HasExited) {
             Stop-Process -Id $orbitProc.Id -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+} finally {
+    foreach ($cp in $childProcs) {
+        if ($cp -and -not $cp.HasExited) {
+            try {
+                & taskkill.exe /PID $cp.Id /T /F 2>$null | Out-Null
+            } catch {
+                Stop-Process -Id $cp.Id -Force -ErrorAction SilentlyContinue
+            }
         }
     }
 }

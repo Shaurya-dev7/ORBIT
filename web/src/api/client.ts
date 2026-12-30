@@ -88,6 +88,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
   const resp = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
     headers,
+    signal: init.signal ?? AbortSignal.timeout(15_000),
   });
 
   if (!resp.ok) {

@@ -148,67 +148,94 @@ export function useOrbitStream(maxEvents = 100): StreamState {
           const decoder = new TextDecoder();
           let buffer = "";
 
-          while (active && !controller.signal.aborted) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
+          try {
+            while (active && !controller.signal.aborted) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
 
-            let sepMatch: RegExpExecArray | null;
-            const sepRegex = /\r?\n\r?\n/;
-            while ((sepMatch = sepRegex.exec(buffer)) !== null) {
-              const rawBlock = buffer.slice(0, sepMatch.index);
-              buffer = buffer.slice(sepMatch.index + sepMatch[0].length);
-              const frame = parseSseBlock(rawBlock);
-              if (!frame) continue;
+              let sepMatch: RegExpExecArray | null;
+              const sepRegex = /\r?\n\r?\n/;
+              while ((sepMatch = sepRegex.exec(buffer)) !== null) {
+                const rawBlock = buffer.slice(0, sepMatch.index);
+                buffer = buffer.slice(sepMatch.index + sepMatch[0].length);
+                const frame = parseSseBlock(rawBlock);
+                if (!frame) continue;
 
-              if (frame.id !== null) {
-                const parsedId = Number.parseInt(frame.id, 10);
-                if (Number.isFinite(parsedId) && parsedId > lastSeqRef.current) {
-                  lastSeqRef.current = parsedId;
-                  if (active) setLastSeqId(parsedId);
+                if (frame.id !== null) {
+                  const parsedId = Number.parseInt(frame.id, 10);
+                  if (Number.isFinite(parsedId) && parsedId > lastSeqRef.current) {
+                    lastSeqRef.current = parsedId;
+                    if (active) setLastSeqId(parsedId);
+                  }
                 }
-              }
 
-              if (frame.event === "resync") {
-                if (active) {
-                  void invalidateResync();
+                if (frame.event === "resync") {
+                  if (active) {
+                    void invalidateResync();
+                  }
+                  continue;
                 }
-                continue;
-              }
 
-              if (frame.event === "provider_health_changed") {
-                if (active) {
-                  void queryClient.invalidateQueries({ queryKey: ["providers"] });
+                if (frame.event === "provider_health_changed") {
+                  if (active) {
+                    void queryClient.invalidateQueries({ queryKey: ["providers"] });
+                  }
                 }
-              }
 
-              if (frame.data.length === 0) continue;
-              try {
-                const ev = JSON.parse(frame.data) as EventItemDto;
-                if (typeof ev.seq_id === "number" && ev.seq_id > lastSeqRef.current) {
-                  lastSeqRef.current = ev.seq_id;
-                  if (active) setLastSeqId(ev.seq_id);
+                if (frame.data.length === 0) continue;
+                try {
+                  const ev = JSON.parse(frame.data) as EventItemDto;
+                  if (typeof ev.seq_id === "number" && ev.seq_id > lastSeqRef.current) {
+                    lastSeqRef.current = ev.seq_id;
+                    if (active) setLastSeqId(ev.seq_id);
+                  }
+                  if (active && typeof ev.seq_id === "number") {
+                    setEvents((prev) => [ev, ...prev].slice(0, maxEvents));
+                  }
+                } catch {
+                  // Ignore non-JSON keepalive/control frames
                 }
-                if (active && typeof ev.seq_id === "number") {
-                  setEvents((prev) => [ev, ...prev].slice(0, maxEvents));
-                }
-              } catch {
-                // Ignore non-JSON keepalive/control frames
               }
             }
+          } finally {
+            await reader.cancel().catch(() => undefined);
+            reader.releaseLock();
           }
 
           if (active && !controller.signal.aborted) {
             setStatus("reconnecting");
             const delay = computeBackoffMs(attempt++);
-            await new Promise((r) => setTimeout(r, delay));
+            await new Promise<void>((resolve) => {
+              if (!active || controller.signal.aborted) return resolve();
+              const id = setTimeout(resolve, delay);
+              controller.signal.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(id);
+                  resolve();
+                },
+                { once: true },
+              );
+            });
           }
         } catch (err) {
           if (!active || controller.signal.aborted) break;
           setStatus("reconnecting");
           setError(err instanceof Error ? err.message : "SSE disconnected");
           const delay = computeBackoffMs(attempt++);
-          await new Promise((r) => setTimeout(r, delay));
+          await new Promise<void>((resolve) => {
+            if (!active || controller.signal.aborted) return resolve();
+            const id = setTimeout(resolve, delay);
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(id);
+                resolve();
+              },
+              { once: true },
+            );
+          });
         }
       }
     }

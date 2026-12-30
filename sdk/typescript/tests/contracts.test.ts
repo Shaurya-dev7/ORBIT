@@ -50,14 +50,11 @@ test("OrbitClient wire contracts match orbit-api router and handlers", async () 
       res.end(
         JSON.stringify({
           status: "ok",
+          version: "1.0.0",
           sqlite_version: "3.54.1",
-          sqlite_min_supported: "3.54.0",
-          sqlite_journal_mode: "wal",
-          sqlite_synchronous: "full",
-          storage_status: "ok",
-          active_tasks: 0,
-          queued_tasks: 0,
-          max_concurrency: 4,
+          wal_enabled: true,
+          active_concurrency: 0,
+          queued_count: 0,
         }),
       );
       return;

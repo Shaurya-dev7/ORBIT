@@ -69,10 +69,15 @@ function openBrowser(targetUrl) {
   }
 }
 
+const MAX_PREFIX_BUF_BYTES = 64 * 1024;
+
 function prefixStream(stream, label, colorCode) {
   let buf = "";
   stream.on("data", (chunk) => {
     buf += chunk.toString();
+    if (buf.length > MAX_PREFIX_BUF_BYTES) {
+      buf = buf.slice(buf.length - MAX_PREFIX_BUF_BYTES);
+    }
     const lines = buf.split(/\r?\n/);
     buf = lines.pop() ?? "";
     for (const l of lines) {
@@ -90,7 +95,7 @@ function prefixStream(stream, label, colorCode) {
   });
 }
 
-function spawnManaged(label, cmd, args, cwd, extraEnv, colorCode, autoRestart = false) {
+function spawnManaged(label, cmd, args, cwd, extraEnv, colorCode, autoRestart = false, attempt = 0) {
   const isWinBatch = process.platform === "win32" && !cmd.toLowerCase().endsWith(".exe");
   const spawnCmd = isWinBatch ? "cmd.exe" : cmd;
   const spawnArgs = isWinBatch ? ["/d", "/c", cmd, ...args] : args;
@@ -101,19 +106,28 @@ function spawnManaged(label, cmd, args, cwd, extraEnv, colorCode, autoRestart = 
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.push(proc);
+  const startedAt = Date.now();
   prefixStream(proc.stdout, label, colorCode);
   prefixStream(proc.stderr, label, colorCode);
   proc.on("exit", (code) => {
+    const idx = children.indexOf(proc);
+    if (idx !== -1) {
+      children.splice(idx, 1);
+    }
     if (!shuttingDown && code !== 0 && code !== null) {
       console.error(`[${label}] exited with code ${code}`);
     }
     if (!shuttingDown && autoRestart) {
-      console.log(`[${label}] restarting in 1500ms...`);
-      setTimeout(() => {
+      const uptimeMs = Date.now() - startedAt;
+      const nextAttempt = uptimeMs >= 30_000 ? 0 : attempt + 1;
+      const delayMs = Math.min(1500 * 2 ** Math.min(nextAttempt, 5), 30_000);
+      console.log(`[${label}] restarting in ${delayMs}ms (attempt ${nextAttempt})...`);
+      const timer = setTimeout(() => {
         if (!shuttingDown) {
-          spawnManaged(label, cmd, args, cwd, extraEnv, colorCode, true);
+          spawnManaged(label, cmd, args, cwd, extraEnv, colorCode, true, nextAttempt);
         }
-      }, 1500);
+      }, delayMs);
+      timer.unref?.();
     }
   });
   return proc;
@@ -230,12 +244,16 @@ function proxyHttp(req, res, targetPort, overridePath) {
       method: req.method,
       headers: fwdHeaders,
       agent: PROXY_AGENT,
+      timeout: 30_000,
     },
     (proxyRes) => {
       res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
       proxyRes.pipe(res);
     },
   );
+  proxyReq.on("timeout", () => {
+    proxyReq.destroy(new Error("Upstream proxy request timed out after 30s"));
+  });
   proxyReq.on("error", (err) => {
     if (!res.headersSent) {
       res.writeHead(502, { "content-type": "application/json" });
@@ -282,14 +300,18 @@ async function main() {
     const envBin = process.env.ORBITD_BIN ? path.resolve(process.env.ORBITD_BIN) : null;
     const relBin = path.join(root, "target", "release", isWin ? "orbitd.exe" : "orbitd");
     const dbgBin = path.join(root, "target", "debug", isWin ? "orbitd.exe" : "orbitd");
-    let bin =
-      envBin && fs.existsSync(envBin)
-        ? envBin
-        : fs.existsSync(relBin)
-          ? relBin
-          : fs.existsSync(dbgBin)
-            ? dbgBin
-            : null;
+    const hasRel = fs.existsSync(relBin);
+    const hasDbg = fs.existsSync(dbgBin);
+    let bin = null;
+    if (envBin && fs.existsSync(envBin)) {
+      bin = envBin;
+    } else if (hasRel && hasDbg) {
+      bin = fs.statSync(relBin).mtimeMs >= fs.statSync(dbgBin).mtimeMs ? relBin : dbgBin;
+    } else if (hasRel) {
+      bin = relBin;
+    } else if (hasDbg) {
+      bin = dbgBin;
+    }
     if (envBin && !fs.existsSync(envBin)) {
       console.warn(`[orbitd] WARNING: ORBITD_BIN=${envBin} does not exist; falling back.`);
     }
@@ -498,7 +520,9 @@ ORBIT Unified Site + Cloud Ready:
 Press Ctrl+C to stop all services cleanly.
 `);
       openBrowser(`http://localhost:${GATEWAY_PORT}/`);
-    })();
+    })().catch((err) => {
+      console.error("[orbit] Readiness check failed:", err);
+    });
   });
 }
 

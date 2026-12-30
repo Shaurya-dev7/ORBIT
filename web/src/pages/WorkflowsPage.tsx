@@ -185,7 +185,7 @@ export default function WorkflowsPage() {
                   <StatusBadge status={wf.status} />
                 </div>
                 <div className="flex items-center gap-3 font-mono text-[11px] text-[#94A3B8] tabular-nums">
-                  <span>{formatCompactNumber(wf.tokens_total)} tok</span>
+                  <span>{formatCompactNumber(wf.input_tokens + wf.output_tokens)} tok</span>
                   <span>Spent {formatUsdFromNano(wf.spent_nano_usd)}</span>
                   <span className="text-[#34D399]">
                     Saved {formatUsdFromNano(wf.saved_nano_usd)}

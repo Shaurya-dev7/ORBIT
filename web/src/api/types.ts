@@ -99,7 +99,10 @@ export interface WorkflowProgressDto {
   active_agents: ActiveAgentRunDto[];
   spent_nano_usd: number;
   saved_nano_usd: number;
-  tokens_total: number;
+  input_tokens: number;
+  output_tokens: number;
+  replayed_calls: number;
+  cache_hits: number;
 }
 
 export interface ListWorkflowsResponse {

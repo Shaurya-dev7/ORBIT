@@ -536,6 +536,16 @@ export async function handleCloudRequest(
       headers: outHeaders,
     });
   } catch {
+    try {
+      res.headers.set("x-request-id", res.headers.get("x-request-id") || requestId);
+      const isLoopbackHost =
+        url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
+      if (!isLoopbackHost && url.protocol === "https:") {
+        res.headers.set("strict-transport-security", "max-age=31536000; includeSubDomains");
+      }
+    } catch {
+      // Immutable response headers; return original response unchanged.
+    }
     return res;
   }
 }

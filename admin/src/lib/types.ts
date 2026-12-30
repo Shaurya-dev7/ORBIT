@@ -134,10 +134,11 @@ export interface AdminTenantDetailResponse {
   byok_keys: TenantProviderKeyMetaDto[];
   guardrails: {
     tenant_id: string;
-    pii_mode: string;
-    pii_preset: string;
-    daily_spend_cap_nano_usd: number;
+    pii_mode?: string | null;
+    pii_preset?: string | null;
+    daily_spend_cap_nano_usd?: number | null;
     enforce_loop_healing: boolean;
+    enforce_disclosed_tool_surface?: boolean;
     updated_at: string;
   };
   api_keys: AdminApiKeyMetaDto[];

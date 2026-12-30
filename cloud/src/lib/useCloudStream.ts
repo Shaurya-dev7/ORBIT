@@ -154,56 +154,117 @@ export async function runCloudSseLoop(opts: ConnectCloudSseOptions): Promise<voi
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-
-      while (!signal.aborted) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const sepRegex = /\r?\n\r?\n/;
-        let match: RegExpExecArray | null;
-        while ((match = sepRegex.exec(buffer)) !== null) {
-          const rawBlock = buffer.slice(0, match.index);
-          buffer = buffer.slice(match.index + match[0].length);
-          const frame = parseSseBlock(rawBlock);
-          if (!frame) continue;
-
-          if (frame.id !== null) {
-            const parsedId = Number.parseInt(frame.id, 10);
-            if (Number.isFinite(parsedId) && parsedId > lastSeq) {
-              lastSeq = parsedId;
-            }
+      let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastResyncAt = 0;
+      const RESYNC_DEBOUNCE_MS = 350;
+      const scheduleResync = () => {
+        if (!onResync || signal.aborted) return;
+        const now = Date.now();
+        if (now - lastResyncAt >= RESYNC_DEBOUNCE_MS && resyncTimer === null) {
+          lastResyncAt = now;
+          onResync();
+          return;
+        }
+        if (resyncTimer !== null) return;
+        resyncTimer = setTimeout(() => {
+          resyncTimer = null;
+          if (!signal.aborted) {
+            lastResyncAt = Date.now();
+            onResync();
           }
+        }, RESYNC_DEBOUNCE_MS);
+      };
 
-          if (frame.event === "resync") {
-            if (!signal.aborted) onResync?.();
-            continue;
-          }
+      const sleepAbortable = (ms: number) =>
+        new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve();
+          const id = setTimeout(resolve, ms);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(id);
+              resolve();
+            },
+            { once: true },
+          );
+        });
 
-          if (frame.data.length === 0) continue;
-          try {
-            const ev = JSON.parse(frame.data) as CloudStreamEvent;
-            if (typeof ev.seq_id === "number" && ev.seq_id > lastSeq) {
-              lastSeq = ev.seq_id;
+      try {
+        while (!signal.aborted) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const sepRegex = /\r?\n\r?\n/;
+          let match: RegExpExecArray | null;
+          while ((match = sepRegex.exec(buffer)) !== null) {
+            const rawBlock = buffer.slice(0, match.index);
+            buffer = buffer.slice(match.index + match[0].length);
+            const frame = parseSseBlock(rawBlock);
+            if (!frame) continue;
+
+            if (frame.id !== null) {
+              const parsedId = Number.parseInt(frame.id, 10);
+              if (Number.isFinite(parsedId) && parsedId > lastSeq) {
+                lastSeq = parsedId;
+              }
             }
-            if (!signal.aborted) {
-              onEvent(ev);
-              onResync?.();
+
+            if (frame.event === "resync") {
+              if (resyncTimer !== null) {
+                clearTimeout(resyncTimer);
+                resyncTimer = null;
+              }
+              if (!signal.aborted && onResync) {
+                lastResyncAt = Date.now();
+                onResync();
+              }
+              continue;
             }
-          } catch {
-            // Ignore keepalive frames
+
+            if (frame.data.length === 0) continue;
+            try {
+              const ev = JSON.parse(frame.data) as CloudStreamEvent;
+              if (typeof ev.seq_id === "number" && ev.seq_id > lastSeq) {
+                lastSeq = ev.seq_id;
+              }
+              if (!signal.aborted) {
+                onEvent(ev);
+                scheduleResync();
+              }
+            } catch {
+              // Ignore keepalive frames
+            }
           }
         }
+      } finally {
+        if (resyncTimer !== null) {
+          clearTimeout(resyncTimer);
+          resyncTimer = null;
+        }
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
       }
 
       if (!signal.aborted) {
         onStatus("reconnecting");
-        await new Promise((r) => setTimeout(r, computeBackoffMs(attempt++)));
+        await sleepAbortable(computeBackoffMs(attempt++));
       }
     } catch {
       if (signal.aborted) break;
       onStatus("reconnecting");
-      await new Promise((r) => setTimeout(r, computeBackoffMs(attempt++)));
+      await new Promise<void>((resolve) => {
+        if (signal.aborted) return resolve();
+        const id = setTimeout(resolve, computeBackoffMs(attempt++));
+        signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(id);
+            resolve();
+          },
+          { once: true },
+        );
+      });
     }
   }
 }

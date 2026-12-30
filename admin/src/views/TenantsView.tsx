@@ -82,9 +82,9 @@ export const TenantsView: React.FC<Props> = ({
         setMaxTasks(String(d.tenant.tenant.quota.max_concurrent_tasks));
         setMaxAgents(String(d.tenant.tenant.quota.max_agents));
         setMaxKeys(String(d.tenant.tenant.quota.max_api_keys));
-        setPiiMode(d.guardrails.pii_mode);
-        setPiiPreset(d.guardrails.pii_preset);
-        setDailyCapUsd(String(d.guardrails.daily_spend_cap_nano_usd / 1_000_000_000));
+        setPiiMode(d.guardrails.pii_mode ?? "off");
+        setPiiPreset(d.guardrails.pii_preset ?? "default");
+        setDailyCapUsd(String((d.guardrails.daily_spend_cap_nano_usd ?? 0) / 1_000_000_000));
         setLoopHealing(d.guardrails.enforce_loop_healing);
       } catch (e) {
         setErr(e instanceof Error ? e.message : "Failed to load tenant detail");

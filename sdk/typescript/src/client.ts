@@ -83,15 +83,18 @@ export function verifyOrbitWebhookSignature(
 export interface OrbitClientOptions {
   baseUrl?: string;
   apiKey?: string;
+  timeoutMs?: number;
 }
 
 export class OrbitClient {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
+  private readonly timeoutMs: number;
 
   constructor(options: OrbitClientOptions = {}) {
     this.baseUrl = (options.baseUrl ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
     this.apiKey = options.apiKey;
+    this.timeoutMs = options.timeoutMs ?? 15_000;
   }
 
   private async requestJson<T>(
@@ -114,6 +117,7 @@ export class OrbitClient {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(this.timeoutMs),
     });
     const text = await resp.text();
     let parsed: unknown = undefined;
@@ -369,6 +373,7 @@ export class OrbitClient {
       method: "POST",
       headers,
       body: JSON.stringify({ ...req, stream: true }),
+      signal: AbortSignal.timeout(Math.max(this.timeoutMs, 180_000)),
     });
     if (!resp.ok || !resp.body) {
       const text = await resp.text();
@@ -434,6 +439,7 @@ export class OrbitClient {
         yield* parseLines(buffer);
       }
     } finally {
+      await reader.cancel().catch(() => {});
       reader.releaseLock();
     }
   }
