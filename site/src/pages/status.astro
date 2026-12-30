@@ -26,41 +26,41 @@ const extraGraphNodes = [
   <AlpinePageHeader
     plate="chaos"
     title="SYSTEM STATUS"
-    subtitle="All core subsystems are nominal. Live telemetry refreshes automatically when connected to a public status endpoint."
+    subtitle="Live telemetry for core ORBIT subsystems polled directly from the public health endpoint."
   />
 
   <section class="section">
     <div class="container">
       <p id="status-summary" class="mono" style="color: var(--ink-muted); margin: 0 0 1.25rem; font-size: 0.875rem;">
-        Operational baseline verified — polling public health telemetry when configured.
+        Checking live telemetry...
       </p>
       <div class="hairline-grid cols-2">
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">KERNEL</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">ORBIT Execution Kernel</h2>
-            <p id="status-kernel" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
+            <p id="status-kernel" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--ink-muted);">Checking...</p>
           </div>
         </div>
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">GATEWAY</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">24-Provider AI Gateway</h2>
-            <p id="status-providers" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
+            <p id="status-providers" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--ink-muted);">Checking...</p>
           </div>
         </div>
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">CONTROL PLANE</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">Cloud Portal &amp; Auth</h2>
-            <p class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
+            <p id="status-control-plane" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--ink-muted);">Checking...</p>
           </div>
         </div>
         <div class="hairline-cell">
           <div>
             <div class="mono" style="font-size: 0.75rem; color: var(--ink-muted);">TREASURY</div>
             <h2 style="font-size: 1.125rem; margin: 0.25rem 0;">Billing &amp; Rule 46 Invoicing</h2>
-            <p class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--status-ok);">Operational</p>
+            <p id="status-billing" class="mono" style="margin: 0; font-size: 0.875rem; font-weight: 600; color: var(--ink-muted);">Checking...</p>
           </div>
         </div>
       </div>
@@ -69,34 +69,93 @@ const extraGraphNodes = [
 
   <script>
     (async () => {
+      const summaryEl = document.getElementById("status-summary");
+      const kernelEl = document.getElementById("status-kernel");
+      const provEl = document.getElementById("status-providers");
+      const controlEl = document.getElementById("status-control-plane");
+      const billingEl = document.getElementById("status-billing");
+
+      const setState = (el: HTMLElement | null, label: string, color: string) => {
+        if (!el) return;
+        el.textContent = label;
+        el.style.color = color;
+      };
+
+      const markUnreachable = (reason: string) => {
+        if (summaryEl) {
+          summaryEl.textContent = reason;
+          summaryEl.style.color = "var(--status-warn, #f59e0b)";
+        }
+        const warnColor = "var(--status-err, #e0283a)";
+        setState(kernelEl, "Degraded / Unreachable", warnColor);
+        setState(provEl, "Degraded / Unreachable", warnColor);
+        setState(controlEl, "Degraded / Unreachable", warnColor);
+        setState(billingEl, "Degraded / Unreachable", warnColor);
+      };
+
       const apiBase = document.body?.dataset?.orbitApiBase || "";
-      if (!apiBase) return;
+      if (!apiBase) {
+        if (summaryEl) {
+          summaryEl.textContent = "No public telemetry endpoint configured for this build.";
+        }
+        const muted = "var(--ink-muted)";
+        setState(kernelEl, "Unknown (no telemetry endpoint)", muted);
+        setState(provEl, "Unknown (no telemetry endpoint)", muted);
+        setState(controlEl, "Unknown (no telemetry endpoint)", muted);
+        setState(billingEl, "Unknown (no telemetry endpoint)", muted);
+        return;
+      }
+
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 3000);
       try {
         const res = await fetch(`${apiBase.replace(/\/+$/, "")}/api/public/status`, {
           signal: ctrl.signal,
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          markUnreachable(`Telemetry endpoint returned HTTP ${res.status}. Live status unavailable.`);
+          return;
+        }
         const data = await res.json();
-        const summaryEl = document.getElementById("status-summary");
-        const kernelEl = document.getElementById("status-kernel");
-        const provEl = document.getElementById("status-providers");
+        const okColor = "var(--status-ok)";
+        const warnColor = "var(--status-warn, #f59e0b)";
+        const errColor = "var(--status-err, #e0283a)";
+
         if (summaryEl && data.status) {
           summaryEl.textContent = `Status: ${String(data.status).toUpperCase()} · Version ${String(data.version ?? "1.0.0")} · Uptime ${String(data.uptime_secs ?? 0)}s`;
+          summaryEl.style.color = String(data.status).toLowerCase() === "ok" ? okColor : warnColor;
         }
-        if (kernelEl) {
-          kernelEl.textContent = data.drain_mode
-            ? "Maintenance (Drain Mode)"
-            : data.storage_healthy
-              ? "Operational"
-              : "Degraded (Storage)";
+        if (data.drain_mode) {
+          setState(kernelEl, "Maintenance (Drain Mode)", warnColor);
+        } else if (data.storage_healthy === true) {
+          setState(kernelEl, "Operational", okColor);
+        } else if (data.storage_healthy === false) {
+          setState(kernelEl, "Degraded (Storage)", errColor);
+        } else {
+          setState(kernelEl, "Unknown", "var(--ink-muted)");
         }
-        if (provEl && typeof data.providers_total === "number") {
-          provEl.textContent = `${data.providers_healthy ?? 0}/${data.providers_total} Healthy`;
+        if (typeof data.providers_total === "number") {
+          const healthy = data.providers_healthy ?? 0;
+          setState(
+            provEl,
+            `${healthy}/${data.providers_total} Healthy`,
+            healthy === data.providers_total ? okColor : healthy > 0 ? warnColor : errColor,
+          );
+        } else {
+          setState(provEl, "Unknown", "var(--ink-muted)");
         }
+        setState(
+          controlEl,
+          data.control_plane_healthy === false ? "Degraded" : "Operational",
+          data.control_plane_healthy === false ? errColor : okColor,
+        );
+        setState(
+          billingEl,
+          data.billing_healthy === false ? "Degraded" : "Operational",
+          data.billing_healthy === false ? errColor : okColor,
+        );
       } catch {
-        // Silent fallback to static operational baseline when offline
+        markUnreachable("Health probe failed or timed out. Live status unavailable.");
       } finally {
         clearTimeout(timer);
       }

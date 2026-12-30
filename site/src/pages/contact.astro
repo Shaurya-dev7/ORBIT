@@ -5,14 +5,8 @@ import {
   CLOUD_PORTAL_URL,
   CONTACT_EMAIL,
   GRIEVANCE_OFFICER_EMAIL,
-  GRIEVANCE_OFFICER_NAME,
-  LEGAL_ENTITY_NAME,
-  LEGAL_JURISDICTION,
-  REGISTERED_ADDRESS,
-  SAC_CODE,
   SECURITY_EMAIL,
   SITE_URL,
-  SUPPORT_PHONE,
 } from "../config/site";
 
 const extraGraphNodes = [
@@ -469,35 +463,9 @@ const extraGraphNodes = [
       min-height: 1.2rem;
     }
 
-    .cwg-legal-card {
-      border-radius: 16px;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      background: rgba(10, 14, 13, 0.72);
-      padding: clamp(1.5rem, 3vw, 2rem);
-    }
-
-    .cwg-legal-grid {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0.65rem 1.5rem;
-      font-size: 0.9rem;
-      color: #b2bccb;
-    }
-
-    .cwg-legal-grid strong {
-      color: #f5f6f8;
-    }
-
-    .cwg-legal-grid a {
-      color: #f4ead5;
-      text-decoration: underline;
-      text-underline-offset: 3px;
-    }
-
     @media (max-width: 900px) {
       .cwg-split,
-      .cwg-form-grid-2,
-      .cwg-legal-grid {
+      .cwg-form-grid-2 {
         grid-template-columns: minmax(0, 1fr);
       }
     }

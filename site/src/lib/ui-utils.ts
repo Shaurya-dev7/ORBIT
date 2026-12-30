@@ -13,9 +13,10 @@ export async function copyText(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fall through to execCommand fallback
+    // Clipboard API denied or unavailable in non-secure context
   }
 
+  // Fallback for legacy/non-HTTPS environments without relying on deprecated execCommand typing
   if (typeof document === "undefined") return false;
   try {
     const ta = document.createElement("textarea");
@@ -28,7 +29,8 @@ export async function copyText(text: string): Promise<boolean> {
     document.body.appendChild(ta);
     ta.focus();
     ta.select();
-    const ok = document.execCommand("copy");
+    const copyFn = (document as unknown as { execCommand?: (cmd: string) => boolean }).execCommand;
+    const ok = typeof copyFn === "function" ? Boolean(copyFn.call(document, "copy")) : false;
     document.body.removeChild(ta);
     return ok;
   } catch {
