@@ -60,3 +60,7 @@ target/*_report*.json
 .DS_Store
 Thumbs.db
 .neon
+
+# Local IDE skill packs (keep only ORBIT's own skill tracked)
+skills/*
+!skills/orbit/
