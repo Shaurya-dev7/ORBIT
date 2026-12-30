@@ -62,7 +62,7 @@ jobs:
           ORBIT_PYTHON_BIN: ${{ github.workspace }}/sdk/python/.venv/bin/python
         run: uv run --directory sdk/python python -u ../../benchmarks/orbit_production_gauntlet/run_gauntlet.py --trials 1 --ci-assert
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
 
