@@ -504,6 +504,15 @@ async fn concurrent_submit_tasks_shared_new_workflow_same_tenant_and_cross_tenan
 
     let agent_a = Uuid::new_v4();
     let agent_b = Uuid::new_v4();
+    let template_grant_id = Uuid::new_v4();
+    let grant_exp = (now + time::Duration::hours(1))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let ceiling_grants = json!([{
+        "grant_id": template_grant_id,
+        "capability": { "kind": "state_read", "namespace": "*" },
+        "expires_at": grant_exp
+    }]);
     for (aid, key) in [(agent_a, &key_a), (agent_b, &key_b)] {
         let (st, _) = http_req(
             Method::POST,
@@ -515,7 +524,7 @@ async fn concurrent_submit_tasks_shared_new_workflow_same_tenant_and_cross_tenan
                 "name": format!("agent-{aid}"),
                 "runtime": "mock",
                 "entrypoint": "mock:ok",
-                "capability_ceiling": [],
+                "capability_ceiling": ceiling_grants,
                 "default_budget": { "max_cost_nano_usd": 1_000_000 },
                 "checkpoint_schema_version": 1
             })),
@@ -524,12 +533,13 @@ async fn concurrent_submit_tasks_shared_new_workflow_same_tenant_and_cross_tenan
         assert_eq!(st, StatusCode::CREATED);
     }
 
-    // 25 concurrent POST /v1/tasks sharing one brand-new workflow_id from tenant u_fanout_a
+    // 25 concurrent POST /v1/tasks sharing one brand-new workflow_id AND reusing template_grant_id
     let shared_wf = Uuid::new_v4();
     let mut set = tokio::task::JoinSet::new();
     for idx in 0..25usize {
         let url = format!("{base}/v1/tasks");
         let bearer = key_a.clone();
+        let req_caps = ceiling_grants.clone();
         set.spawn(async move {
             http_req(
                 Method::POST,
@@ -541,7 +551,7 @@ async fn concurrent_submit_tasks_shared_new_workflow_same_tenant_and_cross_tenan
                     "agent_version": "1.0.0",
                     "idempotency_key": format!("fanout-{idx}"),
                     "input": { "idx": idx },
-                    "requested_capabilities": []
+                    "requested_capabilities": req_caps
                 })),
             )
             .await

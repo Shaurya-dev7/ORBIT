@@ -5,6 +5,41 @@ use sqlx::Row;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+async fn insert_capability_grant_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    grant: &CapabilityGrant,
+    task_id_str: &str,
+    created_at_str: &str,
+) -> Result<(), StateError> {
+    let mut grant_id_str = grant.id.as_uuid().to_string();
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM capability_grants WHERE grant_id = ?1 LIMIT 1")
+            .bind(&grant_id_str)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_some() {
+        grant_id_str = Uuid::new_v4().to_string();
+    }
+    let bound_json = if grant.bound_params.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&grant.bound_params)?)
+    };
+    sqlx::query(
+        "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, revoked_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
+    )
+    .bind(&grant_id_str)
+    .bind(task_id_str)
+    .bind(serde_json::to_string(&grant.capability)?)
+    .bind(bound_json)
+    .bind(fmt_ts(grant.expires_at)?)
+    .bind(created_at_str)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 impl SqliteStore {
     pub(super) async fn register_agent_impl(&self, spec: &AgentSpec) -> Result<(), StateError> {
         let mut tx = self.begin_immediate().await?;
@@ -266,24 +301,9 @@ impl SqliteStore {
         .execute(&mut *tx)
         .await?;
 
+        let tid_str = record.id.as_uuid().to_string();
         for grant in params.requested_caps.grants() {
-            let bound_json = if grant.bound_params.is_empty() {
-                None
-            } else {
-                Some(serde_json::to_string(&grant.bound_params)?)
-            };
-            sqlx::query(
-                "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, revoked_at, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
-            )
-            .bind(grant.id.as_uuid().to_string())
-            .bind(record.id.as_uuid().to_string())
-            .bind(serde_json::to_string(&grant.capability)?)
-            .bind(bound_json)
-            .bind(fmt_ts(grant.expires_at)?)
-            .bind(&ts_str)
-            .execute(&mut *tx)
-            .await?;
+            insert_capability_grant_tx(&mut tx, grant, &tid_str, &ts_str).await?;
         }
 
         append_event(
@@ -1729,24 +1749,9 @@ impl SqliteStore {
             .execute(&mut *tx)
             .await?;
 
+            let node_tid_str = node.task_id.as_uuid().to_string();
             for grant in node.requested_caps.grants() {
-                let bound_json = if grant.bound_params.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_string(&grant.bound_params)?)
-                };
-                sqlx::query(
-                    "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, revoked_at, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6)",
-                )
-                .bind(grant.id.as_uuid().to_string())
-                .bind(node.task_id.as_uuid().to_string())
-                .bind(serde_json::to_string(&grant.capability)?)
-                .bind(bound_json)
-                .bind(fmt_ts(grant.expires_at)?)
-                .bind(&ts_str)
-                .execute(&mut *tx)
-                .await?;
+                insert_capability_grant_tx(&mut tx, grant, &node_tid_str, &ts_str).await?;
             }
 
             for dep_key in &node.depends_on {

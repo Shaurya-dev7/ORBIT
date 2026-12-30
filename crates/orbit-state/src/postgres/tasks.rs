@@ -4,6 +4,41 @@ use super::*;
 use sqlx::Row;
 use time::OffsetDateTime;
 
+async fn insert_capability_grant_pg_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    g: &CapabilityGrant,
+    task_id_str: &str,
+    created_at_str: &str,
+) -> Result<(), StateError> {
+    let mut grant_id_str = g.id.as_uuid().to_string();
+    let exists: Option<i32> =
+        sqlx::query_scalar("SELECT 1 FROM capability_grants WHERE grant_id = $1 LIMIT 1")
+            .bind(&grant_id_str)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if exists.is_some() {
+        grant_id_str = Uuid::new_v4().to_string();
+    }
+    let bound_json = if g.bound_params.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&g.bound_params)?)
+    };
+    sqlx::query(
+        "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(&grant_id_str)
+    .bind(task_id_str)
+    .bind(serde_json::to_string(&g.capability)?)
+    .bind(bound_json)
+    .bind(format_ts(g.expires_at)?)
+    .bind(created_at_str)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 impl PostgresStore {
     pub(super) async fn register_agent_impl(&self, spec: &AgentSpec) -> Result<(), StateError> {
         let existing = self.get_agent(spec.agent_id, &spec.version).await?;
@@ -204,23 +239,7 @@ impl PostgresStore {
         .await?;
 
         for g in params.requested_caps.grants() {
-            let bound_json = if g.bound_params.is_empty() {
-                None
-            } else {
-                Some(serde_json::to_string(&g.bound_params)?)
-            };
-            sqlx::query(
-                "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, created_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6)",
-            )
-            .bind(g.id.as_uuid().to_string())
-            .bind(&tid_str)
-            .bind(serde_json::to_string(&g.capability)?)
-            .bind(bound_json)
-            .bind(format_ts(g.expires_at)?)
-            .bind(&now_str)
-            .execute(&mut *tx)
-            .await?;
+            insert_capability_grant_pg_tx(&mut tx, g, &tid_str, &now_str).await?;
         }
 
         insert_event_tx(
@@ -1268,23 +1287,7 @@ impl PostgresStore {
 
             let tid_str = n.task_id.as_uuid().to_string();
             for g in n.requested_caps.grants() {
-                let bound_json = if g.bound_params.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_string(&g.bound_params)?)
-                };
-                sqlx::query(
-                    "INSERT INTO capability_grants (grant_id, task_id, capability_json, bound_params_json, expires_at, created_at) \
-                     VALUES ($1, $2, $3, $4, $5, $6)",
-                )
-                .bind(g.id.as_uuid().to_string())
-                .bind(&tid_str)
-                .bind(serde_json::to_string(&g.capability)?)
-                .bind(bound_json)
-                .bind(format_ts(g.expires_at)?)
-                .bind(&now_str)
-                .execute(&mut *tx)
-                .await?;
+                insert_capability_grant_pg_tx(&mut tx, g, &tid_str, &now_str).await?;
             }
         }
 
