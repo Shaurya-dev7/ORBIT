@@ -16,6 +16,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO workers (worker_id, runtime, pid, status, capabilities_tags_json, last_heartbeat_at, registered_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $6) \
@@ -32,8 +33,9 @@ impl PostgresStore {
         .bind(status)
         .bind(serde_json::to_string(capabilities_tags)?)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -42,18 +44,22 @@ impl PostgresStore {
         worker_id: Uuid,
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE workers SET last_heartbeat_at = $1 WHERE worker_id = $2")
             .bind(format_ts(now)?)
             .bind(worker_id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
     pub(super) async fn list_workers_impl(&self) -> Result<Vec<StoredWorker>, StateError> {
-        let rows = sqlx::query("SELECT * FROM workers ORDER BY registered_at ASC")
-            .fetch_all(&self.pool)
+        let mut tx = self.begin_system_tx().await?;
+        let rows = sqlx::query("SELECT * FROM workers ORDER BY registered_at ASC LIMIT 1000")
+            .fetch_all(&mut *tx)
             .await?;
+        tx.commit().await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             let labels_str: String = r
@@ -101,6 +107,7 @@ impl PostgresStore {
         let tags_json = serde_json::to_string(&params.capabilities_tags)?;
         let labels_json = serde_json::to_string(&params.labels)?;
         let mem_i64: Option<i64> = params.memory_rss_bytes.map(|v| v as i64);
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO workers (
                 worker_id, runtime, pid, status, capabilities_tags_json, last_heartbeat_at, registered_at,
@@ -135,8 +142,9 @@ impl PostgresStore {
         .bind(params.cpu_load_pct)
         .bind(mem_i64)
         .bind(params.draining)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -147,6 +155,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
         let mem_i64: Option<i64> = telemetry.memory_rss_bytes.map(|v| v as i64);
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "UPDATE workers
              SET last_heartbeat_at = $1, active_tasks = $2, cpu_load_pct = $3, memory_rss_bytes = $4
@@ -157,8 +166,9 @@ impl PostgresStore {
         .bind(telemetry.cpu_load_pct)
         .bind(mem_i64)
         .bind(worker_id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -169,10 +179,11 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<StoredWorker, StateError> {
         let wid_str = worker_id.to_string();
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query("UPDATE workers SET draining = $1 WHERE worker_id = $2")
             .bind(draining)
             .bind(&wid_str)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
         if res.rows_affected() == 0 {
             return Err(StateError::NotFound(format!(
@@ -180,7 +191,6 @@ impl PostgresStore {
             )));
         }
         let detail = serde_json::json!({ "worker_id": wid_str, "draining": draining });
-        let mut tx = self.pool.begin().await?;
         insert_event_tx(
             &mut tx,
             RecordEventParams {
@@ -230,6 +240,7 @@ impl PostgresStore {
         spec.validate()?;
 
         let now_str = format_ts(params.now)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO barriers \
              (barrier_id, workflow_id, owner_task_id, barrier_key, watched_task_ids_json, \
@@ -245,8 +256,9 @@ impl PostgresStore {
         .bind(barrier_timeout_to_str(params.on_timeout))
         .bind(params.timeout_at.map(format_ts).transpose()?)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         self.get_barrier(params.barrier_id)
             .await?
@@ -257,10 +269,12 @@ impl PostgresStore {
         &self,
         barrier_id: BarrierId,
     ) -> Result<Option<StoredBarrier>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM barriers WHERE barrier_id = $1")
             .bind(barrier_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_barrier).transpose()
     }
 
@@ -268,12 +282,14 @@ impl PostgresStore {
         &self,
         owner_task_id: TaskId,
     ) -> Result<serde_json::Value, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
-            "SELECT barrier_key, barrier_id, result_json FROM barriers WHERE owner_task_id = $1",
+            "SELECT barrier_key, barrier_id, result_json FROM barriers WHERE owner_task_id = $1 LIMIT 500",
         )
         .bind(owner_task_id.as_uuid().to_string())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let mut map = serde_json::Map::new();
         for r in rows {
             let key = r
@@ -295,24 +311,30 @@ impl PostgresStore {
     ) -> Result<Option<StoredStateEntry>, StateError> {
         let scope_str = scope_to_str(params.scope);
         let row = if let Some(ref tid) = params.tenant_id {
-            sqlx::query(
+            let mut tx = self.begin_tenant_tx(tid.as_str()).await?;
+            let r = sqlx::query(
                 "SELECT * FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3 AND tenant_id = $4",
             )
             .bind(scope_str)
             .bind(&params.scope_id)
             .bind(&params.key)
             .bind(tid.as_str())
-            .fetch_optional(&self.pool)
-            .await?
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            r
         } else {
-            sqlx::query(
+            let mut tx = self.begin_system_tx().await?;
+            let r = sqlx::query(
                 "SELECT * FROM shared_state WHERE scope_kind = $1 AND scope_id = $2 AND state_key = $3",
             )
             .bind(scope_str)
             .bind(&params.scope_id)
             .bind(&params.key)
-            .fetch_optional(&self.pool)
-            .await?
+            .fetch_optional(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            r
         };
         let Some(r) = row else {
             return Ok(None);
@@ -385,6 +407,7 @@ impl PostgresStore {
         scope_id: Option<String>,
         now: OffsetDateTime,
     ) -> Result<Vec<StoredStateSummary>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = match (scope, scope_id) {
             (Some(sc), Some(sid)) => {
                 sqlx::query(
@@ -393,7 +416,7 @@ impl PostgresStore {
                 )
                 .bind(scope_to_str(sc))
                 .bind(sid)
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             _ => {
@@ -401,10 +424,11 @@ impl PostgresStore {
                     "SELECT scope_kind, scope_id, state_key, version, conflict_policy, expires_at, updated_at, payload_ref_json, summary, tags_json \
                      FROM shared_state ORDER BY scope_kind ASC, scope_id ASC, state_key ASC LIMIT 1000",
                 )
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
         };
+        tx.commit().await?;
         Self::map_pg_shared_state_summary_rows(rows, now)
     }
 
@@ -415,6 +439,7 @@ impl PostgresStore {
         scope_id: Option<String>,
         now: OffsetDateTime,
     ) -> Result<Vec<StoredStateSummary>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = match (scope, scope_id) {
             (Some(sc), Some(sid)) => {
                 sqlx::query(
@@ -424,7 +449,7 @@ impl PostgresStore {
                 .bind(tenant_id.as_str())
                 .bind(scope_to_str(sc))
                 .bind(sid)
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             (Some(sc), None) => {
@@ -434,7 +459,7 @@ impl PostgresStore {
                 )
                 .bind(tenant_id.as_str())
                 .bind(scope_to_str(sc))
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             (None, Some(sid)) => {
@@ -444,7 +469,7 @@ impl PostgresStore {
                 )
                 .bind(tenant_id.as_str())
                 .bind(sid)
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             (None, None) => {
@@ -453,10 +478,11 @@ impl PostgresStore {
                      FROM shared_state WHERE tenant_id = $1 ORDER BY scope_kind ASC, scope_id ASC, state_key ASC LIMIT 1000",
                 )
                 .bind(tenant_id.as_str())
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
         };
+        tx.commit().await?;
         Self::map_pg_shared_state_summary_rows(rows, now)
     }
 
@@ -507,7 +533,10 @@ impl PostgresStore {
         &self,
         params: WriteStateParams,
     ) -> Result<StoredStateEntry, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = match params.tenant_id.as_ref() {
+            Some(tid) => self.begin_tenant_tx(tid.as_str()).await?,
+            None => self.begin_system_tx().await?,
+        };
         let entry = apply_shared_state_write_tx(
             &mut tx,
             params.scope,
@@ -537,7 +566,10 @@ impl PostgresStore {
         params: DeleteStateParams,
     ) -> Result<(), StateError> {
         let scope_str = scope_to_str(params.scope);
-        let mut tx = self.pool.begin().await?;
+        let mut tx = match params.tenant_id.as_ref() {
+            Some(tid) => self.begin_tenant_tx(tid.as_str()).await?,
+            None => self.begin_system_tx().await?,
+        };
         if let Some(exp_ver) = params.expected_version {
             let res = if let Some(ref tid) = params.tenant_id {
                 sqlx::query(
@@ -596,7 +628,10 @@ impl PostgresStore {
         &self,
         params: StateTxParams,
     ) -> Result<StateTxResult, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = match params.tenant_id.as_ref() {
+            Some(tid) => self.begin_tenant_tx(tid.as_str()).await?,
+            None => self.begin_system_tx().await?,
+        };
         let mut results = Vec::new();
         let mut deleted_keys = Vec::new();
         for op in params.operations {
@@ -688,20 +723,22 @@ impl PostgresStore {
         _scope_id: Option<String>,
         _key: Option<String>,
     ) -> Result<Vec<StoredStateConflict>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows =
             match workflow_id {
                 Some(wf) => sqlx::query(
-                    "SELECT * FROM state_conflicts WHERE workflow_id = $1 ORDER BY created_at DESC",
+                    "SELECT * FROM state_conflicts WHERE workflow_id = $1 ORDER BY created_at DESC LIMIT 1000",
                 )
                 .bind(wf.as_uuid().to_string())
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?,
                 None => {
-                    sqlx::query("SELECT * FROM state_conflicts ORDER BY created_at DESC")
-                        .fetch_all(&self.pool)
+                    sqlx::query("SELECT * FROM state_conflicts ORDER BY created_at DESC LIMIT 1000")
+                        .fetch_all(&mut *tx)
                         .await?
                 }
             };
+        tx.commit().await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(StoredStateConflict {
@@ -1157,7 +1194,7 @@ impl PostgresStore {
             .ok_or_else(|| StateError::NotFound("lease holder task not found".to_string()))?;
         holder.record.attempt_epoch.verify(params.attempt_epoch)?;
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let existing_row = sqlx::query("SELECT * FROM leases WHERE resource_key = $1 FOR UPDATE")
             .bind(&params.resource_key)
             .fetch_optional(&mut *tx)
@@ -1231,7 +1268,7 @@ impl PostgresStore {
         &self,
         params: RenewLeaseParams,
     ) -> Result<StoredLease, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM leases WHERE resource_key = $1 FOR UPDATE")
             .bind(&params.resource_key)
             .fetch_optional(&mut *tx)
@@ -1274,7 +1311,7 @@ impl PostgresStore {
         &self,
         params: ReleaseLeaseParams,
     ) -> Result<(), StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM leases WHERE resource_key = $1 FOR UPDATE")
             .bind(&params.resource_key)
             .fetch_optional(&mut *tx)
@@ -1307,9 +1344,11 @@ impl PostgresStore {
     }
 
     pub(super) async fn list_leases_impl(&self) -> Result<Vec<StoredLease>, StateError> {
-        let rows = sqlx::query("SELECT * FROM leases ORDER BY resource_key ASC")
-            .fetch_all(&self.pool)
+        let mut tx = self.begin_system_tx().await?;
+        let rows = sqlx::query("SELECT * FROM leases ORDER BY resource_key ASC LIMIT 1000")
+            .fetch_all(&mut *tx)
             .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_lease).collect()
     }
 
@@ -1317,10 +1356,12 @@ impl PostgresStore {
         &self,
         now: OffsetDateTime,
     ) -> Result<usize, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query("DELETE FROM leases WHERE expires_at <= $1")
             .bind(format_ts(now)?)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() as usize)
     }
 
@@ -1338,6 +1379,7 @@ impl PostgresStore {
 
         let window_start =
             params.now - TimeDuration::seconds(self.config.mailbox_rate_limit_window_secs);
+        let mut tx = self.begin_system_tx().await?;
         let recent_rows = sqlx::query(
             "SELECT created_at FROM mailbox_messages \
              WHERE workflow_id = $1 AND recipient_mailbox = $2 AND created_at >= $3",
@@ -1345,7 +1387,7 @@ impl PostgresStore {
         .bind(sender.record.workflow_id.as_uuid().to_string())
         .bind(&params.recipient_mailbox)
         .bind(format_ts(window_start)?)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mut recent_ts = Vec::with_capacity(recent_rows.len());
         for rr in recent_rows {
@@ -1367,7 +1409,6 @@ impl PostgresStore {
         let expires_at = params
             .ttl_seconds
             .map(|s| params.now + TimeDuration::seconds(s as i64));
-        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "INSERT INTO mailbox_messages \
              (message_id, workflow_id, sender_task_id, recipient_mailbox, topic, message_type, \
@@ -1390,12 +1431,12 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await?;
         Self::notify_wakeup_tx(&mut tx, "mailbox_message", Some(sender.record.workflow_id)).await;
-        tx.commit().await?;
 
         let row = sqlx::query("SELECT * FROM mailbox_messages WHERE message_id = $1")
             .bind(msg_id.as_uuid().to_string())
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
         row_to_mailbox_message(&row)
     }
 
@@ -1421,6 +1462,7 @@ impl PostgresStore {
             }
         };
         let now_str = format_ts(params.now)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO topic_subscriptions (workflow_id, topic, mailbox_id, created_at) \
              VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
@@ -1429,8 +1471,9 @@ impl PostgresStore {
         .bind(&params.topic)
         .bind(&params.mailbox_id)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(StoredTopicSubscription {
             workflow_id: wf_id,
             topic: params.topic,
@@ -1445,14 +1488,16 @@ impl PostgresStore {
         topic: String,
         mailbox_id: String,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "DELETE FROM topic_subscriptions WHERE workflow_id = $1 AND topic = $2 AND mailbox_id = $3",
         )
         .bind(workflow_id.as_uuid().to_string())
         .bind(topic)
         .bind(mailbox_id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1460,12 +1505,14 @@ impl PostgresStore {
         &self,
         workflow_id: WorkflowId,
     ) -> Result<Vec<StoredTopicSubscription>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
-            "SELECT * FROM topic_subscriptions WHERE workflow_id = $1 ORDER BY topic ASC, mailbox_id ASC",
+            "SELECT * FROM topic_subscriptions WHERE workflow_id = $1 ORDER BY topic ASC, mailbox_id ASC LIMIT 1000",
         )
         .bind(workflow_id.as_uuid().to_string())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let mut out = Vec::with_capacity(rows.len());
         for r in rows {
             out.push(StoredTopicSubscription {
@@ -1528,7 +1575,7 @@ impl PostgresStore {
                     .workflow_id
             }
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT * FROM mailbox_messages \
              WHERE workflow_id = $1 AND recipient_mailbox = $2 AND status = 'pending' \
@@ -1568,17 +1615,19 @@ impl PostgresStore {
         _attempt_epoch: AttemptEpoch,
         now: OffsetDateTime,
     ) -> Result<StoredMailboxMessage, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "UPDATE mailbox_messages SET status = 'acked', acked_at = $1 WHERE message_id = $2",
         )
         .bind(format_ts(now)?)
         .bind(message_id.as_uuid().to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
         let row = sqlx::query("SELECT * FROM mailbox_messages WHERE message_id = $1")
             .bind(message_id.as_uuid().to_string())
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
         row_to_mailbox_message(&row)
     }
 
@@ -1590,7 +1639,7 @@ impl PostgresStore {
         reason: String,
         _now: OffsetDateTime,
     ) -> Result<StoredMailboxMessage, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM mailbox_messages WHERE message_id = $1 FOR UPDATE")
             .bind(message_id.as_uuid().to_string())
             .fetch_one(&mut *tx)
@@ -1622,23 +1671,25 @@ impl PostgresStore {
         workflow_id: Option<WorkflowId>,
         _mailbox_id: Option<String>,
     ) -> Result<Vec<StoredMailboxMessage>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = match workflow_id {
             Some(wf) => {
                 sqlx::query(
-                    "SELECT * FROM mailbox_messages WHERE workflow_id = $1 AND status IN ('dead_lettered', 'expired') ORDER BY created_at DESC",
+                    "SELECT * FROM mailbox_messages WHERE workflow_id = $1 AND status IN ('dead_lettered', 'expired') ORDER BY created_at DESC LIMIT 1000",
                 )
                 .bind(wf.as_uuid().to_string())
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             None => {
                 sqlx::query(
-                    "SELECT * FROM mailbox_messages WHERE status IN ('dead_lettered', 'expired') ORDER BY created_at DESC",
+                    "SELECT * FROM mailbox_messages WHERE status IN ('dead_lettered', 'expired') ORDER BY created_at DESC LIMIT 1000",
                 )
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
         };
+        tx.commit().await?;
         rows.iter().map(row_to_mailbox_message).collect()
     }
 
@@ -1646,13 +1697,15 @@ impl PostgresStore {
         &self,
         now: OffsetDateTime,
     ) -> Result<usize, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query(
             "UPDATE mailbox_messages SET status = 'expired', dlq_reason = 'ttl_expired' \
              WHERE status IN ('pending', 'delivered') AND expires_at IS NOT NULL AND expires_at <= $1",
         )
         .bind(format_ts(now)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() as usize)
     }
 
@@ -1662,14 +1715,16 @@ impl PostgresStore {
         policy: SupervisionPolicy,
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "UPDATE workflows SET supervision_policy_json = $1, updated_at = $2 WHERE workflow_id = $3",
         )
         .bind(serde_json::to_string(&policy)?)
         .bind(format_ts(now)?)
         .bind(workflow_id.as_uuid().to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1687,10 +1742,11 @@ impl PostgresStore {
         if let Some(ep) = presented_epoch {
             task.record.attempt_epoch.verify(ep)?;
         }
+        let mut tx = self.begin_system_tx().await?;
         let wf_row =
             sqlx::query("SELECT supervision_policy_json FROM workflows WHERE workflow_id = $1")
                 .bind(task.record.workflow_id.as_uuid().to_string())
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await?;
         let policy: SupervisionPolicy =
             serde_json::from_str(&wf_row.try_get::<String, _>("supervision_policy_json")?)?;
@@ -1710,7 +1766,7 @@ impl PostgresStore {
                 )
                 .bind(&now_str)
                 .bind(failed_task_id.as_uuid().to_string())
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
                 TaskState::Queued
             }
@@ -1720,7 +1776,7 @@ impl PostgresStore {
                 )
                 .bind(&now_str)
                 .bind(failed_task_id.as_uuid().to_string())
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
                 TaskState::Paused
             }
@@ -1730,11 +1786,12 @@ impl PostgresStore {
                 )
                 .bind(&now_str)
                 .bind(failed_task_id.as_uuid().to_string())
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
                 TaskState::Failed
             }
         };
+        tx.commit().await?;
         Ok(SupervisionOutcome {
             decision,
             workflow_id: task.record.workflow_id,

@@ -160,11 +160,14 @@ impl PostgresStore {
             "workflow_id": workflow_id.map(|w| w.as_uuid().to_string()),
         })
         .to_string();
-        let _ = sqlx::query("SELECT pg_notify($1, $2)")
-            .bind(ORBIT_WAKEUP_CHANNEL)
-            .bind(payload)
-            .execute(&self.pool)
-            .await;
+        if let Ok(mut tx) = self.begin_system_tx().await {
+            let _ = sqlx::query("SELECT pg_notify($1, $2)")
+                .bind(ORBIT_WAKEUP_CHANNEL)
+                .bind(payload)
+                .execute(&mut *tx)
+                .await;
+            let _ = tx.commit().await;
+        }
     }
 
     pub(super) async fn notify_wakeup_tx(
@@ -186,12 +189,19 @@ impl PostgresStore {
 
     /// Probes PostgreSQL connectivity, server version, and pool health.
     pub async fn check_health(&self, artifact_store_ok: bool) -> StorageHealth {
-        let ping_ok = sqlx::query("SELECT 1").execute(&self.pool).await.is_ok();
-        let server_version = sqlx::query("SHOW server_version")
-            .fetch_one(&self.pool)
-            .await
-            .ok()
-            .and_then(|r| r.try_get::<String, _>(0).ok());
+        let (ping_ok, server_version) = match self.begin_system_tx().await {
+            Ok(mut tx) => {
+                let ok = sqlx::query("SELECT 1").execute(&mut *tx).await.is_ok();
+                let ver = sqlx::query("SHOW server_version")
+                    .fetch_one(&mut *tx)
+                    .await
+                    .ok()
+                    .and_then(|r| r.try_get::<String, _>(0).ok());
+                let _ = tx.commit().await;
+                (ok, ver)
+            }
+            Err(_) => (false, None),
+        };
         let ok = ping_ok && artifact_store_ok;
         let idle = self.pool.num_idle();
         let size = self.pool.size();
@@ -1458,9 +1468,11 @@ impl PostgresStore {
         let mut tx = self.begin_system_tx().await?;
         let mut report = SyncReconcileReport::default();
 
-        let b_rows = sqlx::query("SELECT * FROM barriers WHERE status = 'waiting' FOR UPDATE")
-            .fetch_all(&mut *tx)
-            .await?;
+        let b_rows = sqlx::query(
+            "SELECT * FROM barriers WHERE status = 'waiting' ORDER BY created_at ASC LIMIT 500 FOR UPDATE",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
         for br in b_rows {
             let b = row_to_barrier(&br)?;
             let mut states = HashMap::new();
@@ -1769,10 +1781,12 @@ impl PostgresStore {
         &self,
         payload_json: &str,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("SELECT pg_notify('orbit_provider_health', $1)")
             .bind(payload_json)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 }
@@ -2877,16 +2891,18 @@ impl StateStore for PostgresStore {
     }
 
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let wm_unix: Option<i64> = sqlx::query_scalar(
             "SELECT high_water_unix_secs FROM license_clock_watermark WHERE id = 1",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
 
         let event_max_ts: Option<String> =
             sqlx::query_scalar::<_, Option<String>>("SELECT MAX(ts) FROM events")
-                .fetch_one(&self.pool)
+                .fetch_one(&mut *tx)
                 .await?;
+        tx.commit().await?;
 
         let event_unix = match event_max_ts {
             Some(ts) => Some(parse_ts(&ts)?.unix_timestamp()),
@@ -2915,6 +2931,7 @@ impl StateStore for PostgresStore {
     ) -> Result<OffsetDateTime, StateError> {
         let now_unix = now.unix_timestamp();
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
         let stored_unix: i64 = sqlx::query_scalar(
             "INSERT INTO license_clock_watermark (id, high_water_unix_secs, license_id, updated_at)
              VALUES (1, $1, $2, $3)
@@ -2935,8 +2952,9 @@ impl StateStore for PostgresStore {
         .bind(now_unix)
         .bind(license_id)
         .bind(&now_str)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         OffsetDateTime::from_unix_timestamp(stored_unix)
             .map_err(|e| StateError::Timestamp(format!("invalid watermark timestamp: {e}")))

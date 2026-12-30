@@ -14,6 +14,7 @@ impl PostgresStore {
         let grants_vec: Vec<&CapabilityGrant> = spec.capability_ceiling.grants().collect();
         let grants_json = serde_json::to_string(&grants_vec)?;
         let budget_json = serde_json::to_string(&spec.default_budget)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO agents \
              (agent_id, version, name, runtime, entrypoint, capability_ceiling_json, \
@@ -30,8 +31,9 @@ impl PostgresStore {
         .bind(spec.checkpoint_schema_version as i32)
         .bind(agent_status_to_str(spec.status))
         .bind(format_ts(spec.created_at)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -40,11 +42,13 @@ impl PostgresStore {
         agent_id: AgentId,
         version: &str,
     ) -> Result<Option<AgentSpec>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM agents WHERE agent_id = $1 AND version = $2")
             .bind(agent_id.as_uuid().to_string())
             .bind(version)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_agent).transpose()
     }
 
@@ -52,17 +56,23 @@ impl PostgresStore {
         &self,
         agent_id: AgentId,
     ) -> Result<Vec<AgentSpec>, StateError> {
-        let rows = sqlx::query("SELECT * FROM agents WHERE agent_id = $1 ORDER BY version ASC")
-            .bind(agent_id.as_uuid().to_string())
-            .fetch_all(&self.pool)
-            .await?;
+        let mut tx = self.begin_system_tx().await?;
+        let rows =
+            sqlx::query("SELECT * FROM agents WHERE agent_id = $1 ORDER BY version ASC LIMIT 500")
+                .bind(agent_id.as_uuid().to_string())
+                .fetch_all(&mut *tx)
+                .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_agent).collect()
     }
 
     pub(super) async fn list_agents_impl(&self) -> Result<Vec<AgentSpec>, StateError> {
-        let rows = sqlx::query("SELECT * FROM agents ORDER BY agent_id ASC, version ASC")
-            .fetch_all(&self.pool)
-            .await?;
+        let mut tx = self.begin_system_tx().await?;
+        let rows =
+            sqlx::query("SELECT * FROM agents ORDER BY agent_id ASC, version ASC LIMIT 1000")
+                .fetch_all(&mut *tx)
+                .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_agent).collect()
     }
 
@@ -73,6 +83,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO workflows (workflow_id, budget_limits_json, budget_usage_json, status, created_at, updated_at) \
              VALUES ($1, $2, $3, 'active', $4, $4) \
@@ -82,8 +93,9 @@ impl PostgresStore {
         .bind(serde_json::to_string(limits)?)
         .bind(serde_json::to_string(&BudgetDelta::default())?)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -102,7 +114,7 @@ impl PostgresStore {
             })?;
         validate_task_admission(&agent, &params.requested_caps, params.now)?;
 
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let wf_str = params.workflow_id.as_uuid().to_string();
         let now_str = format_ts(params.now)?;
 
@@ -209,7 +221,7 @@ impl PostgresStore {
             StateError::NotFound(format!("source task '{}' not found", params.source_task_id))
         })?;
         let now_str = format_ts(params.now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let tid_str = params.replay_task_id.as_uuid().to_string();
         let input_json = params.input_override.unwrap_or(source.input_json);
 
@@ -267,10 +279,12 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<Option<StoredTask>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM tasks WHERE task_id = $1")
             .bind(task_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_stored_task).transpose()
     }
 
@@ -284,13 +298,15 @@ impl PostgresStore {
     pub(super) async fn count_running_tasks_grouped_impl(
         &self,
     ) -> Result<crate::store::RunningTaskCounts, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT tenant_id, workflow_id, agent_id, COUNT(*) AS cnt
              FROM tasks WHERE status = 'running'
              GROUP BY tenant_id, workflow_id, agent_id",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let mut counts = crate::store::RunningTaskCounts::default();
         for row in rows {
@@ -316,9 +332,13 @@ impl PostgresStore {
     pub(super) async fn get_queued_task_tenants_impl(
         &self,
     ) -> Result<std::collections::HashMap<TaskId, orbit_core::TenantId>, StateError> {
-        let rows = sqlx::query("SELECT task_id, tenant_id FROM tasks WHERE status = 'queued'")
-            .fetch_all(&self.pool)
-            .await?;
+        let mut tx = self.begin_system_tx().await?;
+        let rows = sqlx::query(
+            "SELECT task_id, tenant_id FROM tasks WHERE status = 'queued' ORDER BY queued_at ASC LIMIT 2000",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
         let mut map = std::collections::HashMap::with_capacity(rows.len());
         for row in rows {
             let tid = TaskId::from_uuid(parse_uuid_str(&row.try_get::<String, _>("task_id")?)?);
@@ -332,21 +352,23 @@ impl PostgresStore {
         &self,
         state: Option<TaskState>,
     ) -> Result<Vec<StoredTask>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = match state {
             Some(s) => {
                 sqlx::query(
                     "SELECT * FROM tasks WHERE status = $1 ORDER BY created_at ASC LIMIT 1000",
                 )
                 .bind(state_to_str(s))
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *tx)
                 .await?
             }
             None => {
                 sqlx::query("SELECT * FROM tasks ORDER BY created_at ASC LIMIT 1000")
-                    .fetch_all(&self.pool)
+                    .fetch_all(&mut *tx)
                     .await?
             }
         };
+        tx.commit().await?;
         rows.iter().map(row_to_stored_task).collect()
     }
 
@@ -357,7 +379,7 @@ impl PostgresStore {
         presented_epoch: Option<AttemptEpoch>,
         now: OffsetDateTime,
     ) -> Result<TaskRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM tasks WHERE task_id = $1 FOR UPDATE")
             .bind(task_id.as_uuid().to_string())
             .fetch_optional(&mut *tx)
@@ -433,7 +455,7 @@ impl PostgresStore {
         output_json: serde_json::Value,
         now: OffsetDateTime,
     ) -> Result<TaskRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM tasks WHERE task_id = $1 FOR UPDATE")
             .bind(task_id.as_uuid().to_string())
             .fetch_optional(&mut *tx)
@@ -580,12 +602,14 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<Vec<CheckpointRecord>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
-            "SELECT * FROM checkpoints WHERE task_id = $1 ORDER BY created_at ASC, step_key ASC",
+            "SELECT * FROM checkpoints WHERE task_id = $1 ORDER BY created_at ASC, step_key ASC LIMIT 2000",
         )
         .bind(task_id.as_uuid().to_string())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_checkpoint).collect()
     }
 
@@ -594,7 +618,7 @@ impl PostgresStore {
         effect: &EffectRecord,
         now: OffsetDateTime,
     ) -> Result<EffectRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         if let Some(existing) = sqlx::query("SELECT * FROM effects WHERE idempotency_key = $1")
             .bind(effect.idempotency_key.as_str())
             .fetch_optional(&mut *tx)
@@ -688,7 +712,7 @@ impl PostgresStore {
         trigger: EffectTransition,
         now: OffsetDateTime,
     ) -> Result<EffectRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM effects WHERE effect_id = $1 FOR UPDATE")
             .bind(effect_id.as_uuid().to_string())
             .fetch_optional(&mut *tx)
@@ -736,10 +760,12 @@ impl PostgresStore {
         &self,
         effect_id: EffectId,
     ) -> Result<Option<EffectRecord>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT * FROM effects WHERE effect_id = $1")
             .bind(effect_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_effect).transpose()
     }
 
@@ -747,10 +773,14 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<Vec<EffectRecord>, StateError> {
-        let rows = sqlx::query("SELECT * FROM effects WHERE task_id = $1 ORDER BY updated_at ASC")
-            .bind(task_id.as_uuid().to_string())
-            .fetch_all(&self.pool)
-            .await?;
+        let mut tx = self.begin_system_tx().await?;
+        let rows = sqlx::query(
+            "SELECT * FROM effects WHERE task_id = $1 ORDER BY updated_at ASC LIMIT 1000",
+        )
+        .bind(task_id.as_uuid().to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_effect).collect()
     }
 
@@ -758,10 +788,13 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<Vec<EventRecord>, StateError> {
-        let rows = sqlx::query("SELECT * FROM events WHERE task_id = $1 ORDER BY seq_id ASC")
-            .bind(task_id.as_uuid().to_string())
-            .fetch_all(&self.pool)
-            .await?;
+        let mut tx = self.begin_system_tx().await?;
+        let rows =
+            sqlx::query("SELECT * FROM events WHERE task_id = $1 ORDER BY seq_id ASC LIMIT 2000")
+                .bind(task_id.as_uuid().to_string())
+                .fetch_all(&mut *tx)
+                .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_event).collect()
     }
 
@@ -769,12 +802,14 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<bool, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM effects WHERE task_id = $1 AND status = 'in_flight'",
         )
         .bind(task_id.as_uuid().to_string())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(count > 0)
     }
 
@@ -785,7 +820,7 @@ impl PostgresStore {
         reason: &str,
         now: OffsetDateTime,
     ) -> Result<TaskRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let tid_str = task_id.as_uuid().to_string();
 
         let inflight: i64 = sqlx::query_scalar(
@@ -872,10 +907,12 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<CapabilitySet, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query("SELECT * FROM capability_grants WHERE task_id = $1")
             .bind(task_id.as_uuid().to_string())
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?;
+        tx.commit().await?;
         let mut set = CapabilitySet::new();
         for r in rows {
             let revoked = r.try_get::<Option<String>, _>("revoked_at")?.is_some();
@@ -904,14 +941,16 @@ impl PostgresStore {
         grant_id: GrantId,
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "UPDATE capability_grants SET revoked_at = $1 WHERE task_id = $2 AND grant_id = $3",
         )
         .bind(format_ts(now)?)
         .bind(task_id.as_uuid().to_string())
         .bind(grant_id.as_uuid().to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -919,10 +958,12 @@ impl PostgresStore {
         &self,
         workflow_id: WorkflowId,
     ) -> Result<Option<BudgetLimits>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT budget_limits_json FROM workflows WHERE workflow_id = $1")
             .bind(workflow_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.map(|r| {
             serde_json::from_str(&r.try_get::<String, _>("budget_limits_json")?)
                 .map_err(StateError::Serialization)
@@ -936,12 +977,14 @@ impl PostgresStore {
         taint: &TaintState,
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE tasks SET taint_state_json = $1, updated_at = $2 WHERE task_id = $3")
             .bind(serde_json::to_string(taint)?)
             .bind(format_ts(now)?)
             .bind(task_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -950,11 +993,13 @@ impl PostgresStore {
         task_id: TaskId,
         traceparent: Option<String>,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE tasks SET traceparent = $1 WHERE task_id = $2")
             .bind(traceparent)
             .bind(task_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1136,7 +1181,7 @@ impl PostgresStore {
 
         let wf_str = params.workflow_id.as_uuid().to_string();
         let now_str = format_ts(params.now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO workflows (workflow_id, budget_limits_json, budget_usage_json, status, created_at, updated_at) \
              VALUES ($1, $2, $3, 'active', $4, $4) ON CONFLICT (workflow_id) DO NOTHING",
@@ -1241,7 +1286,7 @@ impl PostgresStore {
         &self,
         params: SpawnChildParams,
     ) -> Result<StoredTask, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let parent_row = sqlx::query("SELECT * FROM tasks WHERE task_id = $1 FOR UPDATE")
             .bind(params.parent_task_id.as_uuid().to_string())
             .fetch_optional(&mut *tx)
@@ -1424,10 +1469,11 @@ impl PostgresStore {
         workflow_id: WorkflowId,
     ) -> Result<Option<WorkflowSummaryData>, StateError> {
         let wf_str = workflow_id.as_uuid().to_string();
+        let mut tx = self.begin_system_tx().await?;
         let wf_row =
             sqlx::query("SELECT supervision_policy_json FROM workflows WHERE workflow_id = $1")
                 .bind(&wf_str)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await?;
         let Some(wf_row) = wf_row else {
             return Ok(None);
@@ -1435,11 +1481,12 @@ impl PostgresStore {
         let supervision_policy: SupervisionPolicy =
             serde_json::from_str(&wf_row.try_get::<String, _>("supervision_policy_json")?)?;
 
-        let task_rows =
-            sqlx::query("SELECT * FROM tasks WHERE workflow_id = $1 ORDER BY created_at ASC")
-                .bind(&wf_str)
-                .fetch_all(&self.pool)
-                .await?;
+        let task_rows = sqlx::query(
+            "SELECT * FROM tasks WHERE workflow_id = $1 ORDER BY created_at ASC LIMIT 2000",
+        )
+        .bind(&wf_str)
+        .fetch_all(&mut *tx)
+        .await?;
         let tasks: Vec<StoredTask> = task_rows
             .iter()
             .map(row_to_stored_task)
@@ -1450,10 +1497,10 @@ impl PostgresStore {
             .unwrap_or(DagFailurePolicy::FailFast);
 
         let dep_rows = sqlx::query(
-            "SELECT task_id, depends_on_task_id FROM task_dependencies WHERE workflow_id = $1",
+            "SELECT task_id, depends_on_task_id FROM task_dependencies WHERE workflow_id = $1 LIMIT 5000",
         )
         .bind(&wf_str)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mut dependencies = Vec::with_capacity(dep_rows.len());
         for d in dep_rows {
@@ -1465,11 +1512,13 @@ impl PostgresStore {
             });
         }
 
-        let barrier_rows =
-            sqlx::query("SELECT * FROM barriers WHERE workflow_id = $1 ORDER BY created_at ASC")
-                .bind(&wf_str)
-                .fetch_all(&self.pool)
-                .await?;
+        let barrier_rows = sqlx::query(
+            "SELECT * FROM barriers WHERE workflow_id = $1 ORDER BY created_at ASC LIMIT 500",
+        )
+        .bind(&wf_str)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
         let barriers: Vec<StoredBarrier> = barrier_rows
             .iter()
             .map(row_to_barrier)
@@ -1489,6 +1538,7 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<serde_json::Value, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT t.dag_node_key, t.task_id, t.output_json \
              FROM task_dependencies d \
@@ -1496,8 +1546,9 @@ impl PostgresStore {
              WHERE d.task_id = $1",
         )
         .bind(task_id.as_uuid().to_string())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         let mut map = serde_json::Map::new();
         for r in rows {
             let key = r
@@ -1517,6 +1568,7 @@ impl PostgresStore {
         &self,
         workflow_id: WorkflowId,
     ) -> Result<Option<EffectId>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT e.effect_id FROM effects e \
              JOIN tasks t ON t.task_id = e.task_id \
@@ -1524,8 +1576,9 @@ impl PostgresStore {
              LIMIT 1",
         )
         .bind(workflow_id.as_uuid().to_string())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.map(|r| parse_uuid_str(&r.try_get::<String, _>("effect_id")?).map(EffectId::from_uuid))
             .transpose()
     }
@@ -1629,11 +1682,13 @@ impl PostgresStore {
         topics: &[String],
     ) -> Result<(), StateError> {
         let json_str = serde_json::to_string(topics)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE tasks SET auto_steer_topics_json = $1 WHERE task_id = $2")
             .bind(json_str)
             .bind(task_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -1644,13 +1699,15 @@ impl PostgresStore {
         topic: &str,
         exclude_task_id: Option<TaskId>,
     ) -> Result<Vec<StoredTask>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT * FROM tasks WHERE tenant_id = $1 AND workflow_id = $2 AND status = 'running'",
         )
         .bind(tenant_id.as_str())
         .bind(workflow_id.as_uuid().to_string())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let mut out = Vec::new();
         for r in rows {

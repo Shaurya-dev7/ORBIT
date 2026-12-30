@@ -10,7 +10,7 @@ impl PostgresStore {
         &self,
         params: RecordEventParams,
     ) -> Result<(), StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         insert_event_tx(&mut tx, params).await?;
         tx.commit().await?;
         Ok(())
@@ -24,6 +24,7 @@ impl PostgresStore {
             .as_str()
             .unwrap_or("measured")
             .to_string();
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO usage_records \
              (record_id, workflow_id, task_id, attempt_epoch, operation_kind, provider, target_name, \
@@ -48,8 +49,9 @@ impl PostgresStore {
         .bind(i32::from(params.cache_hit))
         .bind(i32::from(params.fallback_used))
         .bind(format_ts(params.created_at)?)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -57,7 +59,7 @@ impl PostgresStore {
         &self,
         events: Vec<RecordEventParams>,
     ) -> Result<(), StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         for ev in events {
             insert_event_tx(&mut tx, ev).await?;
         }
@@ -318,7 +320,7 @@ impl PostgresStore {
         &self,
         tenant: &orbit_core::TenantRecord,
     ) -> Result<orbit_core::TenantRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant.tenant_id.as_str()).await?;
         let status_str = serde_json::to_value(tenant.status)?
             .as_str()
             .unwrap_or("active")
@@ -344,25 +346,29 @@ impl PostgresStore {
         &self,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Option<orbit_core::TenantRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let row = sqlx::query(
             "SELECT tenant_id, display_name, status, quota_json, created_at
              FROM tenants WHERE tenant_id = $1",
         )
         .bind(tenant_id.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_pg_tenant).transpose()
     }
 
     pub(super) async fn list_tenants_impl(
         &self,
     ) -> Result<Vec<orbit_core::TenantRecord>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT tenant_id, display_name, status, quota_json, created_at
              FROM tenants ORDER BY created_at ASC",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_pg_tenant).collect()
     }
 
@@ -371,7 +377,7 @@ impl PostgresStore {
         tenant_id: &orbit_core::TenantId,
         status: orbit_core::TenantStatus,
     ) -> Result<orbit_core::TenantRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let status_str = serde_json::to_value(status)?
             .as_str()
             .unwrap_or("active")
@@ -398,7 +404,7 @@ impl PostgresStore {
         &self,
         params: crate::store::CreateApiKeyParams,
     ) -> Result<crate::store::StoredApiKey, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(params.tenant_id.as_str()).await?;
         let roles_json = serde_json::to_string(&params.roles)?;
         let expires_str = params.expires_at.map(format_ts).transpose()?;
         let created_str = format_ts(params.created_at)?;
@@ -463,14 +469,16 @@ impl PostgresStore {
         &self,
         key_hash_sha256: &str,
     ) -> Result<Option<crate::store::StoredApiKey>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
                     encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE key_hash_sha256 = $1",
         )
         .bind(key_hash_sha256)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_pg_api_key).transpose()
     }
 
@@ -478,14 +486,16 @@ impl PostgresStore {
         &self,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Vec<crate::store::StoredApiKey>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
                     encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys WHERE tenant_id = $1 ORDER BY created_at DESC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_pg_api_key).collect()
     }
 
@@ -495,7 +505,7 @@ impl PostgresStore {
         key_id: Uuid,
         revoked_at: OffsetDateTime,
     ) -> Result<crate::store::StoredApiKey, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let revoked_str = format_ts(revoked_at)?;
         let res = sqlx::query(
             "UPDATE api_keys SET revoked_at = COALESCE(revoked_at, $1)
@@ -509,7 +519,6 @@ impl PostgresStore {
         if res.rows_affected() == 0 {
             return Err(StateError::NotFound(format!("api_key {key_id}")));
         }
-        tx.commit().await?;
         let row = sqlx::query(
             "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
                     encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
@@ -517,8 +526,9 @@ impl PostgresStore {
         )
         .bind(key_id.to_string())
         .bind(tenant_id.as_str())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         row_to_pg_api_key(&row)
     }
 
@@ -528,7 +538,7 @@ impl PostgresStore {
         key_id: Uuid,
         name: &str,
     ) -> Result<crate::store::StoredApiKey, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let res = sqlx::query("UPDATE api_keys SET name = $1 WHERE key_id = $2 AND tenant_id = $3")
             .bind(name)
             .bind(key_id.to_string())
@@ -538,7 +548,6 @@ impl PostgresStore {
         if res.rows_affected() == 0 {
             return Err(StateError::NotFound(format!("api_key {key_id}")));
         }
-        tx.commit().await?;
         let row = sqlx::query(
             "SELECT key_id, tenant_id, name, project_id, key_prefix, key_suffix, key_hash_sha256,
                     encrypted_secret_blob, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
@@ -546,8 +555,9 @@ impl PostgresStore {
         )
         .bind(key_id.to_string())
         .bind(tenant_id.as_str())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         row_to_pg_api_key(&row)
     }
 
@@ -557,13 +567,15 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "UPDATE api_keys SET last_used_at = $1, total_requests = total_requests + 1 WHERE key_id = $2",
         )
         .bind(&now_str)
         .bind(key_id.to_string())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -573,12 +585,14 @@ impl PostgresStore {
         version: &str,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query("UPDATE agents SET tenant_id = $1 WHERE agent_id = $2 AND version = $3")
             .bind(tenant_id.as_str())
             .bind(agent_id.as_uuid().to_string())
             .bind(version)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -586,12 +600,14 @@ impl PostgresStore {
         &self,
         agent_id: AgentId,
     ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row: Option<String> = sqlx::query_scalar(
             "SELECT tenant_id FROM agents WHERE agent_id = $1 ORDER BY created_at DESC LIMIT 1",
         )
         .bind(agent_id.as_uuid().to_string())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.map(orbit_core::TenantId::new)
             .transpose()
             .map_err(StateError::Core)
@@ -619,11 +635,13 @@ impl PostgresStore {
         workflow_id: WorkflowId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query("UPDATE workflows SET tenant_id = $1 WHERE workflow_id = $2")
             .bind(tenant_id.as_str())
             .bind(workflow_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -631,10 +649,12 @@ impl PostgresStore {
         &self,
         workflow_id: WorkflowId,
     ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT tenant_id FROM workflows WHERE workflow_id = $1")
             .bind(workflow_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.map(|r| {
             let tid: String = r.try_get("tenant_id")?;
             orbit_core::TenantId::new(tid).map_err(StateError::Core)
@@ -647,11 +667,13 @@ impl PostgresStore {
         task_id: TaskId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query("UPDATE tasks SET tenant_id = $1 WHERE task_id = $2")
             .bind(tenant_id.as_str())
             .bind(task_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -659,11 +681,13 @@ impl PostgresStore {
         &self,
         task_id: TaskId,
     ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row: Option<String> =
             sqlx::query_scalar("SELECT tenant_id FROM tasks WHERE task_id = $1")
                 .bind(task_id.as_uuid().to_string())
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await?;
+        tx.commit().await?;
         row.map(orbit_core::TenantId::new)
             .transpose()
             .map_err(StateError::Core)
@@ -721,11 +745,13 @@ impl PostgresStore {
         plan_id: PlanId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query("UPDATE execution_plans SET tenant_id = $1 WHERE plan_id = $2")
             .bind(tenant_id.as_str())
             .bind(plan_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -733,10 +759,12 @@ impl PostgresStore {
         &self,
         plan_id: PlanId,
     ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT tenant_id FROM execution_plans WHERE plan_id = $1")
             .bind(plan_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.map(|r| {
             let tid: String = r.try_get("tenant_id")?;
             orbit_core::TenantId::new(tid).map_err(StateError::Core)
@@ -749,11 +777,13 @@ impl PostgresStore {
         tool_id: ToolId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query("UPDATE tools SET tenant_id = $1 WHERE tool_id = $2")
             .bind(tenant_id.as_str())
             .bind(tool_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -761,10 +791,12 @@ impl PostgresStore {
         &self,
         tool_id: ToolId,
     ) -> Result<Option<orbit_core::TenantId>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT tenant_id FROM tools WHERE tool_id = $1")
             .bind(tool_id.as_uuid().to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.map(|r| {
             let tid: String = r.try_get("tenant_id")?;
             orbit_core::TenantId::new(tid).map_err(StateError::Core)
@@ -776,6 +808,7 @@ impl PostgresStore {
         &self,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Vec<ToolSpec>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT tool_id, name, kind, description, input_schema_json, pinned_definition_digest,
                     trust_level, side_effect_class, default_replay_policy, endpoint_url, root_dir,
@@ -783,8 +816,9 @@ impl PostgresStore {
              FROM tools WHERE tenant_id = $1 ORDER BY created_at DESC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_tool).collect()
     }
 
@@ -793,13 +827,26 @@ impl PostgresStore {
         tenant_id: &orbit_core::TenantId,
         params: RecordEventParams,
     ) -> Result<(), StateError> {
-        self.record_event(params).await?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let kind_str = serde_json::to_value(params.kind)?
+            .as_str()
+            .unwrap_or("task_state_changed")
+            .to_string();
         sqlx::query(
-            "UPDATE events SET tenant_id = $1 WHERE seq_id = (SELECT MAX(seq_id) FROM events)",
+            "INSERT INTO events (ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json, tenant_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
+        .bind(format_ts(params.ts)?)
+        .bind(params.workflow_id.as_uuid().to_string())
+        .bind(params.task_id.map(|t| t.as_uuid().to_string()))
+        .bind(params.attempt_epoch.map(|e| e.as_u64() as i64))
+        .bind(execution_mode_to_str(params.execution_mode))
+        .bind(kind_str)
+        .bind(serde_json::to_string(&params.detail)?)
         .bind(tenant_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -864,6 +911,7 @@ impl PostgresStore {
         task_id: Option<TaskId>,
         limit: u32,
     ) -> Result<Vec<EventRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT seq_id, ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json
              FROM events
@@ -879,8 +927,9 @@ impl PostgresStore {
         .bind(workflow_id.map(|w| w.as_uuid().to_string()))
         .bind(task_id.map(|t| t.as_uuid().to_string()))
         .bind(i64::from(limit))
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_event).collect()
     }
 
@@ -888,6 +937,7 @@ impl PostgresStore {
         &self,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<Vec<EffectRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT e.effect_id, e.task_id, e.attempt_epoch, e.capability_json, e.idempotency_key,
                     e.request_digest, e.status, e.receipt_ref_json, e.resolution_json, e.updated_at
@@ -897,8 +947,9 @@ impl PostgresStore {
              ORDER BY e.updated_at DESC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_effect).collect()
     }
 
@@ -993,7 +1044,6 @@ impl PostgresStore {
         .bind(&cutoff)
         .fetch_all(&mut *tx)
         .await?;
-        tx.commit().await?;
         let mut events = Vec::with_capacity(event_rows.len());
         for row in &event_rows {
             events.push(crate::analytics::RawEventRow {
@@ -1010,7 +1060,7 @@ impl PostgresStore {
                     COALESCE(SUM((input_tokens + output_tokens) * hit_count), 0)::BIGINT AS saved_tokens \
              FROM llm_response_cache",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         let cache_saved_nano_usd = cache_row.try_get::<i64, _>("saved_cost")?.max(0) as u64;
         let cache_saved_tokens = cache_row.try_get::<i64, _>("saved_tokens")?.max(0) as u64;
@@ -1021,8 +1071,9 @@ impl PostgresStore {
              WHERE t.tenant_id = $1",
         )
         .bind(tenant_id.as_str())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         let context_offloaded_bytes = ctx_row.try_get::<i64, _>("omitted")?.max(0) as u64;
 
         Ok(crate::analytics::build_analytics_timeseries(

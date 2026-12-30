@@ -1280,3 +1280,383 @@ async fn sqlite_shared_state_tenant_isolation_and_atomic_tenant_event() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn conformance_postgres_rls_nobypass() {
+    let Ok(admin_url) = std::env::var("ORBIT_TEST_POSTGRES_URL") else {
+        println!("SKIPPED conformance_postgres_rls_nobypass: ORBIT_TEST_POSTGRES_URL is not set");
+        return;
+    };
+
+    // 1. Run migrations using admin/CI connection and idempotently create NOBYPASSRLS role.
+    let admin_store = PostgresStore::connect(PostgresConfig::from_url(admin_url.clone()))
+        .await
+        .expect("admin connect to postgres");
+
+    let app_pass = "orbit_rls_app_ci_pw";
+    sqlx::query(
+        "DO $$
+         BEGIN
+           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orbit_rls_app') THEN
+             CREATE ROLE orbit_rls_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'orbit_rls_app_ci_pw';
+           ELSE
+             ALTER ROLE orbit_rls_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD 'orbit_rls_app_ci_pw';
+           END IF;
+         END $$;",
+    )
+    .execute(admin_store.pool())
+    .await
+    .expect("create orbit_rls_app role");
+    sqlx::query("GRANT USAGE ON SCHEMA public TO orbit_rls_app")
+        .execute(admin_store.pool())
+        .await
+        .expect("grant schema usage");
+    sqlx::query(
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO orbit_rls_app",
+    )
+    .execute(admin_store.pool())
+    .await
+    .expect("grant table privileges");
+    sqlx::query("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO orbit_rls_app")
+        .execute(admin_store.pool())
+        .await
+        .expect("grant sequence privileges");
+
+    // 2. Build NOBYPASSRLS DSN from ORBIT_TEST_POSTGRES_URL.
+    let (scheme, rest) = admin_url
+        .split_once("://")
+        .expect("valid postgres url scheme");
+    let (_, host_and_db) = rest
+        .rsplit_once('@')
+        .expect("postgres url must contain credentials");
+    let rls_url = format!("{scheme}://orbit_rls_app:{app_pass}@{host_and_db}");
+
+    let rls_cfg = PostgresConfig::from_url(rls_url);
+    let rls_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect(&rls_cfg.url)
+        .await
+        .expect("connect raw pool as orbit_rls_app");
+    let rls_store = Arc::new(
+        PostgresStore::connect(rls_cfg)
+            .await
+            .expect("connect PostgresStore as orbit_rls_app"),
+    );
+
+    let now = OffsetDateTime::now_utc();
+    let suffix = &Uuid::new_v4().simple().to_string()[..8];
+    let tenant_a = TenantId::new(format!("rls_a_{suffix}")).unwrap();
+    let tenant_b = TenantId::new(format!("rls_b_{suffix}")).unwrap();
+
+    // 3a. Tenant A creates/reads/updates across RLS-protected tables under NOBYPASSRLS.
+    for (tid, name) in [(&tenant_a, "RLS Tenant A"), (&tenant_b, "RLS Tenant B")] {
+        rls_store
+            .create_tenant(&orbit_core::TenantRecord {
+                tenant_id: tid.clone(),
+                display_name: name.to_string(),
+                status: orbit_core::TenantStatus::Active,
+                quota: orbit_core::TenantQuota::default(),
+                created_at: now,
+            })
+            .await
+            .expect("create tenant under NOBYPASSRLS");
+    }
+
+    let agent_id = AgentId::from_uuid(Uuid::new_v4());
+    let agent = AgentSpec {
+        agent_id,
+        version: "1.0.0".to_string(),
+        name: "rls-agent".to_string(),
+        runtime: "mock".to_string(),
+        entrypoint: "mock.py".to_string(),
+        capability_ceiling: CapabilitySet::new(),
+        default_budget: BudgetLimits::default(),
+        checkpoint_schema_version: 1,
+        status: AgentStatus::Active,
+        created_at: now,
+    };
+    rls_store.register_agent(&agent).await.unwrap();
+    rls_store
+        .set_agent_tenant(agent_id, "1.0.0", &tenant_a)
+        .await
+        .unwrap();
+
+    let wf_a = WorkflowId::from_uuid(Uuid::new_v4());
+    let task_a = TaskId::from_uuid(Uuid::new_v4());
+    rls_store
+        .ensure_workflow(wf_a, &BudgetLimits::default(), now)
+        .await
+        .unwrap();
+    rls_store
+        .set_workflow_tenant(wf_a, &tenant_a)
+        .await
+        .unwrap();
+
+    rls_store
+        .submit_task(SubmitTaskParams {
+            task_id: task_a,
+            workflow_id: wf_a,
+            agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "normal".to_string(),
+            idempotency_key: IdempotencyKey::new(format!("rls-k-{suffix}")).unwrap(),
+            request_digest: ContentDigest::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
+            input_json: json!({ "tenant": "a" }),
+            requested_caps: CapabilitySet::new(),
+            budget_limits: BudgetLimits::default(),
+            deadline_at: None,
+            required_tags: Vec::new(),
+            now,
+        })
+        .await
+        .expect("submit_task under NOBYPASSRLS");
+    rls_store.set_task_tenant(task_a, &tenant_a).await.unwrap();
+    let a_tasks = rls_store
+        .list_tasks_for_tenant(&tenant_a, None, 20)
+        .await
+        .unwrap();
+    assert_eq!(a_tasks.len(), 1);
+    assert!(rls_store
+        .list_tasks_for_tenant(&tenant_b, None, 20)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Shared state
+    let caller = StateCallerContext {
+        task_id: Some(task_a),
+        attempt_epoch: Some(AttemptEpoch::new(0)),
+        principals: vec!["rls-owner".to_string()],
+    };
+    rls_store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::SharedProject,
+            scope_id: format!("rls_ns_{suffix}"),
+            key: "cfg".to_string(),
+            value: json!({ "secret": "alpha" }),
+            expected_version: 0,
+            conflict_policy: Some(ConflictPolicy::RejectStale),
+            acl: Some(StateAcl {
+                owner: "rls-owner".to_string(),
+                readers: vec!["*".to_string()],
+                writers: vec!["*".to_string()],
+            }),
+            base_value: None,
+            ttl_seconds: None,
+            summary: Some("alpha config".to_string()),
+            tags: Vec::new(),
+            embedding: None,
+            embedding_model: None,
+            tenant_id: Some(tenant_a.clone()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .expect("write_shared_state under NOBYPASSRLS");
+    assert!(rls_store
+        .read_shared_state(ReadStateParams {
+            scope: StateScope::SharedProject,
+            scope_id: format!("rls_ns_{suffix}"),
+            key: "cfg".to_string(),
+            tenant_id: Some(tenant_b.clone()),
+            caller: caller.clone(),
+            now,
+        })
+        .await
+        .unwrap()
+        .is_none());
+
+    // Tenant events
+    rls_store
+        .record_tenant_event(
+            &tenant_a,
+            orbit_state::RecordEventParams {
+                ts: now,
+                workflow_id: wf_a,
+                task_id: Some(task_a),
+                attempt_epoch: Some(AttemptEpoch::new(0)),
+                execution_mode: orbit_core::ExecutionMode::Live,
+                kind: orbit_core::EventKind::TenantCreated,
+                detail: json!({ "rls": true }),
+            },
+        )
+        .await
+        .expect("record_tenant_event under NOBYPASSRLS");
+    assert_eq!(
+        rls_store
+            .export_audit_events(&tenant_a, None, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(rls_store
+        .export_audit_events(&tenant_b, None, 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Plans
+    let plan_id = orbit_core::PlanId::from_uuid(Uuid::new_v4());
+    let plan = orbit_core::ExecutionPlan {
+        plan_id,
+        workflow_id: wf_a,
+        goal: "rls check".to_string(),
+        plan_version: 1,
+        schema_version: 1,
+        planner_model_id: "mock".to_string(),
+        tasks: Vec::new(),
+        failure_policy: orbit_core::DagFailurePolicy::FailFast,
+        supervision_policy: orbit_core::SupervisionPolicy::default(),
+        status: orbit_core::PlanStatus::Draft,
+        replan_count: 0,
+        rejection_reason: None,
+        created_at: now,
+    };
+    rls_store
+        .save_execution_plan(orbit_state::SaveExecutionPlanParams {
+            plan,
+            planner_config: orbit_core::PlannerConfig::default(),
+            capability_ceiling: Vec::new(),
+            now,
+        })
+        .await
+        .expect("save_execution_plan under NOBYPASSRLS");
+    rls_store.set_plan_tenant(plan_id, &tenant_a).await.unwrap();
+    assert_eq!(
+        rls_store
+            .list_execution_plans_for_tenant(&tenant_a)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(rls_store
+        .list_execution_plans_for_tenant(&tenant_b)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // API keys
+    let key_id = Uuid::new_v4();
+    rls_store
+        .create_api_key(orbit_state::CreateApiKeyParams {
+            key_id,
+            tenant_id: tenant_a.clone(),
+            name: "rls-key".to_string(),
+            project_id: None,
+            key_prefix: "orb_ws_rls".to_string(),
+            key_suffix: Some("1234".to_string()),
+            key_hash_sha256: format!("hash_rls_{suffix}"),
+            encrypted_secret_blob: None,
+            roles: vec![orbit_core::Role::Operator],
+            expires_at: None,
+            created_at: now,
+        })
+        .await
+        .expect("create_api_key under NOBYPASSRLS");
+    assert_eq!(rls_store.list_api_keys(&tenant_a).await.unwrap().len(), 1);
+    assert!(rls_store.list_api_keys(&tenant_b).await.unwrap().is_empty());
+
+    // Provider keys & credit accounts
+    rls_store
+        .upsert_tenant_provider_key(&tenant_a, "openai", "sk-...rls", "nonce", "cipher", 1, now)
+        .await
+        .expect("upsert_tenant_provider_key under NOBYPASSRLS");
+    assert_eq!(
+        rls_store
+            .list_tenant_provider_keys(&tenant_a)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(rls_store
+        .list_tenant_provider_keys(&tenant_b)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let acct_a = rls_store
+        .get_or_create_credit_account(&tenant_a, true, now)
+        .await
+        .expect("get_or_create_credit_account under NOBYPASSRLS");
+    assert_eq!(acct_a.tenant_id, tenant_a);
+
+    // Webhook deliveries
+    rls_store
+        .record_payment_webhook_delivery(&orbit_core::PaymentWebhookDelivery {
+            delivery_id: format!("wh_rls_{suffix}"),
+            provider: orbit_core::PaymentProvider::Dodo,
+            event_type: "payment.succeeded".to_string(),
+            external_payment_id: format!("pay_rls_{suffix}"),
+            external_ref: format!("dodo:rls_{suffix}"),
+            tenant_id: Some(tenant_a.to_string()),
+            currency: "USD".to_string(),
+            amount_minor_units: 1000,
+            computed_nano_usd: 10_000_000_000,
+            signature_verified: true,
+            status: orbit_core::WebhookDeliveryStatus::Credited,
+            error_message: None,
+            payload_sanitized_json: json!({ "ok": true }),
+            replay_count: 0,
+            last_replayed_at: None,
+            created_at: now,
+        })
+        .await
+        .expect("record_payment_webhook_delivery under NOBYPASSRLS");
+
+    // 3b. Direct raw query as orbit_rls_app WITHOUT orbit.current_tenant / orbit.bypass_rls MUST return 0 rows!
+    for (table, sql) in [
+        ("tasks", "SELECT COUNT(*) FROM tasks"),
+        ("shared_state", "SELECT COUNT(*) FROM shared_state"),
+        ("api_keys", "SELECT COUNT(*) FROM api_keys"),
+        (
+            "payment_webhook_deliveries",
+            "SELECT COUNT(*) FROM payment_webhook_deliveries",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql)
+            .fetch_one(&rls_pool)
+            .await
+            .unwrap_or_else(|e| panic!("raw count on {table} failed: {e}"));
+        assert_eq!(
+            count, 0,
+            "FORCE ROW LEVEL SECURITY leak: raw query on {table} returned {count} rows without tenant/bypass context"
+        );
+    }
+
+    // 3c. Tenant B context cannot read or mutate Tenant A's rows.
+    let mut tb_tx = rls_pool.begin().await.unwrap();
+    sqlx::query("SELECT set_config('orbit.current_tenant', $1, true)")
+        .bind(tenant_b.as_str())
+        .execute(&mut *tb_tx)
+        .await
+        .unwrap();
+    for (table, sql) in [
+        ("tasks", "SELECT COUNT(*) FROM tasks"),
+        ("shared_state", "SELECT COUNT(*) FROM shared_state"),
+        ("api_keys", "SELECT COUNT(*) FROM api_keys"),
+        (
+            "payment_webhook_deliveries",
+            "SELECT COUNT(*) FROM payment_webhook_deliveries",
+        ),
+    ] {
+        let count: i64 = sqlx::query_scalar(sql)
+            .fetch_one(&mut *tb_tx)
+            .await
+            .unwrap();
+        assert_eq!(count, 0, "tenant_b leaked rows from {table}");
+    }
+    let mutated = sqlx::query("UPDATE tasks SET status = 'cancelled' WHERE task_id = $1")
+        .bind(task_a.as_uuid().to_string())
+        .execute(&mut *tb_tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        mutated.rows_affected(),
+        0,
+        "tenant_b must not mutate tenant_a task"
+    );
+    tb_tx.commit().await.unwrap();
+}

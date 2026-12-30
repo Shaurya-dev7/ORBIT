@@ -72,7 +72,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<StoredProviderKeyMeta, StateError> {
         let now_str = format_ts(now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let existing_id: Option<String> = sqlx::query_scalar(
             "SELECT key_id FROM tenant_provider_keys
              WHERE tenant_id = $1 AND provider = $2
@@ -164,6 +164,7 @@ impl PostgresStore {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Vec<StoredProviderKeyMeta>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT key_id, tenant_id, name, provider, key_hint, key_version, priority_rank,
                     enabled, role_tags_json, starting_balance_nano_usd,
@@ -175,8 +176,9 @@ impl PostgresStore {
              ORDER BY priority_rank ASC, created_at ASC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         rows.iter().map(row_to_pg_provider_key_meta).collect()
     }
@@ -186,6 +188,7 @@ impl PostgresStore {
         tenant_id: &TenantId,
         provider: &str,
     ) -> Result<Option<StoredProviderKeyEncrypted>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let row = sqlx::query(
             "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
                     key_version, priority_rank, enabled, role_tags_json,
@@ -198,8 +201,9 @@ impl PostgresStore {
         )
         .bind(tenant_id.as_str())
         .bind(provider)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         row.as_ref()
             .map(row_to_pg_provider_key_encrypted)
@@ -211,12 +215,14 @@ impl PostgresStore {
         tenant_id: &TenantId,
         provider: &str,
     ) -> Result<bool, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let res =
             sqlx::query("DELETE FROM tenant_provider_keys WHERE tenant_id = $1 AND provider = $2")
                 .bind(tenant_id.as_str())
                 .bind(provider)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -227,6 +233,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<TenantCreditAccount, StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query(
             "INSERT INTO tenant_credit_accounts (
                 tenant_id, balance_nano_usd, lifetime_credited_nano_usd, lifetime_debited_nano_usd,
@@ -239,13 +246,14 @@ impl PostgresStore {
         .bind(DEFAULT_CREDIT_GRACE_HOURS as i32)
         .bind(default_enforced)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
         let row = sqlx::query("SELECT * FROM tenant_credit_accounts WHERE tenant_id = $1")
             .bind(tenant_id.as_str())
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *tx)
             .await?;
+        tx.commit().await?;
         row_to_pg_credit_account(&row)
     }
 
@@ -635,13 +643,15 @@ impl PostgresStore {
         tenant_id: &TenantId,
         limit: usize,
     ) -> Result<Vec<CreditLedgerEntry>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT * FROM tenant_credit_ledger WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT $2",
         )
         .bind(tenant_id.as_str())
         .bind(limit.clamp(1, 200) as i64)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         rows.iter().map(row_to_pg_ledger_entry).collect()
     }
@@ -652,6 +662,7 @@ impl PostgresStore {
     ) -> Result<TenantGuardrailPolicy, StateError> {
         let json_str = serde_json::to_string(policy)?;
         let now_str = format_ts(policy.updated_at)?;
+        let mut tx = self.begin_tenant_tx(policy.tenant_id.as_str()).await?;
         sqlx::query(
             "INSERT INTO tenant_guardrails (tenant_id, policy_json, updated_at)
              VALUES ($1, $2, $3)
@@ -662,8 +673,9 @@ impl PostgresStore {
         .bind(policy.tenant_id.as_str())
         .bind(&json_str)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(policy.clone())
     }
 
@@ -671,10 +683,12 @@ impl PostgresStore {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Option<TenantGuardrailPolicy>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let row = sqlx::query("SELECT policy_json FROM tenant_guardrails WHERE tenant_id = $1")
             .bind(tenant_id.as_str())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.map(|r| {
             let s: String = r.try_get("policy_json")?;
             serde_json::from_str(&s).map_err(StateError::Serialization)
@@ -686,10 +700,12 @@ impl PostgresStore {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Option<orbit_core::TenantProfile>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let row = sqlx::query("SELECT profile_json FROM tenant_profiles WHERE tenant_id = $1")
             .bind(tenant_id.as_str())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         row.map(|r| {
             let s: String = r.try_get("profile_json")?;
             serde_json::from_str(&s).map_err(StateError::Serialization)
@@ -704,6 +720,7 @@ impl PostgresStore {
         profile.validate().map_err(StateError::Core)?;
         let json_str = serde_json::to_string(profile)?;
         let now_str = format_ts(profile.updated_at)?;
+        let mut tx = self.begin_tenant_tx(profile.tenant_id.as_str()).await?;
         sqlx::query(
             "INSERT INTO tenant_profiles (
                  tenant_id, account_type, workspace_name, organization_name,
@@ -724,8 +741,9 @@ impl PostgresStore {
         .bind(profile.onboarding_completed)
         .bind(&json_str)
         .bind(&now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(profile.clone())
     }
 
@@ -748,13 +766,15 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<u64, StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let res = sqlx::query(
             "UPDATE api_keys SET revoked_at = $1 WHERE tenant_id = $2 AND revoked_at IS NULL",
         )
         .bind(&now_str)
         .bind(tenant_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(res.rows_affected())
     }
 
@@ -770,6 +790,7 @@ impl PostgresStore {
         if !reset_zero {
             return Ok(());
         }
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         sqlx::query(
             "UPDATE tenant_alert_watermarks
              SET warned_zero_balance = FALSE,
@@ -780,8 +801,9 @@ impl PostgresStore {
         .bind(reset_low)
         .bind(&now_str)
         .bind(tenant_id.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -791,7 +813,7 @@ impl PostgresStore {
         limit: u32,
         now: OffsetDateTime,
     ) -> Result<Vec<LowBalanceAlertCandidate>, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let now_str = format_ts(now)?;
         let cap = i64::from(limit.clamp(1, 200));
 
@@ -999,6 +1021,7 @@ impl PostgresStore {
         email: &str,
     ) -> Result<Vec<TenantMemberRecord>, StateError> {
         let norm = email.trim().to_ascii_lowercase();
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT member_id, tenant_id, email, role, status, invited_by_email, joined_at
              FROM tenant_members
@@ -1006,8 +1029,9 @@ impl PostgresStore {
              ORDER BY joined_at ASC",
         )
         .bind(&norm)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
@@ -1115,7 +1139,7 @@ impl PostgresStore {
         accepting_email: &str,
         now: OffsetDateTime,
     ) -> Result<TenantMemberRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT invite_id, tenant_id, email, role, token_sha256, status,
                     invited_by_email, expires_at, accepted_at, created_at
@@ -1252,7 +1276,7 @@ impl PostgresStore {
     ) -> Result<StoredProviderKeyMeta, StateError> {
         let now_str = format_ts(params.now)?;
         let role_tags_json = serde_json::to_string(&params.role_tags)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(params.tenant_id.as_str()).await?;
         let count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM tenant_provider_keys WHERE tenant_id = $1")
                 .bind(params.tenant_id.as_str())
@@ -1334,7 +1358,7 @@ impl PostgresStore {
         params: UpdateNamedProviderKeyParams,
     ) -> Result<StoredProviderKeyMeta, StateError> {
         let now_str = format_ts(params.now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(params.tenant_id.as_str()).await?;
         let row = sqlx::query(
             "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
                     key_version, priority_rank, enabled, role_tags_json,
@@ -1458,12 +1482,14 @@ impl PostgresStore {
         tenant_id: &TenantId,
         key_id: &str,
     ) -> Result<bool, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let res =
             sqlx::query("DELETE FROM tenant_provider_keys WHERE key_id = $1 AND tenant_id = $2")
                 .bind(key_id)
                 .bind(tenant_id.as_str())
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
+        tx.commit().await?;
         Ok(res.rows_affected() > 0)
     }
 
@@ -1474,7 +1500,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<Vec<StoredProviderKeyMeta>, StateError> {
         let now_str = format_ts(now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         for (idx, kid) in ordered_key_ids.iter().enumerate() {
             let res = sqlx::query(
                 "UPDATE tenant_provider_keys SET priority_rank = $1, updated_at = $2
@@ -1501,6 +1527,7 @@ impl PostgresStore {
         tenant_id: &TenantId,
         key_id: &str,
     ) -> Result<Option<StoredProviderKeyEncrypted>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let row = sqlx::query(
             "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
                     key_version, priority_rank, enabled, role_tags_json,
@@ -1511,8 +1538,9 @@ impl PostgresStore {
         )
         .bind(tenant_id.as_str())
         .bind(key_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref()
             .map(row_to_pg_provider_key_encrypted)
             .transpose()
@@ -1522,6 +1550,7 @@ impl PostgresStore {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Vec<StoredProviderKeyEncrypted>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT key_id, tenant_id, name, provider, key_hint, nonce_b64, ciphertext_b64,
                     key_version, priority_rank, enabled, role_tags_json,
@@ -1532,8 +1561,9 @@ impl PostgresStore {
              ORDER BY priority_rank ASC, created_at ASC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_pg_provider_key_encrypted).collect()
     }
 
@@ -1612,6 +1642,7 @@ impl PostgresStore {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Vec<ProjectRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
                     daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
@@ -1622,8 +1653,9 @@ impl PostgresStore {
              ORDER BY created_at ASC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_pg_project_record).collect()
     }
 
@@ -1632,6 +1664,7 @@ impl PostgresStore {
         tenant_id: &TenantId,
         project_ref: &str,
     ) -> Result<Option<ProjectRecord>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let row = sqlx::query(
             "SELECT project_id, tenant_id, slug, name, description, daily_budget_nano_usd,
                     daily_spent_nano_usd, budget_day_utc, protection_enabled, pii_preset_override,
@@ -1643,8 +1676,9 @@ impl PostgresStore {
         )
         .bind(tenant_id.as_str())
         .bind(project_ref.trim())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_pg_project_record).transpose()
     }
 

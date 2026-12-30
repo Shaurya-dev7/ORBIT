@@ -43,7 +43,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run Postgres unit tests
         run: cargo test -p orbit-state --test postgres_unit -- --nocapture
-      - name: Run Postgres StateStore conformance + LISTEN/NOTIFY + SKIP LOCKED race
+      - name: Run Postgres StateStore conformance + LISTEN/NOTIFY + SKIP LOCKED race + NOBYPASSRLS
         run: cargo test -p orbit-state --test store_conformance conformance_postgres -- --nocapture
       - name: Run Postgres RLS & multi-tenancy auth tests
         run: cargo test -p orbit-api --test multitenancy_auth_e2e -- --nocapture
