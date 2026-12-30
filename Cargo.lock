@@ -2411,7 +2411,7 @@ version = "1.0.0"
 dependencies = [
  "argon2",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "getrandom 0.3.4",
  "hex",
  "http-body-util",
@@ -2473,7 +2473,7 @@ name = "orbit-core"
 version = "1.0.0"
 dependencies = [
  "aes-gcm",
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "proptest",
  "serde",
@@ -2488,7 +2488,7 @@ name = "orbit-gateway"
 version = "1.0.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "hex",
  "orbit-core",
