@@ -1706,6 +1706,17 @@ impl StateStore for SqliteStore {
         self.ensure_workflow_impl(workflow_id, limits, now).await
     }
 
+    async fn ensure_workflow_for_tenant(
+        &self,
+        workflow_id: WorkflowId,
+        tenant_id: &orbit_core::TenantId,
+        limits: &BudgetLimits,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::TenantId, StateError> {
+        self.ensure_workflow_for_tenant_impl(workflow_id, tenant_id, limits, now)
+            .await
+    }
+
     async fn submit_task(&self, params: SubmitTaskParams) -> Result<StoredTask, StateError> {
         self.submit_task_impl(params).await
     }

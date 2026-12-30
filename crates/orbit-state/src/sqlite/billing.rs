@@ -15,7 +15,7 @@ impl SqliteStore {
         &self,
         order: &CheckoutOrderRecord,
     ) -> Result<CheckoutOrderRecord, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let created_at = fmt_ts(order.created_at)?;
         let updated_at = fmt_ts(order.updated_at)?;
         sqlx::query(
@@ -90,7 +90,7 @@ impl SqliteStore {
         external_payment_id: Option<&str>,
         now: OffsetDateTime,
     ) -> Result<CheckoutOrderRecord, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let updated_at = fmt_ts(now)?;
         let res = sqlx::query(
             r#"
@@ -122,7 +122,7 @@ impl SqliteStore {
         &self,
         params: IssueInvoiceParams,
     ) -> Result<(BillingInvoiceRecord, bool), StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         if let Some(row) =
             sqlx::query("SELECT invoice_json FROM billing_invoices WHERE external_ref = ?1 LIMIT 1")

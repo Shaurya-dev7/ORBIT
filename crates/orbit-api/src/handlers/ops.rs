@@ -1053,16 +1053,12 @@ pub async fn simulate_demo(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    state
+    let wf_owner = state
         .store
-        .ensure_workflow(wf_id, &BudgetLimits::default(), now)
+        .ensure_workflow_for_tenant(wf_id, &principal.tenant_id, &BudgetLimits::default(), now)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-    state
-        .store
-        .set_workflow_tenant(wf_id, &principal.tenant_id)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(&state, &principal, Some(wf_owner), rid)?;
 
     let specs = [
         (

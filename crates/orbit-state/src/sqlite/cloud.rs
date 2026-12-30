@@ -257,7 +257,7 @@ impl SqliteStore {
         now: OffsetDateTime,
     ) -> Result<CreditTopupResult, StateError> {
         let now_str = fmt_ts(now)?;
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         sqlx::query(
             "INSERT INTO tenant_credit_accounts (
@@ -393,7 +393,7 @@ impl SqliteStore {
         description: &str,
         now: OffsetDateTime,
     ) -> Result<CreditDebitResult, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let acc_opt = sqlx::query("SELECT * FROM tenant_credit_accounts WHERE tenant_id = ?1")
             .bind(tenant_id.as_str())
             .fetch_optional(&mut *tx)
@@ -517,7 +517,7 @@ impl SqliteStore {
         is_inflight: bool,
         now: OffsetDateTime,
     ) -> Result<CreditDebitIdempotentResult, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let now_str = fmt_ts(now)?;
 
         sqlx::query(
@@ -782,7 +782,7 @@ impl SqliteStore {
         limit: u32,
         now: OffsetDateTime,
     ) -> Result<Vec<LowBalanceAlertCandidate>, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let now_str = fmt_ts(now)?;
         let cap = i64::from(limit.clamp(1, 200));
 
@@ -942,7 +942,7 @@ impl SqliteStore {
         tenant_id: &TenantId,
         member_id: &str,
     ) -> Result<bool, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let target = sqlx::query(
             "SELECT role, status FROM tenant_members WHERE tenant_id = ?1 AND member_id = ?2",
         )
@@ -1096,7 +1096,7 @@ impl SqliteStore {
         accepting_email: &str,
         now: OffsetDateTime,
     ) -> Result<TenantMemberRecord, StateError> {
-        let mut tx = self.writer_pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let row = sqlx::query(
             "SELECT invite_id, tenant_id, email, role, token_sha256, status,
                     invited_by_email, expires_at, accepted_at, created_at

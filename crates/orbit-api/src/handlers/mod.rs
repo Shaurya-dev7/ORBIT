@@ -502,7 +502,7 @@ pub(super) fn caller_action(
     }
 }
 
-fn enforce_resource_tenant_owner(
+pub(super) fn enforce_resource_tenant_owner(
     state: &AppState,
     principal: &AuthPrincipal,
     owner: Option<TenantId>,

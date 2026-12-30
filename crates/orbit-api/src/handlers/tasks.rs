@@ -244,12 +244,39 @@ pub async fn submit_task(
         }
     };
 
-    if let Err(e) = state
+    let wf_owner = match state
         .store
-        .ensure_workflow(req.workflow_id, &BudgetLimits::default(), now)
+        .ensure_workflow_for_tenant(
+            req.workflow_id,
+            &principal.tenant_id,
+            &BudgetLimits::default(),
+            now,
+        )
         .await
     {
-        return Err(refund_submit_credit(e).await);
+        Ok(owner) => owner,
+        Err(e) => return Err(refund_submit_credit(e).await),
+    };
+    if let Err(err) = enforce_resource_tenant_owner(&state, &principal, Some(wf_owner), rid) {
+        if let Some(ref entry) = credit_debit.entry {
+            let charged = entry.amount_nano_usd.abs();
+            if charged > 0 {
+                let refund_ref = format!("refund:submit_task:{refund_ref_id}");
+                let _ = state
+                    .store
+                    .credit_tenant_balance_idempotent(
+                        &principal.tenant_id,
+                        orbit_core::CreditLedgerKind::Refund,
+                        charged,
+                        Some(&refund_ref),
+                        "Refund failed POST /v1/tasks",
+                        None,
+                        now,
+                    )
+                    .await;
+            }
+        }
+        return Err(err);
     }
 
     if let Some(policy) = req.supervision_policy {
@@ -326,13 +353,6 @@ pub async fn submit_task(
         state.supervisor.notify_work();
     }
     if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
-        if let Err(e) = state
-            .store
-            .set_workflow_tenant(stored.record.workflow_id, &principal.tenant_id)
-            .await
-        {
-            return Err(refund_submit_credit(e).await);
-        }
         if let Err(e) = state
             .store
             .set_task_tenant(stored.record.id, &principal.tenant_id)
@@ -879,6 +899,18 @@ pub async fn submit_dag(
         });
     }
 
+    let wf_owner = state
+        .store
+        .ensure_workflow_for_tenant(
+            req.workflow_id,
+            &principal.tenant_id,
+            &BudgetLimits::default(),
+            now,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    enforce_resource_tenant_owner(&state, &principal, Some(wf_owner), rid)?;
+
     let res = state
         .store
         .submit_dag(SubmitDagParams {
@@ -891,11 +923,6 @@ pub async fn submit_dag(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
 
-    state
-        .store
-        .set_workflow_tenant(req.workflow_id, &principal.tenant_id)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
     for tid in res.task_ids_by_node.values() {
         state
             .store

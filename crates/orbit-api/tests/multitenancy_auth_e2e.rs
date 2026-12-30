@@ -452,3 +452,125 @@ async fn oidc_jwt_validation_and_tamper_evident_audit_export() {
     let tampered = compute_audit_bundle_digest(&tampered_jsonl);
     assert_ne!(tampered.as_str(), reported_digest);
 }
+
+#[tokio::test]
+async fn concurrent_submit_tasks_shared_new_workflow_same_tenant_and_cross_tenant_blocked() {
+    let (base, store, _dir) = spawn_test_server(AuthConfig {
+        mode: AuthMode::ApiKey,
+        oidc: OidcConfig::default(),
+        worker_secret: None,
+    })
+    .await;
+    let now = OffsetDateTime::now_utc();
+
+    let tenant_a = TenantId::new("u_fanout_a").unwrap();
+    let tenant_b = TenantId::new("u_fanout_b").unwrap();
+    for tid in [&tenant_a, &tenant_b] {
+        store
+            .create_tenant(&TenantRecord {
+                tenant_id: tid.clone(),
+                display_name: tid.to_string(),
+                status: TenantStatus::Active,
+                quota: Default::default(),
+                created_at: now,
+            })
+            .await
+            .unwrap();
+    }
+
+    let (key_a, prefix_a, hash_a) = orbit_api::auth::generate_orbit_api_key();
+    let (key_b, prefix_b, hash_b) = orbit_api::auth::generate_orbit_api_key();
+    for (tid, prefix, hash, name) in [
+        (&tenant_a, prefix_a, hash_a, "key-a"),
+        (&tenant_b, prefix_b, hash_b, "key-b"),
+    ] {
+        store
+            .create_api_key(CreateApiKeyParams {
+                key_id: Uuid::new_v4(),
+                tenant_id: tid.clone(),
+                name: name.into(),
+                project_id: None,
+                key_prefix: prefix,
+                key_suffix: None,
+                encrypted_secret_blob: None,
+                key_hash_sha256: hash,
+                roles: vec![Role::Admin],
+                expires_at: None,
+                created_at: now,
+            })
+            .await
+            .unwrap();
+    }
+
+    let agent_a = Uuid::new_v4();
+    let agent_b = Uuid::new_v4();
+    for (aid, key) in [(agent_a, &key_a), (agent_b, &key_b)] {
+        let (st, _) = http_req(
+            Method::POST,
+            &format!("{base}/v1/agents"),
+            Some(key),
+            Some(json!({
+                "agent_id": aid,
+                "version": "1.0.0",
+                "name": format!("agent-{aid}"),
+                "runtime": "mock",
+                "entrypoint": "mock:ok",
+                "capability_ceiling": [],
+                "default_budget": { "max_cost_nano_usd": 1_000_000 },
+                "checkpoint_schema_version": 1
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
+    // 25 concurrent POST /v1/tasks sharing one brand-new workflow_id from tenant u_fanout_a
+    let shared_wf = Uuid::new_v4();
+    let mut set = tokio::task::JoinSet::new();
+    for idx in 0..25usize {
+        let url = format!("{base}/v1/tasks");
+        let bearer = key_a.clone();
+        set.spawn(async move {
+            http_req(
+                Method::POST,
+                &url,
+                Some(&bearer),
+                Some(json!({
+                    "workflow_id": shared_wf,
+                    "agent_id": agent_a,
+                    "agent_version": "1.0.0",
+                    "idempotency_key": format!("fanout-{idx}"),
+                    "input": { "idx": idx },
+                    "requested_capabilities": []
+                })),
+            )
+            .await
+        });
+    }
+
+    let mut statuses = Vec::with_capacity(25);
+    while let Some(res) = set.join_next().await {
+        let (st, body) = res.unwrap();
+        assert_eq!(st, StatusCode::CREATED, "unexpected status/body: {body}");
+        statuses.push(st);
+    }
+    assert_eq!(statuses.len(), 25);
+
+    // Cross-tenant access to that workflow_id from u_fanout_b MUST fail closed with 403 TENANT_ACCESS_DENIED
+    let (st_b, body_b) = http_req(
+        Method::POST,
+        &format!("{base}/v1/tasks"),
+        Some(&key_b),
+        Some(json!({
+            "workflow_id": shared_wf,
+            "agent_id": agent_b,
+            "agent_version": "1.0.0",
+            "idempotency_key": "fanout-cross-tenant",
+            "input": { "idx": 99 },
+            "requested_capabilities": []
+        })),
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::FORBIDDEN, "body: {body_b}");
+    assert_eq!(body_b["code"], "TENANT_ACCESS_DENIED");
+}

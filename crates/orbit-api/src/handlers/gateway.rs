@@ -83,14 +83,8 @@ async fn resolve_task_or_dropin_context(
     }
     let _ = state
         .store
-        .ensure_workflow(wf_id, &dropin_budget, now)
+        .ensure_workflow_for_tenant(wf_id, &principal.tenant_id, &dropin_budget, now)
         .await;
-    if tid_str != DEFAULT_TENANT_ID {
-        let _ = state
-            .store
-            .set_workflow_tenant(wf_id, &principal.tenant_id)
-            .await;
-    }
 
     let idem = orbit_core::IdempotencyKey::new(format!("dropin-carrier:{task_id}"))
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;

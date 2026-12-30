@@ -471,18 +471,12 @@ pub async fn run_goal_handler(
         .await;
 
     let wf_limits = req.budget_limits.unwrap_or_default();
-    state
+    let wf_owner = state
         .store
-        .ensure_workflow(workflow_id, &wf_limits, now)
+        .ensure_workflow_for_tenant(workflow_id, &principal.tenant_id, &wf_limits, now)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-    if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
-        state
-            .store
-            .set_workflow_tenant(workflow_id, &principal.tenant_id)
-            .await
-            .map_err(|e| ApiError::from_state(e, rid))?;
-    }
+    enforce_resource_tenant_owner(&state, &principal, Some(wf_owner), rid)?;
 
     match routing_decision {
         GoalRoutingDecision::SingleAgentFastPath {

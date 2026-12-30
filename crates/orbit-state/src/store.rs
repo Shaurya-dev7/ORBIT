@@ -439,6 +439,16 @@ pub trait StateStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<(), StateError>;
 
+    /// Atomically creates the workflow row owned by `tenant_id` if absent, or returns
+    /// the existing owning tenant ID without modifying ownership.
+    async fn ensure_workflow_for_tenant(
+        &self,
+        workflow_id: WorkflowId,
+        tenant_id: &TenantId,
+        limits: &BudgetLimits,
+        now: OffsetDateTime,
+    ) -> Result<TenantId, StateError>;
+
     async fn submit_task(&self, params: SubmitTaskParams) -> Result<StoredTask, StateError>;
 
     async fn create_replay_task(

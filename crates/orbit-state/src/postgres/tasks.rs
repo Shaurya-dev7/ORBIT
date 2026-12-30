@@ -99,6 +99,38 @@ impl PostgresStore {
         Ok(())
     }
 
+    pub(super) async fn ensure_workflow_for_tenant_impl(
+        &self,
+        workflow_id: WorkflowId,
+        tenant_id: &orbit_core::TenantId,
+        limits: &BudgetLimits,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::TenantId, StateError> {
+        limits.validate()?;
+        let wf_str = workflow_id.as_uuid().to_string();
+        let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
+        sqlx::query(
+            "INSERT INTO workflows (workflow_id, tenant_id, budget_limits_json, budget_usage_json, status, created_at, updated_at) \
+             VALUES ($1, $2, $3, $4, 'active', $5, $5) \
+             ON CONFLICT (workflow_id) DO NOTHING",
+        )
+        .bind(&wf_str)
+        .bind(tenant_id.as_str())
+        .bind(serde_json::to_string(limits)?)
+        .bind(serde_json::to_string(&BudgetDelta::default())?)
+        .bind(&now_str)
+        .execute(&mut *tx)
+        .await?;
+        let owner: String =
+            sqlx::query_scalar("SELECT tenant_id FROM workflows WHERE workflow_id = $1")
+                .bind(&wf_str)
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.commit().await?;
+        orbit_core::TenantId::new(owner).map_err(StateError::Core)
+    }
+
     pub(super) async fn submit_task_impl(
         &self,
         params: SubmitTaskParams,
