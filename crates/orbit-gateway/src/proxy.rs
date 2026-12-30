@@ -6487,25 +6487,44 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             };
                             match next_chunk {
                                 Ok(Some(bytes)) => {
-                                    let frames: Vec<bytes::Bytes> =
-                                        if let Some(ref mut tr) = anth_trans {
-                                            tr.push_chunk(&bytes)
-                                        } else {
-                                            secret_frame_buf.extend_from_slice(&bytes);
-                                            let mut assembled = Vec::new();
-                                            while let Some((end_idx, sep_len)) =
-                                                crate::streaming::find_sse_frame_boundary(
-                                                    &secret_frame_buf,
-                                                )
-                                            {
-                                                let end = end_idx + sep_len;
-                                                assembled.push(bytes::Bytes::copy_from_slice(
-                                                    &secret_frame_buf[..end],
-                                                ));
-                                                secret_frame_buf.drain(..end);
-                                            }
-                                            assembled
-                                        };
+                                    let frames: Vec<bytes::Bytes> = if let Some(ref mut tr) =
+                                        anth_trans
+                                    {
+                                        tr.push_chunk(&bytes)
+                                    } else {
+                                        if secret_frame_buf.len().saturating_add(bytes.len())
+                                            > crate::streaming::MAX_SSE_FRAME_BYTES
+                                        {
+                                            secret_frame_buf.clear();
+                                            stream_ok = false;
+                                            let _ = tx
+                                                .send(Err(GatewayError::Upstream {
+                                                    status: 502,
+                                                    message: "upstream SSE frame exceeded 4 MiB safety cap".to_string(),
+                                                    retryable: false,
+                                                }))
+                                                .await;
+                                            break;
+                                        }
+                                        let mut scan_offset =
+                                            secret_frame_buf.len().saturating_sub(3);
+                                        secret_frame_buf.extend_from_slice(&bytes);
+                                        let mut assembled = Vec::new();
+                                        while let Some((end_idx, sep_len)) =
+                                            crate::streaming::find_sse_frame_boundary_from(
+                                                &secret_frame_buf,
+                                                scan_offset,
+                                            )
+                                        {
+                                            let end = end_idx + sep_len;
+                                            assembled.push(bytes::Bytes::copy_from_slice(
+                                                &secret_frame_buf[..end],
+                                            ));
+                                            secret_frame_buf.drain(..end);
+                                            scan_offset = 0;
+                                        }
+                                        assembled
+                                    };
                                     for frame in frames {
                                         let redacted_bytes = {
                                             let s = String::from_utf8_lossy(&frame);

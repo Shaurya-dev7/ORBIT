@@ -50,16 +50,28 @@ impl SseTeeAccumulator {
 
     /// Feeds an incoming byte slice from the upstream SSE response body.
     pub fn push_chunk(&mut self, chunk: &[u8]) {
+        let _ = self.push_chunk_checked(chunk);
+    }
+
+    /// Feeds an incoming byte slice, returning `Err` if the buffered frame exceeds `MAX_SSE_FRAME_BYTES`.
+    pub fn push_chunk_checked(&mut self, chunk: &[u8]) -> Result<(), &'static str> {
         if chunk.is_empty() {
-            return;
+            return Ok(());
         }
+        if self.buf.len().saturating_add(chunk.len()) > MAX_SSE_FRAME_BYTES {
+            self.buf.clear();
+            return Err("SSE frame exceeded 4 MiB safety cap");
+        }
+        let mut scan_offset = self.buf.len().saturating_sub(3);
         self.buf.extend_from_slice(chunk);
-        while let Some((end_idx, sep_len)) = find_sse_frame_boundary(&self.buf) {
+        while let Some((end_idx, sep_len)) = find_sse_frame_boundary_from(&self.buf, scan_offset) {
             let frame_bytes = self.buf[..end_idx].to_vec();
             self.buf.drain(..end_idx + sep_len);
+            scan_offset = 0;
             let frame_str = String::from_utf8_lossy(&frame_bytes);
             self.ingest_frame(&frame_str);
         }
+        Ok(())
     }
 
     fn ingest_frame(&mut self, frame: &str) {
@@ -341,8 +353,15 @@ pub fn synthesize_openai_sse_frames(completion_json: &Value) -> Vec<Bytes> {
     frames
 }
 
+/// Hard cap for a single buffered SSE frame to prevent unbounded RAM growth on malformed streams.
+pub const MAX_SSE_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
 pub(crate) fn find_sse_frame_boundary(buf: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 0usize;
+    find_sse_frame_boundary_from(buf, 0)
+}
+
+pub(crate) fn find_sse_frame_boundary_from(buf: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut i = start.min(buf.len());
     while i + 1 < buf.len() {
         if buf[i] == b'\n' && buf[i + 1] == b'\n' {
             return Some((i, 2));
@@ -358,4 +377,23 @@ pub(crate) fn find_sse_frame_boundary(buf: &[u8]) -> Option<(usize, usize)> {
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod sse_buffer_tests {
+    use super::*;
+
+    #[test]
+    fn chunked_frame_reassembly_and_oversized_rejection() {
+        let mut acc = SseTeeAccumulator::new();
+        assert!(acc.push_chunk_checked(b"data: {\"id\":\"1\",").is_ok());
+        assert!(acc
+            .push_chunk_checked(b"\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+            .is_ok());
+        assert!(acc.has_any_output());
+
+        let oversized = vec![b'x'; MAX_SSE_FRAME_BYTES + 1];
+        assert!(acc.push_chunk_checked(&oversized).is_err());
+        assert!(acc.buf.is_empty());
+    }
 }

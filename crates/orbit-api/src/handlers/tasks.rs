@@ -323,6 +323,7 @@ pub async fn submit_task(
         {
             return Err(refund_submit_credit(e).await);
         }
+        state.supervisor.notify_work();
     }
     if principal.tenant_id.as_str() != DEFAULT_TENANT_ID {
         if let Err(e) = state

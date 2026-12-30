@@ -28,7 +28,7 @@ pub use proxy::{
     ProjectDispatchContext,
 };
 pub use shaper::{RateLimitConfig, RateLimitShaper};
-pub use streaming::{synthesize_openai_sse_frames, SseTeeAccumulator};
+pub use streaming::{synthesize_openai_sse_frames, SseTeeAccumulator, MAX_SSE_FRAME_BYTES};
 pub use tool_gateway::{
     compute_tool_definition_digest, ToolGateway, ToolGatewayConfig, ToolInvokeInput,
 };

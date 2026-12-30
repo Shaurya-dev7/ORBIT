@@ -156,6 +156,48 @@ async function ensureTenantAndBffKey(
       );
     }
 
+    // Reuse an existing active BFF key when retrievable, otherwise mint one and
+    // revoke any superseded "orbit-cloud-portal-bff" keys so api_keys stays O(1) per tenant.
+    let existingBffKeyIds: string[] = [];
+    try {
+      const listRes = await orbitAdminFetch(
+        env,
+        `/v1/auth/keys?tenant_id=${encodeURIComponent(user.tenantId)}`,
+        { method: "GET" },
+        fetchFn,
+      );
+      if (listRes.ok) {
+        const listData = (await listRes.json()) as {
+          keys?: Array<{
+            key_id?: string;
+            name?: string;
+            status?: string;
+            revoked_at?: string | null;
+            plaintext_key?: string;
+          }>;
+        };
+        const activeBff = (listData.keys ?? []).filter(
+          (k) =>
+            k.name === "orbit-cloud-portal-bff" &&
+            !k.revoked_at &&
+            k.status !== "revoked" &&
+            typeof k.key_id === "string",
+        );
+        existingBffKeyIds = activeBff.map((k) => k.key_id as string);
+        const reusable = activeBff.find((k) => typeof k.plaintext_key === "string" && k.plaintext_key.length > 0);
+        if (reusable?.plaintext_key) {
+          if (tenantBffKeyCache.size >= 500) {
+            const oldest = tenantBffKeyCache.keys().next().value;
+            if (oldest) tenantBffKeyCache.delete(oldest);
+          }
+          tenantBffKeyCache.set(user.tenantId, reusable.plaintext_key);
+          return reusable.plaintext_key;
+        }
+      }
+    } catch {
+      // Best-effort reuse check; fall through to minting a fresh BFF key.
+    }
+
     const keyResp = await orbitAdminFetch(
       env,
       "/v1/auth/keys",
@@ -173,6 +215,14 @@ async function ensureTenantAndBffKey(
       const data = (await keyResp.json()) as { plaintext_key?: string; raw_key?: string };
       const tenantKey = data.plaintext_key ?? data.raw_key;
       if (tenantKey) {
+        for (const oldKeyId of existingBffKeyIds) {
+          await orbitAdminFetch(
+            env,
+            `/v1/auth/keys/${encodeURIComponent(oldKeyId)}?tenant_id=${encodeURIComponent(user.tenantId)}`,
+            { method: "DELETE" },
+            fetchFn,
+          ).catch(() => undefined);
+        }
         if (tenantBffKeyCache.size >= 500) {
           const oldest = tenantBffKeyCache.keys().next().value;
           if (oldest) tenantBffKeyCache.delete(oldest);
@@ -434,15 +484,27 @@ async function handleNeonAuthProxy(
   });
 }
 
+interface WorkerWaitUntilCtx {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+function scheduleBackground(ctx: WorkerWaitUntilCtx | undefined, promise: Promise<unknown>): void {
+  const safe = promise.catch(() => undefined);
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(safe);
+  }
+}
+
 export async function handleCloudRequest(
   req: Request,
   env: CloudEnv,
   fetchFn: typeof fetch = fetch,
+  ctx?: WorkerWaitUntilCtx,
 ): Promise<Response> {
   const startedAt = Date.now();
   const requestId = req.headers.get("x-request-id")?.trim() || crypto.randomUUID();
   const url = new URL(req.url);
-  const res = await handleCloudRequestInner(req, env, fetchFn, requestId);
+  const res = await handleCloudRequestInner(req, env, fetchFn, requestId, ctx);
 
   if (res.status >= 500) {
     console.error(
@@ -483,6 +545,7 @@ async function handleCloudRequestInner(
   env: CloudEnv,
   fetchFn: typeof fetch = fetch,
   requestId: string = crypto.randomUUID(),
+  ctx?: WorkerWaitUntilCtx,
 ): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
@@ -758,13 +821,16 @@ async function handleCloudRequestInner(
           email?: string;
           deployment_model?: string;
         };
-        await sendFounderLeadAlertEmail(env, fetchFn, {
-          companyName: parsedLead.company_name ?? respBody.company_name ?? "Unknown",
-          contactName: parsedLead.contact_name ?? "Unknown",
-          email: parsedLead.email ?? "",
-          deploymentModel: parsedLead.deployment_model ?? "vpc",
-          leadId: respBody.lead_id ?? String(Date.now()),
-        });
+        scheduleBackground(
+          ctx,
+          sendFounderLeadAlertEmail(env, fetchFn, {
+            companyName: parsedLead.company_name ?? respBody.company_name ?? "Unknown",
+            contactName: parsedLead.contact_name ?? "Unknown",
+            email: parsedLead.email ?? "",
+            deploymentModel: parsedLead.deployment_model ?? "vpc",
+            leadId: respBody.lead_id ?? String(Date.now()),
+          }),
+        );
       } catch {
         // Non-blocking
       }
@@ -1157,12 +1223,15 @@ async function handleCloudRequestInner(
         profile?: { workspace_name?: string; account_type?: string };
       };
       if (r.ok && payload.onboarding_completed === true && profResp.onboarding_completed) {
-        await sendWelcomeEmail(env, fetchFn, {
-          to: user.email,
-          tenantId: user.tenantId,
-          workspaceName: profResp.profile?.workspace_name ?? "My Workspace",
-          accountType: profResp.profile?.account_type ?? "individual",
-        });
+        scheduleBackground(
+          ctx,
+          sendWelcomeEmail(env, fetchFn, {
+            to: user.email,
+            tenantId: user.tenantId,
+            workspaceName: profResp.profile?.workspace_name ?? "My Workspace",
+            accountType: profResp.profile?.account_type ?? "individual",
+          }),
+        );
       }
       return jsonResponse(profResp, r.status);
     }
@@ -1375,16 +1444,23 @@ async function handleCloudRequestInner(
         { method: "POST", body: JSON.stringify(parsed) },
         fetchFn,
       );
-      if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
+      if (r.ok) {
         const keyName = typeof parsed.name === "string" ? parsed.name : "Named Key";
         const provider = typeof parsed.provider === "string" ? parsed.provider : "provider";
-        await sendSecurityAlertEmail(env, fetchFn, {
-          to: user.email,
-          tenantId: user.tenantId,
-          eventKind: "byok_saved",
-          detail: `Encrypted BYOK credential '${keyName}' saved for provider '${provider}'`,
-          idempotencySuffix: `${provider}:${Date.now()}`,
-        });
+        scheduleBackground(
+          ctx,
+          shouldSendSecurityKeyAlert(env, user, fetchFn).then((ok) =>
+            ok
+              ? sendSecurityAlertEmail(env, fetchFn, {
+                  to: user.email,
+                  tenantId: user.tenantId,
+                  eventKind: "byok_saved",
+                  detail: `Encrypted BYOK credential '${keyName}' saved for provider '${provider}'`,
+                  idempotencySuffix: `${provider}:${Date.now()}`,
+                })
+              : undefined,
+          ),
+        );
       }
       return jsonResponse(await r.json().catch(() => ({})), r.status);
     }
@@ -1448,14 +1524,21 @@ async function handleCloudRequestInner(
         { method: "PUT", body },
         fetchFn,
       );
-      if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
-        await sendSecurityAlertEmail(env, fetchFn, {
-          to: user.email,
-          tenantId: user.tenantId,
-          eventKind: "byok_saved",
-          detail: `Encrypted BYOK credential saved for provider '${segment}'`,
-          idempotencySuffix: `${segment}:${Date.now()}`,
-        });
+      if (r.ok) {
+        scheduleBackground(
+          ctx,
+          shouldSendSecurityKeyAlert(env, user, fetchFn).then((ok) =>
+            ok
+              ? sendSecurityAlertEmail(env, fetchFn, {
+                  to: user.email,
+                  tenantId: user.tenantId,
+                  eventKind: "byok_saved",
+                  detail: `Encrypted BYOK credential saved for provider '${segment}'`,
+                  idempotencySuffix: `${segment}:${Date.now()}`,
+                })
+              : undefined,
+          ),
+        );
       }
       return jsonResponse(await r.json().catch(() => ({})), r.status);
     }
@@ -1464,14 +1547,21 @@ async function handleCloudRequestInner(
         ? `/v1/tenants/${encodeURIComponent(user.tenantId)}/provider-keys/${encodeURIComponent(segment)}`
         : `/v1/tenant/provider-keys/${encodeURIComponent(segment)}`;
       const r = await orbitTenantFetch(env, user, targetUrl, { method: "DELETE" }, fetchFn);
-      if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
-        await sendSecurityAlertEmail(env, fetchFn, {
-          to: user.email,
-          tenantId: user.tenantId,
-          eventKind: "byok_deleted",
-          detail: `Encrypted BYOK credential '${segment}' deleted`,
-          idempotencySuffix: `${segment}:${Date.now()}`,
-        });
+      if (r.ok) {
+        scheduleBackground(
+          ctx,
+          shouldSendSecurityKeyAlert(env, user, fetchFn).then((ok) =>
+            ok
+              ? sendSecurityAlertEmail(env, fetchFn, {
+                  to: user.email,
+                  tenantId: user.tenantId,
+                  eventKind: "byok_deleted",
+                  detail: `Encrypted BYOK credential '${segment}' deleted`,
+                  idempotencySuffix: `${segment}:${Date.now()}`,
+                })
+              : undefined,
+          ),
+        );
       }
       return jsonResponse(await r.json().catch(() => ({})), r.status);
     }
@@ -1606,14 +1696,17 @@ async function handleCloudRequestInner(
     if (r.ok && data.invite_token) {
       const basePortal = (env.CLOUD_PUBLIC_URL ?? url.origin).replace(/\/+$/, "");
       const inviteUrl = `${basePortal}/app/?invite=${encodeURIComponent(data.invite_token)}`;
-      await sendTeamInviteEmail(env, fetchFn, {
-        to: data.invite?.email ?? raw.email ?? "",
-        tenantId: user.tenantId,
-        invitedByEmail: user.email,
-        role: data.invite?.role ?? raw.role ?? "developer",
-        inviteUrl,
-        inviteId: data.invite?.invite_id ?? String(Date.now()),
-      });
+      scheduleBackground(
+        ctx,
+        sendTeamInviteEmail(env, fetchFn, {
+          to: data.invite?.email ?? raw.email ?? "",
+          tenantId: user.tenantId,
+          invitedByEmail: user.email,
+          role: data.invite?.role ?? raw.role ?? "developer",
+          inviteUrl,
+          inviteId: data.invite?.invite_id ?? String(Date.now()),
+        }),
+      );
       return jsonResponse({ ...data, invite_url: inviteUrl }, r.status);
     }
     return jsonResponse(data, r.status);
@@ -1742,13 +1835,16 @@ async function handleCloudRequestInner(
         const keyId = created.key?.key_id ?? created.key_id ?? String(Date.now());
         const keyPrefix = created.key?.key_prefix ?? created.key_prefix ?? "orb_";
         const keyName = created.key?.name ?? created.name ?? parsed.name ?? "portal-key";
-        await sendSecurityAlertEmail(env, fetchFn, {
-          to: user.email,
-          tenantId: user.tenantId,
-          eventKind: "api_key_created",
-          detail: `API key '${keyName}' (${keyPrefix}...) created`,
-          idempotencySuffix: keyId,
-        });
+        scheduleBackground(
+          ctx,
+          sendSecurityAlertEmail(env, fetchFn, {
+            to: user.email,
+            tenantId: user.tenantId,
+            eventKind: "api_key_created",
+            detail: `API key '${keyName}' (${keyPrefix}...) created`,
+            idempotencySuffix: keyId,
+          }),
+        );
       }
       return jsonResponse(created, r.status);
     }
@@ -2130,14 +2226,21 @@ async function handleCloudRequestInner(
       { method: "DELETE" },
       fetchFn,
     );
-    if (r.ok && (await shouldSendSecurityKeyAlert(env, user, fetchFn))) {
-      await sendSecurityAlertEmail(env, fetchFn, {
-        to: user.email,
-        tenantId: user.tenantId,
-        eventKind: "api_key_revoked",
-        detail: `API key ${keyId} revoked`,
-        idempotencySuffix: keyId,
-      });
+    if (r.ok) {
+      scheduleBackground(
+        ctx,
+        shouldSendSecurityKeyAlert(env, user, fetchFn).then((ok) =>
+          ok
+            ? sendSecurityAlertEmail(env, fetchFn, {
+                to: user.email,
+                tenantId: user.tenantId,
+                eventKind: "api_key_revoked",
+                detail: `API key ${keyId} revoked`,
+                idempotencySuffix: keyId,
+              })
+            : undefined,
+        ),
+      );
     }
     return jsonResponse(await r.json().catch(() => ({})), r.status);
   }
@@ -2506,18 +2609,26 @@ async function handleCloudRequestInner(
 
   if (path === "/api/cloud/test-call" && req.method === "POST") {
     const started = Date.now();
-    const healthResp = await orbitTenantFetch(env, user, "/v1/health", { method: "GET" }, fetchFn);
-    const creditsResp = await orbitTenantFetch(env, user, "/v1/tenant/credits", { method: "GET" }, fetchFn);
+    const [healthResp, creditsResp] = await Promise.all([
+      orbitTenantFetch(env, user, "/v1/health", { method: "GET" }, fetchFn),
+      orbitTenantFetch(env, user, "/v1/tenant/credits", { method: "GET" }, fetchFn),
+    ]);
     const latencyMs = Date.now() - started;
+    const ok = healthResp.ok && creditsResp.ok;
+    const status = !healthResp.ok ? healthResp.status : !creditsResp.ok ? creditsResp.status : 200;
+    const [health, credits] = await Promise.all([
+      healthResp.json().catch(() => ({})),
+      creditsResp.json().catch(() => ({})),
+    ]);
     return jsonResponse(
       {
-        ok: healthResp.ok,
+        ok,
         latency_ms: latencyMs,
         tenant_id: user.tenantId,
-        health: await healthResp.json().catch(() => ({})),
-        credits: await creditsResp.json().catch(() => ({})),
+        health,
+        credits,
       },
-      healthResp.ok ? 200 : healthResp.status,
+      status,
     );
   }
 
@@ -2566,8 +2677,8 @@ export async function handleCloudScheduled(
 }
 
 export default {
-  async fetch(req: Request, env: CloudEnv): Promise<Response> {
-    return handleCloudRequest(req, env);
+  async fetch(req: Request, env: CloudEnv, ctx?: WorkerWaitUntilCtx): Promise<Response> {
+    return handleCloudRequest(req, env, fetch, ctx);
   },
   async scheduled(_event: unknown, env: CloudEnv, _ctx: unknown): Promise<void> {
     await handleCloudScheduled(env);

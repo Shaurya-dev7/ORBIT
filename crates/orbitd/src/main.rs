@@ -151,16 +151,9 @@ async fn main() -> anyhow::Result<()> {
                     "initializing PostgreSQL store"
                 );
                 let pg_store = Arc::new(PostgresStore::connect(pg_cfg).await?);
-                if let Ok(mut wakeups) = pg_store.subscribe_wakeups().await {
-                    tokio::spawn(async move {
-                        while let Ok(payload) = wakeups.next_notification().await {
-                            tracing::debug!(payload = %payload, "pg wakeup");
-                        }
-                    });
-                }
                 info!(
                     database_url = %redacted,
-                    "PostgreSQL migrations and wakeup listener initialized"
+                    "PostgreSQL migrations initialized"
                 );
                 (
                     Arc::clone(&pg_store) as Arc<dyn StateStore>,
@@ -487,6 +480,29 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let sup_handle = supervisor.handle();
+    if let Some(ref pg_store) = pg_store_opt {
+        let pg_for_wakeup = Arc::clone(pg_store);
+        let sup_wakeup = sup_handle.clone();
+        tokio::spawn(async move {
+            let mut backoff = Duration::from_secs(1);
+            loop {
+                match pg_for_wakeup.subscribe_wakeups().await {
+                    Ok(mut wakeups) => {
+                        backoff = Duration::from_secs(1);
+                        while let Ok(payload) = wakeups.next_notification().await {
+                            tracing::debug!(payload = %payload, "pg wakeup -> notify scheduler");
+                            sup_wakeup.notify_work();
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "pg wakeup listener subscribe failed; retrying");
+                    }
+                }
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+        });
+    }
     let shutdown = CancellationToken::new();
     let sup_shutdown = shutdown.clone();
     let sup_task = tokio::spawn(async move {
@@ -686,6 +702,7 @@ async fn main() -> anyhow::Result<()> {
         let gc_artifacts = Arc::clone(&artifacts);
         let gc_ops = Arc::clone(&ops);
         let gc_draining = Arc::clone(&draining);
+        let gc_sup = sup_handle.clone();
         let gc_shutdown = shutdown.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(gc_interval_secs));
@@ -697,6 +714,7 @@ async fn main() -> anyhow::Result<()> {
                         if gc_draining.load(std::sync::atomic::Ordering::SeqCst) {
                             break;
                         }
+                        gc_sup.prune_retries(4096).await;
                         match orbit_state::run_gc_pass(
                             gc_store.as_ref(),
                             gc_artifacts.as_ref(),

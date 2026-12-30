@@ -1449,10 +1449,21 @@ pub async fn llm_responses(
             while let Some(item) = upstream_rx.recv().await {
                 match item {
                     Ok(bytes) => {
+                        if buf.len().saturating_add(bytes.len())
+                            > orbit_gateway::MAX_SSE_FRAME_BYTES
+                        {
+                            buf.clear();
+                            failed_reason =
+                                Some("upstream SSE frame exceeded 4 MiB safety cap".to_string());
+                            break;
+                        }
+                        let mut scan_offset = buf.len().saturating_sub(1);
                         buf.push_str(&String::from_utf8_lossy(&bytes));
-                        while let Some(idx) = buf.find("\n\n") {
+                        while let Some(rel_idx) = buf[scan_offset..].find("\n\n") {
+                            let idx = scan_offset + rel_idx;
                             let frame = buf[..idx].to_string();
-                            buf = buf[idx + 2..].to_string();
+                            buf.drain(..idx + 2);
+                            scan_offset = 0;
                             for line in frame.lines() {
                                 let trimmed = line.trim();
                                 let Some(data_str) = trimmed.strip_prefix("data:") else {

@@ -67,6 +67,29 @@ impl LoopCircuitBreaker {
         }
         Ok(())
     }
+
+    /// Removes per-task state once a task reaches a terminal state.
+    pub fn remove_task(&self, task_id: TaskId) {
+        let mut guard = self.states.lock().expect("breaker mutex poisoned");
+        guard.remove(&task_id);
+    }
+
+    /// Defense-in-depth cap pruning when entries exceed `max_entries`.
+    pub fn prune_over_cap(&self, max_entries: usize) {
+        let mut guard = self.states.lock().expect("breaker mutex poisoned");
+        if guard.len() > max_entries {
+            let excess = guard.len() - max_entries;
+            let keys: Vec<TaskId> = guard.keys().take(excess).copied().collect();
+            for k in keys {
+                guard.remove(&k);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn tracked_tasks_len(&self) -> usize {
+        self.states.lock().expect("breaker mutex poisoned").len()
+    }
 }
 
 /// Thread-safe, progress-aware velocity watchdog + graduated self-healing coordinator
@@ -170,5 +193,83 @@ impl VelocityWatchdog {
             .lock()
             .expect("pending_interventions mutex poisoned");
         guard.remove(&task_id)
+    }
+
+    /// Removes all watchdog & pending intervention state once a task reaches a terminal state.
+    pub fn remove_task(&self, task_id: TaskId) {
+        let mut tasks = self.tasks.lock().expect("watchdog mutex poisoned");
+        tasks.remove(&task_id);
+        drop(tasks);
+        let mut pending = self
+            .pending_interventions
+            .lock()
+            .expect("pending_interventions mutex poisoned");
+        pending.remove(&task_id);
+    }
+
+    /// Defense-in-depth cap pruning when entries exceed `max_entries`.
+    pub fn prune_over_cap(&self, max_entries: usize) {
+        let mut tasks = self.tasks.lock().expect("watchdog mutex poisoned");
+        if tasks.len() > max_entries {
+            let excess = tasks.len() - max_entries;
+            let keys: Vec<TaskId> = tasks.keys().take(excess).copied().collect();
+            for k in keys {
+                tasks.remove(&k);
+            }
+        }
+        drop(tasks);
+        let mut pending = self
+            .pending_interventions
+            .lock()
+            .expect("pending_interventions mutex poisoned");
+        if pending.len() > max_entries {
+            let excess = pending.len() - max_entries;
+            let keys: Vec<TaskId> = pending.keys().take(excess).copied().collect();
+            for k in keys {
+                pending.remove(&k);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn tracked_tasks_len(&self) -> usize {
+        self.tasks.lock().expect("watchdog mutex poisoned").len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn terminal_eviction_and_cap_free_entries() {
+        let breaker = LoopCircuitBreaker::new(3);
+        let wd = VelocityWatchdog::new(WatchdogConfig::default());
+        let t1 = TaskId::from_uuid(Uuid::new_v4());
+        let t2 = TaskId::from_uuid(Uuid::new_v4());
+        let digest = ContentDigest::new("0".repeat(64)).expect("digest");
+
+        breaker.check_and_record(t1, &digest).expect("ok");
+        breaker.check_and_record(t2, &digest).expect("ok");
+        wd.set_pending_intervention(
+            t1,
+            LoopIntervention::InjectSteeringNudge {
+                pattern: orbit_core::SpiralPattern::IdenticalConsecutive,
+                tier: 1,
+                directive: "steer".into(),
+            },
+        );
+        assert_eq!(breaker.tracked_tasks_len(), 2);
+
+        breaker.remove_task(t1);
+        wd.remove_task(t1);
+        assert_eq!(breaker.tracked_tasks_len(), 1);
+        assert!(wd.take_pending_intervention(t1).is_none());
+
+        breaker.prune_over_cap(0);
+        wd.prune_over_cap(0);
+        assert_eq!(breaker.tracked_tasks_len(), 0);
+        assert_eq!(wd.tracked_tasks_len(), 0);
     }
 }

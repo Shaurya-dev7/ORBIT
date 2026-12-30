@@ -771,7 +771,9 @@ pub async fn stream_events(
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<i64>().ok());
     let mut cursor = query.after_seq_id.or(last_event_id_hdr).unwrap_or(0);
-    let poll_dur = std::time::Duration::from_millis(query.poll_ms.unwrap_or(250).clamp(50, 5000));
+    let base_poll_ms = query.poll_ms.unwrap_or(250).clamp(100, 5000);
+    let mut current_poll_ms = base_poll_ms;
+    let max_idle_poll_ms = base_poll_ms.max(2000);
     let wf_filter = query.workflow_id.map(WorkflowId::from_uuid);
     let task_filter = query.task_id.map(TaskId::from_uuid);
     let store = Arc::clone(&state.store);
@@ -783,6 +785,7 @@ pub async fn stream_events(
             if tx.is_closed() {
                 break;
             }
+            let mut delivered_any = false;
             match store
                 .list_events_after_seq(&tenant_id, cursor, wf_filter, task_filter, 100)
                 .await
@@ -800,6 +803,7 @@ pub async fn stream_events(
                                 return;
                             }
                             cursor = seq;
+                            delivered_any = true;
                         }
                     }
                 }
@@ -809,9 +813,14 @@ pub async fn stream_events(
                     }
                 }
             }
+            current_poll_ms = if delivered_any {
+                base_poll_ms
+            } else {
+                current_poll_ms.saturating_mul(2).min(max_idle_poll_ms)
+            };
             tokio::select! {
                 _ = tx.closed() => break,
-                _ = tokio::time::sleep(poll_dur) => {}
+                _ = tokio::time::sleep(std::time::Duration::from_millis(current_poll_ms)) => {}
             }
         }
     });

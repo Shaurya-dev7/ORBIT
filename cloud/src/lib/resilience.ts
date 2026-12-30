@@ -256,6 +256,11 @@ export async function retryWithBackoff<T>(
         throw err;
       }
 
+      // Do not amplify per-attempt request timeouts into ~67s hangs (5 x 12s + backoff).
+      if (attemptController.signal.aborted && attemptController.signal.reason === "timeout") {
+        throw err;
+      }
+
       const { status, code } = extractStatusAndCode(err);
       const transient = opts.shouldRetry
         ? opts.shouldRetry(err, attempt)

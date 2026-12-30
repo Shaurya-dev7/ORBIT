@@ -60,6 +60,26 @@ describe("resilience.ts & useActionLock.ts", () => {
     ).rejects.toThrow(/aborted/i);
   });
 
+  it("fails fast on per-attempt request timeout instead of amplifying into 5x retries", async () => {
+    let attempts = 0;
+    await expect(
+      retryWithBackoff(
+        async ({ signal }) => {
+          attempts += 1;
+          return new Promise((_, reject) => {
+            signal.addEventListener("abort", () => {
+              const err = new Error("Request timed out");
+              err.name = "AbortError";
+              reject(err);
+            });
+          });
+        },
+        { timeoutMs: 100, maxRetries: 4, baseDelaysMs: [5, 5, 5, 5] },
+      ),
+    ).rejects.toThrow(/timed out/i);
+    expect(attempts).toBe(1);
+  });
+
   it("transitions CircuitBreaker closed -> open -> half-open -> closed and supports reset", () => {
     let fakeNow = 1_000;
     const cb = new CircuitBreaker({ failureThreshold: 3, cooldownMs: 8_000, now: () => fakeNow });

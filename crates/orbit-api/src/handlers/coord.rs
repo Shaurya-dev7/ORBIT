@@ -1549,10 +1549,12 @@ pub async fn approve_plan(
             .await
             .map_err(|e| ApiError::from_gateway(e, rid))?
     } else {
-        planner
+        let r = planner
             .approve_plan(parsed_id, now)
             .await
-            .map_err(|e| ApiError::from_gateway(e, rid))?
+            .map_err(|e| ApiError::from_gateway(e, rid))?;
+        state.supervisor.notify_work();
+        r
     };
     Ok(Json(resp))
 }

@@ -330,7 +330,9 @@ pub struct SupervisorHandle<S: StateStore + ?Sized> {
     store: Arc<S>,
     active: Arc<Mutex<HashMap<TaskId, ActiveTask>>>,
     workers: Arc<Mutex<HashMap<Uuid, ManagedWorker>>>,
+    retries: Arc<Mutex<HashMap<TaskId, u32>>>,
     snapshot: Arc<RwLock<SchedulerSnapshot>>,
+    wakeup: Arc<tokio::sync::Notify>,
     cancel_grace: Duration,
     max_queue_depth: usize,
     backpressure_rejections_total: Arc<AtomicU64>,
@@ -348,7 +350,9 @@ impl<S: StateStore + ?Sized> Clone for SupervisorHandle<S> {
             store: Arc::clone(&self.store),
             active: Arc::clone(&self.active),
             workers: Arc::clone(&self.workers),
+            retries: Arc::clone(&self.retries),
             snapshot: Arc::clone(&self.snapshot),
+            wakeup: Arc::clone(&self.wakeup),
             cancel_grace: self.cancel_grace,
             max_queue_depth: self.max_queue_depth,
             backpressure_rejections_total: Arc::clone(&self.backpressure_rejections_total),
@@ -363,6 +367,32 @@ impl<S: StateStore + ?Sized> Clone for SupervisorHandle<S> {
 }
 
 impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
+    /// Signals the supervisor loop that new work may be ready for immediate dispatch.
+    pub fn notify_work(&self) {
+        self.wakeup.notify_one();
+    }
+
+    /// Returns the shared wakeup notifier for wiring external wakeup sources (e.g. `pg_notify`).
+    #[must_use]
+    pub fn wakeup_notifier(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.wakeup)
+    }
+
+    /// Removes a terminal task's retry tracking entry.
+    pub async fn remove_task_retry(&self, task_id: TaskId) {
+        self.retries.lock().await.remove(&task_id);
+    }
+
+    /// Defense-in-depth cap pruning for inactive retry tracking entries.
+    pub async fn prune_retries(&self, max_entries: usize) {
+        let mut guard = self.retries.lock().await;
+        if guard.len() <= max_entries {
+            return;
+        }
+        let active = self.active.lock().await;
+        guard.retain(|id, _| active.contains_key(id));
+    }
+
     /// Returns `true` when Stage 2 gRPC remote worker transport is enabled.
     #[must_use]
     pub fn clock(&self) -> &Arc<dyn OrbitClock> {
@@ -756,6 +786,7 @@ pub struct Supervisor<S: StateStore + ?Sized> {
     retries: Arc<Mutex<HashMap<TaskId, u32>>>,
     drr: Arc<Mutex<DrrScheduler>>,
     snapshot: Arc<RwLock<SchedulerSnapshot>>,
+    wakeup: Arc<tokio::sync::Notify>,
     backpressure_rejections_total: Arc<AtomicU64>,
     preemptions_total: Arc<AtomicU64>,
     remote_dispatches_total: Arc<AtomicU64>,
@@ -777,6 +808,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             retries: Arc::new(Mutex::new(HashMap::new())),
             drr: Arc::new(Mutex::new(DrrScheduler::new())),
             snapshot: Arc::new(RwLock::new(SchedulerSnapshot::default())),
+            wakeup: Arc::new(tokio::sync::Notify::new()),
             backpressure_rejections_total: Arc::new(AtomicU64::new(0)),
             preemptions_total: Arc::new(AtomicU64::new(0)),
             remote_dispatches_total: Arc::new(AtomicU64::new(0)),
@@ -816,7 +848,9 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             store: Arc::clone(&self.store),
             active: Arc::clone(&self.active),
             workers: Arc::clone(&self.workers),
+            retries: Arc::clone(&self.retries),
             snapshot: Arc::clone(&self.snapshot),
+            wakeup: Arc::clone(&self.wakeup),
             cancel_grace: self.config.cancel_grace,
             max_queue_depth: self.config.max_queue_depth,
             backpressure_rejections_total: Arc::clone(&self.backpressure_rejections_total),
@@ -915,19 +949,31 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
             }
         });
 
-        let mut interval = tokio::time::interval(self.config.tick_interval);
+        // Event-driven wakeup with adaptive idle fallback (eliminates 40 Hz idle DB polling).
+        let active_fallback = self.config.tick_interval.max(Duration::from_millis(250));
+        let idle_fallback = Duration::from_millis(1000).max(active_fallback);
+        let mut current_sleep = active_fallback;
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
-                _ = interval.tick() => {
-                    if let Err(e) = self.reap_and_monitor().await {
-                        warn!(error = %e, "supervisor reap/monitor error");
-                    }
-                    if let Err(e) = self.dispatch_tick().await {
-                        warn!(error = %e, "scheduler dispatch error");
-                    }
+                _ = self.wakeup.notified() => {
+                    current_sleep = active_fallback;
                 }
+                _ = tokio::time::sleep(current_sleep) => {}
             }
+            if let Err(e) = self.reap_and_monitor().await {
+                warn!(error = %e, "supervisor reap/monitor error");
+            }
+            if let Err(e) = self.dispatch_tick().await {
+                warn!(error = %e, "scheduler dispatch error");
+            }
+            let has_active = !self.active.lock().await.is_empty();
+            let has_workers = !self.workers.lock().await.is_empty();
+            current_sleep = if has_active || has_workers {
+                active_fallback
+            } else {
+                (current_sleep * 2).min(idle_fallback)
+            };
         }
 
         // Graceful shutdown: ask warm workers to exit cleanly, then force-kill leftovers.
@@ -2367,6 +2413,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
         now: time::OffsetDateTime,
     ) {
         self.active.lock().await.remove(&task_id);
+        self.retries.lock().await.remove(&task_id);
         let Some(wid) = conn_worker_id else {
             return;
         };
