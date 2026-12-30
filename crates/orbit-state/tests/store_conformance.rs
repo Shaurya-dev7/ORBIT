@@ -1401,7 +1401,7 @@ async fn conformance_postgres_rls_nobypass() {
             agent_version: "1.0.0".to_string(),
             priority: "normal".to_string(),
             idempotency_key: IdempotencyKey::new(format!("rls-k-{suffix}")).unwrap(),
-            request_digest: ContentDigest::new(format!("sha256:{}", "a".repeat(64))).unwrap(),
+            request_digest: ContentDigest::new("a".repeat(64)).unwrap(),
             input_json: json!({ "tenant": "a" }),
             requested_caps: CapabilitySet::new(),
             budget_limits: BudgetLimits::default(),
