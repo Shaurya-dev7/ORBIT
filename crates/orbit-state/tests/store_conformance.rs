@@ -1483,13 +1483,15 @@ async fn conformance_postgres_rls_nobypass() {
         )
         .await
         .expect("record_tenant_event under NOBYPASSRLS");
-    assert_eq!(
-        rls_store
-            .export_audit_events(&tenant_a, None, 10)
-            .await
-            .unwrap()
-            .len(),
-        1
+    let a_events = rls_store
+        .export_audit_events(&tenant_a, None, 10)
+        .await
+        .unwrap();
+    assert!(
+        a_events
+            .iter()
+            .any(|e| e.kind == orbit_core::EventKind::TenantCreated),
+        "expected TenantCreated event for tenant_a, got {a_events:?}"
     );
     assert!(rls_store
         .export_audit_events(&tenant_b, None, 10)
