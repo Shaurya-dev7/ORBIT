@@ -573,7 +573,18 @@ impl<S: StateStore + ?Sized + 'static> SupervisorHandle<S> {
                 },
             };
             let _ = tx.send(env).await;
-            tokio::time::sleep(self.cancel_grace).await;
+            let deadline = tokio::time::Instant::now() + self.cancel_grace;
+            let poll_step = Duration::from_millis(20);
+            loop {
+                if !self.active.lock().await.contains_key(&task_id) {
+                    break;
+                }
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                tokio::time::sleep(poll_step.min(deadline - now)).await;
+            }
         } else if let Some(ref remote) = self.remote_dispatcher {
             let _ = remote
                 .cancel_task(
@@ -2415,6 +2426,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
         self.active.lock().await.remove(&task_id);
         self.retries.lock().await.remove(&task_id);
         let Some(wid) = conn_worker_id else {
+            self.wakeup.notify_one();
             return;
         };
         let send_shutdown = {
@@ -2427,6 +2439,7 @@ impl<S: StateStore + ?Sized + 'static> Supervisor<S> {
                 false
             }
         };
+        self.wakeup.notify_one();
         if send_shutdown {
             let shutdown_env = IpcEnvelope {
                 protocol_version: PROTOCOL_VERSION.to_string(),

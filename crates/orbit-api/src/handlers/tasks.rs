@@ -535,6 +535,7 @@ pub async fn replay_execution(
         .transition_task(stored.record.id, TaskTransitionTrigger::Admitted, None, now)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
+    state.supervisor.notify_work();
 
     Ok((
         StatusCode::CREATED,
@@ -738,6 +739,7 @@ pub async fn resolve_effect(
                     )
                     .await
                     .map_err(|e| ApiError::from_state(e, rid))?;
+                state.supervisor.notify_work();
             }
         }
     }

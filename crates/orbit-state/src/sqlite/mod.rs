@@ -184,6 +184,7 @@ pub struct SqliteStore {
     synchronous_mode: SqliteSynchronousMode,
     default_artifacts: LocalArtifactStore,
     state_queue_locks: Arc<tokio::sync::Mutex<HashMap<QueueLockKey, Arc<tokio::sync::Mutex<()>>>>>,
+    health_cache: Arc<std::sync::Mutex<Option<(std::time::Instant, StorageHealth)>>>,
     mailbox_rate_limit_max: Arc<AtomicUsize>,
     mailbox_rate_limit_window_secs: Arc<AtomicI64>,
 }
@@ -256,6 +257,7 @@ impl SqliteStore {
             synchronous_mode: config.synchronous_mode,
             default_artifacts: LocalArtifactStore::new(artifact_root),
             state_queue_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            health_cache: Arc::new(std::sync::Mutex::new(None)),
             mailbox_rate_limit_max: Arc::new(AtomicUsize::new(config.mailbox_rate_limit_max)),
             mailbox_rate_limit_window_secs: Arc::new(AtomicI64::new(
                 config.mailbox_rate_limit_window_secs,
@@ -366,8 +368,30 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Checks `writer_pool`, `reader_pool`, `PRAGMA quick_check(1)`, and the active [`ArtifactStore`].
+    /// Checks live `reader_pool` + `writer_pool` connectivity (`SELECT 1`), and caches the
+    /// heavier `PRAGMA quick_check(1)` + [`ArtifactStore`] write probe for 5 seconds so health
+    /// polling never stalls `writer_pool` under load. Only `"healthy"` results are cached so
+    /// recovery after a transient failure is immediate.
     pub async fn check_health(&self, artifacts: &dyn ArtifactStore) -> StorageHealth {
+        const PROBE_TTL: Duration = Duration::from_secs(5);
+
+        let reader_live = sqlx::query_scalar::<_, i64>("SELECT 1")
+            .fetch_one(&self.reader_pool)
+            .await;
+        let writer_live = sqlx::query_scalar::<_, i64>("SELECT 1")
+            .fetch_one(&self.writer_pool)
+            .await;
+
+        if reader_live.is_ok() && writer_live.is_ok() {
+            if let Ok(guard) = self.health_cache.lock() {
+                if let Some((checked_at, ref cached)) = *guard {
+                    if checked_at.elapsed() < PROBE_TTL && cached.status == "healthy" {
+                        return cached.clone();
+                    }
+                }
+            }
+        }
+
         let mut details: Vec<String> = Vec::new();
 
         let (sqlite_version, journal_mode, reader_pool_ok) =
@@ -418,7 +442,7 @@ impl SqliteStore {
             "healthy"
         };
 
-        StorageHealth {
+        let health = StorageHealth {
             status: status.to_string(),
             sqlite_version: sqlite_version.clone(),
             journal_mode,
@@ -435,7 +459,16 @@ impl SqliteStore {
             backend: Some("sqlite".to_string()),
             server_version: Some(sqlite_version),
             artifact_backend: Some(artifacts.backend_name().to_string()),
+        };
+
+        if let Ok(mut guard) = self.health_cache.lock() {
+            if health.status == "healthy" {
+                *guard = Some((std::time::Instant::now(), health.clone()));
+            } else {
+                *guard = None;
+            }
         }
+        health
     }
 
     /// Queries `SELECT sqlite_version()` via `reader_pool`.

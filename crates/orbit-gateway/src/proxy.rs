@@ -2758,8 +2758,10 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         // 6. Per-Provider TPM/RPM Shaping + 7. Outbound Dispatch & Secret Injection
         let est_total_tokens = u32::try_from(est_in_tokens + max_out_tokens).unwrap_or(u32::MAX);
         let providers = self.effective_providers().await;
-        let clamp_zero_temp =
-            std::env::var("ORBIT_LLM_CLAMP_ZERO_TEMP").ok().as_deref() == Some("1");
+        static CLAMP_ZERO_TEMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let clamp_zero_temp = *CLAMP_ZERO_TEMP.get_or_init(|| {
+            std::env::var("ORBIT_LLM_CLAMP_ZERO_TEMP").ok().as_deref() == Some("1")
+        });
 
         let mut candidate_chain: Vec<String> = routing_decision
             .as_ref()
@@ -5940,8 +5942,10 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         // 6. Peak-EWMA Candidate Chain & Pre-First-Byte Failover
         let est_total_tokens = u32::try_from(est_in_tokens + max_out_tokens).unwrap_or(u32::MAX);
         let providers = self.effective_providers().await;
-        let clamp_zero_temp =
-            std::env::var("ORBIT_LLM_CLAMP_ZERO_TEMP").ok().as_deref() == Some("1");
+        static CLAMP_ZERO_TEMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let clamp_zero_temp = *CLAMP_ZERO_TEMP.get_or_init(|| {
+            std::env::var("ORBIT_LLM_CLAMP_ZERO_TEMP").ok().as_deref() == Some("1")
+        });
         let candidate_chain: Vec<String> = routing_decision
             .as_ref()
             .map(|d| d.candidate_chain.clone())
