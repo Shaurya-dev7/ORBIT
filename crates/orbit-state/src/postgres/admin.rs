@@ -58,7 +58,7 @@ impl PostgresStore {
         &self,
         params: AppendAdminAuditParams,
     ) -> Result<AdminAuditEntry, StateError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("SELECT pg_advisory_xact_lock(7919101)")
             .execute(&mut *tx)
             .await?;
@@ -164,12 +164,14 @@ impl PostgresStore {
              ORDER BY seq_id DESC
              LIMIT $3"
         };
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(sql)
             .bind(&filter.action)
             .bind(&filter.target_tenant_id)
             .bind(limit)
-            .fetch_all(self.pool())
+            .fetch_all(&mut *tx)
             .await?;
+        tx.commit().await?;
 
         rows.iter().map(row_to_pg_admin_audit).collect()
     }
@@ -177,13 +179,16 @@ impl PostgresStore {
     pub(super) async fn verify_admin_audit_log_impl(
         &self,
     ) -> Result<AdminAuditVerifyReport, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT seq_id, entry_id, actor, actor_ip, action, target_tenant_id, target_resource, reason, before_json, after_json, prev_hash, entry_hash, created_at
              FROM admin_audit_log
-             ORDER BY seq_id ASC",
+             ORDER BY seq_id ASC
+             LIMIT 10000",
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let entries: Vec<AdminAuditEntry> = rows
             .iter()
@@ -208,9 +213,11 @@ impl PostgresStore {
         &self,
         now: OffsetDateTime,
     ) -> Result<PlatformSettings, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query("SELECT settings_json FROM platform_settings WHERE singleton_id = 1")
-            .fetch_optional(self.pool())
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         match row {
             Some(r) => {
                 let raw: String = r.try_get("settings_json")?;
@@ -228,6 +235,7 @@ impl PostgresStore {
         settings.validate().map_err(StateError::Core)?;
         let json_str = serde_json::to_string(settings)?;
         let updated_str = format_ts(settings.updated_at)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO platform_settings (singleton_id, settings_json, updated_at)
              VALUES (1, $1, $2)
@@ -237,8 +245,9 @@ impl PostgresStore {
         )
         .bind(&json_str)
         .bind(&updated_str)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(settings.clone())
     }
 
@@ -400,7 +409,7 @@ impl PostgresStore {
         quota: Option<&TenantQuota>,
         _now: OffsetDateTime,
     ) -> Result<TenantRecord, StateError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT tenant_id, display_name, status, quota_json, created_at FROM tenants WHERE tenant_id = $1 FOR UPDATE",
         )
@@ -441,6 +450,7 @@ impl PostgresStore {
         &self,
         tenant_id: &TenantId,
     ) -> Result<Vec<StoredApiKey>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
         let rows = sqlx::query(
             "SELECT key_id, tenant_id, name, project_id, key_prefix, roles_json, expires_at, revoked_at, last_used_at, total_requests, created_at
              FROM api_keys
@@ -448,8 +458,9 @@ impl PostgresStore {
              ORDER BY created_at DESC",
         )
         .bind(tenant_id.as_str())
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         rows.iter()
             .map(|row| {
@@ -481,10 +492,12 @@ impl PostgresStore {
         &self,
         now: OffsetDateTime,
     ) -> Result<PlatformKillSwitches, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row =
             sqlx::query("SELECT switches_json FROM platform_kill_switches WHERE singleton_id = 1")
-                .fetch_optional(self.pool())
+                .fetch_optional(&mut *tx)
                 .await?;
+        tx.commit().await?;
         match row {
             Some(r) => {
                 let raw: String = r.try_get("switches_json")?;
@@ -501,6 +514,7 @@ impl PostgresStore {
         switches.validate().map_err(StateError::Core)?;
         let json_str = serde_json::to_string(switches)?;
         let updated_str = format_ts(switches.updated_at)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO platform_kill_switches (singleton_id, switches_json, updated_at)
              VALUES (1, $1, $2)
@@ -510,8 +524,9 @@ impl PostgresStore {
         )
         .bind(&json_str)
         .bind(&updated_str)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(switches.clone())
     }
 
@@ -519,11 +534,13 @@ impl PostgresStore {
         &self,
         now: OffsetDateTime,
     ) -> Result<PlatformRateOverrides, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT overrides_json FROM platform_rate_overrides WHERE singleton_id = 1",
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         match row {
             Some(r) => {
                 let raw: String = r.try_get("overrides_json")?;
@@ -540,6 +557,7 @@ impl PostgresStore {
         overrides.validate().map_err(StateError::Core)?;
         let json_str = serde_json::to_string(overrides)?;
         let updated_str = format_ts(overrides.updated_at)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO platform_rate_overrides (singleton_id, overrides_json, updated_at)
              VALUES (1, $1, $2)
@@ -549,8 +567,9 @@ impl PostgresStore {
         )
         .bind(&json_str)
         .bind(&updated_str)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(overrides.clone())
     }
 
@@ -682,6 +701,7 @@ impl PostgresStore {
         filter: &AdminSecurityShieldFilter,
     ) -> Result<AdminSecurityShieldReport, StateError> {
         let limit = filter.limit.clamp(1, 200) as i64;
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT seq_id, tenant_id, workflow_id, task_id, event_kind, detail_json, ts
              FROM events
@@ -698,7 +718,7 @@ impl PostgresStore {
         .bind(&filter.tenant_id)
         .bind(&filter.kind)
         .bind(limit)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
 
         let events = rows
@@ -729,8 +749,9 @@ impl PostgresStore {
              ORDER BY cnt DESC",
         )
         .bind(&filter.tenant_id)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
 
         let totals_by_kind = count_rows
             .iter()
@@ -755,6 +776,10 @@ impl PostgresStore {
         let payload_str = serde_json::to_string(&record.payload_sanitized_json)?;
         let created_at = format_ts(record.created_at)?;
         let last_replayed_at = record.last_replayed_at.map(format_ts).transpose()?;
+        let mut tx = match record.tenant_id.as_deref() {
+            Some(tid) => self.begin_tenant_tx(tid).await?,
+            None => self.begin_system_tx().await?,
+        };
         sqlx::query(
             "INSERT INTO payment_webhook_deliveries (
                  delivery_id, provider, event_type, external_payment_id, external_ref,
@@ -778,8 +803,9 @@ impl PostgresStore {
         .bind(record.replay_count as i32)
         .bind(&created_at)
         .bind(&last_replayed_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(record.clone())
     }
 
@@ -787,6 +813,7 @@ impl PostgresStore {
         &self,
         delivery_id: &str,
     ) -> Result<Option<orbit_core::PaymentWebhookDelivery>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT delivery_id, provider, event_type, external_payment_id, external_ref,
                     tenant_id, currency, amount_minor_units, computed_nano_usd, signature_verified,
@@ -795,8 +822,9 @@ impl PostgresStore {
              WHERE delivery_id = $1",
         )
         .bind(delivery_id)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_webhook_delivery_pg).transpose()
     }
 
@@ -805,6 +833,7 @@ impl PostgresStore {
         filter: &crate::store::AdminWebhookFilter,
     ) -> Result<Vec<orbit_core::PaymentWebhookDelivery>, StateError> {
         let limit = filter.limit.clamp(1, 200) as i64;
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT delivery_id, provider, event_type, external_payment_id, external_ref,
                     tenant_id, currency, amount_minor_units, computed_nano_usd, signature_verified,
@@ -820,8 +849,9 @@ impl PostgresStore {
         .bind(&filter.status)
         .bind(&filter.tenant_id)
         .bind(limit)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_webhook_delivery_pg).collect()
     }
 
@@ -833,6 +863,7 @@ impl PostgresStore {
         replayed_at: OffsetDateTime,
     ) -> Result<orbit_core::PaymentWebhookDelivery, StateError> {
         let ts = format_ts(replayed_at)?;
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query(
             "UPDATE payment_webhook_deliveries
              SET status = $2,
@@ -845,8 +876,9 @@ impl PostgresStore {
         .bind(status.as_str())
         .bind(error_message)
         .bind(&ts)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if res.rows_affected() == 0 {
             return Err(StateError::NotFound(format!(
                 "webhook delivery '{delivery_id}' not found"
@@ -866,6 +898,7 @@ impl PostgresStore {
         let compliance_json = serde_json::to_string(&lead.compliance_needs)?;
         let created_at = format_ts(lead.created_at)?;
         let updated_at = format_ts(lead.updated_at)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO enterprise_leads (
                  lead_id, company_name, contact_name, email, deployment_model,
@@ -885,8 +918,9 @@ impl PostgresStore {
         .bind(&lead.assigned_tenant_id)
         .bind(&created_at)
         .bind(&updated_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(lead.clone())
     }
 
@@ -901,6 +935,7 @@ impl PostgresStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToString::to_string);
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT lead_id, company_name, contact_name, email, deployment_model,
                     estimated_agents, compliance_needs_json, notes, status, assigned_tenant_id,
@@ -917,8 +952,9 @@ impl PostgresStore {
         .bind(&filter.status)
         .bind(&search)
         .bind(limit)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_enterprise_lead_pg).collect()
     }
 
@@ -926,6 +962,7 @@ impl PostgresStore {
         &self,
         lead_id: &str,
     ) -> Result<Option<orbit_core::EnterpriseLead>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT lead_id, company_name, contact_name, email, deployment_model,
                     estimated_agents, compliance_needs_json, notes, status, assigned_tenant_id,
@@ -934,8 +971,9 @@ impl PostgresStore {
              WHERE lead_id = $1",
         )
         .bind(lead_id)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_enterprise_lead_pg).transpose()
     }
 
@@ -946,6 +984,7 @@ impl PostgresStore {
     ) -> Result<orbit_core::EnterpriseLead, StateError> {
         let updated_at = format_ts(patch.updated_at)?;
         let status_str = patch.status.map(|s| s.as_str().to_string());
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query(
             "UPDATE enterprise_leads
              SET status = COALESCE($2, status),
@@ -959,8 +998,9 @@ impl PostgresStore {
         .bind(&patch.assigned_tenant_id)
         .bind(&patch.notes)
         .bind(&updated_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if res.rows_affected() == 0 {
             return Err(StateError::NotFound(format!(
                 "enterprise lead '{lead_id}' not found"
@@ -981,6 +1021,7 @@ impl PostgresStore {
         let eula_accepted_at = record.eula_accepted_at.map(format_ts).transpose()?;
         let created_at = format_ts(record.created_at)?;
         let updated_at = format_ts(record.updated_at)?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query(
             "INSERT INTO enterprise_license_registry (
                  registry_id, license_id, kid, subject, tier, status,
@@ -1008,8 +1049,9 @@ impl PostgresStore {
         .bind(&record.notes)
         .bind(&created_at)
         .bind(&updated_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(record.clone())
     }
 
@@ -1022,6 +1064,7 @@ impl PostgresStore {
             .expiring_within_days
             .map(|days| format_ts(filter.now + time::Duration::days(days as i64)))
             .transpose()?;
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT registry_id, license_id, kid, subject, tier, status,
                     issued_at, expires_at, grace_hours, max_tenants, max_concurrent_tasks,
@@ -1036,8 +1079,9 @@ impl PostgresStore {
         .bind(&filter.status)
         .bind(&expiry_cutoff)
         .bind(limit)
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         rows.iter().map(row_to_enterprise_license_pg).collect()
     }
 
@@ -1045,6 +1089,7 @@ impl PostgresStore {
         &self,
         registry_id: &str,
     ) -> Result<Option<orbit_core::EnterpriseLicenseRecord>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             "SELECT registry_id, license_id, kid, subject, tier, status,
                     issued_at, expires_at, grace_hours, max_tenants, max_concurrent_tasks,
@@ -1054,8 +1099,9 @@ impl PostgresStore {
              WHERE registry_id = $1",
         )
         .bind(registry_id)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         row.as_ref().map(row_to_enterprise_license_pg).transpose()
     }
 
@@ -1067,6 +1113,7 @@ impl PostgresStore {
         let updated_at = format_ts(patch.updated_at)?;
         let status_str = patch.status.map(|s| s.as_str().to_string());
         let eula = patch.eula_accepted_at.map(format_ts).transpose()?;
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query(
             "UPDATE enterprise_license_registry
              SET status = COALESCE($2, status),
@@ -1082,8 +1129,9 @@ impl PostgresStore {
         .bind(&eula)
         .bind(&patch.notes)
         .bind(&updated_at)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         if res.rows_affected() == 0 {
             return Err(StateError::NotFound(format!(
                 "enterprise license registry '{registry_id}' not found"
