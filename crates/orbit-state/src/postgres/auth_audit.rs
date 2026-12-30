@@ -585,7 +585,7 @@ impl PostgresStore {
         version: &str,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
-        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE agents SET tenant_id = $1 WHERE agent_id = $2 AND version = $3")
             .bind(tenant_id.as_str())
             .bind(agent_id.as_uuid().to_string())
@@ -635,7 +635,7 @@ impl PostgresStore {
         workflow_id: WorkflowId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
-        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE workflows SET tenant_id = $1 WHERE workflow_id = $2")
             .bind(tenant_id.as_str())
             .bind(workflow_id.as_uuid().to_string())
@@ -667,7 +667,7 @@ impl PostgresStore {
         task_id: TaskId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
-        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE tasks SET tenant_id = $1 WHERE task_id = $2")
             .bind(tenant_id.as_str())
             .bind(task_id.as_uuid().to_string())
@@ -745,7 +745,7 @@ impl PostgresStore {
         plan_id: PlanId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
-        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE execution_plans SET tenant_id = $1 WHERE plan_id = $2")
             .bind(tenant_id.as_str())
             .bind(plan_id.as_uuid().to_string())
@@ -777,7 +777,7 @@ impl PostgresStore {
         tool_id: ToolId,
         tenant_id: &orbit_core::TenantId,
     ) -> Result<(), StateError> {
-        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("UPDATE tools SET tenant_id = $1 WHERE tool_id = $2")
             .bind(tenant_id.as_str())
             .bind(tool_id.as_uuid().to_string())
