@@ -1331,7 +1331,8 @@ async fn conformance_postgres_rls_nobypass() {
         .expect("postgres url must contain credentials");
     let rls_url = format!("{scheme}://orbit_rls_app:{app_pass}@{host_and_db}");
 
-    let rls_cfg = PostgresConfig::from_url(rls_url);
+    let mut rls_cfg = PostgresConfig::from_url(rls_url);
+    rls_cfg.run_migrations = false;
     let rls_pool = sqlx::postgres::PgPoolOptions::new()
         .max_connections(4)
         .connect(&rls_cfg.url)
