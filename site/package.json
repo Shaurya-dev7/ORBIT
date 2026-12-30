@@ -14,7 +14,7 @@
     "test:stress": "node scripts/stress-audit.mjs"
   },
   "dependencies": {
-    "@astrojs/react": "^4.4.2",
+    "@astrojs/react": "^7.1.11",
     "@astrojs/sitemap": "^3.3.0",
     "@fontsource/anton": "^5.3.1",
     "@fontsource/inter": "^5.3.2",
