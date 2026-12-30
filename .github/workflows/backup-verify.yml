@@ -13,7 +13,7 @@ jobs:
     name: SQLite Online Backup & Restore Integrity Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Verify backup-sqlite.sh + sha256 + PRAGMA integrity_check
         run: |
           sudo apt-get update && sudo apt-get install -y sqlite3
