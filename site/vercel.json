@@ -6,15 +6,7 @@
     { "source": "/blog/outcome-unknown-crash-recovery", "destination": "/blogs/crash-safe-agents-outcome-unknown/", "permanent": true },
     { "source": "/blog/outcome-unknown-crash-recovery/", "destination": "/blogs/crash-safe-agents-outcome-unknown/", "permanent": true },
     { "source": "/blog/126-agents-in-39mb-rust-kernel", "destination": "/blogs/126-agents-in-39mb-rust-kernel/", "permanent": true },
-    { "source": "/blog/126-agents-in-39mb-rust-kernel/", "destination": "/blogs/126-agents-in-39mb-rust-kernel/", "permanent": true },
-    { "source": "/docs", "destination": "/app/docs", "permanent": false },
-    { "source": "/docs/", "destination": "/app/docs", "permanent": false },
-    { "source": "/docs/quickstart", "destination": "/app/docs#quickstart", "permanent": false },
-    { "source": "/docs/quickstart/", "destination": "/app/docs#quickstart", "permanent": false },
-    { "source": "/docs/capabilities", "destination": "/app/docs#capabilities", "permanent": false },
-    { "source": "/docs/capabilities/", "destination": "/app/docs#capabilities", "permanent": false },
-    { "source": "/docs/errors", "destination": "/app/docs#errors", "permanent": false },
-    { "source": "/docs/errors/", "destination": "/app/docs#errors", "permanent": false }
+    { "source": "/blog/126-agents-in-39mb-rust-kernel/", "destination": "/blogs/126-agents-in-39mb-rust-kernel/", "permanent": true }
   ],
   "headers": [
     {

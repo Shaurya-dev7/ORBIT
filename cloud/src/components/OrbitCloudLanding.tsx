@@ -267,11 +267,11 @@ export function OrbitCloudLanding({
           />
           <div className="ocl-hero-safe">
             <h1 className="ocl-h1">
-              Execute AI agents anywhere,
-              <em className="ocl-serif-italic">without limits.</em>
+              Hard limits for
+              <em className="ocl-serif-italic">autonomous agents.</em>
             </h1>
             <p className="ocl-sub">
-              For the workflows you run, the infrastructure you scale, and the safety you demand. Deploy, secure, and inspect in one unified cloud kernel.
+              Route 24 LLM providers through one Rust kernel with $0.00 budget overshoot, streaming PII redaction, and crash-safe side-effect fencing.
             </p>
             <div className="ocl-cta-row">
               <button
@@ -323,7 +323,7 @@ export function OrbitCloudLanding({
             <div className="ocl-two-col">
               <div>
                 <span className="ocl-eyebrow">02 / Execution Engine</span>
-                <h2 className="ocl-h2">Drop-in gateway. Kernel-grade durability.</h2>
+                <h2 className="ocl-h2">2-line gateway swap. Durable down to SIGKILL.</h2>
                 <p className="ocl-p">
                   Point any OpenAI-compatible client at ORBIT&apos;s Rust syscall boundary. Every step is fenced with monotonic attempt epochs and survives abrupt worker termination.
                 </p>
@@ -657,9 +657,7 @@ export function OrbitCloudLanding({
               <li><a href={`${siteBaseUrl}/status/`}>Status</a></li>
               <li><a href={`${siteBaseUrl}/benchmarks/`}>Benchmarks</a></li>
               <li>
-                <button type="button" onClick={onOpenDocs}>
-                  Documentation
-                </button>
+                <a href={`${siteBaseUrl}/docs/`}>Documentation</a>
               </li>
             </ul>
           </div>

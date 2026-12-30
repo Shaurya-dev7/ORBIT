@@ -1,7 +1,6 @@
 ---
 import "../styles/cinematic.css";
 import {
-  CLOUD_DOCS_URL,
   CLOUD_PORTAL_URL,
   CONTACT_EMAIL,
   LEGAL_ENTITY_NAME,
@@ -304,16 +303,16 @@ const servicePillars = [
       <!-- 1. HERO SECTION -->
       <section id="hero" class="hero-section" aria-label="ORBIT Execution Kernel Hero">
         <p class="hero-tagline">
-          One-stop execution runtime for your AI agents—crash recovery, zero-trust security boundaries, and hard budget caps handled automatically.
+          A single Rust execution kernel for production AI agents. Enforce hard budget caps, crash-safe side effects, and zero-trust tool boundaries outside the LLM loop.
         </p>
       </section>
 
       <!-- 2. SCROLL-DRIVEN SERVICES SECTION -->
       <section id="services" class="services-section" aria-labelledby="services-heading">
-        <div class="section-micro-label">(SERVICES)</div>
+        <div class="section-micro-label">KERNEL GUARANTEES</div>
         <h2 id="services-heading" class="monumental-h2">
-          KERNELS THAT<br />
-          NEVER BREAK.
+          FENCED EXECUTION.<br />
+          ZERO SILENT FAILURES.
         </h2>
         <p class="editorial-copy">
           Out-of-band Rust syscall governance enforced by one single <code>orbitd</code> kernel—so crash safety, hard budgets, hybrid memory, and zero-trust isolation remain provable under load.
@@ -333,10 +332,10 @@ const servicePillars = [
       <!-- 3. CLOUD & RUNTIME SECTION (GOLDEN SUNRISE FLARE TRANSITION) -->
       <section id="cloud" class="cloud-section" aria-labelledby="cloud-heading">
         <div class="cloud-section-inner">
-          <div class="section-micro-label">(CLOUD &amp; RUNTIME)</div>
+          <div class="section-micro-label">DEPLOYMENT</div>
           <h2 id="cloud-heading" class="monumental-h2">
-            BUILT FOR RUNNING<br />
-            FLEETS AT SCALE.
+            DEPLOY IN 5 MINUTES.<br />
+            $0 WHEN AGENTS SIT IDLE.
           </h2>
           <p class="editorial-copy">
             Run <strong>ORBIT Local</strong> (single &lt;50 MB Rust binary + SQLite WAL), <strong>ORBIT Cloud</strong> (multi-tenant BYOK AES-256-GCM vault + prepaid NanoUsd wallets), or <strong>ORBIT Enterprise VPC</strong> (PostgreSQL 17 RLS + S3/RustFS + air-gapped Ed25519 offline licenses).
@@ -442,7 +441,7 @@ const servicePillars = [
           <!-- Intro Header Strip -->
           <header class="features-intro feature-reveal">
             <h2 id="features-intro-heading" class="features-hero-h2">
-              <span class="serif-crimson">BUILT</span> <span class="serif-ivory">FOR PRODUCTION.</span>
+              <span class="serif-crimson">VERIFIED</span> <span class="serif-ivory">UNDER CHAOS.</span>
             </h2>
             <p class="features-intro-sub">
               One userspace Rust kernel between your agent loops and live infrastructure—enforcing crash fences, hard spend caps, and zero-trust boundaries.
@@ -501,7 +500,7 @@ const servicePillars = [
               </p>
               <div class="feature-actions">
                 <a href="/blogs/crash-safe-agents-outcome-unknown/" class="feature-btn-primary">Read Crash Deep Dive</a>
-                <a href={`${CLOUD_DOCS_URL}#capabilities`} class="feature-btn-secondary">Read Docs</a>
+                <a href="/docs/capabilities/" class="feature-btn-secondary">Read Docs</a>
               </div>
             </div>
             <div class="feature-visual">
@@ -578,7 +577,7 @@ const servicePillars = [
                 Fluent prose can still hide invented benchmarks or drifted numbers. ORBIT runs cross-family AtomicClaims checks inline, flagging unsupported claims and triggering targeted surgical repair—keeping valid cited facts intact.
               </p>
               <p class="feature-p">
-                Tested out-of-band in our v1.0.0 Production Gauntlet: 6/6 pass&#179; vs 0/6 unmanaged Python, backed by 233/233 Rust tests and 5/5 green Linux CI workflows.
+                Tested out-of-band in our v1.0.0 Production Gauntlet: 6/6 pass&#179; vs 0/6 unmanaged Python, backed by 7/7 green Linux CI workflows including live PostgreSQL 17 RLS and Wasm/OCI sandbox CI.
               </p>
               <div class="feature-actions">
                 <a href="/pricing/" class="feature-btn-primary">Explore Pricing</a>
@@ -605,7 +604,7 @@ const servicePillars = [
                 Keep writing agents in the languages and frameworks your team already ships. Point your client endpoint at ORBIT—zero workflow rewrites, zero forced SDK lock-in.
               </p>
               <div class="feature-actions">
-                <a href={`${CLOUD_DOCS_URL}#quickstart`} class="feature-btn-primary">5-Min Quickstart</a>
+                <a href="/docs/quickstart/" class="feature-btn-primary">5-Min Quickstart</a>
                 <a href="/pricing/" class="feature-btn-secondary">Explore Pricing</a>
               </div>
             </div>
@@ -684,7 +683,7 @@ const servicePillars = [
           <!-- Band 06 — Closing "Visit Cloud" Conversion Band (#visit-cloud) -->
           <section id="visit-cloud" class="features-closing feature-reveal" aria-labelledby="closing-cta-heading">
             <h3 id="closing-cta-heading" class="features-closing-h3">
-              Ready to put a <span class="text-crimson">hard boundary</span> around your agents?
+              Put a <span class="text-crimson">hard boundary</span> around your agents.
             </h3>
             <p class="features-closing-sub">
               Launch on ORBIT Cloud with $0 idle agent overhead and prepaid BYOK credits—or talk to us for an air-gapped Enterprise VPC pilot.
@@ -728,7 +727,7 @@ const servicePillars = [
               <li><a href="/compliance/">Security</a></li>
               <li><a href="/status/">Status</a></li>
               <li><a href="/benchmarks/">Benchmarks</a></li>
-              <li><a href={CLOUD_DOCS_URL}>Documentation</a></li>
+              <li><a href="/docs/">Documentation</a></li>
             </ul>
           </div>
 

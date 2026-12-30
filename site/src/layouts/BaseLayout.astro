@@ -404,7 +404,6 @@ const jsonLd = JSON.stringify({
       const idleWarm = () => {
         if (!isLocalPreview) {
           prefetchDoc("/app/");
-          prefetchDoc("/app/docs");
         }
       };
       if (typeof window.requestIdleCallback === "function") {

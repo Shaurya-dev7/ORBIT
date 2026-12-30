@@ -5,23 +5,28 @@ import indexHtml from "../index.html?raw";
 import viteConfigSource from "../vite.config.ts?raw";
 import worker from "../worker/index";
 
-describe("Batch 9: Unified /app/docs redirects & instant B2B -> Cloud transitions", () => {
-  it("Worker BFF redirects human /docs routes (302) to /app/docs while preserving /docs/*.json", async () => {
-    const cases: Array<[string, string]> = [
-      ["/docs", "https://orbitkernel.dev/app/docs"],
-      ["/docs/", "https://orbitkernel.dev/app/docs"],
-      ["/docs/quickstart", "https://orbitkernel.dev/app/docs#quickstart"],
-      ["/docs/capabilities", "https://orbitkernel.dev/app/docs#capabilities"],
-      ["/docs/errors", "https://orbitkernel.dev/app/docs#errors"],
+describe("Batch 9: Public /docs routing & instant B2B -> Cloud transitions", () => {
+  it("Worker BFF serves public /docs routes directly (200) without redirecting to /app/docs while preserving /docs/*.json", async () => {
+    const cases: string[] = [
+      "/docs",
+      "/docs/",
+      "/docs/quickstart",
+      "/docs/capabilities",
+      "/docs/errors",
     ];
 
-    for (const [reqPath, expectedLocation] of cases) {
+    for (const reqPath of cases) {
       const res = await worker.fetch(
         new Request(`https://orbitkernel.dev${reqPath}`),
-        { ORBIT_API_BASE_URL: "https://api.orbitkernel.dev" },
+        {
+          ORBIT_API_BASE_URL: "https://api.orbitkernel.dev",
+          ASSETS: {
+            fetch: async () => new Response("<html>docs</html>", { status: 200, headers: { "content-type": "text/html" } }),
+          },
+        },
       );
-      expect(res.status, `status for ${reqPath}`).toBe(302);
-      expect(res.headers.get("location"), `location for ${reqPath}`).toBe(expectedLocation);
+      expect(res.status, `status for ${reqPath}`).toBe(200);
+      expect(res.headers.get("location"), `location for ${reqPath}`).toBeNull();
     }
 
     // Machine JSON endpoints must NOT redirect
