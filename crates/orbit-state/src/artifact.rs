@@ -278,16 +278,31 @@ impl ArtifactStore for LocalArtifactStore {
     }
 
     async fn exists(&self, digest: &ContentDigest) -> Result<bool, StateError> {
-        Ok(self.blob_path(digest).exists())
+        let path = self.blob_path(digest);
+        tokio::task::spawn_blocking(move || path.exists())
+            .await
+            .map_err(|e| {
+                StateError::Core(CoreError::TransientStore {
+                    reason: format!("artifact exists task failed: {e}"),
+                })
+            })
     }
 
     async fn delete(&self, digest: &ContentDigest) -> Result<bool, StateError> {
         let path = self.blob_path(digest);
-        if !path.exists() {
-            return Ok(false);
-        }
-        fs::remove_file(&path)?;
-        Ok(true)
+        tokio::task::spawn_blocking(move || -> Result<bool, StateError> {
+            if !path.exists() {
+                return Ok(false);
+            }
+            fs::remove_file(&path)?;
+            Ok(true)
+        })
+        .await
+        .map_err(|e| {
+            StateError::Core(CoreError::TransientStore {
+                reason: format!("artifact delete task failed: {e}"),
+            })
+        })?
     }
 
     async fn list_artifact_metadata(&self) -> Result<Vec<ArtifactMeta>, StateError> {

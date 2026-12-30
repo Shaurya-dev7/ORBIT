@@ -49,7 +49,7 @@ impl PostgresStore {
         &self,
         order_id: &str,
     ) -> Result<Option<CheckoutOrderRecord>, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let row = sqlx::query(
             r#"
             SELECT order_id, tenant_id, provider, pack_id, currency,
@@ -92,7 +92,7 @@ impl PostgresStore {
         external_payment_id: Option<&str>,
         now: OffsetDateTime,
     ) -> Result<CheckoutOrderRecord, StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let updated_at = format_ts(now)?;
         let res = sqlx::query(
             r#"
@@ -124,7 +124,7 @@ impl PostgresStore {
         &self,
         params: IssueInvoiceParams,
     ) -> Result<(BillingInvoiceRecord, bool), StateError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_tenant_tx(params.tenant_id.as_str()).await?;
 
         if let Some(row) =
             sqlx::query("SELECT invoice_json FROM billing_invoices WHERE external_ref = $1 LIMIT 1")
@@ -207,7 +207,7 @@ impl PostgresStore {
         limit: usize,
     ) -> Result<Vec<BillingInvoiceRecord>, StateError> {
         let cap = limit.clamp(1, 500) as i64;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             r#"
             SELECT invoice_json

@@ -761,9 +761,18 @@ pub fn build_router(state: AppState) -> Router {
                     HeaderName::from_static("x-orbit-task-id"),
                     HeaderName::from_static("x-orbit-attempt-epoch"),
                     HeaderName::from_static("x-orbit-step-key"),
+                    HeaderName::from_static("x-orbit-project"),
+                    HeaderName::from_static("x-orbit-role"),
+                    HeaderName::from_static("x-orbit-context-from"),
+                    HeaderName::from_static("x-orbit-priority"),
                     HeaderName::from_static("x-orbit-provider-key"),
                     HeaderName::from_static("x-orbit-provider"),
                     HeaderName::from_static("x-orbit-provider-keys"),
+                    HeaderName::from_static("idempotency-key"),
+                    HeaderName::from_static("anthropic-version"),
+                    HeaderName::from_static("anthropic-beta"),
+                    HeaderName::from_static("x-request-id"),
+                    HeaderName::from_static("traceparent"),
                 ])
                 .allow_credentials(false);
             router = router.layer(cors);
@@ -847,7 +856,10 @@ async fn auth_and_trace_middleware(
             .unwrap_or("direct")
             .to_string()
     } else {
-        "direct".to_string()
+        req.extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .map(|ci| ci.0.ip().to_string())
+            .unwrap_or_else(|| "direct".to_string())
     };
     let now_inst = std::time::Instant::now();
     if !skip_auth {

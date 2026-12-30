@@ -373,10 +373,18 @@ pub(crate) async fn submit_internal_kernel_task<S: StateStore + ?Sized>(
 
 /// Fetches OpenRouter key remaining credit limit (`GET /api/v1/key`) in `NanoUsd` with a 5s timeout.
 pub async fn fetch_openrouter_remaining_nano_usd(api_key: &str) -> Option<i64> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .build()
-        .ok()?;
+    static OPENROUTER_KEY_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> =
+        std::sync::OnceLock::new();
+    let client = OPENROUTER_KEY_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .timeout(Duration::from_secs(5))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .ok()
+        })
+        .as_ref()?;
     let resp = client
         .get("https://openrouter.ai/api/v1/key")
         .bearer_auth(api_key.trim())
@@ -417,14 +425,21 @@ pub async fn probe_provider_key_live(
         .map(|s| s.base_url.trim_end_matches('/').to_string())
         .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
 
-    let client = match reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(6))
-        .timeout(Duration::from_secs(6))
-        .build()
+    static PROBE_CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    let client = match PROBE_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(6))
+                .timeout(Duration::from_secs(6))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .build()
+                .ok()
+        })
+        .as_ref()
     {
-        Ok(c) => c,
-        Err(_) => {
+        Some(c) => c,
+        None => {
             return LiveKeyProbeResult {
                 ok: false,
                 status: "unreachable".to_string(),
@@ -6690,7 +6705,9 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     let _ = tx
                                         .send(Err(GatewayError::Upstream {
                                             status: 502,
-                                            message: format!("upstream stream read error: {err}"),
+                                            message: gw.vault.redact(&format!(
+                                                "upstream stream read error: {err}"
+                                            )),
                                             retryable: true,
                                         }))
                                         .await;
@@ -6711,15 +6728,51 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 settle_now,
                             );
                             budget_guard.settled = true;
-                            gw.release_and_audit(
-                                res_id,
-                                wf_id,
-                                req.task_id,
-                                req.attempt_epoch,
-                                exec_mode,
-                                "stream disconnected or failed mid-stream",
-                            )
-                            .await;
+                            if acc.has_any_output() {
+                                let mut partial = acc.finish(&active_model);
+                                redact_json_value_with_ephemeral(&gw.vault, &mut partial, None);
+                                let partial_usage = gw.pricing.read().ok().and_then(|p| {
+                                    p.extract_usage_with_rate(
+                                        &active_model,
+                                        active_rate,
+                                        &partial,
+                                        latency_ms,
+                                        est_in_tokens,
+                                    )
+                                    .ok()
+                                });
+                                if let Some(u) = partial_usage {
+                                    let actual_delta = BudgetDelta {
+                                        cost_nano_usd: u.cost_nano_usd,
+                                        input_tokens: u.input_tokens,
+                                        output_tokens: u.output_tokens,
+                                        model_calls: 1,
+                                        tool_calls: 0,
+                                        runtime_seconds: 0,
+                                    };
+                                    let _ = gw.budget.lock().await.settle(res_id, actual_delta);
+                                } else {
+                                    gw.release_and_audit(
+                                        res_id,
+                                        wf_id,
+                                        req.task_id,
+                                        req.attempt_epoch,
+                                        exec_mode,
+                                        "stream disconnected or failed mid-stream",
+                                    )
+                                    .await;
+                                }
+                            } else {
+                                gw.release_and_audit(
+                                    res_id,
+                                    wf_id,
+                                    req.task_id,
+                                    req.attempt_epoch,
+                                    exec_mode,
+                                    "stream disconnected or failed mid-stream",
+                                )
+                                .await;
+                            }
                             return;
                         }
 
@@ -6762,11 +6815,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                             &parsed_hdrs,
                             settle_now,
                         );
-                        let redacted_str = gw.vault.redact(
-                            &serde_json::to_string(&assembled).unwrap_or_else(|_| "{}".to_string()),
-                        );
-                        let parsed_json: serde_json::Value =
-                            serde_json::from_str(&redacted_str).unwrap_or(assembled);
+                        let mut parsed_json = assembled;
+                        redact_json_value_with_ephemeral(&gw.vault, &mut parsed_json, None);
                         let cached_tok = extract_cached_prompt_tokens(&parsed_json);
                         let prompt_tok = parsed_json
                             .get("usage")

@@ -1008,17 +1008,41 @@ pub async fn serve_spa_or_404(State(state): State<AppState>, uri: Uri) -> Respon
             .into_response();
     }
 
-    let Ok(canon_root) = std::fs::canonicalize(ui_root) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(ApiErrorResponse::new(
-                "NOT_FOUND",
-                "UI directory not found",
-                false,
-                None,
-            )),
-        )
-            .into_response();
+    static CANON_UI_ROOT: std::sync::OnceLock<(std::path::PathBuf, std::path::PathBuf)> =
+        std::sync::OnceLock::new();
+    let canon_root = if let Some((orig, canon)) = CANON_UI_ROOT.get() {
+        if orig == ui_root {
+            canon.clone()
+        } else {
+            let Ok(c) = std::fs::canonicalize(ui_root) else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(ApiErrorResponse::new(
+                        "NOT_FOUND",
+                        "UI directory not found",
+                        false,
+                        None,
+                    )),
+                )
+                    .into_response();
+            };
+            c
+        }
+    } else {
+        let Ok(c) = std::fs::canonicalize(ui_root) else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(ApiErrorResponse::new(
+                    "NOT_FOUND",
+                    "UI directory not found",
+                    false,
+                    None,
+                )),
+            )
+                .into_response();
+        };
+        let _ = CANON_UI_ROOT.set((ui_root.clone(), c.clone()));
+        c
     };
 
     let rel = path.trim_start_matches('/');

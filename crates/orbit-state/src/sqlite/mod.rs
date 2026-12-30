@@ -1464,47 +1464,93 @@ impl SqliteStore {
     pub(super) async fn list_referenced_artifact_digests_impl(
         &self,
     ) -> Result<std::collections::HashSet<String>, StateError> {
+        const PAGE_SIZE: i64 = 1000;
         let mut out = std::collections::HashSet::new();
 
-        let cp_rows = sqlx::query("SELECT payload_ref_json, payload_digest FROM checkpoints")
+        let mut offset: i64 = 0;
+        loop {
+            let cp_rows = sqlx::query(
+                "SELECT payload_ref_json, payload_digest FROM checkpoints ORDER BY rowid LIMIT ?1 OFFSET ?2",
+            )
+            .bind(PAGE_SIZE)
+            .bind(offset)
             .fetch_all(&self.reader_pool)
             .await?;
-        for r in cp_rows {
-            if let Ok(pref) = r.try_get::<String, _>("payload_ref_json") {
-                crate::store::extract_sha256_digests_into(&pref, &mut out);
+            let count = cp_rows.len() as i64;
+            for r in cp_rows {
+                if let Ok(pref) = r.try_get::<String, _>("payload_ref_json") {
+                    crate::store::extract_sha256_digests_into(&pref, &mut out);
+                }
+                if let Ok(dig) = r.try_get::<String, _>("payload_digest") {
+                    crate::store::extract_sha256_digests_into(&dig, &mut out);
+                }
             }
-            if let Ok(dig) = r.try_get::<String, _>("payload_digest") {
-                crate::store::extract_sha256_digests_into(&dig, &mut out);
+            if count < PAGE_SIZE {
+                break;
             }
+            offset += PAGE_SIZE;
         }
 
-        let ss_rows = sqlx::query(
-            "SELECT payload_ref_json FROM shared_state WHERE payload_ref_json IS NOT NULL",
-        )
-        .fetch_all(&self.reader_pool)
-        .await?;
-        for r in ss_rows {
-            if let Ok(Some(pref)) = r.try_get::<Option<String>, _>("payload_ref_json") {
-                crate::store::extract_sha256_digests_into(&pref, &mut out);
-            }
-        }
-
-        let cb_rows = sqlx::query("SELECT bundle_json FROM context_bundles")
+        let mut offset: i64 = 0;
+        loop {
+            let ss_rows = sqlx::query(
+                "SELECT payload_ref_json FROM shared_state WHERE payload_ref_json IS NOT NULL ORDER BY rowid LIMIT ?1 OFFSET ?2",
+            )
+            .bind(PAGE_SIZE)
+            .bind(offset)
             .fetch_all(&self.reader_pool)
             .await?;
-        for r in cb_rows {
-            if let Ok(b) = r.try_get::<String, _>("bundle_json") {
-                crate::store::extract_sha256_digests_into(&b, &mut out);
+            let count = ss_rows.len() as i64;
+            for r in ss_rows {
+                if let Ok(Some(pref)) = r.try_get::<Option<String>, _>("payload_ref_json") {
+                    crate::store::extract_sha256_digests_into(&pref, &mut out);
+                }
             }
+            if count < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
         }
 
-        let ev_rows = sqlx::query("SELECT detail_json FROM events")
+        let mut offset: i64 = 0;
+        loop {
+            let cb_rows = sqlx::query(
+                "SELECT bundle_json FROM context_bundles ORDER BY rowid LIMIT ?1 OFFSET ?2",
+            )
+            .bind(PAGE_SIZE)
+            .bind(offset)
             .fetch_all(&self.reader_pool)
             .await?;
-        for r in ev_rows {
-            if let Ok(d) = r.try_get::<String, _>("detail_json") {
-                crate::store::extract_sha256_digests_into(&d, &mut out);
+            let count = cb_rows.len() as i64;
+            for r in cb_rows {
+                if let Ok(b) = r.try_get::<String, _>("bundle_json") {
+                    crate::store::extract_sha256_digests_into(&b, &mut out);
+                }
             }
+            if count < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
+        }
+
+        let mut offset: i64 = 0;
+        loop {
+            let ev_rows =
+                sqlx::query("SELECT detail_json FROM events ORDER BY seq_id LIMIT ?1 OFFSET ?2")
+                    .bind(PAGE_SIZE)
+                    .bind(offset)
+                    .fetch_all(&self.reader_pool)
+                    .await?;
+            let count = ev_rows.len() as i64;
+            for r in ev_rows {
+                if let Ok(d) = r.try_get::<String, _>("detail_json") {
+                    crate::store::extract_sha256_digests_into(&d, &mut out);
+                }
+            }
+            if count < PAGE_SIZE {
+                break;
+            }
+            offset += PAGE_SIZE;
         }
 
         Ok(out)

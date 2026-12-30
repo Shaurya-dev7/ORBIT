@@ -586,7 +586,10 @@ async fn refund_on_fail_fast(
     credit_debit: &orbit_state::CreditDebitResult,
     status_code: u16,
 ) -> bool {
-    let is_fail_fast = matches!(status_code, 400 | 403 | 404 | 409 | 410);
+    let is_fail_fast = matches!(
+        status_code,
+        400 | 403 | 404 | 409 | 410 | 422 | 429 | 502 | 503
+    );
     if !is_fail_fast {
         return false;
     }

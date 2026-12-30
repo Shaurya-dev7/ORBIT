@@ -137,7 +137,12 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             config,
             watchdog: Arc::new(VelocityWatchdog::new(WatchdogConfig::default())),
             budget: Arc::new(Mutex::new(budget)),
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(5))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(16)
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             wasm_sandbox,
             readonly_dedup_cache: Arc::new(Mutex::new(std::collections::HashMap::new())),
             disclosed_tools: Arc::new(Mutex::new(std::collections::HashMap::new())),

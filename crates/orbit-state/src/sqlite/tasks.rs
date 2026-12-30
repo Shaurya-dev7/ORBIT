@@ -569,7 +569,9 @@ impl SqliteStore {
     pub(super) async fn get_queued_task_tenants_impl(
         &self,
     ) -> Result<std::collections::HashMap<TaskId, orbit_core::TenantId>, StateError> {
-        let rows = sqlx::query("SELECT task_id, tenant_id FROM tasks WHERE status = 'queued'")
+        let rows = sqlx::query(
+            "SELECT task_id, tenant_id FROM tasks WHERE status = 'queued' ORDER BY created_at ASC LIMIT 2000",
+        )
             .fetch_all(&self.reader_pool)
             .await?;
         let mut map = std::collections::HashMap::with_capacity(rows.len());

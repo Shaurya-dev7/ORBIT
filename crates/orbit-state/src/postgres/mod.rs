@@ -299,7 +299,7 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<(), StateError> {
         let now_str = format_ts(now)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_system_tx().await?;
 
         let wf_row = sqlx::query(
             "SELECT budget_limits_json, budget_usage_json FROM workflows \
@@ -402,10 +402,12 @@ impl PostgresStore {
         &self,
         reservation_id: ReservationId,
     ) -> Result<(), StateError> {
+        let mut tx = self.begin_system_tx().await?;
         sqlx::query("DELETE FROM budget_reservations WHERE reservation_id = $1")
             .bind(reservation_id.as_uuid().to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 }
@@ -1627,12 +1629,14 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<u64, StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query(
             "DELETE FROM shared_state WHERE expires_at IS NOT NULL AND expires_at <= $1",
         )
         .bind(now_str)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(res.rows_affected())
     }
 
@@ -1641,10 +1645,12 @@ impl PostgresStore {
         now: OffsetDateTime,
     ) -> Result<u64, StateError> {
         let now_str = format_ts(now)?;
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query("DELETE FROM llm_response_cache WHERE expires_at <= $1")
             .bind(now_str)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(res.rows_affected())
     }
 
@@ -1653,10 +1659,12 @@ impl PostgresStore {
         cutoff: OffsetDateTime,
     ) -> Result<u64, StateError> {
         let cutoff_str = format_ts(cutoff)?;
+        let mut tx = self.begin_system_tx().await?;
         let res = sqlx::query("DELETE FROM events WHERE ts < $1")
             .bind(cutoff_str)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(res.rows_affected())
     }
 

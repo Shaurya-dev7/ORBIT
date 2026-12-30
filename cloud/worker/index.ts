@@ -951,6 +951,9 @@ async function handleCloudRequestInner(
       "anthropic-version",
       "anthropic-beta",
       "x-api-key",
+      "x-request-id",
+      "traceparent",
+      "last-event-id",
     ];
     for (const h of allowlist) {
       const val = req.headers.get(h);

@@ -1121,8 +1121,9 @@ impl SqliteStore {
             });
         }
 
-        let event_rows =
-            sqlx::query("SELECT event_kind, ts, detail_json FROM events WHERE tenant_id = ?1")
+        let event_rows = sqlx::query(
+            "SELECT event_kind, ts, detail_json FROM events WHERE tenant_id = ?1 ORDER BY seq_id DESC LIMIT 10000",
+        )
                 .bind(tenant_id.as_str())
                 .fetch_all(&self.reader_pool)
                 .await?;
