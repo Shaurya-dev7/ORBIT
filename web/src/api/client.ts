@@ -291,10 +291,10 @@ export const orbitApi = {
       },
     ),
   listActionOutcomeEvidence: (taskId?: string, limit = 100) =>
-    requestJson<{ outcomes: import("./types").ActionOutcomeEvidenceDto[] }>(
+    requestJson<{ evidence: import("./types").ActionOutcomeEvidenceDto[] }>(
       taskId
-        ? `/v1/evidence/outcomes?task_id=${encodeURIComponent(taskId)}&limit=${limit}`
-        : `/v1/evidence/outcomes?limit=${limit}`,
+        ? `/v1/evidence/action-outcomes?task_id=${encodeURIComponent(taskId)}&limit=${limit}`
+        : `/v1/evidence/action-outcomes?limit=${limit}`,
     ),
   previewRecovery: (
     workspaceId: string,

@@ -90,6 +90,7 @@ pub async fn run_signer_daemon(cfg: SignerDaemonConfig) -> Result<(), SignerErro
         loop {
             let server = ServerOptions::new()
                 .first_pipe_instance(first)
+                .reject_remote_clients(true)
                 .create(&cfg.endpoint)?;
             first = false;
             tokio::select! {

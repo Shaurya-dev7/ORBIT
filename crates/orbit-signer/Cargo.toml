@@ -20,6 +20,7 @@ thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
+zeroize = "1.8"
 
 [dev-dependencies]
 tempfile = { workspace = true }

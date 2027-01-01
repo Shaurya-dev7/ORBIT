@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use base64::Engine as _;
 use orbit_core::{
@@ -24,16 +24,32 @@ use orbit_state::{
 
 use super::*;
 
-static WORKSPACE_LOCKS: OnceLock<Mutex<HashMap<WorkspaceId, Arc<tokio::sync::Mutex<()>>>>> =
+static WORKSPACE_LOCKS: OnceLock<Mutex<HashMap<WorkspaceId, Weak<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
 fn workspace_mutex(workspace_id: WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
     let map = WORKSPACE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
-    guard
-        .entry(workspace_id)
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+    guard.retain(|_, w| w.strong_count() > 0);
+    if let Some(existing) = guard.get(&workspace_id).and_then(Weak::upgrade) {
+        return existing;
+    }
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    guard.insert(workspace_id, Arc::downgrade(&lock));
+    lock
+}
+
+fn rollback_disk_backups(backups: &[(PathBuf, Option<Vec<u8>>)]) {
+    for (path, prev) in backups.iter().rev() {
+        match prev {
+            Some(bytes) => {
+                let _ = std::fs::write(path, bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
 }
 
 fn ws_to_dto(w: StoredWorkspace) -> WorkspaceDto {
@@ -302,15 +318,24 @@ pub async fn list_workspace_leases(
     let now = OffsetDateTime::now_utc();
     let _ = state.store.reap_expired_and_dead_leases(now).await;
     let prefix = format!("workspace:{workspace_id}:");
-    let leases = state
+    let raw_leases = state
         .store
         .list_leases()
         .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-        .into_iter()
-        .filter(|l| l.resource_key.starts_with(&prefix) && l.expires_at > now)
-        .map(super::coord::lease_to_dto)
-        .collect();
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let mut leases = Vec::new();
+    for l in raw_leases {
+        if !l.resource_key.starts_with(&prefix) || l.expires_at <= now {
+            continue;
+        }
+        // Double-check holder task belongs to the caller's tenant (MED-1).
+        if let Ok(Some(holder)) = state.store.get_task_tenant(l.holder_task_id).await {
+            if holder != principal.tenant_id {
+                continue;
+            }
+        }
+        leases.push(super::coord::lease_to_dto(l));
+    }
     Ok(Json(ListWorkspaceLeasesResponse {
         workspace_id,
         leases,
@@ -649,10 +674,7 @@ pub async fn commit_workspace_patch(
                         .map_err(|e| ApiError::from_state(e, rid))?;
                     let art_ref = match pref {
                         orbit_core::PayloadRef::Blob { digest, .. } => Some(digest.to_string()),
-                        orbit_core::PayloadRef::Inline { body, .. } => {
-                            let d = sha256_hex(body.as_bytes());
-                            Some(d)
-                        }
+                        orbit_core::PayloadRef::Inline { .. } => None,
                     };
                     (Some(sha), art_ref)
                 }
@@ -697,42 +719,69 @@ pub async fn commit_workspace_patch(
             commit,
             updated_files,
         } => {
-            // Apply canonical disk mutations strictly inside the per-workspace lock after DB commit.
+            // Stage canonical disk mutations atomically via temp-file + backup rollback (HIGH-2)
+            // so a partial disk error never leaves canonical files silently diverged from DB.
+            let mut staged_backups: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
             for (target_path, action) in disk_actions {
+                let prev = if target_path.is_file() {
+                    std::fs::read(&target_path).ok()
+                } else {
+                    None
+                };
                 match action {
                     DiskAction::Write(bytes) => {
-                        let _ = state.artifacts.put_bytes(&bytes).await;
+                        state
+                            .artifacts
+                            .put_bytes(&bytes)
+                            .await
+                            .map_err(|e| ApiError::from_state(e, rid))?;
                         if let Some(parent) = target_path.parent() {
-                            std::fs::create_dir_all(parent).map_err(|e| {
-                                ApiError::from_state(
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                rollback_disk_backups(&staged_backups);
+                                return Err(ApiError::from_state(
                                     StateError::Core(CoreError::WorkspacePathInvalid {
                                         path: target_path.to_string_lossy().to_string(),
                                         reason: format!("failed to create parent directory: {e}"),
                                     }),
                                     rid,
-                                )
-                            })?;
+                                ));
+                            }
                         }
-                        std::fs::write(&target_path, bytes).map_err(|e| {
-                            ApiError::from_state(
+                        let tmp_path = target_path.with_file_name(format!(
+                            ".orbit-tmp-{}-{}",
+                            commit.commit_id,
+                            target_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("file")
+                        ));
+                        let write_res = std::fs::write(&tmp_path, &bytes)
+                            .and_then(|_| std::fs::rename(&tmp_path, &target_path));
+                        if let Err(e) = write_res {
+                            let _ = std::fs::remove_file(&tmp_path);
+                            rollback_disk_backups(&staged_backups);
+                            return Err(ApiError::from_state(
                                 StateError::Core(CoreError::WorkspacePathInvalid {
                                     path: target_path.to_string_lossy().to_string(),
                                     reason: format!("failed to write canonical file: {e}"),
                                 }),
                                 rid,
-                            )
-                        })?;
+                            ));
+                        }
+                        staged_backups.push((target_path, prev));
                     }
                     DiskAction::Delete if target_path.exists() && target_path.is_file() => {
-                        std::fs::remove_file(&target_path).map_err(|e| {
-                            ApiError::from_state(
+                        if let Err(e) = std::fs::remove_file(&target_path) {
+                            rollback_disk_backups(&staged_backups);
+                            return Err(ApiError::from_state(
                                 StateError::Core(CoreError::WorkspacePathInvalid {
                                     path: target_path.to_string_lossy().to_string(),
                                     reason: format!("failed to delete canonical file: {e}"),
                                 }),
                                 rid,
-                            )
-                        })?;
+                            ));
+                        }
+                        staged_backups.push((target_path, prev));
                     }
                     DiskAction::Delete | DiskAction::Skip => {}
                 }

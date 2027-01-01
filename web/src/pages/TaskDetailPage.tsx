@@ -349,7 +349,7 @@ export default function TaskDetailPage() {
         open={receiptOpen}
         onClose={() => setReceiptOpen(false)}
         receipt={receipts[0] ?? null}
-        outcomes={outcomesQuery.data?.outcomes ?? []}
+        outcomes={outcomesQuery.data?.evidence ?? []}
       />
 
       <RecoveryReplayDrawer

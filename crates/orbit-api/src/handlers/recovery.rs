@@ -205,6 +205,25 @@ pub async fn execute_workspace_recovery(
                 _ => None,
             })
             .collect();
+        if let Ok(Some(task)) = state.store.get_task(req.target_task_id).await {
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: task.record.workflow_id,
+                    task_id: Some(req.target_task_id),
+                    attempt_epoch: Some(task.record.attempt_epoch),
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::WorkspaceRevertBlocked,
+                    detail: serde_json::json!({
+                        "actor": principal.subject,
+                        "workspace_id": workspace_id,
+                        "reason": "dependency_conflict",
+                        "conflicting_files": names,
+                    }),
+                })
+                .await;
+        }
         return Err(ApiError::from_state(
             StateError::Core(CoreError::RecoveryDependencyConflict {
                 reason: format!(
@@ -267,8 +286,51 @@ pub async fn execute_workspace_recovery(
         }
     }
 
-    // Execute optional deterministic LIFO Saga compensators via ToolGateway (ZERO LLM calls!).
+    // Validate & commit atomic workspace revert BEFORE firing any external Saga compensators (HIGH-3).
+    // If a concurrent sibling commit changed a file version since preview, this fails cleanly with
+    // 409 RECOVERY_DEPENDENCY_CONFLICT and ZERO external Saga compensators are invoked.
+    let task = state
+        .store
+        .get_task(req.target_task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("task {} not found", req.target_task_id)),
+                rid,
+            )
+        })?;
+
+    let final_status = if !preview.irreversible_effects.is_empty() {
+        RecoveryPlanStatus::PartialLocalOnly
+    } else if !skipped_conflicts.is_empty() {
+        RecoveryPlanStatus::DependencyConflict
+    } else {
+        RecoveryPlanStatus::Ready
+    };
+
     let mut compensated_sagas = preview.saga_compensations;
+    let stored = state
+        .store
+        .apply_workspace_revert_atomic(ApplyWorkspaceRevertParams {
+            recovery_id: RecoveryId::from_uuid(Uuid::new_v4()),
+            tenant_id: principal.tenant_id.clone(),
+            workspace_id,
+            target_task_id: req.target_task_id,
+            workflow_id: task.record.workflow_id,
+            recovery_scope: req.scope,
+            status: final_status,
+            file_actions: apply_actions,
+            skipped_conflicts,
+            compensated_sagas: compensated_sagas.clone(),
+            untouched_irreversible: preview.irreversible_effects,
+            actor: principal.subject.clone(),
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    // Now that the atomic DB revert succeeded (no TOCTOU conflict), execute optional LIFO Saga compensators.
     if req.run_saga_compensations && !compensated_sagas.is_empty() {
         let Some(ref tg) = state.tool_gateway else {
             return Err(ApiError::from_state(
@@ -278,17 +340,6 @@ pub async fn execute_workspace_recovery(
                 rid,
             ));
         };
-        let task = state
-            .store
-            .get_task(req.target_task_id)
-            .await
-            .map_err(|e| ApiError::from_state(e, rid))?
-            .ok_or_else(|| {
-                ApiError::from_state(
-                    StateError::NotFound(format!("task {} not found", req.target_task_id)),
-                    rid,
-                )
-            })?;
         for step in &mut compensated_sagas {
             let invoke_res = tg
                 .invoke_tool(orbit_gateway::ToolInvokeInput {
@@ -347,46 +398,6 @@ pub async fn execute_workspace_recovery(
         }
     }
 
-    let task = state
-        .store
-        .get_task(req.target_task_id)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?
-        .ok_or_else(|| {
-            ApiError::from_state(
-                StateError::NotFound(format!("task {} not found", req.target_task_id)),
-                rid,
-            )
-        })?;
-
-    let final_status = if !preview.irreversible_effects.is_empty() {
-        RecoveryPlanStatus::PartialLocalOnly
-    } else if !skipped_conflicts.is_empty() {
-        RecoveryPlanStatus::DependencyConflict
-    } else {
-        RecoveryPlanStatus::Ready
-    };
-
-    let stored = state
-        .store
-        .apply_workspace_revert_atomic(ApplyWorkspaceRevertParams {
-            recovery_id: RecoveryId::from_uuid(Uuid::new_v4()),
-            tenant_id: principal.tenant_id.clone(),
-            workspace_id,
-            target_task_id: req.target_task_id,
-            workflow_id: task.record.workflow_id,
-            recovery_scope: req.scope,
-            status: final_status,
-            file_actions: apply_actions,
-            skipped_conflicts,
-            compensated_sagas,
-            untouched_irreversible: preview.irreversible_effects,
-            actor: principal.subject,
-            now,
-        })
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
-
     // Apply canonical disk reverts after atomic DB commit succeeded.
     for (target_path, maybe_bytes) in disk_reverts {
         match maybe_bytes {
@@ -423,11 +434,7 @@ pub async fn execute_workspace_recovery(
     if !stored.reverted_files.is_empty() {
         badges.push("REVERTED_LOCAL".to_string());
     }
-    if stored
-        .compensated_sagas
-        .iter()
-        .any(|s| s.status == "compensated")
-    {
+    if compensated_sagas.iter().any(|s| s.status == "compensated") {
         badges.push("COMPENSATED_SAGA".to_string());
     }
     if !stored.untouched_irreversible.is_empty() {
@@ -443,7 +450,7 @@ pub async fn execute_workspace_recovery(
             scope: req.scope,
             status: stored.status,
             reverted_local_files: stored.reverted_files,
-            compensated_sagas: stored.compensated_sagas,
+            compensated_sagas,
             skipped_dependency_conflicts: stored.skipped_conflicts,
             untouched_irreversible_effects: stored.untouched_irreversible,
             badges,
@@ -642,9 +649,19 @@ pub async fn register_saga_compensator(
     let now = OffsetDateTime::now_utc();
     authorize_action(&principal, &principal.tenant_id, AuthAction::ManageTool)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let clean_tool_id = tool_id.trim();
+    let clean_comp_id = req.compensator_tool_id.trim();
+    if clean_tool_id.is_empty() || clean_comp_id.is_empty() {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: "tool_id and compensator_tool_id must not be empty".to_string(),
+            }),
+            rid,
+        ));
+    }
     let contract = RegisteredCompensatorContract {
-        tool_id: tool_id.trim().to_string(),
-        compensator_tool_id: req.compensator_tool_id.trim().to_string(),
+        tool_id: clean_tool_id.to_string(),
+        compensator_tool_id: clean_comp_id.to_string(),
         arg_mapping_json: req.arg_mapping_json,
         reversibility_class: req.reversibility_class,
     };

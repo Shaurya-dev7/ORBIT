@@ -971,3 +971,155 @@ async fn test_5_honest_3_mode_replay_forensic_recorded_and_hybrid_fork() {
     h.shutdown.cancel();
     let _ = h.srv.await;
 }
+
+#[tokio::test]
+async fn test_6_high3_zero_saga_calls_on_dependency_conflict() {
+    let h = spawn_server().await;
+    let repo_dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(repo_dir.path().join("src")).unwrap();
+    let (agent_id, wf_id, ws) = setup_agent_and_ws(&h, repo_dir.path()).await;
+
+    let saga_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let sh = Arc::clone(&saga_hits);
+    let mock_app = Router::new().route(
+        "/undo_op",
+        post(move || {
+            let s = Arc::clone(&sh);
+            async move {
+                s.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Json(serde_json::json!({"ok": true}))
+            }
+        }),
+    );
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_shut = CancellationToken::new();
+    let ms = mock_shut.clone();
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_app)
+            .with_graceful_shutdown(async move { ms.cancelled().await })
+            .await;
+    });
+
+    let (st, _): (StatusCode, orbit_protocol::ToolResponse) = http_json(
+        &h.client,
+        Method::POST,
+        &format!("{}/v1/tools", h.base_url),
+        &[],
+        Some(&RegisterToolRequest {
+            tool_id: None,
+            name: "git.undo_op".into(),
+            description: "undo".into(),
+            kind: ToolKind::Http,
+            endpoint_url: Some(format!("http://{mock_addr}/undo_op")),
+            root_dir: None,
+            input_schema: serde_json::json!({"type": "object"}),
+            pinned_definition_digest: None,
+            side_effect_class: ToolSideEffectClass::Mutating,
+            default_replay_policy: ToolReplayPolicy::Live,
+            trust_level: ToolTrustLevel::Trusted,
+            timeout_ms: 5000,
+            sandbox_policy: None,
+            wasm_bytes_base64: None,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    let (st, _): (StatusCode, SagaCompensatorDto) = http_json(
+        &h.client,
+        Method::POST,
+        &format!("{}/v1/tools/do_op/compensator", h.base_url),
+        &[],
+        Some(&RegisterSagaCompensatorRequest {
+            compensator_tool_id: "git.undo_op".into(),
+            arg_mapping_json: serde_json::json!({}),
+            reversibility_class: EffectReversibilityClass::CompensatableSaga,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (seed, se) = spawn_task(&h, wf_id, agent_id, "h3-seed").await;
+    ws_read_commit(
+        &h,
+        ws.workspace_id,
+        seed,
+        se,
+        &[],
+        vec![upsert_op("src/shared.rs", "v1\n")],
+    )
+    .await;
+
+    let (task_a, ea) = spawn_task(&h, wf_id, agent_id, "h3-a").await;
+    ws_read_commit(
+        &h,
+        ws.workspace_id,
+        task_a,
+        ea,
+        &["src/shared.rs"],
+        vec![upsert_op("src/shared.rs", "v2_a\n")],
+    )
+    .await;
+    let now = OffsetDateTime::now_utc();
+    let eff = EffectRecord::new(
+        EffectId::from_uuid(Uuid::new_v4()),
+        task_a,
+        ea,
+        Capability::mcp_tool("git", "do_op", WildcardPolicy::Deny).unwrap(),
+        IdempotencyKey::new("h3-eff").unwrap(),
+        ContentDigest::new(sha256_hex(b"do_op")).unwrap(),
+        now,
+    );
+    h.store.begin_effect(&eff, now).await.unwrap();
+    h.store
+        .transition_effect(
+            eff.effect_id,
+            Some(ea),
+            EffectTransition::MarkSucceeded { receipt_ref: None },
+            now,
+        )
+        .await
+        .unwrap();
+
+    // Sibling B modifies shared.rs -> conflict
+    let (task_b, eb) = spawn_task(&h, wf_id, agent_id, "h3-b").await;
+    ws_read_commit(
+        &h,
+        ws.workspace_id,
+        task_b,
+        eb,
+        &["src/shared.rs"],
+        vec![upsert_op("src/shared.rs", "v3_b\n")],
+    )
+    .await;
+
+    let (st, err): (StatusCode, ApiErrorResponse) = http_json(
+        &h.client,
+        Method::POST,
+        &format!(
+            "{}/v1/workspaces/{}/recover/revert",
+            h.base_url, ws.workspace_id
+        ),
+        &[],
+        Some(&ExecuteRecoveryRequest {
+            target_task_id: task_a,
+            scope: RecoveryScope::Full,
+            acknowledge_irreversible_effects: false,
+            skip_conflicted_files: false,
+            run_saga_compensations: true,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert_eq!(err.code, "RECOVERY_DEPENDENCY_CONFLICT");
+    assert_eq!(
+        saga_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "ZERO Saga compensators may fire when revert fails with RECOVERY_DEPENDENCY_CONFLICT"
+    );
+
+    mock_shut.cancel();
+    h.shutdown.cancel();
+    let _ = h.srv.await;
+}

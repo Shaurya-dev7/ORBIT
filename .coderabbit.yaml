@@ -38,6 +38,22 @@ reviews:
     - path: "crates/orbit-sandbox/**"
       instructions: |
         - Audit OCI container flags (--network=none, --read-only, --cap-drop=ALL, non-root, timeout/cleanup) and Wasmtime fuel/memory boundaries.
+        - On workspace.rs: verify canonical root is read-only mounted, symlinks/traversal are rejected, and StrictOsEnforced fails closed.
+    - path: "crates/orbit-core/src/{workspace_coord,receipt,recovery}.rs"
+      instructions: |
+        - Keep pure domain: zero I/O, zero system clock, zero new runtime deps.
+        - Verify STORM read-set consistency, RFC 8785 canonicalization + verify_strict, and 3-class recovery honesty (never claim IrreversibleExternal/OutcomeUnknown undone).
+    - path: "crates/orbit-signer/**"
+      instructions: |
+        - Enforce key isolation (no private keys crossing IPC), Zeroizing on key material/seed_hex, reject_remote_clients(true) on Windows Named Pipe, 0600 AF_UNIX permissions, monotonic signer_seq, and bounded IPC frame size (<= 8 MiB).
+    - path: "crates/orbit-api/src/handlers/{workspaces,receipts,recovery}.rs"
+      instructions: |
+        - Verify DB-vs-disk rollback/consistency on workspace commits and reverts.
+        - Verify apply_workspace_revert_atomic TOCTOU check commits BEFORE dispatching external LIFO Saga compensators.
+        - Verify receipt minting derives worker_id/sandbox_enforcement_tier authoritatively from kernel state and redacts tool_calls + verifier_verdicts before signing.
+    - path: "crates/orbit-state/migrations_pg/003{5,6,7}_*.sql"
+      instructions: |
+        - Verify every table has ENABLE + FORCE ROW LEVEL SECURITY with fail-closed orbit_tenant_isolation (USING + WITH CHECK) and zero bare &self.pool calls.
     - path: "cloud/worker/**"
       instructions: |
         - Verify /api/v1/* and /api/mcp accept orb_... API keys without passing them to Neon Auth JWT verification, and block /api/v1/admin/*.

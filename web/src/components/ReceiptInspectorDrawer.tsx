@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download, RefreshCw, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { orbitApi } from "../api/client";
 import type {
@@ -67,6 +67,12 @@ export function ReceiptInspectorDrawer({
   const [verification, setVerification] =
     useState<ReceiptVerificationResultDto | null>(initialVerification);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setVerification(initialVerification);
+    setVerifyError(null);
+    setVerifying(false);
+  }, [receipt?.receipt_id, initialVerification]);
 
   if (!open || !receipt) return null;
 

@@ -1387,7 +1387,7 @@ class OrbitClient:
         params: dict[str, Any] = {"limit": limit}
         if task_id is not None:
             params["task_id"] = str(task_id)
-        resp = self._client.get("/v1/evidence/outcomes", params=params)
+        resp = self._client.get("/v1/evidence/action-outcomes", params=params)
         _raise_for_orbit_error(resp)
         return dict(resp.json())
 
@@ -2263,7 +2263,7 @@ class AsyncOrbitClient:
         params: dict[str, Any] = {"limit": limit}
         if task_id is not None:
             params["task_id"] = str(task_id)
-        resp = await self._client.get("/v1/evidence/outcomes", params=params)
+        resp = await self._client.get("/v1/evidence/action-outcomes", params=params)
         _raise_for_orbit_error(resp)
         return dict(resp.json())
 

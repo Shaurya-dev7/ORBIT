@@ -132,17 +132,45 @@ pub async fn mint_task_receipt(
             )
         })?;
 
-    // Compute effect counts straight from authoritative side_effects ledger.
+    // Compute effect counts straight from authoritative side_effects ledger + saga_compensators (MED-6).
     let effects = state
         .store
         .list_effects_for_task(task_id)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
+    let compensators: BTreeMap<String, orbit_core::RegisteredCompensatorContract> = state
+        .store
+        .list_saga_compensators(&principal.tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .into_iter()
+        .map(|c| (c.tool_id.clone(), c))
+        .collect();
     let mut effect_counts: BTreeMap<String, u64> = BTreeMap::new();
     let mut outcome_unknown_count = 0u64;
+    let mut compensatable_saga_count = 0u64;
+    let mut irreversible_count = 0u64;
     for eff in &effects {
         if eff.status == EffectStatus::OutcomeUnknown {
             outcome_unknown_count += 1;
+            irreversible_count += 1;
+            continue;
+        }
+        let cap_key = eff.capability.canonical();
+        let tool_lookup = match &eff.capability {
+            orbit_core::Capability::McpTool { tool, .. } => tool.as_str(),
+            _ => cap_key.as_str(),
+        };
+        let contract = compensators
+            .get(&cap_key)
+            .or_else(|| compensators.get(tool_lookup));
+        if matches!(
+            contract,
+            Some(c) if c.reversibility_class == EffectReversibilityClass::CompensatableSaga
+        ) {
+            compensatable_saga_count += 1;
+        } else {
+            irreversible_count += 1;
         }
     }
     effect_counts.insert("outcome_unknown".to_string(), outcome_unknown_count);
@@ -150,8 +178,8 @@ pub async fn mint_task_receipt(
         "local_workspace".to_string(),
         u64::from(req.workspace_id.is_some()),
     );
-    effect_counts.insert("compensatable_saga".to_string(), 0);
-    effect_counts.insert("irreversible_external".to_string(), effects.len() as u64);
+    effect_counts.insert("compensatable_saga".to_string(), compensatable_saga_count);
+    effect_counts.insert("irreversible_external".to_string(), irreversible_count);
 
     let workspace_proof = match (
         req.workspace_id,
@@ -173,11 +201,23 @@ pub async fn mint_task_receipt(
         _ => None,
     };
 
-    // Derive WorkerIdentityBinding strictly from authenticated task/principal state.
-    let worker_id = req
-        .worker_id
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| principal.subject.clone());
+    // Derive WorkerIdentityBinding strictly from authenticated task/principal state (HIGH-5).
+    // Non-Local callers (ApiKey / OidcJwt) can NEVER spoof worker_id or upgrade sandbox_enforcement_tier.
+    let (worker_id, authoritative_tier) =
+        if matches!(principal.auth_method, orbit_core::AuthMethod::Local) {
+            (
+                req.worker_id
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| principal.subject.clone()),
+                req.sandbox_enforcement_tier
+                    .unwrap_or(orbit_core::SandboxEnforcementTier::UnenforcedDev),
+            )
+        } else {
+            (
+                principal.subject.clone(),
+                orbit_core::SandboxEnforcementTier::UnenforcedDev,
+            )
+        };
     let att_input = format!(
         "{}:{}:{}:{}:{}",
         principal.tenant_id, task_id, task.record.attempt_epoch, worker_id, task.agent_version
@@ -193,9 +233,7 @@ pub async fn mint_task_receipt(
         worker_id: worker_id.clone(),
         worker_pool_id: req.worker_pool_id,
         worker_attestation_sha256,
-        sandbox_enforcement_tier: req
-            .sandbox_enforcement_tier
-            .unwrap_or(orbit_core::SandboxEnforcementTier::UnenforcedDev),
+        sandbox_enforcement_tier: authoritative_tier,
     };
 
     let action_outcomes = if req.action_outcomes.is_empty() {
@@ -239,13 +277,27 @@ pub async fn mint_task_receipt(
     let pre_redaction_payload_sha256 = ContentDigest::new(sha256_hex(&pre_redaction_bytes))
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
 
-    let (verifier_verdicts, redacted) = if req.redact_pii {
+    let (tool_calls, verifier_verdicts, redacted) = if req.redact_pii {
         let pii_cfg = PiiPolicyConfig {
             enabled: true,
             action: orbit_core::PiiAction::Mask,
             ..PiiPolicyConfig::default()
         };
         let mut any = false;
+        let tc: Vec<orbit_core::ToolCallProofEntry> = req
+            .tool_calls
+            .into_iter()
+            .map(|mut entry| {
+                let raw_name = std::mem::take(&mut entry.tool_name);
+                let (rv, c) = redact_json_value(serde_json::Value::String(raw_name), &pii_cfg);
+                entry.tool_name = match rv {
+                    serde_json::Value::String(s) => s,
+                    other => other.to_string(),
+                };
+                any |= c;
+                entry
+            })
+            .collect();
         let v = req
             .verifier_verdicts
             .into_iter()
@@ -255,9 +307,9 @@ pub async fn mint_task_receipt(
                 rv
             })
             .collect();
-        (v, any || true)
+        (tc, v, any)
     } else {
-        (req.verifier_verdicts, false)
+        (req.tool_calls, req.verifier_verdicts, false)
     };
 
     let receipt_id = ReceiptId::from_uuid(Uuid::new_v4());
@@ -265,7 +317,7 @@ pub async fn mint_task_receipt(
         receipt_id,
         worker,
         workspace_proof,
-        tool_calls: req.tool_calls,
+        tool_calls,
         verifier_verdicts,
         effect_counts,
         action_outcomes,

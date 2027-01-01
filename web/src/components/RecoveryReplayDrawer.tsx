@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, GitFork, RotateCcw, X } from "lucide-react";
 import { orbitApi } from "../api/client";
 import type {
@@ -47,6 +47,21 @@ export function RecoveryReplayDrawer({
   const [replayResult, setReplayResult] =
     useState<HonestReplayResponseDto | null>(null);
   const [replaying, setReplaying] = useState(false);
+
+  useEffect(() => {
+    setPreview(initialPreview);
+    setScope(
+      initialPreview && initialPreview.irreversible_effects.length > 0
+        ? "local_workspace_only"
+        : "full",
+    );
+    setAckIrreversible(false);
+    setSkipConflicts(false);
+    setRunSagas(false);
+    setExecResult(null);
+    setReplayResult(null);
+    setError(null);
+  }, [taskId, workspaceId, initialPreview]);
 
   if (!open) return null;
 

@@ -135,6 +135,8 @@ def _transport_for_f1() -> httpx.MockTransport:
                     "badges": ["REVERTED_LOCAL", "IRREVERSIBLE_EXTERNAL"],
                 },
             )
+        if request.method == "GET" and path == "/v1/evidence/action-outcomes":
+            return httpx.Response(200, json={"evidence": [{"action_class": "workspace.commit"}]})
         if request.method == "POST" and path == "/v1/tasks/t-1/replay/honest":
             return httpx.Response(
                 200,
@@ -214,6 +216,9 @@ def test_sync_f1_models_workspace_conflict_receipt_and_recovery() -> None:
         )
         assert "REVERTED_LOCAL" in exe.badges
         assert "IRREVERSIBLE_EXTERNAL" in exe.badges
+
+        ev = client.list_action_outcome_evidence(task_id="t-1")
+        assert ev["evidence"][0]["action_class"] == "workspace.commit"
 
         rep = HonestReplayResponse.model_validate(
             client.honest_replay("t-1", mode="forensic_inspect")

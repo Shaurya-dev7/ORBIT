@@ -580,3 +580,75 @@ async fn test_5_offline_cli_verification() {
         "expected non-zero exit on tampered receipt"
     );
 }
+
+#[tokio::test]
+async fn test_6_high4_tool_calls_redaction_and_accuracy() {
+    let h = spawn_server().await;
+    let task_id = create_task(&h).await;
+
+    // 1. Clean payload with redact_pii=true MUST report redacted=false (no `any || true` bug)
+    let (st, clean): (StatusCode, RunReceiptResponse) = http_json(
+        &h.client,
+        Method::POST,
+        &format!("{}/v1/tasks/{task_id}/receipts", h.base_url),
+        Some(&MintReceiptRequest {
+            tool_calls: vec![orbit_core::ToolCallProofEntry {
+                seq: 1,
+                tool_name: "git.status".into(),
+                args_sha256: ContentDigest::new(sha256_hex(b"a")).unwrap(),
+                output_sha256: ContentDigest::new(sha256_hex(b"b")).unwrap(),
+                exit_code: Some(0),
+                duration_ms: 10,
+            }],
+            redact_pii: true,
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(
+        !clean.redacted,
+        "redacted must be false when no PII/secret was present"
+    );
+
+    // 2. PII inside tool_calls MUST be scrubbed while preserving signature validity
+    let secret_email = "ops.hidden@example.com";
+    let (st, scrubbed): (StatusCode, RunReceiptResponse) = http_json(
+        &h.client,
+        Method::POST,
+        &format!("{}/v1/tasks/{task_id}/receipts", h.base_url),
+        Some(&MintReceiptRequest {
+            tool_calls: vec![orbit_core::ToolCallProofEntry {
+                seq: 1,
+                tool_name: format!("http.get:{secret_email}"),
+                args_sha256: ContentDigest::new(sha256_hex(b"a")).unwrap(),
+                output_sha256: ContentDigest::new(sha256_hex(b"b")).unwrap(),
+                exit_code: Some(0),
+                duration_ms: 10,
+            }],
+            redact_pii: true,
+            ..Default::default()
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert!(scrubbed.redacted);
+    assert!(
+        !serde_json::to_string(&scrubbed.payload)
+            .unwrap()
+            .contains(secret_email),
+        "PII inside tool_calls must be redacted"
+    );
+    let (_, v): (StatusCode, VerifyReceiptResponse) = http_json(
+        &h.client,
+        Method::POST,
+        &format!("{}/v1/receipts/{}/verify", h.base_url, scrubbed.receipt_id),
+        Some(&VerifyReceiptRequest::default()),
+    )
+    .await;
+    assert!(v.result.valid);
+    assert_eq!(v.result.status, ReceiptVerificationStatus::Verified);
+
+    h.shutdown.cancel();
+    let _ = h.srv.await;
+}

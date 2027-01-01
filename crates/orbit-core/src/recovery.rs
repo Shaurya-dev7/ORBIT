@@ -215,6 +215,12 @@ pub fn plan_selective_workspace_revert(input: SelectiveRevertPlanInput<'_>) -> R
                 current_version,
                 conflicting_task_ids: siblings.into_iter().collect(),
             });
+        } else if earliest.pre_version == 0
+            && earliest.pre_sha256.is_none()
+            && latest.post_sha256.is_none()
+        {
+            // Net no-op: task created and subsequently deleted the same file (MED-9).
+            continue;
         } else if let Some(pre_sha) = earliest.pre_sha256 {
             file_actions.push(FileRevertAction::RestoreContent {
                 rel_path,

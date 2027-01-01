@@ -805,7 +805,10 @@ export class OrbitClient {
   ): Promise<Record<string, unknown>> {
     const params = new URLSearchParams({ limit: String(limit) });
     if (taskId) params.set("task_id", taskId);
-    return this.requestJson("GET", `/v1/evidence/outcomes?${params.toString()}`);
+    return this.requestJson(
+      "GET",
+      `/v1/evidence/action-outcomes?${params.toString()}`,
+    );
   }
 
   async previewRecovery(

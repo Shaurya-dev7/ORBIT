@@ -17,6 +17,7 @@ use orbit_core::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{generate_seed_32, ReceiptSigner, SignerError};
 
@@ -131,7 +132,7 @@ fn persist_keystore(path: &Path, st: &SignerState) -> Result<(), SignerError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let keys: Vec<PersistedKeyEntry> = st
+    let mut keys: Vec<PersistedKeyEntry> = st
         .slots
         .values()
         .map(|slot| PersistedKeyEntry {
@@ -142,11 +143,15 @@ fn persist_keystore(path: &Path, st: &SignerState) -> Result<(), SignerError> {
         .collect();
     let doc = PersistedKeystore {
         active_kid: st.active_kid.clone(),
-        keys,
+        keys: std::mem::take(&mut keys),
     };
-    let json = serde_json::to_vec_pretty(&doc)?;
+    let json = Zeroizing::new(serde_json::to_vec_pretty(&doc)?);
+    let mut doc = doc;
+    for entry in &mut doc.keys {
+        entry.seed_hex.zeroize();
+    }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, json)?;
+    std::fs::write(&tmp, &*json)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -157,13 +162,17 @@ fn persist_keystore(path: &Path, st: &SignerState) -> Result<(), SignerError> {
 }
 
 fn load_keystore(path: &Path) -> Result<SignerState, SignerError> {
-    let raw = std::fs::read(path)?;
-    let doc: PersistedKeystore = serde_json::from_slice(&raw)?;
+    let raw = Zeroizing::new(std::fs::read(path)?);
+    let mut doc: PersistedKeystore = serde_json::from_slice(&raw)?;
     let mut slots = BTreeMap::new();
-    for entry in doc.keys {
-        let seed_vec = hex::decode(&entry.seed_hex)
-            .map_err(|e| SignerError::Protocol(format!("invalid keystore seed hex: {e}")))?;
+    for mut entry in doc.keys.drain(..) {
+        let seed_vec = Zeroizing::new(
+            hex::decode(&entry.seed_hex)
+                .map_err(|e| SignerError::Protocol(format!("invalid keystore seed hex: {e}")))?,
+        );
+        entry.seed_hex.zeroize();
         let seed: [u8; 32] = seed_vec
+            .as_slice()
             .try_into()
             .map_err(|_| SignerError::Protocol("keystore seed must be 32 bytes".to_string()))?;
         let signing_key = SigningKey::from_bytes(&seed);

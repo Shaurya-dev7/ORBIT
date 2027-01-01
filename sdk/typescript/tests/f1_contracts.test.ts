@@ -133,6 +133,8 @@ test("F1 workspaces, receipts, recovery, and honest replay helpers", async () =>
     const rep = await client.honestReplay("t-1", { mode: "forensic_inspect" });
     assert.equal(rep.zero_external_io, true);
 
+    await client.listActionOutcomeEvidence("t-1");
+    assert.ok(seen.includes("GET /v1/evidence/action-outcomes"));
     await client.quarantineTask("t-1", "tamper");
     await client.clearTaskQuarantine("t-1");
     assert.ok(seen.includes("POST /v1/tasks/t-1/quarantine"));
