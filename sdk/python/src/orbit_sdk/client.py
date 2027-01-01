@@ -1811,3 +1811,21 @@ class AsyncOrbitClient:
         )
         _raise_for_orbit_error(resp)
         return TaskResponse.model_validate(resp.json())
+
+    async def declassify_provenance(
+        self,
+        task_id: UUID | str,
+        value_ref: str,
+        sink_tool_name: str,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/provenance/declassify",
+            json={
+                "value_ref": value_ref,
+                "sink_tool_name": sink_tool_name,
+                "reason": reason,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())

@@ -226,6 +226,14 @@ enum Commands {
         #[command(subcommand)]
         action: LicenseAction,
     },
+    /// Offline embedded documentation guides (zero network calls).
+    Guide {
+        /// Topic name (`quickstart`, `decorators`, `gateway`, `security`, `traps`).
+        topic: Option<String>,
+        /// List available offline guide topics.
+        #[arg(long)]
+        list: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1819,9 +1827,92 @@ async fn run() -> anyhow::Result<()> {
                 }
             }
         },
+        Commands::Guide { topic, list } => {
+            if list {
+                let topics: Vec<(&str, &str)> = GUIDE_TOPICS
+                    .iter()
+                    .map(|(name, summary, _)| (*name, *summary))
+                    .collect();
+                if cli.json {
+                    let json_items: Vec<serde_json::Value> = topics
+                        .iter()
+                        .map(|(name, summary)| {
+                            serde_json::json!({ "topic": name, "summary": summary })
+                        })
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&json_items)?);
+                } else {
+                    for (name, summary) in topics {
+                        println!("{name:<12} {summary}");
+                    }
+                }
+            } else {
+                let selected = topic.as_deref().unwrap_or("index");
+                let content = lookup_guide_topic(selected).ok_or_else(|| {
+                    let avail = GUIDE_TOPICS
+                        .iter()
+                        .map(|(n, _, _)| *n)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    anyhow::anyhow!("unknown guide topic '{selected}'. Available topics: {avail}")
+                })?;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "topic": selected,
+                            "content": content,
+                        }))?
+                    );
+                } else {
+                    print!("{content}");
+                }
+            }
+        }
     }
 
     Ok(())
+}
+
+const GUIDE_TOPICS: &[(&str, &str, &str)] = &[
+    (
+        "index",
+        "Overview & 60-second quickstart",
+        include_str!("../guides/index.md"),
+    ),
+    (
+        "quickstart",
+        "Overview & 60-second quickstart",
+        include_str!("../guides/index.md"),
+    ),
+    (
+        "decorators",
+        "Python & TypeScript OrbitApp, LangGraph & OpenAI Agents adapters",
+        include_str!("../guides/decorators.md"),
+    ),
+    (
+        "gateway",
+        "3-tier verification, compaction, AIMD, soft budgets & SingleFlight",
+        include_str!("../guides/gateway.md"),
+    ),
+    (
+        "security",
+        "6 kernel invariants, CaMeL provenance, MCP quarantine & sandboxes",
+        include_str!("../guides/security.md"),
+    ),
+    (
+        "traps",
+        "Common production footguns and ORBIT defenses",
+        include_str!("../guides/traps.md"),
+    ),
+];
+
+fn lookup_guide_topic(topic: &str) -> Option<&'static str> {
+    let key = topic.trim().to_ascii_lowercase();
+    GUIDE_TOPICS
+        .iter()
+        .find(|(name, _, _)| *name == key)
+        .map(|(_, _, body)| *body)
 }
 
 fn find_orbitd_bin() -> PathBuf {
@@ -1860,5 +1951,21 @@ impl orbit_grpc::client::RemoteTaskExecutor for CliRemoteExecutor {
             "entrypoint": dispatch.entrypoint,
             "input": input,
         }))
+    }
+}
+
+#[cfg(test)]
+mod guide_tests {
+    use super::*;
+
+    #[test]
+    fn all_guide_topics_are_embedded_and_non_empty() {
+        for (name, summary, body) in GUIDE_TOPICS {
+            assert!(!name.is_empty());
+            assert!(!summary.is_empty());
+            assert!(body.trim().len() > 80, "guide '{name}' unexpectedly short");
+            assert_eq!(lookup_guide_topic(name), Some(*body));
+        }
+        assert!(lookup_guide_topic("nonexistent-topic").is_none());
     }
 }

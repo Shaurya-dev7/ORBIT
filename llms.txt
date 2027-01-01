@@ -1,0 +1,16 @@
+# ORBIT
+
+> Zero-trust Rust execution kernel (`orbitd`) for production multi-agent AI workflows: crash-safe durable replay, atomic NanoUsd budget caps, CaMeL value-level capability provenance, MCP poisoning quarantine, and cross-provider failover.
+
+## Documentation & Agent Guides
+
+- [README.md](README.md): Overview, quickstart, and architecture
+- [UPGRADE.md](UPGRADE.md): Zero-breaking-change upgrade guide (`v1.0.2` -> `v1.1.0`)
+- [SECURITY.md](SECURITY.md): Security policy and vulnerability reporting
+- [skills/orbit/SKILL.md](skills/orbit/SKILL.md): Drop-in agent skill pack for Claude Code, Cursor, and Codex
+- [protocol/openapi/v1/openapi.json](protocol/openapi/v1/openapi.json): OpenAPI 3.1 HTTP v1 specification
+- [crates/orbit-cli/guides/index.md](crates/orbit-cli/guides/index.md): Offline `orbit guide` index
+- [crates/orbit-cli/guides/decorators.md](crates/orbit-cli/guides/decorators.md): Python & TypeScript `OrbitApp` decorators & adapters
+- [crates/orbit-cli/guides/gateway.md](crates/orbit-cli/guides/gateway.md): 3-tier verification, compaction, AIMD, soft budgets & `SingleFlight`
+- [crates/orbit-cli/guides/security.md](crates/orbit-cli/guides/security.md): `INV-01`–`INV-06`, CaMeL provenance, MCP quarantine & Firecracker/gVisor
+- [crates/orbit-cli/guides/traps.md](crates/orbit-cli/guides/traps.md): Production footguns & defenses

@@ -1,11 +1,19 @@
 ---
 name: orbit
-description: Build reliable, zero-overshoot, crash-safe multi-agent AI workflows on ORBIT v1.0.0 across Python, TypeScript, and any OpenAI-compatible SDK.
+description: Build reliable, zero-overshoot, crash-safe multi-agent AI workflows on ORBIT (v1.1) across Python, TypeScript, and any OpenAI-compatible SDK.
 ---
 
-# ORBIT v1.0.0 — Agent Execution Kernel Skill
+# ORBIT (`v1.1`) — Agent Execution Kernel Skill
 
-ORBIT (`orbitd`) is a Rust-backed execution kernel for multi-agent workflows. Use ORBIT whenever agents need **crash-safe durable replay**, **atomic budget enforcement**, **zero-trust capability isolation**, **hybrid shared memory**, or **cross-provider failover**.
+ORBIT (`orbitd`) is a Rust-backed execution kernel for multi-agent workflows. Run `orbit guide <topic>` offline (`quickstart`, `decorators`, `gateway`, `security`, `traps`) for embedded, version-pinned docs.
+
+## v1.1 Highlights
+
+- **Zero-Rewrite DX (`P0.1`):** Python `OrbitApp` (`@app.agent` / `@app.step`), TypeScript `OrbitApp` (`app.agent` / `app.step` / `app.effect`), 3-line `OrbitLangGraphSaver`, `OrbitOpenAIAgentsRunner` / `wrap_openai_client`, `auto_short_circuit_simple`, `auto_inject_parent_context`.
+- **3-Tier Verification Cascade (`P0.2`):** Deterministic Rust -> small per-source verifier -> multi-candidate cross-family judge failover (`strict_cross_family`, `small_verifier_model_id`).
+- **Cache-Safe Compaction & Soft Budgets (`P1.1`–`P1.2`):** Indivisible tool-call/tool-result spans, EMA token calibration, bounded LRU prefix affinity, AIMD per-provider concurrency, RAII `ProbeLease`, and `soft_downgrade_ratio` / `soft_downgrade_model_id` on `BudgetLimits`.
+- **CaMeL Provenance & MCP Quarantine (`P2.1`):** Recursive argument provenance (`ProvenanceEnforcementMode::ValueLevel`), `POST /v1/tasks/{task_id}/provenance/declassify`, automatic MCP poisoning quarantine (`403 TOOL_DESCRIPTION_POISONED`), and SHA-256 rug-pull pinning (`409 TOOL_DEFINITION_DRIFT`).
+- **Hardware Sandboxes & `SingleFlight` (`P3.1`–`P4.1`):** Firecracker microVM + gVisor (`runsc`) + IMDS blocking, and tenant-scoped `SingleFlight` coalescing (`x-orbit-singleflight: true` / `x-orbit-coalesced: true`).
 
 ## 1. Quick Start (1-Command Launch)
 
