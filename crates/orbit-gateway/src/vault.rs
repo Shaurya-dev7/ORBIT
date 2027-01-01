@@ -199,6 +199,7 @@ const SECRET_PREFIX_RULES: &[(&str, usize)] = &[
     ("sk-ant-", 6),
     ("sk-or-", 6),
     ("orb_wt_", 6),
+    ("orb_rel_", 6),
     ("orb_live_", 6),
     ("orb_test_", 6),
     ("orb_lic_", 6),

@@ -861,6 +861,7 @@ async fn mailbox_taint_anti_laundering_blocks_mutating_tool() {
         arguments: serde_json::json!({"text": "secret"}),
         observed_definition_digest: Some(tool_dto.pinned_definition_digest),
         approved_taint_override: false,
+        release_token: None,
     };
     let (st, err): (StatusCode, ApiErrorResponse) = http_json(
         &client,

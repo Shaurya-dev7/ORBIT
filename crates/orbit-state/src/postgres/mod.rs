@@ -56,6 +56,7 @@ mod auth_audit;
 mod billing;
 mod cloud;
 mod coord;
+mod gatekeeper;
 mod goals;
 mod planning;
 mod receipts;
@@ -3265,6 +3266,58 @@ impl StateStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<crate::store::StoredWorkerCard, StateError> {
         self.revoke_worker_card_atomic_impl(tenant_id, card_id, reason, now)
+            .await
+    }
+
+    async fn record_verifier_attestation_atomic(
+        &self,
+        params: crate::store::RecordVerifierAttestationParams,
+    ) -> Result<crate::store::StoredVerifierAttestation, StateError> {
+        self.record_verifier_attestation_atomic_impl(params).await
+    }
+
+    async fn list_verifier_attestations_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredVerifierAttestation>, StateError> {
+        self.list_verifier_attestations_for_task_impl(tenant_id, task_id, limit)
+            .await
+    }
+
+    async fn get_latest_verifier_attestation_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<Option<crate::store::StoredVerifierAttestation>, StateError> {
+        self.get_latest_verifier_attestation_for_task_impl(tenant_id, task_id)
+            .await
+    }
+
+    async fn issue_gatekeeper_release_token_atomic(
+        &self,
+        params: crate::store::IssueGatekeeperTokenParams,
+    ) -> Result<crate::store::StoredGatekeeperToken, StateError> {
+        self.issue_gatekeeper_release_token_atomic_impl(params)
+            .await
+    }
+
+    async fn consume_gatekeeper_release_token_atomic(
+        &self,
+        params: crate::store::ConsumeGatekeeperTokenParams,
+    ) -> Result<crate::store::StoredGatekeeperToken, StateError> {
+        self.consume_gatekeeper_release_token_atomic_impl(params)
+            .await
+    }
+
+    async fn list_gatekeeper_release_tokens(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredGatekeeperToken>, StateError> {
+        self.list_gatekeeper_release_tokens_impl(tenant_id, task_id, limit)
             .await
     }
 

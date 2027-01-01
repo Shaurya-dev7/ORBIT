@@ -816,6 +816,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
     test_receipts_keys_and_action_outcomes(Arc::clone(&store)).await;
     test_scoped_recovery_lineage_and_compensators(Arc::clone(&store)).await;
     test_worker_cards_conformance(Arc::clone(&store)).await;
+    test_gatekeeper_tokens_conformance(Arc::clone(&store)).await;
 }
 
 async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
@@ -2362,4 +2363,170 @@ async fn test_worker_cards_conformance<S: StateStore + 'static>(store: Arc<S>) {
             Some(orbit_core::TrustTier::Quarantined)
         );
     }
+}
+
+async fn test_gatekeeper_tokens_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = orbit_core::TenantId::new("gk-tenant").unwrap();
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    let epoch = AttemptEpoch::new(1);
+    let card_digest = digest("gk-card-v1");
+    let target_digest = digest("gk-target-v1");
+
+    // 1. Record verifier attestation
+    let att_id = orbit_core::AttestationId::from_uuid(Uuid::new_v4());
+    let stored_att = store
+        .record_verifier_attestation_atomic(orbit_state::RecordVerifierAttestationParams {
+            attestation: orbit_core::VerifierAttestation {
+                attestation_id: att_id,
+                tenant_id: tenant.clone(),
+                task_id,
+                attempt_epoch: epoch,
+                receipt_id: orbit_core::ReceiptId::from_uuid(Uuid::new_v4()),
+                card_digest: card_digest.clone(),
+                worker_model_pin: "anthropic/claude-sonnet-4".to_string(),
+                verifier_model_family: "openai".to_string(),
+                verdict: orbit_core::VerifierDecision::Pass,
+                evidence_sha256: digest("gk-ev"),
+                rationale_codes: vec!["ok".to_string()],
+                created_at: now,
+            },
+            evidence_summary: serde_json::json!({"ok": true}),
+            created_by: "verifier".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored_att.attestation.attestation_id, att_id);
+    assert!(store
+        .get_latest_verifier_attestation_for_task(&tenant, task_id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // 2. Issue token (hash only)
+    let tok_id = orbit_core::ReleaseTokenId::from_uuid(Uuid::new_v4());
+    let tok_hash = orbit_core::sha256_hex(b"orb_rel_test_secret_1");
+    store
+        .issue_gatekeeper_release_token_atomic(orbit_state::IssueGatekeeperTokenParams {
+            release_token_id: tok_id,
+            tenant_id: tenant.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            action_class: "external_write".to_string(),
+            target_digest: target_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::IrreversibleNarrow,
+            token_hmac_sha256: tok_hash.clone(),
+            approved_via: "human_approval".to_string(),
+            approved_by: Some("op".to_string()),
+            receipt_id: None,
+            attestation_id: Some(att_id),
+            issued_at: now,
+            expires_at: now + time::Duration::seconds(300),
+        })
+        .await
+        .unwrap();
+
+    // 3. Scope mismatch rejected
+    let mm = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant.clone(),
+            token_hmac_sha256: tok_hash.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.other".to_string(),
+            target_digest: target_digest.clone(),
+            effect_id: None,
+            now,
+        })
+        .await;
+    assert!(matches!(
+        mm,
+        Err(orbit_state::StateError::Core(
+            orbit_core::CoreError::ReleaseTokenScopeMismatch { .. }
+        ))
+    ));
+
+    // 4. First valid consume succeeds
+    let consumed = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant.clone(),
+            token_hmac_sha256: tok_hash.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            target_digest: target_digest.clone(),
+            effect_id: None,
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(consumed.consumed_at.is_some());
+
+    // 5. Second consume rejected with RELEASE_TOKEN_ALREADY_CONSUMED
+    let replay = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant.clone(),
+            token_hmac_sha256: tok_hash,
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            target_digest: target_digest.clone(),
+            effect_id: None,
+            now,
+        })
+        .await;
+    assert!(matches!(
+        replay,
+        Err(orbit_state::StateError::Core(
+            orbit_core::CoreError::ReleaseTokenAlreadyConsumed
+        ))
+    ));
+
+    // 6. Expired token rejected
+    let exp_hash = orbit_core::sha256_hex(b"orb_rel_test_secret_expired");
+    store
+        .issue_gatekeeper_release_token_atomic(orbit_state::IssueGatekeeperTokenParams {
+            release_token_id: orbit_core::ReleaseTokenId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            action_class: "external_write".to_string(),
+            target_digest: target_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::IrreversibleNarrow,
+            token_hmac_sha256: exp_hash.clone(),
+            approved_via: "human_approval".to_string(),
+            approved_by: Some("op".to_string()),
+            receipt_id: None,
+            attestation_id: None,
+            issued_at: now - time::Duration::seconds(60),
+            expires_at: now - time::Duration::seconds(1),
+        })
+        .await
+        .unwrap();
+    let exp = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant,
+            token_hmac_sha256: exp_hash,
+            task_id,
+            attempt_epoch: epoch,
+            card_digest,
+            tool_id: "deploy.prod".to_string(),
+            target_digest,
+            effect_id: None,
+            now,
+        })
+        .await;
+    assert!(matches!(
+        exp,
+        Err(orbit_state::StateError::Core(
+            orbit_core::CoreError::ReleaseTokenExpired
+        ))
+    ));
 }

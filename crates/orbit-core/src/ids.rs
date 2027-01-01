@@ -107,6 +107,16 @@ define_uuid_id!(
 );
 
 define_uuid_id!(
+    /// Identifier of an evidence-only cross-family verifier attestation (`F2.2`).
+    AttestationId
+);
+
+define_uuid_id!(
+    /// Identifier of a one-shot deterministic Gatekeeper capability release token (`F2.2`).
+    ReleaseTokenId
+);
+
+define_uuid_id!(
     /// Identifier of a one-command Smart Goal Runner execution.
     GoalId
 );

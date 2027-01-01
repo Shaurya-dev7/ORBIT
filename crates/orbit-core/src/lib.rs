@@ -20,6 +20,7 @@ pub mod effect;
 pub mod ephemeral;
 pub mod error;
 pub mod event;
+pub mod gatekeeper;
 pub mod goal;
 pub mod handoff;
 pub mod hybrid_search;
@@ -134,6 +135,13 @@ pub use ephemeral::{
 };
 pub use error::CoreError;
 pub use event::{EventKind, EventRecord};
+pub use gatekeeper::{
+    compute_tool_target_digest, derive_gatekeeper_release_token, evaluate_gatekeeper_policy,
+    extract_model_family, validate_verifier_separation, verify_gatekeeper_release_token,
+    DeterministicCheckOutcome, GatekeeperPolicyInput, GatekeeperVerdict, PlaneRole,
+    ReleaseTokenRequestScope, VerifierAttestation, VerifierDecision, VerifierEvidenceInput,
+    DEFAULT_RELEASE_TOKEN_TTL_SECS, RELEASE_TOKEN_PREFIX,
+};
 pub use goal::{
     evaluate_goal_complexity, AgentRoleCard, GoalExecutionMode, GoalRecord, GoalRoutingDecision,
     GoalStatus,
@@ -148,9 +156,10 @@ pub use hybrid_search::{
     fuse_rrf, hamming_distance, validate_embedding, DEFAULT_RRF_K, MAX_EMBEDDING_DIM,
 };
 pub use ids::{
-    AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GoalId,
-    GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId, ReservationId, StepKey,
-    TaskId, ToolId, VerificationId, WorkerCardId, WorkflowId, MAX_KEY_LEN,
+    AgentId, AttemptEpoch, AttestationId, BarrierId, ContentDigest, ContextBundleId, EffectId,
+    EventSeq, GoalId, GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId,
+    ReleaseTokenId, ReservationId, StepKey, TaskId, ToolId, VerificationId, WorkerCardId,
+    WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,

@@ -385,6 +385,7 @@ pub async fn execute_workspace_recovery(
                         arguments: step.compensator_args.clone(),
                         observed_definition_digest: None,
                         approved_taint_override: false,
+                        release_token: None,
                     },
                 })
                 .await;

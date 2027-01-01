@@ -679,6 +679,7 @@ async fn batch_parallel_speedup_inv05_mutating_reject_taint_and_replay() {
                 idempotency_key: None,
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await

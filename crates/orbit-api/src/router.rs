@@ -283,6 +283,10 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("GET", "/v1/worker-cards/{card_id}"),
         ("POST", "/v1/worker-cards/{card_id}/revoke"),
         ("GET", "/v1/worker-cards/{card_id}/a2a-card"),
+        ("POST", "/v1/tasks/{task_id}/verifier-attestations"),
+        ("GET", "/v1/tasks/{task_id}/verifier-attestations"),
+        ("POST", "/v1/gatekeeper/evaluate"),
+        ("GET", "/v1/gatekeeper/tokens"),
     ]
 }
 
@@ -848,6 +852,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/worker-cards/{card_id}/a2a-card",
             get(handlers::export_worker_card_a2a),
+        )
+        .route(
+            "/v1/tasks/{task_id}/verifier-attestations",
+            get(handlers::list_verifier_attestations).post(handlers::record_verifier_attestation),
+        )
+        .route(
+            "/v1/gatekeeper/evaluate",
+            post(handlers::evaluate_gatekeeper),
+        )
+        .route(
+            "/v1/gatekeeper/tokens",
+            get(handlers::list_gatekeeper_tokens),
         )
         .fallback(handlers::serve_spa_or_404)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))

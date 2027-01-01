@@ -624,6 +624,43 @@ pub enum CoreError {
     /// Caller requested capabilities or budget exceeding the compiled Worker Card policy.
     #[error("worker card policy violation: {reason}")]
     WorkerCardPolicyViolation { reason: String },
+
+    /// Plane 1 worker token attempted to self-attest or approve its own release token.
+    #[error("worker self-attestation forbidden: {reason}")]
+    WorkerSelfAttestationForbidden { reason: String },
+
+    /// Verifier shares the same model family as the worker being audited.
+    #[error(
+        "verifier same-family forbidden: worker '{worker_family}' == verifier '{verifier_family}'"
+    )]
+    VerifierSameFamilyForbidden {
+        worker_family: String,
+        verifier_family: String,
+    },
+
+    /// Zero-LLM Gatekeeper denied capability release.
+    #[error("gatekeeper denied: {reason}")]
+    GatekeeperDenied { reason: String },
+
+    /// Zero-LLM Gatekeeper requires explicit non-worker human approval for this risk/tier.
+    #[error("gatekeeper approval required: {reason}")]
+    GatekeeperApprovalRequired { reason: String },
+
+    /// One-shot release token is missing or cryptographically invalid.
+    #[error("release token invalid: {reason}")]
+    ReleaseTokenInvalid { reason: String },
+
+    /// One-shot release token has expired.
+    #[error("release token expired")]
+    ReleaseTokenExpired,
+
+    /// One-shot release token was already consumed.
+    #[error("release token already consumed")]
+    ReleaseTokenAlreadyConsumed,
+
+    /// One-shot release token does not match the invoking task/epoch/card/tool/target scope.
+    #[error("release token scope mismatch: {reason}")]
+    ReleaseTokenScopeMismatch { reason: String },
 }
 
 impl CoreError {
@@ -755,6 +792,14 @@ impl CoreError {
             Self::WorkerCardDigestMismatch { .. } => "WORKER_CARD_DIGEST_MISMATCH",
             Self::WorkerCardRevoked { .. } => "WORKER_CARD_REVOKED",
             Self::WorkerCardPolicyViolation { .. } => "WORKER_CARD_POLICY_VIOLATION",
+            Self::WorkerSelfAttestationForbidden { .. } => "WORKER_SELF_ATTESTATION_FORBIDDEN",
+            Self::VerifierSameFamilyForbidden { .. } => "VERIFIER_SAME_FAMILY_FORBIDDEN",
+            Self::GatekeeperDenied { .. } => "GATEKEEPER_DENIED",
+            Self::GatekeeperApprovalRequired { .. } => "GATEKEEPER_APPROVAL_REQUIRED",
+            Self::ReleaseTokenInvalid { .. } => "RELEASE_TOKEN_INVALID",
+            Self::ReleaseTokenExpired => "RELEASE_TOKEN_EXPIRED",
+            Self::ReleaseTokenAlreadyConsumed => "RELEASE_TOKEN_ALREADY_CONSUMED",
+            Self::ReleaseTokenScopeMismatch { .. } => "RELEASE_TOKEN_SCOPE_MISMATCH",
         }
     }
 

@@ -1327,6 +1327,41 @@ pub trait StateStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<StoredWorkerCard, StateError>;
 
+    async fn record_verifier_attestation_atomic(
+        &self,
+        params: RecordVerifierAttestationParams,
+    ) -> Result<StoredVerifierAttestation, StateError>;
+
+    async fn list_verifier_attestations_for_task(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        limit: u32,
+    ) -> Result<Vec<StoredVerifierAttestation>, StateError>;
+
+    async fn get_latest_verifier_attestation_for_task(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+    ) -> Result<Option<StoredVerifierAttestation>, StateError>;
+
+    async fn issue_gatekeeper_release_token_atomic(
+        &self,
+        params: IssueGatekeeperTokenParams,
+    ) -> Result<StoredGatekeeperToken, StateError>;
+
+    async fn consume_gatekeeper_release_token_atomic(
+        &self,
+        params: ConsumeGatekeeperTokenParams,
+    ) -> Result<StoredGatekeeperToken, StateError>;
+
+    async fn list_gatekeeper_release_tokens(
+        &self,
+        tenant_id: &TenantId,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<StoredGatekeeperToken>, StateError>;
+
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
 
@@ -3401,4 +3436,77 @@ pub struct StoredWorkerCard {
     pub created_at: OffsetDateTime,
     pub revoked_at: Option<OffsetDateTime>,
     pub revocation_reason: Option<String>,
+}
+
+/// Parameters for persisting an evidence-only Plane 2 verifier attestation (`F2.2`).
+#[derive(Debug, Clone)]
+pub struct RecordVerifierAttestationParams {
+    pub attestation: orbit_core::VerifierAttestation,
+    pub evidence_summary: serde_json::Value,
+    pub created_by: String,
+}
+
+/// Persisted Plane 2 verifier attestation (`F2.2`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredVerifierAttestation {
+    pub attestation: orbit_core::VerifierAttestation,
+    pub evidence_summary: serde_json::Value,
+    pub created_by: String,
+}
+
+/// Parameters for issuing a one-shot Gatekeeper capability release token (`F2.2`).
+#[derive(Debug, Clone)]
+pub struct IssueGatekeeperTokenParams {
+    pub release_token_id: orbit_core::ReleaseTokenId,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub action_class: String,
+    pub target_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub token_hmac_sha256: String,
+    pub approved_via: String,
+    pub approved_by: Option<String>,
+    pub receipt_id: Option<orbit_core::ReceiptId>,
+    pub attestation_id: Option<orbit_core::AttestationId>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+
+/// Parameters for atomically consuming a one-shot Gatekeeper release token (`F2.2`).
+#[derive(Debug, Clone)]
+pub struct ConsumeGatekeeperTokenParams {
+    pub tenant_id: TenantId,
+    pub token_hmac_sha256: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub target_digest: ContentDigest,
+    pub effect_id: Option<EffectId>,
+    pub now: OffsetDateTime,
+}
+
+/// Audit metadata for a Gatekeeper release token (never includes raw token secret).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredGatekeeperToken {
+    pub release_token_id: orbit_core::ReleaseTokenId,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub action_class: String,
+    pub target_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub approved_via: String,
+    pub approved_by: Option<String>,
+    pub receipt_id: Option<orbit_core::ReceiptId>,
+    pub attestation_id: Option<orbit_core::AttestationId>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+    pub consumed_at: Option<OffsetDateTime>,
+    pub consumed_by_effect_id: Option<EffectId>,
 }

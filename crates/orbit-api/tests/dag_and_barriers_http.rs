@@ -422,6 +422,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         arguments: serde_json::json!({"msg": "leak"}),
         observed_definition_digest: None,
         approved_taint_override: false,
+        release_token: None,
     };
     // Insert grant on child for http tool so capability passes and taint block triggers
     let mut gset = orbit_core::CapabilitySet::new();

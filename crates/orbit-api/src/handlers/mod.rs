@@ -65,6 +65,7 @@ use uuid::Uuid;
 mod admin;
 mod cloud;
 mod coord;
+mod gatekeeper;
 mod gateway;
 mod goals;
 mod mcp;
@@ -78,6 +79,7 @@ mod workspaces;
 pub use admin::*;
 pub use cloud::*;
 pub use coord::*;
+pub use gatekeeper::*;
 pub use gateway::*;
 pub use goals::*;
 pub use mcp::*;
@@ -293,7 +295,15 @@ impl ApiError {
                     | CoreError::RecoverySnapshotMissing { .. } => StatusCode::NOT_FOUND,
                     CoreError::WorkerCardInvalid { .. } => StatusCode::BAD_REQUEST,
                     CoreError::WorkerCardRevoked { .. }
-                    | CoreError::WorkerCardPolicyViolation { .. } => StatusCode::FORBIDDEN,
+                    | CoreError::WorkerCardPolicyViolation { .. }
+                    | CoreError::WorkerSelfAttestationForbidden { .. }
+                    | CoreError::VerifierSameFamilyForbidden { .. }
+                    | CoreError::GatekeeperDenied { .. }
+                    | CoreError::GatekeeperApprovalRequired { .. }
+                    | CoreError::ReleaseTokenInvalid { .. }
+                    | CoreError::ReleaseTokenExpired
+                    | CoreError::ReleaseTokenAlreadyConsumed
+                    | CoreError::ReleaseTokenScopeMismatch { .. } => StatusCode::FORBIDDEN,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }

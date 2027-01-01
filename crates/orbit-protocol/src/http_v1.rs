@@ -614,6 +614,8 @@ pub struct InvokeToolRequest {
     pub observed_definition_digest: Option<ContentDigest>,
     #[serde(default)]
     pub approved_taint_override: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_token: Option<String>,
 }
 
 /// Tool syscall invocation response (`POST /v1/tools/invoke`).
@@ -4493,4 +4495,109 @@ pub struct ListWorkerCardsResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokeWorkerCardRequest {
     pub reason: String,
+}
+
+// ---------------------------------------------------------------------------
+// Feature 2 Phase F2.2: 3-Plane Role Separation & Zero-LLM Gatekeeper
+// ---------------------------------------------------------------------------
+
+/// Request body for `POST /v1/tasks/{task_id}/verifier-attestations`.
+/// Evidence-only — contains NO raw worker chat transcript field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordVerifierAttestationRequest {
+    pub attempt_epoch: AttemptEpoch,
+    pub receipt_id: orbit_core::ReceiptId,
+    pub verifier_model_family: String,
+    pub verdict: orbit_core::VerifierDecision,
+    #[serde(default)]
+    pub context_bundle_sha256: Option<ContentDigest>,
+    #[serde(default)]
+    pub diff_sha256: Option<ContentDigest>,
+    #[serde(default)]
+    pub deterministic_checks: Vec<orbit_core::DeterministicCheckOutcome>,
+    #[serde(default)]
+    pub rationale_codes: Vec<String>,
+}
+
+/// Response DTO for a recorded Plane 2 verifier attestation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifierAttestationDto {
+    pub attestation: orbit_core::VerifierAttestation,
+    pub evidence_summary: serde_json::Value,
+    pub created_by: String,
+}
+
+/// Response for `GET /v1/tasks/{task_id}/verifier-attestations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListVerifierAttestationsResponse {
+    pub attestations: Vec<VerifierAttestationDto>,
+}
+
+/// Request body for `POST /v1/gatekeeper/evaluate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatekeeperEvaluateRequest {
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub worker_card_id: orbit_core::WorkerCardId,
+    pub tool_id: String,
+    pub action_class: String,
+    pub target_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    #[serde(default)]
+    pub receipt_id: Option<orbit_core::ReceiptId>,
+    #[serde(default)]
+    pub deterministic_checks: Vec<orbit_core::DeterministicCheckOutcome>,
+    #[serde(default)]
+    pub approve_as_human: bool,
+}
+
+/// Response for `POST /v1/gatekeeper/evaluate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatekeeperEvaluateResponse {
+    pub verdict: orbit_core::GatekeeperVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_token_id: Option<orbit_core::ReleaseTokenId>,
+    /// Returned strictly once on initial mint; never persisted in plaintext or returned in list APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_token: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub expires_at: Option<OffsetDateTime>,
+}
+
+/// Audit metadata for a Gatekeeper release token (never includes raw token secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatekeeperTokenAuditDto {
+    pub release_token_id: orbit_core::ReleaseTokenId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub action_class: String,
+    pub target_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub approved_via: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub issued_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub expires_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub consumed_at: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumed_by_effect_id: Option<EffectId>,
+}
+
+/// Response for `GET /v1/gatekeeper/tokens`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListGatekeeperTokensResponse {
+    pub tokens: Vec<GatekeeperTokenAuditDto>,
 }

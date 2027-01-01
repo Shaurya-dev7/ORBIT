@@ -2122,8 +2122,18 @@ pub async fn invoke_tool(
     State(state): State<AppState>,
     Extension(principal): Extension<AuthPrincipal>,
     headers: HeaderMap,
-    Json(req): Json<InvokeToolRequest>,
+    Json(mut req): Json<InvokeToolRequest>,
 ) -> Result<(HeaderMap, Json<InvokeToolResponse>), ApiError> {
+    if req.release_token.is_none() {
+        if let Some(tok) = headers
+            .get("x-orbit-release-token")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            req.release_token = Some(tok.to_string());
+        }
+    }
     let rid = req_id(&headers);
     authorize_action(
         &principal,

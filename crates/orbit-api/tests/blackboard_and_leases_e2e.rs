@@ -1085,6 +1085,7 @@ async fn conflict_policies_atomic_tx_offload_taint_and_crash_lease_handoff() {
             arguments: serde_json::json!({"msg": "stolen"}),
             observed_definition_digest: None,
             approved_taint_override: false,
+            release_token: None,
         }),
     )
     .await;

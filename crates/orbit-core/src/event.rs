@@ -127,6 +127,10 @@ pub enum EventKind {
     WorkerCardRegistered,
     WorkerCardRevoked,
     WorkerCardCompiledToTask,
+    VerifierAttestationRecorded,
+    GatekeeperReleaseGranted,
+    GatekeeperReleaseDenied,
+    GatekeeperReleaseConsumed,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

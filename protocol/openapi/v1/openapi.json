@@ -9280,6 +9280,117 @@
           }
         }
       }
+    },
+    "/v1/tasks/{task_id}/verifier-attestations": {
+      "post": {
+        "operationId": "recordVerifierAttestation",
+        "summary": "Record an evidence-only cross-family Plane 2 verifier attestation",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Attestation recorded"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listVerifierAttestations",
+        "summary": "List Plane 2 verifier attestations for a task",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attestations listed"
+          }
+        }
+      }
+    },
+    "/v1/gatekeeper/evaluate": {
+      "post": {
+        "operationId": "evaluateGatekeeper",
+        "summary": "Run deterministic Zero-LLM Gatekeeper and mint one-shot release token if approved",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approved with one-shot token"
+          },
+          "403": {
+            "description": "Denied"
+          }
+        }
+      }
+    },
+    "/v1/gatekeeper/tokens": {
+      "get": {
+        "operationId": "listGatekeeperTokens",
+        "summary": "List Gatekeeper release token audit metadata (no raw token secrets)",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tokens listed"
+          }
+        }
+      }
     }
   }
 }

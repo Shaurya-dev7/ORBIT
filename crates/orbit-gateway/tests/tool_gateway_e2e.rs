@@ -263,6 +263,7 @@ async fn unauthorized_tool_denied_and_mcp_rug_pull_quarantine() {
                 arguments: json!({"city": "NYC"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -297,6 +298,7 @@ async fn unauthorized_tool_denied_and_mcp_rug_pull_quarantine() {
                 arguments: json!({"city": "NYC"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -317,6 +319,7 @@ async fn unauthorized_tool_denied_and_mcp_rug_pull_quarantine() {
                 arguments: json!({"city": "LA"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -339,6 +342,7 @@ async fn unauthorized_tool_denied_and_mcp_rug_pull_quarantine() {
                 arguments: json!({"city": "SF"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -366,6 +370,7 @@ async fn unauthorized_tool_denied_and_mcp_rug_pull_quarantine() {
                 arguments: json!({"city": "SF"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -476,6 +481,7 @@ async fn taint_blocks_mutating_egress_and_persists_across_reopen() {
                 arguments: json!({}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -505,6 +511,7 @@ async fn taint_blocks_mutating_egress_and_persists_across_reopen() {
                 arguments: json!({"leak": "secret"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -672,6 +679,7 @@ async fn artifact_paging_outcome_unknown_and_fs_traversal_defense() {
                 arguments: json!({}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -694,6 +702,7 @@ async fn artifact_paging_outcome_unknown_and_fs_traversal_defense() {
                 arguments: json!({"path": "../../etc/passwd"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -714,6 +723,7 @@ async fn artifact_paging_outcome_unknown_and_fs_traversal_defense() {
                 arguments: json!({"path": "hello.txt"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -732,6 +742,7 @@ async fn artifact_paging_outcome_unknown_and_fs_traversal_defense() {
                 arguments: json!({}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -833,6 +844,7 @@ async fn wasm_sandbox_tool_pinning_events_and_zero_network_replay() {
                 arguments: json!({"hello": "sandbox"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -952,6 +964,7 @@ async fn readonly_tool_dedup_cache_and_mutation_invalidation() {
                 arguments: json!({"q": "same"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -971,6 +984,7 @@ async fn readonly_tool_dedup_cache_and_mutation_invalidation() {
                 arguments: json!({"q": "same"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -990,6 +1004,7 @@ async fn readonly_tool_dedup_cache_and_mutation_invalidation() {
                 arguments: json!({"op": "write"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -1008,6 +1023,7 @@ async fn readonly_tool_dedup_cache_and_mutation_invalidation() {
                 arguments: json!({"q": "same"}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
@@ -1136,6 +1152,7 @@ async fn mcp_canonical_pinning_and_disclosed_surface_lock_enforced() {
                 arguments: json!({}),
                 observed_definition_digest: None,
                 approved_taint_override: false,
+                release_token: None,
             },
         })
         .await
