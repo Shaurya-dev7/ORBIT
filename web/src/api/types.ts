@@ -475,16 +475,22 @@ export interface WorkspaceLeaseDto {
 }
 
 export interface RunReceiptEnvelopeDto {
-  schema_version: string;
-  signer_kid: string;
-  signer_seq: number;
+  schema_version?: string;
+  payload_type?: string;
+  payload_b64?: string;
+  kid?: string;
+  signer_kid?: string;
+  signer_seq?: number;
   signature_hex: string;
-  payload: Record<string, unknown>;
+  payload?: Record<string, unknown>;
 }
 
 export interface ReceiptRecordDto {
   receipt_id?: string;
   task_id?: string;
+  signer_kid?: string;
+  signer_seq?: number;
+  payload?: Record<string, unknown>;
   envelope: RunReceiptEnvelopeDto;
   verification?: ReceiptVerificationResultDto;
   created_at?: string;
@@ -492,7 +498,7 @@ export interface ReceiptRecordDto {
 
 export interface ReceiptVerificationResultDto {
   valid: boolean;
-  status: string;
+  status: string | { status: string; [key: string]: unknown };
   detail: string;
   signer_kid?: string | null;
   signer_trust_tier?: string | null;
@@ -553,7 +559,8 @@ export interface ExecuteRecoveryResponseDto {
   workspace_id: string;
   target_task_id: string;
   status: string;
-  reverted_files: Array<Record<string, unknown>>;
+  reverted_local_files?: Array<Record<string, unknown>>;
+  reverted_files?: Array<Record<string, unknown>>;
   skipped_dependency_conflicts: Array<Record<string, unknown>>;
   compensated_sagas: RecoverySagaStepDto[];
   untouched_irreversible_effects: IrreversibleEffectNoticeDto[];

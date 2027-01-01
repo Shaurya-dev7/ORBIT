@@ -27,7 +27,7 @@ use super::*;
 static WORKSPACE_LOCKS: OnceLock<Mutex<HashMap<WorkspaceId, Weak<tokio::sync::Mutex<()>>>>> =
     OnceLock::new();
 
-fn workspace_mutex(workspace_id: WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
+pub(super) fn workspace_mutex(workspace_id: WorkspaceId) -> Arc<tokio::sync::Mutex<()>> {
     let map = WORKSPACE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, w| w.strong_count() > 0);
@@ -367,6 +367,9 @@ pub async fn read_workspace_file(
     )
     .await?;
 
+    let ws_lock = workspace_mutex(workspace_id);
+    let _read_guard = ws_lock.lock().await;
+
     let ws = state
         .store
         .get_workspace(&principal.tenant_id, workspace_id)
@@ -537,6 +540,16 @@ pub async fn commit_workspace_patch(
                     .record
                     .last_transition_reason
                     .unwrap_or_else(|| "task is quarantined".to_string()),
+            }),
+            rid,
+        ));
+    }
+    if task.record.state != TaskState::Running {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidTransition {
+                from: task.record.state,
+                to: TaskState::Running,
+                reason: "workspace commit requires task to be in RUNNING state".to_string(),
             }),
             rid,
         ));

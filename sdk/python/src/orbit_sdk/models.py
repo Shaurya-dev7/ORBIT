@@ -1264,7 +1264,8 @@ class RunReceiptPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     receipt_id: str
-    task_id: str
+    task_id: str | None = None
+    worker: dict[str, Any] = Field(default_factory=dict)
     workflow_id: str | None = None
     agent_id: str | None = None
     attempt_epoch: int | None = None
@@ -1280,7 +1281,10 @@ class RunReceiptEnvelope(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     schema_version: str = "orbit.receipt.v1"
-    signer_kid: str
+    payload_type: str | None = None
+    payload_b64: str | None = None
+    kid: str | None = None
+    signer_kid: str | None = None
     signer_seq: int = 0
     signature_hex: str
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -1290,7 +1294,7 @@ class RunReceiptVerificationResult(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     valid: bool
-    status: str
+    status: str | dict[str, Any]
     detail: str = ""
     signer_kid: str | None = None
     signer_trust_tier: str | None = None

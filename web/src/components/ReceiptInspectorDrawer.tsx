@@ -15,11 +15,19 @@ interface ReceiptInspectorDrawerProps {
   initialVerification?: ReceiptVerificationResultDto | null;
 }
 
-function verificationBadgeStyle(status: string): {
+function verificationBadgeStyle(
+  rawStatus: string | { status: string; [key: string]: unknown },
+): {
   label: string;
   cls: string;
   isOk: boolean;
 } {
+  const status =
+    typeof rawStatus === "string"
+      ? rawStatus
+      : typeof rawStatus?.status === "string"
+        ? rawStatus.status
+        : "unverified";
   const norm = status.toLowerCase();
   if (norm === "verified") {
     return {
@@ -77,7 +85,9 @@ export function ReceiptInspectorDrawer({
   if (!open || !receipt) return null;
 
   const env = receipt.envelope;
-  const payload = env.payload ?? {};
+  const payload = receipt.payload ?? env.payload ?? {};
+  const signerKid = receipt.signer_kid ?? env.signer_kid ?? env.kid ?? "unknown";
+  const signerSeq = receipt.signer_seq ?? env.signer_seq ?? 0;
   const activeVerification =
     verification ?? receipt.verification ?? initialVerification;
   const badge = verificationBadgeStyle(
@@ -134,7 +144,7 @@ export function ReceiptInspectorDrawer({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `orbit-receipt-${receiptId || env.signer_kid}.json`;
+    a.download = `orbit-receipt-${receiptId || signerKid}.json`;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -163,7 +173,7 @@ export function ReceiptInspectorDrawer({
                 Cryptographic Run Receipt Proof
               </h2>
               <p className="font-mono text-[11px] text-[#64748B]">
-                {env.schema_version} · kid: {env.signer_kid} · seq: {env.signer_seq}
+                {env.schema_version ?? "orbit.receipt.v1"} · kid: {signerKid} · seq: {signerSeq}
               </p>
             </div>
           </div>

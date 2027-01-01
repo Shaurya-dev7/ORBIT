@@ -72,6 +72,26 @@ async fn build_preview(
         .into_iter()
         .map(|f| (f.rel_path, f.file_version))
         .collect();
+    let target_task_tenant = state
+        .store
+        .get_task_tenant(target_task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("task {target_task_id} not found")),
+                rid,
+            )
+        })?;
+    if target_task_tenant != *tenant_id {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::TenantAccessDenied {
+                principal_tenant: tenant_id.to_string(),
+                target_tenant: target_task_tenant.to_string(),
+            }),
+            rid,
+        ));
+    }
     let task_effects = state
         .store
         .list_effects_for_task(target_task_id)
@@ -112,6 +132,8 @@ pub async fn preview_workspace_recovery(
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let workspace_id = parse_ws_id(&raw_ws_id, rid)?;
+    let ws_lock = super::workspaces::workspace_mutex(workspace_id);
+    let _ws_guard = ws_lock.lock().await;
     let (_, preview) = build_preview(
         &state,
         &principal.tenant_id,
@@ -138,6 +160,8 @@ pub async fn execute_workspace_recovery(
     authorize_action(&principal, &principal.tenant_id, AuthAction::ApproveEffect)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let workspace_id = parse_ws_id(&raw_ws_id, rid)?;
+    let ws_lock = super::workspaces::workspace_mutex(workspace_id);
+    let _ws_guard = ws_lock.lock().await;
 
     let (ws, preview) = build_preview(
         &state,

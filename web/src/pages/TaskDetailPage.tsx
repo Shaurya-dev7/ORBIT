@@ -228,7 +228,14 @@ export default function TaskDetailPage() {
 
   const task = taskQuery.data;
   const receipts = receiptsQuery.data?.receipts ?? [];
-  const defaultWorkspaceId = workspacesQuery.data?.workspaces?.[0]?.workspace_id ?? "";
+  const receiptWorkspaceId = receipts
+    .map((r) => {
+      const p = r.payload ?? r.envelope?.payload ?? {};
+      return typeof p.workspace_id === "string" ? p.workspace_id : "";
+    })
+    .find((id) => id.length > 0);
+  const defaultWorkspaceId =
+    receiptWorkspaceId || workspacesQuery.data?.workspaces?.[0]?.workspace_id || "";
   const isQuarantined = task?.state.toLowerCase() === "quarantined";
   const events = eventsQuery.data?.events ?? [];
   const effects = effectsQuery.data?.effects ?? [];

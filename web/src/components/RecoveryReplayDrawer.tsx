@@ -349,7 +349,7 @@ export function RecoveryReplayDrawer({
                   </div>
                   <div className="mt-1 font-mono text-[11px]">
                     Badges: {execResult.badges.join(", ") || "none"} · Reverted:{" "}
-                    {execResult.reverted_files.length} · Skipped conflicts:{" "}
+                    {(execResult.reverted_local_files ?? execResult.reverted_files ?? []).length} · Skipped conflicts:{" "}
                     {execResult.skipped_dependency_conflicts.length}
                   </div>
                 </div>

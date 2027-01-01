@@ -665,10 +665,14 @@ pub fn verify_receipt_offline(
     if let Some(expected) = expected_worker {
         let actual = &payload.worker;
         if actual.tenant_id != expected.tenant_id
+            || actual.project_id != expected.project_id
+            || actual.workflow_id != expected.workflow_id
             || actual.task_id != expected.task_id
             || actual.attempt_epoch != expected.attempt_epoch
             || actual.worker_id != expected.worker_id
+            || actual.worker_pool_id != expected.worker_pool_id
             || actual.worker_attestation_sha256 != expected.worker_attestation_sha256
+            || actual.sandbox_enforcement_tier != expected.sandbox_enforcement_tier
         {
             return ReceiptVerificationResult {
                 status: ReceiptVerificationStatus::WorkerIdentityMismatch,

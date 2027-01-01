@@ -710,12 +710,19 @@ export class OrbitClient {
 
   async workspaceRead(
     workspaceId: string,
-    req: { rel_path: string; attempt_epoch?: number },
+    req: { rel_path: string; attempt_epoch?: number; task_id?: string },
+    extraHeaders?: Record<string, string>,
   ): Promise<import("./types.js").WorkspaceReadResponse> {
+    const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
+    if (req.task_id) headers["x-orbit-task-id"] = req.task_id;
+    if (req.attempt_epoch !== undefined) {
+      headers["x-orbit-attempt-epoch"] = String(req.attempt_epoch);
+    }
     return this.requestJson(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/read`,
       req,
+      Object.keys(headers).length > 0 ? headers : undefined,
     );
   }
 
@@ -723,6 +730,7 @@ export class OrbitClient {
     workspaceId: string,
     req: {
       attempt_epoch: number;
+      task_id?: string;
       sandbox_enforcement_tier: string;
       ops: Array<Record<string, unknown>>;
       base_tree_sha?: string;
@@ -730,11 +738,16 @@ export class OrbitClient {
       diff_text?: string;
       reservation_ttl_secs?: number;
     },
+    extraHeaders?: Record<string, string>,
   ): Promise<import("./types.js").WorkspaceCommitResponse> {
+    const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
+    if (req.task_id) headers["x-orbit-task-id"] = req.task_id;
+    headers["x-orbit-attempt-epoch"] = String(req.attempt_epoch);
     return this.requestJson(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/commit`,
       req,
+      headers,
     );
   }
 

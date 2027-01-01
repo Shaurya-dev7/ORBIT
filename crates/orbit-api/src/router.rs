@@ -920,7 +920,9 @@ async fn auth_and_trace_middleware(
                 | "/v1/context/compact"
                 | "/v1/quarantine/extract"
         ) || path == "/v1/state"
-            || path.starts_with("/v1/state/"))
+            || path.starts_with("/v1/state/")
+            || (path.starts_with("/v1/workspaces/")
+                && (path.ends_with("/read") || path.ends_with("/commit"))))
             && req.headers().contains_key("x-orbit-task-id")
             && req.headers().contains_key("x-orbit-attempt-epoch"));
 

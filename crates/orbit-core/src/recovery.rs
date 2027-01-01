@@ -198,22 +198,26 @@ pub fn plan_selective_workspace_revert(input: SelectiveRevertPlanInput<'_>) -> R
             .get(&rel_path)
             .copied()
             .unwrap_or(latest.post_version);
-        if current_version > latest.post_version {
-            has_dependency_conflicts = true;
-            let mut siblings: BTreeSet<TaskId> = BTreeSet::new();
-            for sub in input.subsequent_file_deltas {
-                if sub.rel_path == rel_path
+        let interleaved_siblings: Vec<TaskId> = input
+            .subsequent_file_deltas
+            .iter()
+            .filter(|sub| {
+                sub.rel_path == rel_path
                     && sub.task_id != input.target_task_id
-                    && sub.post_version > latest.post_version
-                {
-                    siblings.insert(sub.task_id);
-                }
-            }
+                    && sub.post_version > earliest.pre_version
+                    && sub.post_version <= current_version
+            })
+            .map(|sub| sub.task_id)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if current_version > latest.post_version || !interleaved_siblings.is_empty() {
+            has_dependency_conflicts = true;
             file_actions.push(FileRevertAction::DependencyConflict {
                 rel_path,
                 task_post_version: latest.post_version,
                 current_version,
-                conflicting_task_ids: siblings.into_iter().collect(),
+                conflicting_task_ids: interleaved_siblings,
             });
         } else if earliest.pre_version == 0
             && earliest.pre_sha256.is_none()

@@ -96,7 +96,8 @@ pub async fn run_signer_daemon(cfg: SignerDaemonConfig) -> Result<(), SignerErro
             tokio::select! {
                 res = server.connect() => {
                     res?;
-                    if handle_connection(Arc::clone(&signer), server).await {
+                    let handle_fut = handle_connection(Arc::clone(&signer), server);
+                    if let Ok(true) = tokio::time::timeout(std::time::Duration::from_secs(30), handle_fut).await {
                         break;
                     }
                 }
@@ -112,6 +113,13 @@ pub async fn run_signer_daemon(cfg: SignerDaemonConfig) -> Result<(), SignerErro
         use tokio::net::UnixListener;
         let sock_path = std::path::Path::new(&cfg.endpoint);
         if sock_path.exists() {
+            // Fail closed if another live daemon is actively listening on this socket (CR #29).
+            if tokio::net::UnixStream::connect(sock_path).await.is_ok() {
+                return Err(SignerError::Protocol(format!(
+                    "signer endpoint '{}' is already in use by a live daemon",
+                    sock_path.display()
+                )));
+            }
             let _ = std::fs::remove_file(sock_path);
         }
         let listener = UnixListener::bind(sock_path)?;
@@ -120,7 +128,8 @@ pub async fn run_signer_daemon(cfg: SignerDaemonConfig) -> Result<(), SignerErro
             tokio::select! {
                 accepted = listener.accept() => {
                     let (stream, _) = accepted?;
-                    if handle_connection(Arc::clone(&signer), stream).await {
+                    let handle_fut = handle_connection(Arc::clone(&signer), stream);
+                    if let Ok(true) = tokio::time::timeout(std::time::Duration::from_secs(30), handle_fut).await {
                         break;
                     }
                 }
