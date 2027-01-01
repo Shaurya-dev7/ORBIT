@@ -4162,3 +4162,125 @@ pub struct ClearQuarantineRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+
+// ── F1.2 Signed Run Receipts, Keyring & Action Outcome Evidence DTOs ─────────
+
+/// Request body for `POST /v1/tasks/{task_id}/receipts`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MintReceiptRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tree_sha: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_sha256: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_artifact_ref: Option<String>,
+    #[serde(default)]
+    pub files_changed: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<orbit_core::ToolCallProofEntry>,
+    #[serde(default)]
+    pub verifier_verdicts: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub action_outcomes: Vec<orbit_core::ActionOutcomeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pool_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_enforcement_tier: Option<SandboxEnforcementTier>,
+    #[serde(default)]
+    pub redact_pii: bool,
+}
+
+/// Authoritative stored Run Receipt response (`orbit.receipt.v1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunReceiptResponse {
+    pub receipt_id: orbit_core::ReceiptId,
+    pub tenant_id: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    pub worker_id: String,
+    pub schema_version: String,
+    pub signer_kid: String,
+    pub signer_trust_tier: orbit_core::SignerTrustTier,
+    pub signer_seq: u64,
+    pub pre_redaction_payload_sha256: ContentDigest,
+    pub redacted: bool,
+    pub envelope: orbit_core::SignedRunReceipt,
+    pub payload: orbit_core::RunReceiptPayload,
+    #[serde(with = "time::serde::rfc3339")]
+    pub signed_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/receipts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListReceiptsResponse {
+    pub receipts: Vec<RunReceiptResponse>,
+}
+
+/// Request body for `POST /v1/receipts/{receipt_id}/verify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReceiptRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_worker: Option<orbit_core::WorkerIdentityBinding>,
+    #[serde(default)]
+    pub strict_reject_revoked: bool,
+}
+
+/// Response for `POST /v1/receipts/{receipt_id}/verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReceiptResponse {
+    pub result: orbit_core::ReceiptVerificationResult,
+}
+
+/// Response for `GET /v1/keys/receipts` (public verifying keys only; never private bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptKeyringResponse {
+    pub schema_version: String,
+    pub keys: Vec<orbit_core::SigningKeyRecord>,
+}
+
+/// Response for `POST /v1/keys/receipts/rotate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateSigningKeyResponse {
+    pub active_key: orbit_core::SigningKeyRecord,
+}
+
+/// Request body for `POST /v1/keys/receipts/{kid}/revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeSigningKeyRequest {
+    pub reason: String,
+}
+
+/// Single clean baseline outcome evidence row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionOutcomeEvidenceDto {
+    pub evidence_id: Uuid,
+    pub receipt_id: orbit_core::ReceiptId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub action_class: String,
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+    pub verification_status: String,
+    pub conflict_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_override: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/evidence/action-outcomes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionOutcomeEvidenceListResponse {
+    pub evidence: Vec<ActionOutcomeEvidenceDto>,
+}

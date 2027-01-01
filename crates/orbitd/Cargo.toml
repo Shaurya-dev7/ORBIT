@@ -10,6 +10,7 @@ commercial = ["orbit-api/commercial"]
 [dependencies]
 orbit-core = { path = "../orbit-core" }
 orbit-api = { path = "../orbit-api" }
+orbit-signer = { path = "../orbit-signer" }
 orbit-gateway = { path = "../orbit-gateway" }
 orbit-state = { path = "../orbit-state" }
 orbit-worker = { path = "../orbit-worker" }

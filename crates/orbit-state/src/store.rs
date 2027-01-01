@@ -1177,6 +1177,57 @@ pub trait StateStore: Send + Sync {
         now: OffsetDateTime,
     ) -> Result<StoredTask, StateError>;
 
+    // ── F1.2 Signed Run Receipts, Signing Keys & Clean Outcome Evidence ──────
+
+    async fn upsert_receipt_signing_key(
+        &self,
+        tenant_id: &TenantId,
+        key: &orbit_core::SigningKeyRecord,
+    ) -> Result<(), StateError>;
+
+    async fn get_receipt_signing_key(
+        &self,
+        tenant_id: &TenantId,
+        kid: &str,
+    ) -> Result<Option<orbit_core::SigningKeyRecord>, StateError>;
+
+    async fn list_receipt_signing_keys(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<orbit_core::SigningKeyRecord>, StateError>;
+
+    async fn save_run_receipt_atomic(
+        &self,
+        params: SaveRunReceiptParams,
+    ) -> Result<StoredRunReceipt, StateError>;
+
+    async fn get_run_receipt(
+        &self,
+        tenant_id: &TenantId,
+        receipt_id: orbit_core::ReceiptId,
+    ) -> Result<Option<StoredRunReceipt>, StateError>;
+
+    async fn list_run_receipts_for_task(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+    ) -> Result<Vec<StoredRunReceipt>, StateError>;
+
+    async fn list_run_receipts_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        task_id: Option<TaskId>,
+        workspace_id: Option<WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<StoredRunReceipt>, StateError>;
+
+    async fn list_action_outcome_evidence(
+        &self,
+        tenant_id: &TenantId,
+        action_class: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<StoredActionOutcomeEvidence>, StateError>;
+
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
 
@@ -3025,6 +3076,55 @@ pub struct CommitWorkspacePatchParams {
     pub diff_artifact_ref: Option<String>,
     pub reservation_ttl_secs: u64,
     pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::save_run_receipt_atomic`].
+#[derive(Debug, Clone)]
+pub struct SaveRunReceiptParams {
+    pub tenant_id: TenantId,
+    pub workflow_id: WorkflowId,
+    pub execution_mode: ExecutionMode,
+    pub envelope: orbit_core::SignedRunReceipt,
+    pub payload: orbit_core::RunReceiptPayload,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted immutable Run Receipt (`run_receipts` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRunReceipt {
+    pub receipt_id: orbit_core::ReceiptId,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub workspace_id: Option<WorkspaceId>,
+    pub commit_id: Option<String>,
+    pub worker_id: String,
+    pub schema_version: String,
+    pub signer_kid: String,
+    pub signer_trust_tier: orbit_core::SignerTrustTier,
+    pub signer_seq: u64,
+    pub pre_redaction_payload_sha256: ContentDigest,
+    pub redacted: bool,
+    pub envelope: orbit_core::SignedRunReceipt,
+    pub payload_json: String,
+    pub signed_at: OffsetDateTime,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persisted append-only clean action outcome evidence (`action_outcome_evidence` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredActionOutcomeEvidence {
+    pub evidence_id: Uuid,
+    pub tenant_id: TenantId,
+    pub receipt_id: orbit_core::ReceiptId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub action_class: String,
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+    pub verification_status: String,
+    pub conflict_status: String,
+    pub human_override: Option<String>,
+    pub recorded_at: OffsetDateTime,
 }
 
 /// Result of [`StateStore::commit_workspace_patch_atomic`].

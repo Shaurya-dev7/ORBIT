@@ -813,6 +813,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
     );
 
     test_workspace_storm_occ_leases_and_quarantine(Arc::clone(&store)).await;
+    test_receipts_keys_and_action_outcomes(Arc::clone(&store)).await;
 }
 
 async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
@@ -1407,7 +1408,7 @@ async fn conformance_postgres() {
 
 #[tokio::test]
 async fn sqlite_shared_state_tenant_isolation_and_atomic_tenant_event() {
-    use orbit_core::{EventKind, ExecutionMode};
+    use orbit_core::EventKind;
     use orbit_state::RecordEventParams;
     let dir = std::env::temp_dir().join(format!("orbit-t1-iso-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1510,7 +1511,7 @@ async fn sqlite_shared_state_tenant_isolation_and_atomic_tenant_event() {
                 workflow_id: wf,
                 task_id: None,
                 attempt_epoch: None,
-                execution_mode: ExecutionMode::Live,
+                execution_mode: orbit_core::ExecutionMode::Live,
                 kind: EventKind::TenantCreated,
                 detail: json!({ "note": "alpha" }),
             },
@@ -2036,4 +2037,117 @@ async fn p21_value_provenance_roundtrip_and_tenant_isolation() {
         after[0].declassified_for_sinks,
         vec!["http_post".to_string()]
     );
+}
+
+async fn test_receipts_keys_and_action_outcomes<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = orbit_core::TenantId::new("receipt-tenant").unwrap();
+    let wf_id = WorkflowId::from_uuid(Uuid::new_v4());
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    let receipt_id = orbit_core::ReceiptId::from_uuid(Uuid::new_v4());
+    let digest = |s: &str| ContentDigest::new(orbit_core::sha256_hex(s.as_bytes())).unwrap();
+
+    // 1. Key lifecycle upsert & list
+    let mut key = orbit_core::SigningKeyRecord {
+        kid: format!("rk-conf-{}", Uuid::new_v4().simple()),
+        public_key_hex: digest("pk-1").as_str().to_string(),
+        signer_trust_tier: orbit_core::SignerTrustTier::IsolatedProcess,
+        status: orbit_core::SigningKeyStatus::Active,
+        created_at: now,
+        rotated_at: None,
+        revoked_at: None,
+        revocation_reason: None,
+    };
+    store
+        .upsert_receipt_signing_key(&tenant, &key)
+        .await
+        .unwrap();
+    let fetched = store
+        .get_receipt_signing_key(&tenant, &key.kid)
+        .await
+        .unwrap()
+        .expect("key must exist");
+    assert_eq!(fetched.status, orbit_core::SigningKeyStatus::Active);
+
+    key.status = orbit_core::SigningKeyStatus::VerifyOnly;
+    key.rotated_at = Some(now);
+    store
+        .upsert_receipt_signing_key(&tenant, &key)
+        .await
+        .unwrap();
+    let keys = store.list_receipt_signing_keys(&tenant).await.unwrap();
+    assert!(keys
+        .iter()
+        .any(|k| k.kid == key.kid && k.status == orbit_core::SigningKeyStatus::VerifyOnly));
+
+    // 2. Save receipt + clean action outcome evidence atomically
+    let unsigned = orbit_core::RunReceiptUnsignedInput {
+        receipt_id,
+        worker: orbit_core::WorkerIdentityBinding {
+            tenant_id: tenant.clone(),
+            project_id: Some("proj-r".to_string()),
+            workflow_id: Some(wf_id),
+            task_id,
+            attempt_epoch: AttemptEpoch::new(1),
+            worker_id: "worker-conf-1".to_string(),
+            worker_pool_id: None,
+            worker_attestation_sha256: digest("att-1"),
+            sandbox_enforcement_tier: orbit_core::SandboxEnforcementTier::OsEnforcedOci,
+        },
+        workspace_proof: None,
+        tool_calls: vec![],
+        verifier_verdicts: vec![serde_json::json!({"verdict": "pass"})],
+        effect_counts: std::collections::BTreeMap::new(),
+        action_outcomes: vec![orbit_core::ActionOutcomeRecord {
+            action_class: "workspace.commit".to_string(),
+            reversibility_class: orbit_core::EffectReversibilityClass::LocalWorkspace,
+            verification_status: "passed".to_string(),
+            conflict_status: "clean".to_string(),
+            human_override: None,
+        }],
+        pre_redaction_payload_sha256: digest("pre-redact"),
+        redacted: false,
+        started_at: now,
+        completed_at: now,
+    };
+    let payload = unsigned.into_payload(
+        key.kid.clone(),
+        orbit_core::SignerTrustTier::IsolatedProcess,
+        1,
+        now,
+    );
+    let envelope =
+        orbit_core::wrap_signed_receipt(key.kid.clone(), &payload, "0".repeat(128)).unwrap();
+    store
+        .save_run_receipt_atomic(orbit_state::SaveRunReceiptParams {
+            tenant_id: tenant.clone(),
+            workflow_id: wf_id,
+            execution_mode: orbit_core::ExecutionMode::Live,
+            envelope,
+            payload,
+            now,
+        })
+        .await
+        .unwrap();
+
+    let got = store
+        .get_run_receipt(&tenant, receipt_id)
+        .await
+        .unwrap()
+        .expect("receipt must exist");
+    assert_eq!(got.signer_kid, key.kid);
+    assert_eq!(
+        store
+            .list_run_receipts_for_task(&tenant, task_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let ev = store
+        .list_action_outcome_evidence(&tenant, Some("workspace.commit"), 50)
+        .await
+        .unwrap();
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].verification_status, "passed");
 }

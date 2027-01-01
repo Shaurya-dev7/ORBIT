@@ -567,6 +567,12 @@ async fn main() -> anyhow::Result<()> {
     let draining = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ops_raw = orbit_api::OpsRuntimeState::from_env(auth_config.mode)
         .with_sandbox_disabled_flag(tool_gateway.sandbox_kill_switch_handle());
+    if let Ok(endpoint) = std::env::var("ORBIT_SIGNER_ENDPOINT") {
+        let ep = endpoint.trim();
+        if !ep.is_empty() {
+            ops_raw.set_receipt_signer(Arc::new(orbit_signer::IsolatedSocketSigner::new(ep)));
+        }
+    }
     let boot_now = time::OffsetDateTime::now_utc();
     if let Ok(ks) = store.get_platform_kill_switches(boot_now).await {
         ops_raw.apply_kill_switches(ks);

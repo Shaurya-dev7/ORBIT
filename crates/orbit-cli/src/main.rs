@@ -221,6 +221,16 @@ enum Commands {
         #[arg(long)]
         list: bool,
     },
+    /// Inspect and verify signed Run Receipts (`orbit.receipt.v1`).
+    Receipts {
+        #[command(subcommand)]
+        action: ReceiptsAction,
+    },
+    /// Manage receipt signing keys and export public keyrings.
+    Keys {
+        #[command(subcommand)]
+        action: KeysAction,
+    },
     /// Offline commercial license verification (zero network calls).
     License {
         #[command(subcommand)]
@@ -233,6 +243,53 @@ enum Commands {
         /// List available offline guide topics.
         #[arg(long)]
         list: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReceiptsAction {
+    /// Inspect a signed run receipt by receipt_id or task_id.
+    Inspect {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a signed run receipt (works 100% offline with a JSON file + `--keyring`).
+    Verify {
+        target: String,
+        #[arg(long)]
+        keyring: Option<PathBuf>,
+        #[arg(long)]
+        strict_revoked: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeysAction {
+    /// List public receipt signing keys.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export the public receipt signing keyring JSON for offline verification.
+    Export {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Rotate the active receipt signing key.
+    Rotate {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a receipt signing key by kid.
+    Revoke {
+        kid: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1786,6 +1843,202 @@ async fn run() -> anyhow::Result<()> {
                         "Enqueued steering directive {} for task {} (status={})",
                         res.directive_id, res.task_id, res.status
                     );
+                }
+            }
+        }
+        Commands::Receipts { action } => match action {
+            ReceiptsAction::Inspect { id, json } => {
+                let http = reqwest::Client::new();
+                let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+                let url = if Uuid::parse_str(&id).is_ok() {
+                    format!("{}/v1/receipts/{id}", cli.url.trim_end_matches('/'))
+                } else {
+                    format!("{}/v1/receipts?task_id={id}", cli.url.trim_end_matches('/'))
+                };
+                let mut req = http.get(&url);
+                if let Some(ref auth) = auth_hdr {
+                    req = req.header("authorization", auth);
+                }
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("failed to query receipts: {e}"))?;
+                let val: serde_json::Value = if resp.status().is_success() {
+                    resp.json().await?
+                } else {
+                    let list_url =
+                        format!("{}/v1/receipts?task_id={id}", cli.url.trim_end_matches('/'));
+                    let mut list_req = http.get(&list_url);
+                    if let Some(ref auth) = auth_hdr {
+                        list_req = list_req.header("authorization", auth);
+                    }
+                    let list_resp = list_req.send().await?;
+                    if !list_resp.status().is_success() {
+                        anyhow::bail!("receipt/task '{id}' not found");
+                    }
+                    list_resp.json().await?
+                };
+                let _ = json;
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            }
+            ReceiptsAction::Verify {
+                target,
+                keyring,
+                strict_revoked,
+                json,
+            } => {
+                let target_path = PathBuf::from(&target);
+                if target_path.exists() {
+                    // 100% offline verification path (zero orbitd network calls!).
+                    let raw_receipt = std::fs::read_to_string(&target_path).map_err(|e| {
+                        anyhow::anyhow!("failed to read {}: {e}", target_path.display())
+                    })?;
+                    let doc: serde_json::Value = serde_json::from_str(&raw_receipt)?;
+                    let envelope: orbit_core::SignedRunReceipt =
+                        if let Some(env_val) = doc.get("envelope") {
+                            serde_json::from_value(env_val.clone())?
+                        } else {
+                            serde_json::from_value(doc)?
+                        };
+                    let kr_path = keyring.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--keyring <path> is required for offline receipt file verification"
+                        )
+                    })?;
+                    let raw_kr = std::fs::read_to_string(&kr_path).map_err(|e| {
+                        anyhow::anyhow!("failed to read {}: {e}", kr_path.display())
+                    })?;
+                    let kr_val: serde_json::Value = serde_json::from_str(&raw_kr)?;
+                    let keys: Vec<orbit_core::SigningKeyRecord> =
+                        if let Some(k_arr) = kr_val.get("keys") {
+                            serde_json::from_value(k_arr.clone())?
+                        } else {
+                            serde_json::from_value(kr_val)?
+                        };
+                    let result =
+                        orbit_core::verify_receipt_offline(&envelope, &keys, None, strict_revoked);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!(
+                            "Receipt verification: {} ({})",
+                            result.status.code().to_uppercase(),
+                            result.detail
+                        );
+                    }
+                    if !result.valid {
+                        std::process::exit(1);
+                    }
+                } else {
+                    let http = reqwest::Client::new();
+                    let url = format!(
+                        "{}/v1/receipts/{target}/verify",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http
+                        .post(&url)
+                        .json(&serde_json::json!({ "strict_reject_revoked": strict_revoked }));
+                    if let Some(ref k) = cli.api_key {
+                        req = req.header("authorization", format!("Bearer {k}"));
+                    }
+                    let resp = req
+                        .send()
+                        .await
+                        .map_err(|e| anyhow::anyhow!("failed to verify receipt via orbitd: {e}"))?;
+                    let body: orbit_protocol::VerifyReceiptResponse = resp.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "Receipt verification: {} ({})",
+                            body.result.status.code().to_uppercase(),
+                            body.result.detail
+                        );
+                    }
+                    if !body.result.valid {
+                        std::process::exit(1);
+                    }
+                }
+            }
+        },
+        Commands::Keys { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            match action {
+                KeysAction::List { json } => {
+                    let url = format!("{}/v1/keys/receipts", cli.url.trim_end_matches('/'));
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_protocol::ReceiptKeyringResponse =
+                        req.send().await?.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        for k in &body.keys {
+                            println!(
+                                "{} | {} | {} | {}",
+                                k.kid,
+                                k.signer_trust_tier.as_str(),
+                                k.status.as_str(),
+                                &k.public_key_hex[..16.min(k.public_key_hex.len())]
+                            );
+                        }
+                    }
+                }
+                KeysAction::Export { out } => {
+                    let url = format!("{}/v1/keys/receipts", cli.url.trim_end_matches('/'));
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_protocol::ReceiptKeyringResponse =
+                        req.send().await?.json().await?;
+                    std::fs::write(&out, serde_json::to_string_pretty(&body)?).map_err(|e| {
+                        anyhow::anyhow!("failed to write keyring to {}: {e}", out.display())
+                    })?;
+                    println!(
+                        "Exported {} public key(s) to {}",
+                        body.keys.len(),
+                        out.display()
+                    );
+                }
+                KeysAction::Rotate { json } => {
+                    let url = format!("{}/v1/keys/receipts/rotate", cli.url.trim_end_matches('/'));
+                    let mut req = http.post(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_protocol::RotateSigningKeyResponse =
+                        req.send().await?.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "Rotated active receipt signing key to {} ({})",
+                            body.active_key.kid,
+                            body.active_key.signer_trust_tier.as_str()
+                        );
+                    }
+                }
+                KeysAction::Revoke { kid, reason, json } => {
+                    let url = format!(
+                        "{}/v1/keys/receipts/{kid}/revoke",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http
+                        .post(&url)
+                        .json(&serde_json::json!({ "reason": reason }));
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_core::SigningKeyRecord = req.send().await?.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!("Revoked receipt signing key {}", body.kid);
+                    }
                 }
             }
         }

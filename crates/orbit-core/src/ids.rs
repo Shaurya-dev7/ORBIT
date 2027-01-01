@@ -106,6 +106,11 @@ define_uuid_id!(
     GoalId
 );
 
+define_uuid_id!(
+    /// Identifier of an immutable signed Run Receipt (`orbit.receipt.v1`).
+    ReceiptId
+);
+
 /// Monotonic fencing epoch assigned to each task execution attempt (`attempt_epoch`).
 ///
 /// Tasks start at `AttemptEpoch::ZERO` (`0`) upon admission (`Created -> Queued`)

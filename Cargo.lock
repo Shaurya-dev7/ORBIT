@@ -2423,12 +2423,14 @@ dependencies = [
  "orbit-observability",
  "orbit-protocol",
  "orbit-sandbox",
+ "orbit-signer",
  "orbit-state",
  "orbit-worker",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "sysinfo",
  "tempfile",
  "time",
@@ -2600,6 +2602,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbit-signer"
+version = "1.1.0"
+dependencies = [
+ "async-trait",
+ "clap",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "hex",
+ "orbit-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "orbit-state"
 version = "1.1.0"
 dependencies = [
@@ -2653,6 +2674,7 @@ dependencies = [
  "orbit-gateway",
  "orbit-grpc",
  "orbit-observability",
+ "orbit-signer",
  "orbit-state",
  "orbit-worker",
  "serde_json",

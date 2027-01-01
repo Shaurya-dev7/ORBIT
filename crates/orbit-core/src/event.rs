@@ -117,6 +117,9 @@ pub enum EventKind {
     WorkspaceReservationGranted,
     TaskQuarantined,
     TaskQuarantineCleared,
+    ReceiptSigned,
+    ReceiptSigningKeyRotated,
+    ReceiptSigningKeyRevoked,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

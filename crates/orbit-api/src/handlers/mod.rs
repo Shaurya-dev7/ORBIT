@@ -69,6 +69,7 @@ mod gateway;
 mod goals;
 mod mcp;
 mod ops;
+mod receipts;
 mod tasks;
 mod workspaces;
 
@@ -79,6 +80,7 @@ pub use gateway::*;
 pub use goals::*;
 pub use mcp::*;
 pub use ops::*;
+pub use receipts::*;
 pub use tasks::*;
 pub use workspaces::*;
 
@@ -235,7 +237,8 @@ impl ApiError {
                     | CoreError::ProjectScopeMismatch { .. }
                     | CoreError::WorkspaceEnforcementRequired { .. }
                     | CoreError::WorkspaceBypassDetected { .. }
-                    | CoreError::TaskQuarantined { .. } => StatusCode::FORBIDDEN,
+                    | CoreError::TaskQuarantined { .. }
+                    | CoreError::SigningKeyRevoked { .. } => StatusCode::FORBIDDEN,
                     CoreError::Unauthenticated { .. } | CoreError::ApiKeyInvalid { .. } => {
                         StatusCode::UNAUTHORIZED
                     }
@@ -275,7 +278,9 @@ impl ApiError {
                     | CoreError::TenantNotFound { .. }
                     | CoreError::ProviderKeyNotFound { .. }
                     | CoreError::ProjectNotFound { .. }
-                    | CoreError::WorkspaceNotFound { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::WorkspaceNotFound { .. }
+                    | CoreError::ReceiptNotFound { .. }
+                    | CoreError::SigningKeyNotFound { .. } => StatusCode::NOT_FOUND,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }
@@ -288,7 +293,8 @@ impl ApiError {
                     CoreError::TransientStore { .. }
                     | CoreError::SandboxUnavailable { .. }
                     | CoreError::VaultMasterKeyMissing => StatusCode::SERVICE_UNAVAILABLE,
-                    CoreError::AllProvidersExhausted { .. } => StatusCode::BAD_GATEWAY,
+                    CoreError::AllProvidersExhausted { .. }
+                    | CoreError::ReceiptSigningFailed { .. } => StatusCode::BAD_GATEWAY,
                     CoreError::ToolTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
                     CoreError::EpochOverflow { .. }
                     | CoreError::BudgetOverflow { .. }
@@ -315,7 +321,8 @@ impl ApiError {
                     }
                     CoreError::InvalidInput { .. }
                     | CoreError::ProviderKeyLimitReached { .. }
-                    | CoreError::WorkspacePathInvalid { .. } => StatusCode::BAD_REQUEST,
+                    | CoreError::WorkspacePathInvalid { .. }
+                    | CoreError::ReceiptVerificationFailed { .. } => StatusCode::BAD_REQUEST,
                 };
                 Self {
                     status,

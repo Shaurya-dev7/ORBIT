@@ -564,6 +564,26 @@ pub enum CoreError {
         task_id: crate::ids::TaskId,
         reason: String,
     },
+
+    /// Referenced signed run receipt does not exist.
+    #[error("receipt '{receipt_id}' not found")]
+    ReceiptNotFound { receipt_id: String },
+
+    /// Signer failed to sign a run receipt payload.
+    #[error("receipt signing failed: {reason}")]
+    ReceiptSigningFailed { reason: String },
+
+    /// Offline or online receipt verification failed.
+    #[error("receipt verification failed: {reason}")]
+    ReceiptVerificationFailed { reason: String },
+
+    /// Referenced receipt signing key ID does not exist in the keyring.
+    #[error("signing key '{kid}' not found")]
+    SigningKeyNotFound { kid: String },
+
+    /// Signing key has been revoked and cannot sign or satisfy strict verification.
+    #[error("signing key '{kid}' is revoked: {reason}")]
+    SigningKeyRevoked { kid: String, reason: String },
 }
 
 impl CoreError {
@@ -680,6 +700,11 @@ impl CoreError {
             Self::WorkspaceEnforcementRequired { .. } => "WORKSPACE_ENFORCEMENT_REQUIRED",
             Self::WorkspaceBypassDetected { .. } => "WORKSPACE_BYPASS_DETECTED",
             Self::TaskQuarantined { .. } => "TASK_QUARANTINED",
+            Self::ReceiptNotFound { .. } => "RECEIPT_NOT_FOUND",
+            Self::ReceiptSigningFailed { .. } => "RECEIPT_SIGNING_FAILED",
+            Self::ReceiptVerificationFailed { .. } => "RECEIPT_VERIFICATION_FAILED",
+            Self::SigningKeyNotFound { .. } => "SIGNING_KEY_NOT_FOUND",
+            Self::SigningKeyRevoked { .. } => "SIGNING_KEY_REVOKED",
         }
     }
 

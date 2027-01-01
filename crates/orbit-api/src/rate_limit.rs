@@ -290,6 +290,7 @@ pub struct OpsRuntimeState {
     pub rate_overrides: std::sync::RwLock<orbit_core::PlatformRateOverrides>,
     pub started_at: std::time::Instant,
     pub sysinfo_system: Arc<std::sync::Mutex<sysinfo::System>>,
+    pub receipt_signer: std::sync::RwLock<Option<Arc<dyn orbit_signer::ReceiptSigner>>>,
 }
 
 use orbit_gateway::vault_master_key_from_env;
@@ -346,7 +347,39 @@ impl OpsRuntimeState {
             )),
             started_at: std::time::Instant::now(),
             sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
+            receipt_signer: std::sync::RwLock::new(None),
         }
+    }
+
+    /// Configures a custom [`orbit_signer::ReceiptSigner`] (e.g. `IsolatedSocketSigner` or `ExternalKmsSigner`).
+    pub fn set_receipt_signer(&self, signer: Arc<dyn orbit_signer::ReceiptSigner>) {
+        if let Ok(mut guard) = self.receipt_signer.write() {
+            *guard = Some(signer);
+        }
+    }
+
+    /// Returns the configured [`orbit_signer::ReceiptSigner`], lazily initializing a
+    /// `LocalDevSigner` stamped `SignerTrustTier::LocalDev` if none was configured.
+    pub fn receipt_signer(
+        &self,
+    ) -> Result<Arc<dyn orbit_signer::ReceiptSigner>, orbit_core::CoreError> {
+        if let Ok(guard) = self.receipt_signer.read() {
+            if let Some(ref s) = *guard {
+                return Ok(Arc::clone(s));
+            }
+        }
+        let mut guard = self
+            .receipt_signer
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(ref s) = *guard {
+            return Ok(Arc::clone(s));
+        }
+        let dev =
+            Arc::new(orbit_signer::LocalDevSigner::new_ephemeral().map_err(|e| e.into_core())?);
+        let dyn_signer: Arc<dyn orbit_signer::ReceiptSigner> = dev;
+        *guard = Some(Arc::clone(&dyn_signer));
+        Ok(dyn_signer)
     }
 
     #[must_use]
@@ -382,6 +415,7 @@ impl OpsRuntimeState {
             )),
             started_at: std::time::Instant::now(),
             sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
+            receipt_signer: std::sync::RwLock::new(None),
         }
     }
 

@@ -2893,7 +2893,7 @@ impl SqliteStore {
     }
 
     #[allow(clippy::too_many_arguments)]
-    async fn append_workspace_event_tx(
+    pub(super) async fn append_workspace_event_tx(
         tx: &mut Transaction<'_, Sqlite>,
         tenant_id: &orbit_core::TenantId,
         workflow_id: WorkflowId,

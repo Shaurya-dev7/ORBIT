@@ -58,6 +58,7 @@ mod cloud;
 mod coord;
 mod goals;
 mod planning;
+mod receipts;
 mod tasks;
 
 pub static MIGRATOR_PG: Migrator = sqlx::migrate!("./migrations_pg");
@@ -3057,6 +3058,74 @@ impl StateStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<StoredTask, StateError> {
         self.clear_task_quarantine_atomic_impl(tenant_id, task_id, now)
+            .await
+    }
+
+    async fn upsert_receipt_signing_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key: &orbit_core::SigningKeyRecord,
+    ) -> Result<(), StateError> {
+        self.upsert_receipt_signing_key_impl(tenant_id, key).await
+    }
+
+    async fn get_receipt_signing_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        kid: &str,
+    ) -> Result<Option<orbit_core::SigningKeyRecord>, StateError> {
+        self.get_receipt_signing_key_impl(tenant_id, kid).await
+    }
+
+    async fn list_receipt_signing_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::SigningKeyRecord>, StateError> {
+        self.list_receipt_signing_keys_impl(tenant_id).await
+    }
+
+    async fn save_run_receipt_atomic(
+        &self,
+        params: crate::store::SaveRunReceiptParams,
+    ) -> Result<crate::store::StoredRunReceipt, StateError> {
+        self.save_run_receipt_atomic_impl(params).await
+    }
+
+    async fn get_run_receipt(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        receipt_id: orbit_core::ReceiptId,
+    ) -> Result<Option<crate::store::StoredRunReceipt>, StateError> {
+        self.get_run_receipt_impl(tenant_id, receipt_id).await
+    }
+
+    async fn list_run_receipts_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<Vec<crate::store::StoredRunReceipt>, StateError> {
+        self.list_run_receipts_for_task_impl(tenant_id, task_id)
+            .await
+    }
+
+    async fn list_run_receipts_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: Option<TaskId>,
+        workspace_id: Option<orbit_core::WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredRunReceipt>, StateError> {
+        self.list_run_receipts_for_tenant_impl(tenant_id, task_id, workspace_id, limit)
+            .await
+    }
+
+    async fn list_action_outcome_evidence(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        action_class: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredActionOutcomeEvidence>, StateError> {
+        self.list_action_outcome_evidence_impl(tenant_id, action_class, limit)
             .await
     }
 
