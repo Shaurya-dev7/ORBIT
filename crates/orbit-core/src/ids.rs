@@ -117,6 +117,16 @@ define_uuid_id!(
 );
 
 define_uuid_id!(
+    /// Identifier of a human-gated trust-tier promotion request (`F2.3`).
+    PromotionRequestId
+);
+
+define_uuid_id!(
+    /// Identifier of a policy-guarded Worker Card cron/interval schedule (`F2.3`).
+    ScheduleId
+);
+
+define_uuid_id!(
     /// Identifier of a one-command Smart Goal Runner execution.
     GoalId
 );

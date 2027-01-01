@@ -1,0 +1,832 @@
+//! HTTP handlers for Feature 2 Phase F2.3: Earned Automation Gates,
+//! Two-Stage Governance, Zero-Tolerance Auto-Demotion, and Policy-Guarded Scheduler.
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::{Extension, Json};
+use orbit_core::{
+    authorize_action, evaluate_drift, evaluate_promotion_eligibility, evaluate_schedule_dispatch,
+    wilson_lower_bound_95, ActionRiskClass, AuthAction, AuthPrincipal, AutonomyGovernanceConfig,
+    CoreError, EventKind, EvidenceOutcomeSample, ExecutionMode, PromotionRequestId,
+    ScheduleDispatchVerdict, ScheduleId, TrustTier, WorkerCardId, WorkflowId,
+    WORKER_TASK_TOKEN_PREFIX,
+};
+use orbit_protocol::{
+    CardAutonomyStatusResponse, CreateCardScheduleRequest, CreatePromotionRequest,
+    DecidePromotionRequest, EvaluateDriftRequest, EvaluateDriftResponse, ListCardSchedulesResponse,
+    ListPromotionsResponse, ListTrustAuditLogResponse, RiskAutonomySummaryDto,
+    TriggerCardScheduleResponse, TrustPromotionRequestDto, TrustTierAuditDto,
+    WorkerCardScheduleDto,
+};
+use orbit_state::{
+    ApplyTrustDemotionParams, CreateCardScheduleParams, CreateTrustPromotionParams,
+    RecordEventParams, StateError, StoredActionOutcomeEvidence, StoredTrustPromotionRequest,
+    StoredTrustTierAudit, StoredWorkerCardSchedule,
+};
+use serde::Deserialize;
+use time::OffsetDateTime;
+use uuid::Uuid;
+
+use super::*;
+
+#[derive(Debug, Default, Deserialize)]
+pub struct CardAutonomyQuery {
+    pub statistical_governance: Option<bool>,
+    pub min_baseline: Option<u64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ListPromotionsQuery {
+    pub status: Option<String>,
+    pub limit: Option<u32>,
+}
+
+fn is_worker_token_caller(headers: &HeaderMap) -> bool {
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let task_tok = headers
+        .get("x-orbit-task-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    bearer.starts_with(WORKER_TASK_TOKEN_PREFIX) || task_tok.starts_with(WORKER_TASK_TOKEN_PREFIX)
+}
+
+fn parse_card_id(raw: &str, rid: Option<Uuid>) -> Result<WorkerCardId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid card_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(WorkerCardId::from_uuid(u))
+}
+
+fn parse_req_id(raw: &str, rid: Option<Uuid>) -> Result<PromotionRequestId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid promotion request_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(PromotionRequestId::from_uuid(u))
+}
+
+fn parse_schedule_id(raw: &str, rid: Option<Uuid>) -> Result<ScheduleId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid schedule_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(ScheduleId::from_uuid(u))
+}
+
+fn evidence_to_samples(rows: &[StoredActionOutcomeEvidence]) -> Vec<EvidenceOutcomeSample> {
+    rows.iter()
+        .map(|r| {
+            let v = r.verification_status.to_ascii_lowercase();
+            let c = r.conflict_status.to_ascii_lowercase();
+            let security_or_tamper_fault = v.contains("tamper")
+                || v.contains("security")
+                || v.contains("taint")
+                || c.contains("tamper")
+                || c.contains("quarantine");
+            let passed = (v == "passed" || v == "verified" || v == "ok" || v == "clean")
+                && !security_or_tamper_fault;
+            let human_overridden = r
+                .human_override
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            EvidenceOutcomeSample {
+                passed,
+                security_or_tamper_fault,
+                human_overridden,
+                recorded_at: r.recorded_at,
+            }
+        })
+        .collect()
+}
+
+fn stored_promo_to_dto(p: StoredTrustPromotionRequest) -> TrustPromotionRequestDto {
+    TrustPromotionRequestDto {
+        request_id: p.request_id,
+        card_id: p.card_id,
+        card_digest: p.card_digest,
+        action_risk_class: p.action_risk_class,
+        from_tier: p.from_tier,
+        to_tier: p.to_tier,
+        stage: p.stage,
+        eligibility_snapshot: p.eligibility_snapshot,
+        status: p.status,
+        requested_by: p.requested_by,
+        reviewed_by: p.reviewed_by,
+        review_note: p.review_note,
+        created_at: p.created_at,
+        reviewed_at: p.reviewed_at,
+    }
+}
+
+fn stored_audit_to_dto(a: StoredTrustTierAudit) -> TrustTierAuditDto {
+    TrustTierAuditDto {
+        audit_id: a.audit_id,
+        card_digest: a.card_digest,
+        action_risk_class: a.action_risk_class,
+        from_tier: a.from_tier,
+        to_tier: a.to_tier,
+        trigger_kind: a.trigger_kind,
+        actor: a.actor,
+        reason: a.reason,
+        evidence_window_reset_at: a.evidence_window_reset_at,
+        created_at: a.created_at,
+    }
+}
+
+fn stored_sched_to_dto(s: StoredWorkerCardSchedule) -> WorkerCardScheduleDto {
+    WorkerCardScheduleDto {
+        schedule_id: s.schedule_id,
+        card_id: s.card_id,
+        pinned_card_digest: s.pinned_card_digest,
+        action_risk_class: s.action_risk_class,
+        interval_seconds: s.interval_seconds,
+        input: s.input_json,
+        enabled: s.enabled,
+        audit_probe_bps: s.audit_probe_bps,
+        run_seq: s.run_seq,
+        last_run_at: s.last_run_at,
+        next_run_at: s.next_run_at,
+        created_by: s.created_by,
+        created_at: s.created_at,
+    }
+}
+
+/// `GET /v1/worker-cards/{card_id}/autonomy`
+pub async fn get_card_autonomy(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(raw_card_id): Path<String>,
+    Query(query): Query<CardAutonomyQuery>,
+) -> Result<(StatusCode, Json<CardAutonomyStatusResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card = state
+        .store
+        .get_worker_card_by_id(&principal.tenant_id, card_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardNotFound {
+                    card_id: card_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+
+    let cfg = AutonomyGovernanceConfig {
+        statistical_governance_enabled: query.statistical_governance.unwrap_or(false),
+        min_baseline_evidence_count: query.min_baseline.unwrap_or(30),
+        ..AutonomyGovernanceConfig::default()
+    };
+
+    let mut by_risk = Vec::with_capacity(ActionRiskClass::ALL.len());
+    for risk in ActionRiskClass::ALL {
+        let trust_tier = card
+            .trust_states
+            .get(&risk)
+            .copied()
+            .unwrap_or(TrustTier::Manual);
+        let reset_at = state
+            .store
+            .get_worker_card_trust_window_reset(&principal.tenant_id, &card.card_digest, risk)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        let outcomes = state
+            .store
+            .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        let samples = evidence_to_samples(&outcomes);
+        let sample_count = samples.len() as u64;
+        let success_count = samples
+            .iter()
+            .filter(|s| s.passed && !s.human_overridden && !s.security_or_tamper_fault)
+            .count() as u64;
+        let lcb = wilson_lower_bound_95(success_count, sample_count);
+        let drift = evaluate_drift(&samples, &cfg);
+        by_risk.push(RiskAutonomySummaryDto {
+            action_risk_class: risk,
+            trust_tier,
+            max_allowed_trust_tier: risk.max_allowed_trust_tier(),
+            evidence_window_reset_at: reset_at,
+            sample_count,
+            success_count,
+            wilson_lcb_95: lcb,
+            drift,
+        });
+    }
+
+    let stage = if cfg.statistical_governance_enabled {
+        "stage_b_statistical".to_string()
+    } else {
+        "stage_a_baseline".to_string()
+    };
+    Ok((
+        StatusCode::OK,
+        Json(CardAutonomyStatusResponse {
+            card_id,
+            card_digest: card.card_digest,
+            stage,
+            statistical_governance_enabled: cfg.statistical_governance_enabled,
+            min_baseline_evidence_count: cfg.min_baseline_evidence_count,
+            by_risk,
+        }),
+    ))
+}
+
+/// `POST /v1/worker-cards/{card_id}/promotions`
+pub async fn create_promotion_request(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(raw_card_id): Path<String>,
+    Json(req): Json<CreatePromotionRequest>,
+) -> Result<(StatusCode, Json<TrustPromotionRequestDto>), ApiError> {
+    let rid = req_id(&headers);
+    if is_worker_token_caller(&headers) {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::AutonomyHumanApprovalRequired {
+                reason: "orb_wt_ worker tokens cannot request trust promotions".to_string(),
+            }),
+            rid,
+        ));
+    }
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManageAgent)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card = state
+        .store
+        .get_worker_card_by_id(&principal.tenant_id, card_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardNotFound {
+                    card_id: card_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+
+    let current_tier = card
+        .trust_states
+        .get(&req.action_risk_class)
+        .copied()
+        .unwrap_or(TrustTier::Manual);
+    let reset_at = state
+        .store
+        .get_worker_card_trust_window_reset(
+            &principal.tenant_id,
+            &card.card_digest,
+            req.action_risk_class,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let outcomes = state
+        .store
+        .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let samples = evidence_to_samples(&outcomes);
+
+    let cfg = AutonomyGovernanceConfig {
+        statistical_governance_enabled: req.statistical_governance_enabled,
+        min_baseline_evidence_count: req.min_baseline_evidence_count.unwrap_or(30),
+        ..AutonomyGovernanceConfig::default()
+    };
+
+    let eligibility = evaluate_promotion_eligibility(
+        card.status.as_str(),
+        card.schedule_eligible,
+        current_tier,
+        req.target_tier,
+        req.action_risk_class,
+        &samples,
+        &cfg,
+    )
+    .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    if !eligibility.eligible {
+        if cfg.statistical_governance_enabled
+            && (samples.len() as u64) < cfg.min_baseline_evidence_count
+            && req.target_tier != TrustTier::Manual
+        {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::AutonomyBaselineInsufficient {
+                    have: samples.len() as u64,
+                    required: cfg.min_baseline_evidence_count,
+                }),
+                rid,
+            ));
+        }
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::AutonomyPromotionIneligible {
+                reason: eligibility.blocking_reasons.join("; "),
+            }),
+            rid,
+        ));
+    }
+
+    let now = OffsetDateTime::now_utc();
+    let stored = state
+        .store
+        .create_trust_promotion_request_atomic(CreateTrustPromotionParams {
+            request_id: PromotionRequestId::from_uuid(Uuid::new_v4()),
+            tenant_id: principal.tenant_id.clone(),
+            card_id,
+            card_digest: card.card_digest,
+            action_risk_class: req.action_risk_class,
+            from_tier: current_tier,
+            to_tier: req.target_tier,
+            stage: eligibility.stage.clone(),
+            eligibility_snapshot: serde_json::to_value(&eligibility)
+                .map_err(|e| ApiError::from_state(StateError::Serialization(e), rid))?,
+            requested_by: principal.subject,
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok((StatusCode::CREATED, Json(stored_promo_to_dto(stored))))
+}
+
+/// `GET /v1/autonomy/promotions`
+pub async fn list_promotions(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Query(query): Query<ListPromotionsQuery>,
+) -> Result<(StatusCode, Json<ListPromotionsResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let rows = state
+        .store
+        .list_trust_promotion_requests(
+            &principal.tenant_id,
+            query.status.as_deref(),
+            query.limit.unwrap_or(100),
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((
+        StatusCode::OK,
+        Json(ListPromotionsResponse {
+            promotions: rows.into_iter().map(stored_promo_to_dto).collect(),
+        }),
+    ))
+}
+
+/// `POST /v1/autonomy/promotions/{request_id}/decide`
+pub async fn decide_promotion(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(raw_req_id): Path<String>,
+    Json(req): Json<DecidePromotionRequest>,
+) -> Result<(StatusCode, Json<TrustPromotionRequestDto>), ApiError> {
+    let rid = req_id(&headers);
+    if is_worker_token_caller(&headers) {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::AutonomyHumanApprovalRequired {
+                reason: "orb_wt_ worker tokens cannot approve trust promotions".to_string(),
+            }),
+            rid,
+        ));
+    }
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ApproveEffect)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let request_id = parse_req_id(&raw_req_id, rid)?;
+    let now = OffsetDateTime::now_utc();
+    let decided = state
+        .store
+        .decide_trust_promotion_atomic(
+            &principal.tenant_id,
+            request_id,
+            req.approve,
+            &principal.subject,
+            &req.note,
+            now,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((StatusCode::OK, Json(stored_promo_to_dto(decided))))
+}
+
+/// `POST /v1/worker-cards/{card_id}/evaluate-drift`
+pub async fn evaluate_card_drift(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(raw_card_id): Path<String>,
+    Json(req): Json<EvaluateDriftRequest>,
+) -> Result<(StatusCode, Json<EvaluateDriftResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ApproveEffect)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card = state
+        .store
+        .get_worker_card_by_id(&principal.tenant_id, card_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardNotFound {
+                    card_id: card_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+    let risk = req
+        .action_risk_class
+        .unwrap_or(ActionRiskClass::ReversibleNarrow);
+    let current_tier = card
+        .trust_states
+        .get(&risk)
+        .copied()
+        .unwrap_or(TrustTier::Manual);
+    let reset_at = state
+        .store
+        .get_worker_card_trust_window_reset(&principal.tenant_id, &card.card_digest, risk)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let outcomes = state
+        .store
+        .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let mut samples = evidence_to_samples(&outcomes);
+    let now = OffsetDateTime::now_utc();
+    if let Some(ref reason) = req.inject_security_fault_reason {
+        if !reason.trim().is_empty() {
+            samples.push(EvidenceOutcomeSample {
+                passed: false,
+                security_or_tamper_fault: true,
+                human_overridden: false,
+                recorded_at: now,
+            });
+        }
+    }
+    let cfg = req.governance_config.unwrap_or_default();
+    let drift = evaluate_drift(&samples, &cfg);
+
+    if drift.drifted {
+        let target_tier = if drift.zero_tolerance_fault {
+            TrustTier::Quarantined
+        } else {
+            TrustTier::Manual
+        };
+        let trigger_kind = if drift.zero_tolerance_fault {
+            "zero_tolerance_fault"
+        } else {
+            "cusum_drift"
+        };
+        let reason = req
+            .inject_security_fault_reason
+            .clone()
+            .or_else(|| drift.reason.clone())
+            .unwrap_or_else(|| "autonomy drift detected".to_string());
+        let audit = state
+            .store
+            .apply_trust_demotion_atomic(ApplyTrustDemotionParams {
+                tenant_id: principal.tenant_id.clone(),
+                card_digest: card.card_digest.clone(),
+                action_risk_class: risk,
+                from_tier: current_tier,
+                to_tier: target_tier,
+                trigger_kind: trigger_kind.to_string(),
+                actor: principal.subject,
+                reason,
+                now,
+            })
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        return Ok((
+            StatusCode::OK,
+            Json(EvaluateDriftResponse {
+                card_id,
+                card_digest: card.card_digest,
+                action_risk_class: risk,
+                drift,
+                demoted: true,
+                new_trust_tier: target_tier,
+                evidence_window_reset_at: audit.evidence_window_reset_at,
+            }),
+        ));
+    }
+
+    Ok((
+        StatusCode::OK,
+        Json(EvaluateDriftResponse {
+            card_id,
+            card_digest: card.card_digest,
+            action_risk_class: risk,
+            drift,
+            demoted: false,
+            new_trust_tier: current_tier,
+            evidence_window_reset_at: reset_at,
+        }),
+    ))
+}
+
+/// `GET /v1/worker-cards/{card_id}/audit-log`
+pub async fn list_card_audit_log(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(raw_card_id): Path<String>,
+) -> Result<(StatusCode, Json<ListTrustAuditLogResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card = state
+        .store
+        .get_worker_card_by_id(&principal.tenant_id, card_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardNotFound {
+                    card_id: card_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+    let rows = state
+        .store
+        .list_trust_tier_audit_log(&principal.tenant_id, &card.card_digest, 100)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((
+        StatusCode::OK,
+        Json(ListTrustAuditLogResponse {
+            entries: rows.into_iter().map(stored_audit_to_dto).collect(),
+        }),
+    ))
+}
+
+/// `POST /v1/schedules`
+pub async fn create_card_schedule(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<CreateCardScheduleRequest>,
+) -> Result<(StatusCode, Json<WorkerCardScheduleDto>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManageAgent)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let card = state
+        .store
+        .get_worker_card_by_id(&principal.tenant_id, req.card_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardNotFound {
+                    card_id: req.card_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+    if !card.schedule_eligible || req.action_risk_class == ActionRiskClass::IrreversibleWide {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::AutonomyHardCapViolation {
+                reason: format!(
+                    "card '{}' risk '{}' is not eligible for scheduling",
+                    card.slug,
+                    req.action_risk_class.as_str()
+                ),
+            }),
+            rid,
+        ));
+    }
+    let now = OffsetDateTime::now_utc();
+    let created = state
+        .store
+        .create_worker_card_schedule_atomic(CreateCardScheduleParams {
+            schedule_id: ScheduleId::from_uuid(Uuid::new_v4()),
+            tenant_id: principal.tenant_id.clone(),
+            card_id: req.card_id,
+            pinned_card_digest: card.card_digest,
+            action_risk_class: req.action_risk_class,
+            interval_seconds: req.interval_seconds.max(1),
+            input_json: req.input,
+            audit_probe_bps: req.audit_probe_bps.clamp(500, 1_000),
+            created_by: principal.subject,
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((StatusCode::CREATED, Json(stored_sched_to_dto(created))))
+}
+
+/// `GET /v1/schedules`
+pub async fn list_card_schedules(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<ListCardSchedulesResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let rows = state
+        .store
+        .list_worker_card_schedules(&principal.tenant_id, 100)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok((
+        StatusCode::OK,
+        Json(ListCardSchedulesResponse {
+            schedules: rows.into_iter().map(stored_sched_to_dto).collect(),
+        }),
+    ))
+}
+
+/// `POST /v1/schedules/{schedule_id}/trigger`
+pub async fn trigger_card_schedule(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(raw_sched_id): Path<String>,
+) -> Result<(StatusCode, Json<TriggerCardScheduleResponse>), ApiError> {
+    let rid = req_id(&headers);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let schedule_id = parse_schedule_id(&raw_sched_id, rid)?;
+    let sched = state
+        .store
+        .get_worker_card_schedule(&principal.tenant_id, schedule_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::ScheduleNotFound {
+                    schedule_id: schedule_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+    let card = state
+        .store
+        .get_worker_card_by_id(&principal.tenant_id, sched.card_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardNotFound {
+                    card_id: sched.card_id.to_string(),
+                }),
+                rid,
+            )
+        })?;
+    let current_tier = card
+        .trust_states
+        .get(&sched.action_risk_class)
+        .copied()
+        .unwrap_or(TrustTier::Manual);
+    let next_seq = sched.run_seq.saturating_add(1);
+    let verdict = evaluate_schedule_dispatch(
+        card.status.as_str(),
+        &card.card_digest,
+        &sched.pinned_card_digest,
+        card.schedule_eligible,
+        sched.action_risk_class,
+        current_tier,
+        schedule_id,
+        next_seq,
+        sched.audit_probe_bps,
+    );
+    let now = OffsetDateTime::now_utc();
+
+    match verdict {
+        ScheduleDispatchVerdict::Blocked { error_code, reason } => {
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: WorkflowId::from_uuid(Uuid::nil()),
+                    task_id: None,
+                    attempt_epoch: None,
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::CardScheduleBlocked,
+                    detail: serde_json::json!({
+                        "schedule_id": schedule_id,
+                        "error_code": error_code,
+                        "reason": reason,
+                    }),
+                })
+                .await;
+            let status = if error_code == "SCHEDULE_CARD_DIGEST_DRIFTED" {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            Ok((
+                status,
+                Json(TriggerCardScheduleResponse {
+                    schedule_id,
+                    dispatched: false,
+                    audit_probe: false,
+                    run_seq: sched.run_seq,
+                    task_id: None,
+                    blocked_code: Some(error_code),
+                    blocked_reason: Some(reason),
+                }),
+            ))
+        }
+        ScheduleDispatchVerdict::DispatchLive => {
+            let adv = state
+                .store
+                .advance_worker_card_schedule_atomic(&principal.tenant_id, schedule_id, now)
+                .await
+                .map_err(|e| ApiError::from_state(e, rid))?;
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: WorkflowId::from_uuid(Uuid::nil()),
+                    task_id: None,
+                    attempt_epoch: None,
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::CardScheduleDispatched,
+                    detail: serde_json::json!({
+                        "schedule_id": schedule_id,
+                        "run_seq": adv.run_seq,
+                        "audit_probe": false,
+                    }),
+                })
+                .await;
+            Ok((
+                StatusCode::OK,
+                Json(TriggerCardScheduleResponse {
+                    schedule_id,
+                    dispatched: true,
+                    audit_probe: false,
+                    run_seq: adv.run_seq,
+                    task_id: None,
+                    blocked_code: None,
+                    blocked_reason: None,
+                }),
+            ))
+        }
+        ScheduleDispatchVerdict::DispatchAuditProbe { probe_reason } => {
+            let adv = state
+                .store
+                .advance_worker_card_schedule_atomic(&principal.tenant_id, schedule_id, now)
+                .await
+                .map_err(|e| ApiError::from_state(e, rid))?;
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: WorkflowId::from_uuid(Uuid::nil()),
+                    task_id: None,
+                    attempt_epoch: None,
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::ScheduledAuditProbeTriggered,
+                    detail: serde_json::json!({
+                        "schedule_id": schedule_id,
+                        "run_seq": adv.run_seq,
+                        "audit_probe": true,
+                        "probe_reason": probe_reason,
+                    }),
+                })
+                .await;
+            Ok((
+                StatusCode::OK,
+                Json(TriggerCardScheduleResponse {
+                    schedule_id,
+                    dispatched: true,
+                    audit_probe: true,
+                    run_seq: adv.run_seq,
+                    task_id: None,
+                    blocked_code: None,
+                    blocked_reason: None,
+                }),
+            ))
+        }
+    }
+}

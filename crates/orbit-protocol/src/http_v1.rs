@@ -4601,3 +4601,205 @@ pub struct GatekeeperTokenAuditDto {
 pub struct ListGatekeeperTokensResponse {
     pub tokens: Vec<GatekeeperTokenAuditDto>,
 }
+
+// ---------------------------------------------------------------------------
+// Feature 2 Phase F2.3: Earned Automation Gates & Policy-Guarded Scheduler
+// ---------------------------------------------------------------------------
+
+/// Per-risk autonomy summary entry returned by `GET /v1/worker-cards/{card_id}/autonomy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RiskAutonomySummaryDto {
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub trust_tier: orbit_core::TrustTier,
+    pub max_allowed_trust_tier: orbit_core::TrustTier,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub evidence_window_reset_at: Option<OffsetDateTime>,
+    pub sample_count: u64,
+    pub success_count: u64,
+    pub wilson_lcb_95: f64,
+    pub drift: orbit_core::DriftReport,
+}
+
+/// Response for `GET /v1/worker-cards/{card_id}/autonomy`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardAutonomyStatusResponse {
+    pub card_id: orbit_core::WorkerCardId,
+    pub card_digest: ContentDigest,
+    pub stage: String,
+    pub statistical_governance_enabled: bool,
+    pub min_baseline_evidence_count: u64,
+    pub by_risk: Vec<RiskAutonomySummaryDto>,
+}
+
+/// Request body for `POST /v1/worker-cards/{card_id}/promotions`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatePromotionRequest {
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub target_tier: orbit_core::TrustTier,
+    #[serde(default)]
+    pub statistical_governance_enabled: bool,
+    #[serde(default)]
+    pub min_baseline_evidence_count: Option<u64>,
+}
+
+/// DTO for a human-gated trust promotion request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustPromotionRequestDto {
+    pub request_id: orbit_core::PromotionRequestId,
+    pub card_id: orbit_core::WorkerCardId,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub from_tier: orbit_core::TrustTier,
+    pub to_tier: orbit_core::TrustTier,
+    pub stage: String,
+    pub eligibility_snapshot: serde_json::Value,
+    pub status: String,
+    pub requested_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_note: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub reviewed_at: Option<OffsetDateTime>,
+}
+
+/// Response for `GET /v1/autonomy/promotions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListPromotionsResponse {
+    pub promotions: Vec<TrustPromotionRequestDto>,
+}
+
+/// Request body for `POST /v1/autonomy/promotions/{request_id}/decide`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecidePromotionRequest {
+    pub approve: bool,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Request body for `POST /v1/worker-cards/{card_id}/evaluate-drift`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EvaluateDriftRequest {
+    #[serde(default)]
+    pub action_risk_class: Option<orbit_core::ActionRiskClass>,
+    #[serde(default)]
+    pub inject_security_fault_reason: Option<String>,
+    #[serde(default)]
+    pub governance_config: Option<orbit_core::AutonomyGovernanceConfig>,
+}
+
+/// Response for `POST /v1/worker-cards/{card_id}/evaluate-drift`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EvaluateDriftResponse {
+    pub card_id: orbit_core::WorkerCardId,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub drift: orbit_core::DriftReport,
+    pub demoted: bool,
+    pub new_trust_tier: orbit_core::TrustTier,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub evidence_window_reset_at: Option<OffsetDateTime>,
+}
+
+/// Audit log entry DTO returned by `GET /v1/worker-cards/{card_id}/audit-log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustTierAuditDto {
+    pub audit_id: Uuid,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub from_tier: orbit_core::TrustTier,
+    pub to_tier: orbit_core::TrustTier,
+    pub trigger_kind: String,
+    pub actor: String,
+    pub reason: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub evidence_window_reset_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/worker-cards/{card_id}/audit-log`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListTrustAuditLogResponse {
+    pub entries: Vec<TrustTierAuditDto>,
+}
+
+/// Request body for `POST /v1/schedules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateCardScheduleRequest {
+    pub card_id: orbit_core::WorkerCardId,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub interval_seconds: u64,
+    #[serde(default)]
+    pub input: serde_json::Value,
+    #[serde(default = "default_audit_probe_bps")]
+    pub audit_probe_bps: u32,
+}
+
+const fn default_audit_probe_bps() -> u32 {
+    1_000
+}
+
+/// DTO for a policy-guarded Worker Card schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerCardScheduleDto {
+    pub schedule_id: orbit_core::ScheduleId,
+    pub card_id: orbit_core::WorkerCardId,
+    pub pinned_card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub interval_seconds: u64,
+    pub input: serde_json::Value,
+    pub enabled: bool,
+    pub audit_probe_bps: u32,
+    pub run_seq: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub last_run_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub next_run_at: OffsetDateTime,
+    pub created_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/schedules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListCardSchedulesResponse {
+    pub schedules: Vec<WorkerCardScheduleDto>,
+}
+
+/// Response for `POST /v1/schedules/{schedule_id}/trigger`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TriggerCardScheduleResponse {
+    pub schedule_id: orbit_core::ScheduleId,
+    pub dispatched: bool,
+    pub audit_probe: bool,
+    pub run_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+}

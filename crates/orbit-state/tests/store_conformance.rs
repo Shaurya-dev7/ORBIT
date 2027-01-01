@@ -817,6 +817,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
     test_scoped_recovery_lineage_and_compensators(Arc::clone(&store)).await;
     test_worker_cards_conformance(Arc::clone(&store)).await;
     test_gatekeeper_tokens_conformance(Arc::clone(&store)).await;
+    test_earned_autonomy_conformance(Arc::clone(&store)).await;
 }
 
 async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
@@ -2529,4 +2530,122 @@ async fn test_gatekeeper_tokens_conformance<S: StateStore + 'static>(store: Arc<
             orbit_core::CoreError::ReleaseTokenExpired
         ))
     ));
+}
+
+async fn test_earned_autonomy_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = orbit_core::TenantId::new("ea-tenant").unwrap();
+    let manifest = orbit_core::WorkerCardManifest {
+        schema_version: orbit_core::WORKER_CARD_SCHEMA_VERSION.to_string(),
+        slug: "ea-card".to_string(),
+        display_name: "EA Card".to_string(),
+        harness_kind: "coding_agent".to_string(),
+        model_pin: "anthropic/claude-sonnet-4".to_string(),
+        max_budget_nano_usd: orbit_core::NanoUsd::new(100_000_000).unwrap(),
+        max_steps: 10,
+        sandbox_enforcement_policy: orbit_core::WorkspaceEnforcementPolicy::AllowDevFallback,
+        workspace_mounts: vec![],
+        memory_mounts: vec![],
+        tool_scopes: vec![],
+        pinned_mcp_tools: vec![],
+        action_risk_map: std::collections::BTreeMap::new(),
+        schedule_eligible: false,
+        required_checks: vec![],
+        verifier_policy_hash: digest("ea-v1"),
+    };
+    let compiled = orbit_core::compile_worker_card(&manifest).unwrap();
+    let card_id = orbit_core::WorkerCardId::from_uuid(Uuid::new_v4());
+    let (card, _) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id,
+            tenant_id: tenant.clone(),
+            manifest,
+            compiled_policy: compiled,
+            created_by: "op".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+
+    // 1. Promotion request -> approve atomically updates trust tier + audit log
+    let req_id = orbit_core::PromotionRequestId::from_uuid(Uuid::new_v4());
+    store
+        .create_trust_promotion_request_atomic(orbit_state::CreateTrustPromotionParams {
+            request_id: req_id,
+            tenant_id: tenant.clone(),
+            card_id,
+            card_digest: card.card_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::ReversibleNarrow,
+            from_tier: orbit_core::TrustTier::Manual,
+            to_tier: orbit_core::TrustTier::Assisted,
+            stage: "stage_a_baseline".to_string(),
+            eligibility_snapshot: serde_json::json!({"eligible": true}),
+            requested_by: "op".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    let decided = store
+        .decide_trust_promotion_atomic(&tenant, req_id, true, "admin", "approved", now)
+        .await
+        .unwrap();
+    assert_eq!(decided.status, "approved");
+
+    // 2. Auto-demotion resets evidence window and logs audit entry
+    let dem = store
+        .apply_trust_demotion_atomic(orbit_state::ApplyTrustDemotionParams {
+            tenant_id: tenant.clone(),
+            card_digest: card.card_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::ReversibleNarrow,
+            from_tier: orbit_core::TrustTier::Assisted,
+            to_tier: orbit_core::TrustTier::Quarantined,
+            trigger_kind: "zero_tolerance_fault".to_string(),
+            actor: "kernel".to_string(),
+            reason: "tamper".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(dem.evidence_window_reset_at.is_some());
+    assert!(store
+        .get_worker_card_trust_window_reset(
+            &tenant,
+            &card.card_digest,
+            orbit_core::ActionRiskClass::ReversibleNarrow
+        )
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        store
+            .list_trust_tier_audit_log(&tenant, &card.card_digest, 20)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 3. Schedule create + advance
+    let sid = orbit_core::ScheduleId::from_uuid(Uuid::new_v4());
+    let created = store
+        .create_worker_card_schedule_atomic(orbit_state::CreateCardScheduleParams {
+            schedule_id: sid,
+            tenant_id: tenant.clone(),
+            card_id,
+            pinned_card_digest: card.card_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::ReversibleNarrow,
+            interval_seconds: 60,
+            input_json: serde_json::json!({"job": "nightly"}),
+            audit_probe_bps: 1000,
+            created_by: "op".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.run_seq, 0);
+    let adv = store
+        .advance_worker_card_schedule_atomic(&tenant, sid, now)
+        .await
+        .unwrap();
+    assert_eq!(adv.run_seq, 1);
 }

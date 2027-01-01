@@ -63,6 +63,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 mod admin;
+mod autonomy;
 mod cloud;
 mod coord;
 mod gatekeeper;
@@ -77,6 +78,7 @@ mod worker_cards;
 mod workspaces;
 
 pub use admin::*;
+pub use autonomy::*;
 pub use cloud::*;
 pub use coord::*;
 pub use gatekeeper::*;
@@ -275,7 +277,9 @@ impl ApiError {
                     | CoreError::RecoveryIrreversibleBlocked { .. }
                     | CoreError::RecoveryDependencyConflict { .. }
                     | CoreError::ReplayWorkspaceBaseMismatch { .. }
-                    | CoreError::WorkerCardDigestMismatch { .. } => StatusCode::CONFLICT,
+                    | CoreError::WorkerCardDigestMismatch { .. }
+                    | CoreError::AutonomyBaselineInsufficient { .. }
+                    | CoreError::ScheduleCardDigestDrifted { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
@@ -292,7 +296,8 @@ impl ApiError {
                     | CoreError::WorkspaceNotFound { .. }
                     | CoreError::ReceiptNotFound { .. }
                     | CoreError::SigningKeyNotFound { .. }
-                    | CoreError::RecoverySnapshotMissing { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::RecoverySnapshotMissing { .. }
+                    | CoreError::ScheduleNotFound { .. } => StatusCode::NOT_FOUND,
                     CoreError::WorkerCardInvalid { .. } => StatusCode::BAD_REQUEST,
                     CoreError::WorkerCardRevoked { .. }
                     | CoreError::WorkerCardPolicyViolation { .. }
@@ -303,7 +308,11 @@ impl ApiError {
                     | CoreError::ReleaseTokenInvalid { .. }
                     | CoreError::ReleaseTokenExpired
                     | CoreError::ReleaseTokenAlreadyConsumed
-                    | CoreError::ReleaseTokenScopeMismatch { .. } => StatusCode::FORBIDDEN,
+                    | CoreError::ReleaseTokenScopeMismatch { .. }
+                    | CoreError::AutonomyHardCapViolation { .. }
+                    | CoreError::AutonomyPromotionIneligible { .. }
+                    | CoreError::AutonomyHumanApprovalRequired { .. }
+                    | CoreError::ScheduleTrustTierInsufficient { .. } => StatusCode::FORBIDDEN,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }

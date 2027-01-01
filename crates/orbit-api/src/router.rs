@@ -287,6 +287,15 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("GET", "/v1/tasks/{task_id}/verifier-attestations"),
         ("POST", "/v1/gatekeeper/evaluate"),
         ("GET", "/v1/gatekeeper/tokens"),
+        ("GET", "/v1/worker-cards/{card_id}/autonomy"),
+        ("POST", "/v1/worker-cards/{card_id}/promotions"),
+        ("GET", "/v1/autonomy/promotions"),
+        ("POST", "/v1/autonomy/promotions/{request_id}/decide"),
+        ("POST", "/v1/worker-cards/{card_id}/evaluate-drift"),
+        ("GET", "/v1/worker-cards/{card_id}/audit-log"),
+        ("POST", "/v1/schedules"),
+        ("GET", "/v1/schedules"),
+        ("POST", "/v1/schedules/{schedule_id}/trigger"),
     ]
 }
 
@@ -864,6 +873,35 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/gatekeeper/tokens",
             get(handlers::list_gatekeeper_tokens),
+        )
+        .route(
+            "/v1/worker-cards/{card_id}/autonomy",
+            get(handlers::get_card_autonomy),
+        )
+        .route(
+            "/v1/worker-cards/{card_id}/promotions",
+            post(handlers::create_promotion_request),
+        )
+        .route("/v1/autonomy/promotions", get(handlers::list_promotions))
+        .route(
+            "/v1/autonomy/promotions/{request_id}/decide",
+            post(handlers::decide_promotion),
+        )
+        .route(
+            "/v1/worker-cards/{card_id}/evaluate-drift",
+            post(handlers::evaluate_card_drift),
+        )
+        .route(
+            "/v1/worker-cards/{card_id}/audit-log",
+            get(handlers::list_card_audit_log),
+        )
+        .route(
+            "/v1/schedules",
+            get(handlers::list_card_schedules).post(handlers::create_card_schedule),
+        )
+        .route(
+            "/v1/schedules/{schedule_id}/trigger",
+            post(handlers::trigger_card_schedule),
         )
         .fallback(handlers::serve_spa_or_404)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))

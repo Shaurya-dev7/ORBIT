@@ -6,6 +6,7 @@
 pub mod admin;
 pub mod agent;
 pub mod auth;
+pub mod autonomy;
 pub mod billing;
 pub mod budget;
 pub mod capability;
@@ -67,6 +68,11 @@ pub use auth::{
     verify_worker_task_token, AuthAction, AuthMethod, AuthPrincipal, ProjectId, Role, TenantId,
     TenantQuota, TenantRecord, TenantStatus, DEFAULT_PROJECT_ID, DEFAULT_TENANT_ID,
     WORKER_TASK_TOKEN_PREFIX,
+};
+pub use autonomy::{
+    evaluate_drift, evaluate_promotion_eligibility, evaluate_schedule_dispatch,
+    should_trigger_audit_probe, wilson_lower_bound_95, AutonomyGovernanceConfig, DriftReport,
+    EvidenceOutcomeSample, PromotionEligibility, ScheduleDispatchVerdict,
 };
 pub use billing::{
     compute_invoice_tax_breakdown, format_invoice_number, indian_financial_year_code,
@@ -157,9 +163,9 @@ pub use hybrid_search::{
 };
 pub use ids::{
     AgentId, AttemptEpoch, AttestationId, BarrierId, ContentDigest, ContextBundleId, EffectId,
-    EventSeq, GoalId, GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId,
-    ReleaseTokenId, ReservationId, StepKey, TaskId, ToolId, VerificationId, WorkerCardId,
-    WorkflowId, MAX_KEY_LEN,
+    EventSeq, GoalId, GrantId, IdempotencyKey, MessageId, PlanId, PromotionRequestId, ReceiptId,
+    RecoveryId, ReleaseTokenId, ReservationId, ScheduleId, StepKey, TaskId, ToolId, VerificationId,
+    WorkerCardId, WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,

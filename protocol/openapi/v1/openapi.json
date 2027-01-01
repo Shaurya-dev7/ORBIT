@@ -9391,6 +9391,272 @@
           }
         }
       }
+    },
+    "/v1/worker-cards/{card_id}/autonomy": {
+      "get": {
+        "operationId": "getCardAutonomy",
+        "summary": "Get earned autonomy status, Wilson 95% LCB, and drift report for a Worker Card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "statistical_governance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "min_baseline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Autonomy status"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/promotions": {
+      "post": {
+        "operationId": "createPromotionRequest",
+        "summary": "Request a human-gated trust-tier promotion for a Worker Card digest",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Promotion request created"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Baseline insufficient"
+          }
+        }
+      }
+    },
+    "/v1/autonomy/promotions": {
+      "get": {
+        "operationId": "listPromotions",
+        "summary": "List tenant-scoped trust-tier promotion requests",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Promotions listed"
+          }
+        }
+      }
+    },
+    "/v1/autonomy/promotions/{request_id}/decide": {
+      "post": {
+        "operationId": "decidePromotion",
+        "summary": "Approve or reject a pending trust-tier promotion request",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Promotion decided"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/evaluate-drift": {
+      "post": {
+        "operationId": "evaluateCardDrift",
+        "summary": "Run zero-tolerance fault and CUSUM/dual-window drift evaluation for a Worker Card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Drift evaluation result"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/audit-log": {
+      "get": {
+        "operationId": "listCardAuditLog",
+        "summary": "List append-only trust-tier audit log for a Worker Card digest",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit log entries"
+          },
+          "404": {
+            "description": "Not found"
+          }
+        }
+      }
+    },
+    "/v1/schedules": {
+      "post": {
+        "operationId": "createCardSchedule",
+        "summary": "Create a policy-guarded Worker Card schedule pinned to card_digest",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Schedule created"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listCardSchedules",
+        "summary": "List tenant-scoped Worker Card schedules",
+        "responses": {
+          "200": {
+            "description": "Schedules listed"
+          }
+        }
+      }
+    },
+    "/v1/schedules/{schedule_id}/trigger": {
+      "post": {
+        "operationId": "triggerCardSchedule",
+        "summary": "Evaluate policy guard and trigger a scheduled Worker Card run (with deterministic audit probe)",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Triggered"
+          },
+          "403": {
+            "description": "Blocked"
+          },
+          "409": {
+            "description": "Card digest drifted"
+          }
+        }
+      }
     }
   }
 }

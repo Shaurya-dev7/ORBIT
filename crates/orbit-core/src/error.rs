@@ -661,6 +661,34 @@ pub enum CoreError {
     /// One-shot release token does not match the invoking task/epoch/card/tool/target scope.
     #[error("release token scope mismatch: {reason}")]
     ReleaseTokenScopeMismatch { reason: String },
+
+    /// Earned autonomy hard cap forbids promoting this risk class or unverified card to Scheduled.
+    #[error("autonomy hard cap violation: {reason}")]
+    AutonomyHardCapViolation { reason: String },
+
+    /// Worker Card digest is not eligible for the requested trust-tier promotion.
+    #[error("autonomy promotion ineligible: {reason}")]
+    AutonomyPromotionIneligible { reason: String },
+
+    /// Stage B statistical governance requires more verified outcome evidence before promotion.
+    #[error("autonomy baseline insufficient: {have} < {required} verified samples")]
+    AutonomyBaselineInsufficient { have: u64, required: u64 },
+
+    /// Trust-tier promotion or approval strictly requires an authenticated non-worker human operator.
+    #[error("autonomy human approval required: {reason}")]
+    AutonomyHumanApprovalRequired { reason: String },
+
+    /// Pinned Worker Card digest on schedule no longer matches active card digest.
+    #[error("schedule card digest drifted: expected {expected}, actual {actual}")]
+    ScheduleCardDigestDrifted { expected: String, actual: String },
+
+    /// Worker Card trust tier is below `scheduled` for unattended schedule dispatch.
+    #[error("schedule trust tier insufficient: {reason}")]
+    ScheduleTrustTierInsufficient { reason: String },
+
+    /// Referenced Worker Card schedule does not exist or is outside tenant scope.
+    #[error("schedule '{schedule_id}' not found")]
+    ScheduleNotFound { schedule_id: String },
 }
 
 impl CoreError {
@@ -800,6 +828,13 @@ impl CoreError {
             Self::ReleaseTokenExpired => "RELEASE_TOKEN_EXPIRED",
             Self::ReleaseTokenAlreadyConsumed => "RELEASE_TOKEN_ALREADY_CONSUMED",
             Self::ReleaseTokenScopeMismatch { .. } => "RELEASE_TOKEN_SCOPE_MISMATCH",
+            Self::AutonomyHardCapViolation { .. } => "AUTONOMY_HARD_CAP_VIOLATION",
+            Self::AutonomyPromotionIneligible { .. } => "AUTONOMY_PROMOTION_INELIGIBLE",
+            Self::AutonomyBaselineInsufficient { .. } => "AUTONOMY_BASELINE_INSUFFICIENT",
+            Self::AutonomyHumanApprovalRequired { .. } => "AUTONOMY_HUMAN_APPROVAL_REQUIRED",
+            Self::ScheduleCardDigestDrifted { .. } => "SCHEDULE_CARD_DIGEST_DRIFTED",
+            Self::ScheduleTrustTierInsufficient { .. } => "SCHEDULE_TRUST_TIER_INSUFFICIENT",
+            Self::ScheduleNotFound { .. } => "SCHEDULE_NOT_FOUND",
         }
     }
 
