@@ -5789,7 +5789,17 @@
           "404": {
             "description": "Not found"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tenants/{tenant_id}/status": {
@@ -5826,7 +5836,17 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tenants/{tenant_id}/quotas": {
@@ -5863,7 +5883,17 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tenants/{tenant_id}/guardrails": {
@@ -5900,7 +5930,17 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke": {
@@ -5927,7 +5967,26 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tenants/{tenant_id}/credits/adjust": {
@@ -5964,7 +6023,17 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/audit-log": {
@@ -6181,7 +6250,17 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tasks/{task_id}/steer": {
@@ -6218,7 +6297,18 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tasks/{task_id}/cancel": {
@@ -6245,7 +6335,18 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/providers": {
@@ -6306,7 +6407,17 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "provider_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/admin/pricing": {
@@ -8731,7 +8842,18 @@
           "404": {
             "description": "Task not found"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/receipts": {
@@ -8760,7 +8882,18 @@
           "404": {
             "description": "Receipt not found"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/receipts/{receipt_id}/verify": {
@@ -8776,7 +8909,18 @@
           "404": {
             "description": "Receipt not found"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "receipt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/keys/receipts": {
@@ -8815,7 +8959,17 @@
           "200": {
             "description": "Revoked key"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "kid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/evidence/action-outcomes": {
@@ -8841,7 +8995,18 @@
           "200": {
             "description": "Recovery preview"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/workspaces/{workspace_id}/recover/revert": {
@@ -8857,7 +9022,18 @@
           "409": {
             "description": "Blocked by irreversible effect or dependency conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "workspace_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/tasks/{task_id}/replay/honest": {
@@ -8870,7 +9046,18 @@
           "200": {
             "description": "Replay result"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
       }
     },
     "/v1/tools/{tool_id}/compensator": {
@@ -8883,7 +9070,17 @@
           "200": {
             "description": "Registered compensator"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "tool_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/v1/recovery/executions": {
