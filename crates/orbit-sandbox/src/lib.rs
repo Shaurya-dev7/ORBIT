@@ -3,6 +3,7 @@
 pub mod firecracker;
 pub mod oci;
 pub mod wasm;
+pub mod workspace;
 
 use std::path::Path;
 
@@ -18,6 +19,7 @@ pub use firecracker::{
 };
 pub use oci::{build_oci_run_args, OciContainerExecutor, OciContainerSpec, OciMount};
 pub use wasm::WasmSandboxExecutor;
+pub use workspace::{ScratchPatchResult, WorkspaceManifest, WorkspaceSandboxSession};
 
 #[derive(Debug, thiserror::Error)]
 pub enum SandboxError {
@@ -129,7 +131,7 @@ impl TieredSandboxRouter {
     }
 }
 
-fn which_exists(bin: &str) -> bool {
+pub(crate) fn which_exists(bin: &str) -> bool {
     let Some(paths) = std::env::var_os("PATH") else {
         return false;
     };

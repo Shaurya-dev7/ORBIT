@@ -41,6 +41,7 @@ pub mod tool;
 pub mod tool_ops;
 pub mod verification;
 pub mod watchdog;
+pub mod workspace_coord;
 
 pub use admin::{
     build_offline_keygen_commands, classify_vps_vitals, compute_admin_audit_hash,
@@ -248,4 +249,10 @@ pub use watchdog::{
     trigram_jaccard_similarity, CallFingerprint, LoopIntervention, SelfHealingConfig,
     SpiralPattern, TaskWatchdogState, TrajectoryObservation, UsageSource, WatchdogConfig,
     WatchdogOperationKind, WatchdogVerdict,
+};
+pub use workspace_coord::{
+    check_enforcement_tier, normalize_workspace_rel_path, validate_storm_commit,
+    workspace_lease_resource_key, ConflictKind, SandboxEnforcementTier, WorkspaceConflictDetail,
+    WorkspaceEnforcementPolicy, WorkspaceFileVersion, WorkspaceId, WorkspacePatchOp,
+    WorkspaceReadEntry, DEFAULT_WORKSPACE_RESERVATION_TTL_SECS,
 };

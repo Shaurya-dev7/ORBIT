@@ -14,12 +14,13 @@ use orbit_core::{
     MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef, PaymentProvider,
     PaymentWebhookDelivery, PlanId, PlanStatus, PlannerConfig, PlatformKillSwitches,
     PlatformRateOverrides, PlatformSettings, PriorityCounts, ProjectRecord, ProjectRoutingMode,
-    ProjectStatus, ProviderSpec, ReservationId, Role, StateAcl, StateScope, SupervisionDecision,
-    SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState, TaskTransitionTrigger,
-    TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy, TenantId,
-    TenantInviteRecord, TenantMemberRecord, TenantProfile, TenantQuota, TenantRecord, TenantStatus,
-    ThresholdCrossed, ToolId, ToolSpec, UsageSource, VerificationCheckOutcome, VerificationId,
-    VerificationPolicy, VerificationVerdict, WebhookDeliveryStatus, WorkflowId,
+    ProjectStatus, ProviderSpec, ReservationId, Role, SandboxEnforcementTier, StateAcl, StateScope,
+    SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState,
+    TaskTransitionTrigger, TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy,
+    TenantId, TenantInviteRecord, TenantMemberRecord, TenantProfile, TenantQuota, TenantRecord,
+    TenantStatus, ThresholdCrossed, ToolId, ToolSpec, UsageSource, VerificationCheckOutcome,
+    VerificationId, VerificationPolicy, VerificationVerdict, WebhookDeliveryStatus, WorkflowId,
+    WorkspaceConflictDetail, WorkspaceEnforcementPolicy, WorkspaceId, WorkspacePatchOp,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -1128,6 +1129,53 @@ pub trait StateStore: Send + Sync {
     ) -> Result<bool, StateError> {
         Ok(false)
     }
+
+    async fn register_workspace(
+        &self,
+        params: RegisterWorkspaceParams,
+    ) -> Result<StoredWorkspace, StateError>;
+
+    async fn get_workspace(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+    ) -> Result<Option<StoredWorkspace>, StateError>;
+
+    async fn list_workspaces_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredWorkspace>, StateError>;
+
+    async fn list_workspace_files(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+    ) -> Result<Vec<StoredWorkspaceFile>, StateError>;
+
+    async fn record_workspace_read(
+        &self,
+        params: RecordWorkspaceReadParams,
+    ) -> Result<(), StateError>;
+
+    async fn commit_workspace_patch_atomic(
+        &self,
+        params: CommitWorkspacePatchParams,
+    ) -> Result<CommitWorkspacePatchOutcome, StateError>;
+
+    async fn quarantine_task_atomic(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError>;
+
+    async fn clear_task_quarantine_atomic(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError>;
 
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
@@ -2892,6 +2940,107 @@ pub struct AnalyticsTimeseriesData {
     pub buckets: Vec<AnalyticsBucketData>,
     pub by_provider: Vec<ProviderUsageData>,
     pub by_model: Vec<ModelUsageData>,
+}
+
+/// Persisted coordinated workspace record (`workspaces` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkspace {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub root_path: String,
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persisted authoritative version metadata for a tracked workspace file (`workspace_files` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkspaceFile {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub rel_path: String,
+    pub file_version: u64,
+    pub content_sha256: ContentDigest,
+    pub byte_len: u64,
+    pub updated_by_task_id: Option<TaskId>,
+    pub updated_by_epoch: Option<AttemptEpoch>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Persisted optimistic workspace commit ledger row (`workspace_commits` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkspaceCommit {
+    pub commit_id: Uuid,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub base_tree_sha: Option<String>,
+    pub post_tree_sha: Option<String>,
+    pub diff_artifact_ref: Option<String>,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    pub status: String,
+    pub conflict_details: Vec<WorkspaceConflictDetail>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::register_workspace`].
+#[derive(Debug, Clone)]
+pub struct RegisterWorkspaceParams {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub root_path: String,
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::record_workspace_read`].
+#[derive(Debug, Clone)]
+pub struct RecordWorkspaceReadParams {
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub rel_path: String,
+    pub observed_version: u64,
+    pub observed_sha256: Option<ContentDigest>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::commit_workspace_patch_atomic`].
+#[derive(Debug, Clone)]
+pub struct CommitWorkspacePatchParams {
+    pub commit_id: Uuid,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    pub ops: Vec<WorkspacePatchOp>,
+    pub base_tree_sha: Option<String>,
+    pub post_tree_sha: Option<String>,
+    pub diff_artifact_ref: Option<String>,
+    pub reservation_ttl_secs: u64,
+    pub now: OffsetDateTime,
+}
+
+/// Result of [`StateStore::commit_workspace_patch_atomic`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitWorkspacePatchOutcome {
+    Applied {
+        commit: StoredWorkspaceCommit,
+        updated_files: Vec<StoredWorkspaceFile>,
+    },
+    Conflicted {
+        commit: StoredWorkspaceCommit,
+        conflicts: Vec<WorkspaceConflictDetail>,
+        current_files: Vec<StoredWorkspaceFile>,
+        granted_reservation_keys: Vec<String>,
+        reservation_expires_at: Option<OffsetDateTime>,
+    },
 }
 
 /// Configuration for [`run_gc_pass`].

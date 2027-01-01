@@ -2982,6 +2982,72 @@ impl StateStore for SqliteStore {
         Ok(true)
     }
 
+    async fn register_workspace(
+        &self,
+        params: crate::store::RegisterWorkspaceParams,
+    ) -> Result<crate::store::StoredWorkspace, StateError> {
+        self.register_workspace_impl(params).await
+    }
+
+    async fn get_workspace(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+    ) -> Result<Option<crate::store::StoredWorkspace>, StateError> {
+        self.get_workspace_impl(tenant_id, workspace_id).await
+    }
+
+    async fn list_workspaces_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredWorkspace>, StateError> {
+        self.list_workspaces_for_tenant_impl(tenant_id).await
+    }
+
+    async fn list_workspace_files(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+    ) -> Result<Vec<crate::store::StoredWorkspaceFile>, StateError> {
+        self.list_workspace_files_impl(tenant_id, workspace_id)
+            .await
+    }
+
+    async fn record_workspace_read(
+        &self,
+        params: crate::store::RecordWorkspaceReadParams,
+    ) -> Result<(), StateError> {
+        self.record_workspace_read_impl(params).await
+    }
+
+    async fn commit_workspace_patch_atomic(
+        &self,
+        params: crate::store::CommitWorkspacePatchParams,
+    ) -> Result<crate::store::CommitWorkspacePatchOutcome, StateError> {
+        self.commit_workspace_patch_atomic_impl(params).await
+    }
+
+    async fn quarantine_task_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError> {
+        self.quarantine_task_atomic_impl(tenant_id, task_id, reason, now)
+            .await
+    }
+
+    async fn clear_task_quarantine_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError> {
+        self.clear_task_quarantine_atomic_impl(tenant_id, task_id, now)
+            .await
+    }
+
     async fn list_tenant_provider_keys_encrypted(
         &self,
         tenant_id: &orbit_core::TenantId,

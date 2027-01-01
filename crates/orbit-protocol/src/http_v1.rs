@@ -2,16 +2,17 @@
 
 pub use orbit_core::{
     aggregate_cascade_summaries, AtomicClaimVerdict, BarrierStatus, BarrierTimeoutPolicy,
-    BudgetPolicyThresholds, BudgetPressureState, ClaimEntailmentStatus, ConflictPolicy,
-    ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
+    BudgetPolicyThresholds, BudgetPressureState, ClaimEntailmentStatus, ConflictKind,
+    ConflictPolicy, ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
     DeterministicCheckStatus, DeterministicClaimCheck, EvidenceSourceSlice, ExecutionPlan,
     MessageDeliveryKind, MessageStatus, ModelCapability, ModelCostTier, ModelHealthStatus,
     ModelSpec, PlanStatus, PlannedTaskSpec, PlannerConfig, ProviderAuthScheme, ProviderProtocol,
     ProviderQuirks, QuarantinedExtractPolicy, ReplanProposal, RoutingDecision, RoutingMode,
-    RoutingPreference, SandboxPolicy, SkippedModelReason, StateAcl, StateScope,
-    SupervisionDecision, SupervisionPolicy, SurgicalRepairDirective, TaskPriority,
+    RoutingPreference, SandboxEnforcementTier, SandboxPolicy, SkippedModelReason, StateAcl,
+    StateScope, SupervisionDecision, SupervisionPolicy, SurgicalRepairDirective, TaskPriority,
     VerificationCascadeSummary, VerificationCheckOutcome, VerificationCheckSpec,
-    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+    VerificationFailureAction, VerificationPolicy, VerificationVerdict, WorkspaceConflictDetail,
+    WorkspaceEnforcementPolicy, WorkspaceId, WorkspacePatchOp,
 };
 use orbit_core::{
     AgentId, AgentStatus, AttemptEpoch, BarrierId, BudgetDelta, BudgetLimits, Capability,
@@ -4011,4 +4012,153 @@ pub struct DeclassifyProvenanceResponse {
     pub value_ref: String,
     pub sink_tool_name: String,
     pub declassified: bool,
+}
+
+// =========================================================================
+// Coordinated Workspaces & STORM Optimistic Patch Commits (F1)
+// =========================================================================
+
+/// Request body for `POST /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterWorkspaceRequest {
+    pub name: String,
+    pub root_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+}
+
+/// Authoritative workspace record returned by workspace control-plane endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDto {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub name: String,
+    pub root_path: String,
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkspacesResponse {
+    pub workspaces: Vec<WorkspaceDto>,
+}
+
+/// Authoritative version metadata for a file tracked inside a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileDto {
+    pub workspace_id: WorkspaceId,
+    pub rel_path: String,
+    pub file_version: u64,
+    pub content_sha256: ContentDigest,
+    pub byte_len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_epoch: Option<AttemptEpoch>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/workspaces/{workspace_id}/files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkspaceFilesResponse {
+    pub workspace_id: WorkspaceId,
+    pub files: Vec<WorkspaceFileDto>,
+}
+
+/// Response for `GET /v1/workspaces/{workspace_id}/leases`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkspaceLeasesResponse {
+    pub workspace_id: WorkspaceId,
+    pub leases: Vec<LeaseResponse>,
+}
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReadRequest {
+    pub rel_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_epoch: Option<AttemptEpoch>,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReadResponse {
+    pub workspace_id: WorkspaceId,
+    pub rel_path: String,
+    pub file_version: u64,
+    pub exists: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<ContentDigest>,
+    pub byte_len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_text: Option<String>,
+}
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCommitRequest {
+    pub attempt_epoch: AttemptEpoch,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    pub ops: Vec<WorkspacePatchOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_ttl_secs: Option<u64>,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCommitResponse {
+    pub commit_id: Uuid,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub status: String,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_artifact_ref: Option<String>,
+    #[serde(default)]
+    pub updated_files: Vec<WorkspaceFileDto>,
+    #[serde(default)]
+    pub conflicts: Vec<WorkspaceConflictDetail>,
+    #[serde(default)]
+    pub current_files: Vec<WorkspaceFileDto>,
+    #[serde(default)]
+    pub granted_reservation_keys: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub reservation_expires_at: Option<OffsetDateTime>,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/quarantine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineTaskRequest {
+    pub reason: String,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/quarantine/clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearQuarantineRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }

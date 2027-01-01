@@ -811,6 +811,316 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
         or_res.hits[2].hydrated_value.is_none(),
         "hit #3 beyond hydrate_top_k=2 must remain summary-only"
     );
+
+    test_workspace_storm_occ_leases_and_quarantine(Arc::clone(&store)).await;
+}
+
+async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = TenantId::new("default").unwrap();
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let agent = test_agent(now);
+    store.register_agent(&agent).await.unwrap();
+    store
+        .ensure_workflow_for_tenant(wf, &tenant, &BudgetLimits::default(), now)
+        .await
+        .unwrap();
+
+    let submit_running = |label: &str| {
+        let store = Arc::clone(&store);
+        let agent_id = agent.agent_id;
+        let label = label.to_string();
+        async move {
+            let tid = TaskId::from_uuid(Uuid::new_v4());
+            store
+                .submit_task(SubmitTaskParams {
+                    task_id: tid,
+                    workflow_id: wf,
+                    agent_id,
+                    agent_version: "1.0.0".to_string(),
+                    priority: "normal".to_string(),
+                    idempotency_key: IdempotencyKey::new(format!("ws-{label}-{tid}")).unwrap(),
+                    request_digest: digest(&label),
+                    input_json: json!({ "label": label }),
+                    requested_caps: CapabilitySet::new(),
+                    budget_limits: BudgetLimits::default(),
+                    deadline_at: None,
+                    required_tags: vec![],
+                    now,
+                })
+                .await
+                .unwrap();
+            store
+                .transition_task(tid, TaskTransitionTrigger::Admitted, None, now)
+                .await
+                .unwrap();
+            let running = store
+                .transition_task(tid, TaskTransitionTrigger::Dispatched, None, now)
+                .await
+                .unwrap();
+            assert_eq!(running.state, TaskState::Running);
+            (tid, running.attempt_epoch)
+        }
+    };
+
+    let (task_a, epoch_a) = submit_running("task-a").await;
+    let (task_b, epoch_b) = submit_running("task-b").await;
+
+    // 1. Register workspace with AllowDevFallback.
+    let ws_id = orbit_core::WorkspaceId::from_uuid(Uuid::new_v4());
+    let ws = store
+        .register_workspace(orbit_state::RegisterWorkspaceParams {
+            workspace_id: ws_id,
+            tenant_id: tenant.clone(),
+            project_id: None,
+            name: "storm-test-ws".to_string(),
+            root_path: "/tmp/storm-test-ws".to_string(),
+            enforcement_policy: orbit_core::WorkspaceEnforcementPolicy::AllowDevFallback,
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(ws.workspace_id, ws_id);
+    assert!(store.get_workspace(&tenant, ws_id).await.unwrap().is_some());
+    assert!(store
+        .list_workspaces_for_tenant(&tenant)
+        .await
+        .unwrap()
+        .iter()
+        .any(|w| w.workspace_id == ws_id));
+
+    // 2. Task A reads src/schema.rs (v0) & commits src/schema.rs (v1).
+    store
+        .record_workspace_read(orbit_state::RecordWorkspaceReadParams {
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_a,
+            attempt_epoch: epoch_a,
+            rel_path: "src/schema.rs".to_string(),
+            observed_version: 0,
+            observed_sha256: None,
+            now,
+        })
+        .await
+        .unwrap();
+
+    let commit_a1 = store
+        .commit_workspace_patch_atomic(orbit_state::CommitWorkspacePatchParams {
+            commit_id: Uuid::new_v4(),
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_a,
+            attempt_epoch: epoch_a,
+            sandbox_enforcement_tier: orbit_core::SandboxEnforcementTier::UnenforcedDev,
+            ops: vec![orbit_core::WorkspacePatchOp::Upsert {
+                rel_path: "src/schema.rs".to_string(),
+                content_sha256: digest("schema-v1"),
+                byte_len: 100,
+                content_base64: None,
+            }],
+            base_tree_sha: None,
+            post_tree_sha: None,
+            diff_artifact_ref: None,
+            reservation_ttl_secs: 15,
+            now,
+        })
+        .await
+        .unwrap();
+    match commit_a1 {
+        orbit_state::CommitWorkspacePatchOutcome::Applied { updated_files, .. } => {
+            assert_eq!(updated_files.len(), 1);
+            assert_eq!(updated_files[0].rel_path, "src/schema.rs");
+            assert_eq!(updated_files[0].file_version, 1);
+        }
+        other => panic!("expected Applied, got {other:?}"),
+    }
+
+    // 3. Task A reads src/schema.rs (v1); Task B reads v1 and commits src/schema.rs (v2).
+    store
+        .record_workspace_read(orbit_state::RecordWorkspaceReadParams {
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_a,
+            attempt_epoch: epoch_a,
+            rel_path: "src/schema.rs".to_string(),
+            observed_version: 1,
+            observed_sha256: Some(digest("schema-v1")),
+            now,
+        })
+        .await
+        .unwrap();
+    store
+        .record_workspace_read(orbit_state::RecordWorkspaceReadParams {
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_b,
+            attempt_epoch: epoch_b,
+            rel_path: "src/schema.rs".to_string(),
+            observed_version: 1,
+            observed_sha256: Some(digest("schema-v1")),
+            now,
+        })
+        .await
+        .unwrap();
+    let commit_b1 = store
+        .commit_workspace_patch_atomic(orbit_state::CommitWorkspacePatchParams {
+            commit_id: Uuid::new_v4(),
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_b,
+            attempt_epoch: epoch_b,
+            sandbox_enforcement_tier: orbit_core::SandboxEnforcementTier::UnenforcedDev,
+            ops: vec![orbit_core::WorkspacePatchOp::Upsert {
+                rel_path: "src/schema.rs".to_string(),
+                content_sha256: digest("schema-v2"),
+                byte_len: 120,
+                content_base64: None,
+            }],
+            base_tree_sha: None,
+            post_tree_sha: None,
+            diff_artifact_ref: None,
+            reservation_ttl_secs: 15,
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        commit_b1,
+        orbit_state::CommitWorkspacePatchOutcome::Applied { .. }
+    ));
+
+    // 4. Task A attempts commit to untouched src/handler.rs -> Conflicted with StaleReadDependency,
+    //    task transitions to Conflicted, and short reservation lease granted on workspace:<id>:src/handler.rs.
+    let expected_lease_key = orbit_core::workspace_lease_resource_key(&ws_id, "src/handler.rs");
+    let commit_a2 = store
+        .commit_workspace_patch_atomic(orbit_state::CommitWorkspacePatchParams {
+            commit_id: Uuid::new_v4(),
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_a,
+            attempt_epoch: epoch_a,
+            sandbox_enforcement_tier: orbit_core::SandboxEnforcementTier::UnenforcedDev,
+            ops: vec![orbit_core::WorkspacePatchOp::Upsert {
+                rel_path: "src/handler.rs".to_string(),
+                content_sha256: digest("handler-v1"),
+                byte_len: 64,
+                content_base64: None,
+            }],
+            base_tree_sha: None,
+            post_tree_sha: None,
+            diff_artifact_ref: None,
+            reservation_ttl_secs: 15,
+            now,
+        })
+        .await
+        .unwrap();
+    match commit_a2 {
+        orbit_state::CommitWorkspacePatchOutcome::Conflicted {
+            conflicts,
+            current_files,
+            granted_reservation_keys,
+            reservation_expires_at,
+            ..
+        } => {
+            assert!(conflicts.iter().any(|c| {
+                c.rel_path == "src/schema.rs"
+                    && c.kind == orbit_core::ConflictKind::StaleReadDependency
+                    && c.expected_version == 1
+                    && c.current_version == 2
+            }));
+            assert!(current_files
+                .iter()
+                .any(|f| f.rel_path == "src/schema.rs" && f.file_version == 2));
+            assert_eq!(granted_reservation_keys, vec![expected_lease_key.clone()]);
+            assert!(reservation_expires_at.is_some());
+        }
+        other => panic!("expected Conflicted, got {other:?}"),
+    }
+    assert_eq!(
+        store.get_task(task_a).await.unwrap().unwrap().record.state,
+        TaskState::Conflicted
+    );
+    assert!(store
+        .list_leases()
+        .await
+        .unwrap()
+        .iter()
+        .any(|l| l.resource_key == expected_lease_key && l.holder_task_id == task_a));
+
+    // 5. Stale epoch rejected with StaleEpoch.
+    let stale_err = store
+        .commit_workspace_patch_atomic(orbit_state::CommitWorkspacePatchParams {
+            commit_id: Uuid::new_v4(),
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_a,
+            attempt_epoch: AttemptEpoch::new(0),
+            sandbox_enforcement_tier: orbit_core::SandboxEnforcementTier::UnenforcedDev,
+            ops: vec![orbit_core::WorkspacePatchOp::Upsert {
+                rel_path: "src/handler.rs".to_string(),
+                content_sha256: digest("handler-stale"),
+                byte_len: 10,
+                content_base64: None,
+            }],
+            base_tree_sha: None,
+            post_tree_sha: None,
+            diff_artifact_ref: None,
+            reservation_ttl_secs: 15,
+            now,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        stale_err,
+        StateError::Core(CoreError::StaleEpoch { .. })
+    ));
+
+    // 6. Quarantine revokes workspace:* leases and blocks commits; clear returns task to Queued.
+    let quarantined = store
+        .quarantine_task_atomic(&tenant, task_a, "bypass detected", now)
+        .await
+        .unwrap();
+    assert_eq!(quarantined.record.state, TaskState::Quarantined);
+    assert!(!store
+        .list_leases()
+        .await
+        .unwrap()
+        .iter()
+        .any(|l| l.resource_key == expected_lease_key));
+
+    let q_err = store
+        .commit_workspace_patch_atomic(orbit_state::CommitWorkspacePatchParams {
+            commit_id: Uuid::new_v4(),
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            task_id: task_a,
+            attempt_epoch: epoch_a,
+            sandbox_enforcement_tier: orbit_core::SandboxEnforcementTier::UnenforcedDev,
+            ops: vec![orbit_core::WorkspacePatchOp::Upsert {
+                rel_path: "src/handler.rs".to_string(),
+                content_sha256: digest("handler-q"),
+                byte_len: 10,
+                content_base64: None,
+            }],
+            base_tree_sha: None,
+            post_tree_sha: None,
+            diff_artifact_ref: None,
+            reservation_ttl_secs: 15,
+            now,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        q_err,
+        StateError::Core(CoreError::TaskQuarantined { .. })
+    ));
+
+    let cleared = store
+        .clear_task_quarantine_atomic(&tenant, task_a, now)
+        .await
+        .unwrap();
+    assert_eq!(cleared.record.state, TaskState::Queued);
+    assert_eq!(cleared.record.attempt_epoch, epoch_a);
 }
 
 #[tokio::test]

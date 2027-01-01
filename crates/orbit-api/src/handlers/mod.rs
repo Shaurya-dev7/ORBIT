@@ -70,6 +70,7 @@ mod goals;
 mod mcp;
 mod ops;
 mod tasks;
+mod workspaces;
 
 pub use admin::*;
 pub use cloud::*;
@@ -79,6 +80,7 @@ pub use goals::*;
 pub use mcp::*;
 pub use ops::*;
 pub use tasks::*;
+pub use workspaces::*;
 
 /// Shared application state for `orbit-api`.
 #[derive(Clone)]
@@ -230,7 +232,10 @@ impl ApiError {
                     | CoreError::LicenseBindingMismatch { .. }
                     | CoreError::LicenseVersionExceeded { .. }
                     | CoreError::LicenseExpired { .. }
-                    | CoreError::ProjectScopeMismatch { .. } => StatusCode::FORBIDDEN,
+                    | CoreError::ProjectScopeMismatch { .. }
+                    | CoreError::WorkspaceEnforcementRequired { .. }
+                    | CoreError::WorkspaceBypassDetected { .. }
+                    | CoreError::TaskQuarantined { .. } => StatusCode::FORBIDDEN,
                     CoreError::Unauthenticated { .. } | CoreError::ApiKeyInvalid { .. } => {
                         StatusCode::UNAUTHORIZED
                     }
@@ -256,7 +261,8 @@ impl ApiError {
                     | CoreError::PlanInvalidState { .. }
                     | CoreError::ProviderKeyNameConflict { .. }
                     | CoreError::ProjectSlugConflict { .. }
-                    | CoreError::ProjectHasActiveTasks { .. } => StatusCode::CONFLICT,
+                    | CoreError::ProjectHasActiveTasks { .. }
+                    | CoreError::WorkspaceConflicted { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
@@ -268,7 +274,8 @@ impl ApiError {
                     | CoreError::VerificationNotFound { .. }
                     | CoreError::TenantNotFound { .. }
                     | CoreError::ProviderKeyNotFound { .. }
-                    | CoreError::ProjectNotFound { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::ProjectNotFound { .. }
+                    | CoreError::WorkspaceNotFound { .. } => StatusCode::NOT_FOUND,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }
@@ -306,9 +313,9 @@ impl ApiError {
                             ),
                         };
                     }
-                    CoreError::InvalidInput { .. } | CoreError::ProviderKeyLimitReached { .. } => {
-                        StatusCode::BAD_REQUEST
-                    }
+                    CoreError::InvalidInput { .. }
+                    | CoreError::ProviderKeyLimitReached { .. }
+                    | CoreError::WorkspacePathInvalid { .. } => StatusCode::BAD_REQUEST,
                 };
                 Self {
                     status,

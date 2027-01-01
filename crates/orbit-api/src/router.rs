@@ -256,6 +256,14 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/demo/simulate"),
         ("GET", "/v1/approvals/pending"),
         ("GET", "/v1/events/stream"),
+        ("POST", "/v1/workspaces"),
+        ("GET", "/v1/workspaces"),
+        ("GET", "/v1/workspaces/{workspace_id}/files"),
+        ("GET", "/v1/workspaces/{workspace_id}/leases"),
+        ("POST", "/v1/workspaces/{workspace_id}/read"),
+        ("POST", "/v1/workspaces/{workspace_id}/commit"),
+        ("POST", "/v1/tasks/{task_id}/quarantine"),
+        ("POST", "/v1/tasks/{task_id}/quarantine/clear"),
     ]
 }
 
@@ -734,6 +742,34 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/demo/simulate", post(handlers::simulate_demo))
         .route("/v1/approvals/pending", get(handlers::pending_approvals))
         .route("/v1/events/stream", get(handlers::stream_events))
+        .route(
+            "/v1/workspaces",
+            post(handlers::register_workspace).get(handlers::list_workspaces),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/files",
+            get(handlers::list_workspace_files),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/leases",
+            get(handlers::list_workspace_leases),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/read",
+            post(handlers::read_workspace_file),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/commit",
+            post(handlers::commit_workspace_patch),
+        )
+        .route(
+            "/v1/tasks/{task_id}/quarantine",
+            post(handlers::quarantine_task),
+        )
+        .route(
+            "/v1/tasks/{task_id}/quarantine/clear",
+            post(handlers::clear_task_quarantine),
+        )
         .fallback(handlers::serve_spa_or_404)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
