@@ -87,12 +87,5 @@ See runnable examples under [examples/adapters/](file:///d:/Projects/ORBIT/examp
 
 ## Verified Evidence & Engineering Reports
 
-- [V1_RELEASE_READINESS_REPORT.md](file:///d:/Projects/ORBIT/docs/V1_RELEASE_READINESS_REPORT.md)
-- [BENCHMARK_REPORT.md](file:///d:/Projects/ORBIT/docs/BENCHMARK_REPORT.md)
-- [RECOVERY_REPORT.md](file:///d:/Projects/ORBIT/docs/RECOVERY_REPORT.md)
-- [SECURITY_REPORT.md](file:///d:/Projects/ORBIT/docs/SECURITY_REPORT.md)
-- [PHASE3_SWARM_REPORT.md](file:///d:/Projects/ORBIT/docs/PHASE3_SWARM_REPORT.md)
-- [AEGIS_CORE_REALWORLD_REPORT.md](file:///d:/Projects/ORBIT/docs/AEGIS_CORE_REALWORLD_REPORT.md)
-- [PHASE5_DISTRIBUTED_REPORT.md](file:///d:/Projects/ORBIT/docs/PHASE5_DISTRIBUTED_REPORT.md)
 - [Public Production Gauntlet (`benchmarks/orbit_production_gauntlet/`)](benchmarks/orbit_production_gauntlet/README.md) — `$0` reproducible 6-scenario `pass^3` benchmark ([Results](benchmarks/orbit_production_gauntlet/RESULTS.md))
 - [ORBIT Agent Skill (`skills/orbit/SKILL.md`)](skills/orbit/SKILL.md) — Drop-in skill pack for Claude Code, Cursor, and Codex

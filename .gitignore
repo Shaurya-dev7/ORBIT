@@ -64,3 +64,8 @@ Thumbs.db
 # Local IDE skill packs (keep only ORBIT's own skill tracked)
 skills/*
 !skills/orbit/
+
+# Local audit & internal bug-check reports
+*AUDIT*.md
+*_AUDIT_*.md
+target/audit/
