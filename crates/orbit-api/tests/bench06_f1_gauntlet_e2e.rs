@@ -58,7 +58,7 @@ fn find_workspace_bin(base: &str) -> PathBuf {
     let cur = std::env::current_exe().unwrap();
     for ancestor in cur.ancestors() {
         let candidate = ancestor.join(&name);
-        if candidate.exists() {
+        if candidate.is_file() {
             return candidate;
         }
     }
