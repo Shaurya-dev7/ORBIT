@@ -272,6 +272,11 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/keys/receipts/rotate"),
         ("POST", "/v1/keys/receipts/{kid}/revoke"),
         ("GET", "/v1/evidence/action-outcomes"),
+        ("POST", "/v1/workspaces/{workspace_id}/recover/preview"),
+        ("POST", "/v1/workspaces/{workspace_id}/recover/revert"),
+        ("POST", "/v1/tasks/{task_id}/replay/honest"),
+        ("POST", "/v1/tools/{tool_id}/compensator"),
+        ("GET", "/v1/recovery/executions"),
     ]
 }
 
@@ -800,6 +805,26 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/evidence/action-outcomes",
             get(handlers::list_action_outcome_evidence),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/recover/preview",
+            post(handlers::preview_workspace_recovery),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/recover/revert",
+            post(handlers::execute_workspace_recovery),
+        )
+        .route(
+            "/v1/tasks/{task_id}/replay/honest",
+            post(handlers::honest_replay_task),
+        )
+        .route(
+            "/v1/tools/{tool_id}/compensator",
+            post(handlers::register_saga_compensator),
+        )
+        .route(
+            "/v1/recovery/executions",
+            get(handlers::list_recovery_executions),
         )
         .fallback(handlers::serve_spa_or_404)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))

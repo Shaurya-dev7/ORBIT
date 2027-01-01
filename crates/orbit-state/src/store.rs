@@ -1228,6 +1228,60 @@ pub trait StateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<StoredActionOutcomeEvidence>, StateError>;
 
+    // ── F1.3 Scoped CoW Recovery, Commit File Lineage & Saga Compensators ────
+
+    async fn record_workspace_commit_files(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+        deltas: &[orbit_core::WorkspaceCommitFileDelta],
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn list_workspace_commit_files_for_task(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+        task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError>;
+
+    async fn list_subsequent_workspace_commit_files(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+        exclude_task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError>;
+
+    async fn apply_workspace_revert_atomic(
+        &self,
+        params: ApplyWorkspaceRevertParams,
+    ) -> Result<StoredRecoveryExecution, StateError>;
+
+    async fn upsert_saga_compensator(
+        &self,
+        tenant_id: &TenantId,
+        contract: &orbit_core::RegisteredCompensatorContract,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn get_saga_compensator(
+        &self,
+        tenant_id: &TenantId,
+        tool_id: &str,
+    ) -> Result<Option<orbit_core::RegisteredCompensatorContract>, StateError>;
+
+    async fn list_saga_compensators(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<orbit_core::RegisteredCompensatorContract>, StateError>;
+
+    async fn list_recovery_executions(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: Option<WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<StoredRecoveryExecution>, StateError>;
+
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
 
@@ -3076,6 +3130,41 @@ pub struct CommitWorkspacePatchParams {
     pub diff_artifact_ref: Option<String>,
     pub reservation_ttl_secs: u64,
     pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::apply_workspace_revert_atomic`].
+#[derive(Debug, Clone)]
+pub struct ApplyWorkspaceRevertParams {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub workflow_id: WorkflowId,
+    pub recovery_scope: orbit_core::RecoveryScope,
+    pub status: orbit_core::RecoveryPlanStatus,
+    pub file_actions: Vec<orbit_core::FileRevertAction>,
+    pub skipped_conflicts: Vec<orbit_core::FileRevertAction>,
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    pub untouched_irreversible: Vec<orbit_core::IrreversibleEffectNotice>,
+    pub actor: String,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted audited recovery execution (`recovery_executions` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRecoveryExecution {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub recovery_scope: orbit_core::RecoveryScope,
+    pub status: String,
+    pub reverted_files: Vec<orbit_core::FileRevertAction>,
+    pub skipped_conflicts: Vec<orbit_core::FileRevertAction>,
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    pub untouched_irreversible: Vec<orbit_core::IrreversibleEffectNotice>,
+    pub actor: String,
+    pub created_at: OffsetDateTime,
 }
 
 /// Parameters for [`StateStore::save_run_receipt_atomic`].

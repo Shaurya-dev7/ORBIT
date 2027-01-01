@@ -228,6 +228,58 @@ impl WorkspaceSandboxSession {
         Self::open(workspace_id, canonical_root, scratch_root, policy, tier)
     }
 
+    /// Materializes a read-only base directory from content-addressed snapshot blobs (matching a
+    /// commit/receipt's `base_tree_sha`) and opens an isolated writable scratch layer on top.
+    ///
+    /// Returns `(session, base_tree_sha)` so `RecordedReplay` and `HybridFork` verify the exact
+    /// base snapshot without ever mutating the live canonical workspace.
+    pub fn from_base_snapshot(
+        snapshot_files: &BTreeMap<String, Vec<u8>>,
+        scratch_root: PathBuf,
+        policy: WorkspaceEnforcementPolicy,
+        prefer_oci: bool,
+    ) -> Result<(Self, ContentDigest), SandboxError> {
+        let tier = Self::detect_enforcement_tier(prefer_oci);
+        check_enforcement_tier(policy, tier)?;
+
+        let base_root = scratch_root.with_file_name(format!(
+            "{}-base",
+            scratch_root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("orbit-cow")
+        ));
+        fs::create_dir_all(&base_root)?;
+        fs::create_dir_all(&scratch_root)?;
+
+        for (raw_path, bytes) in snapshot_files {
+            let rel_path = normalize_workspace_rel_path(raw_path)?;
+            let base_dst = join_rel_path(&base_root, &rel_path);
+            if let Some(parent) = base_dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&base_dst, bytes)?;
+
+            let scratch_dst = join_rel_path(&scratch_root, &rel_path);
+            if let Some(parent) = scratch_dst.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&scratch_dst, bytes)?;
+        }
+
+        let base_manifest = WorkspaceManifest::capture(&base_root)?;
+        let base_tree_sha = base_manifest.tree_sha256()?;
+        let session = Self {
+            workspace_id: WorkspaceId::from_uuid(uuid::Uuid::new_v4()),
+            canonical_root: base_root,
+            scratch_root,
+            policy,
+            tier,
+            base_manifest,
+        };
+        Ok((session, base_tree_sha))
+    }
+
     #[must_use]
     pub fn workspace_id(&self) -> &WorkspaceId {
         &self.workspace_id

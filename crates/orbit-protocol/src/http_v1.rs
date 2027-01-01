@@ -4284,3 +4284,131 @@ pub struct ActionOutcomeEvidenceDto {
 pub struct ActionOutcomeEvidenceListResponse {
     pub evidence: Vec<ActionOutcomeEvidenceDto>,
 }
+
+// ── F1.3 Scoped CoW Recovery, Compensators & Honest 3-Mode Replay DTOs ──────
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/recover/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryPreviewRequest {
+    pub target_task_id: TaskId,
+    #[serde(default)]
+    pub scope: orbit_core::RecoveryScope,
+    #[serde(default)]
+    pub acknowledge_irreversible_effects: bool,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/recover/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryPreviewResponse {
+    pub preview: orbit_core::RecoveryPreview,
+}
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/recover/revert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecuteRecoveryRequest {
+    pub target_task_id: TaskId,
+    #[serde(default)]
+    pub scope: orbit_core::RecoveryScope,
+    #[serde(default)]
+    pub acknowledge_irreversible_effects: bool,
+    #[serde(default)]
+    pub skip_conflicted_files: bool,
+    #[serde(default)]
+    pub run_saga_compensations: bool,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/recover/revert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecuteRecoveryResponse {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub scope: orbit_core::RecoveryScope,
+    pub status: String,
+    #[serde(default)]
+    pub reverted_local_files: Vec<orbit_core::FileRevertAction>,
+    #[serde(default)]
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    #[serde(default)]
+    pub skipped_dependency_conflicts: Vec<orbit_core::FileRevertAction>,
+    #[serde(default)]
+    pub untouched_irreversible_effects: Vec<orbit_core::IrreversibleEffectNotice>,
+    #[serde(default)]
+    pub badges: Vec<String>,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/replay/honest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HonestReplayRequest {
+    pub mode: orbit_core::HonestReplayMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_after_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_base_tree_sha: Option<ContentDigest>,
+}
+
+/// Response for `POST /v1/tasks/{task_id}/replay/honest`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HonestReplayResponse {
+    pub mode: orbit_core::HonestReplayMode,
+    pub source_task_id: TaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_summary: Option<serde_json::Value>,
+    #[serde(default)]
+    pub replayed_steps: Vec<String>,
+    #[serde(default)]
+    pub skipped_committed_effects: Vec<serde_json::Value>,
+    pub zero_external_io: bool,
+}
+
+/// Request body for `POST /v1/tools/{tool_id}/compensator`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterSagaCompensatorRequest {
+    pub compensator_tool_id: String,
+    #[serde(default)]
+    pub arg_mapping_json: serde_json::Value,
+    #[serde(default = "default_saga_reversibility")]
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+}
+
+const fn default_saga_reversibility() -> orbit_core::EffectReversibilityClass {
+    orbit_core::EffectReversibilityClass::CompensatableSaga
+}
+
+/// Registered deterministic compensator contract DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SagaCompensatorDto {
+    pub tool_id: String,
+    pub compensator_tool_id: String,
+    pub arg_mapping_json: serde_json::Value,
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+}
+
+/// Audited recovery execution row DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryExecutionDto {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub recovery_scope: orbit_core::RecoveryScope,
+    pub status: String,
+    pub reverted_files: Vec<orbit_core::FileRevertAction>,
+    pub skipped_conflicts: Vec<orbit_core::FileRevertAction>,
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    pub untouched_irreversible: Vec<orbit_core::IrreversibleEffectNotice>,
+    pub actor: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/recovery/executions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListRecoveryExecutionsResponse {
+    pub executions: Vec<RecoveryExecutionDto>,
+}

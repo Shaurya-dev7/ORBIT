@@ -8830,6 +8830,74 @@
           }
         }
       }
+    },
+    "/v1/workspaces/{workspace_id}/recover/preview": {
+      "post": {
+        "summary": "Preview Lancet selective revert and 3-class effect recovery plan",
+        "tags": [
+          "Recovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "Recovery preview"
+          }
+        }
+      }
+    },
+    "/v1/workspaces/{workspace_id}/recover/revert": {
+      "post": {
+        "summary": "Execute selective workspace revert and optional LIFO Saga compensations",
+        "tags": [
+          "Recovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "Recovery result"
+          },
+          "409": {
+            "description": "Blocked by irreversible effect or dependency conflict"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/replay/honest": {
+      "post": {
+        "summary": "Honest 3-mode replay (forensic_inspect, recorded_replay, hybrid_fork)",
+        "tags": [
+          "Recovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "Replay result"
+          }
+        }
+      }
+    },
+    "/v1/tools/{tool_id}/compensator": {
+      "post": {
+        "summary": "Register deterministic Saga compensator contract for a tool",
+        "tags": [
+          "Recovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "Registered compensator"
+          }
+        }
+      }
+    },
+    "/v1/recovery/executions": {
+      "get": {
+        "summary": "List audited recovery executions",
+        "tags": [
+          "Recovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "Recovery executions list"
+          }
+        }
+      }
     }
   }
 }

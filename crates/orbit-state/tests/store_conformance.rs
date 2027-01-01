@@ -814,6 +814,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
 
     test_workspace_storm_occ_leases_and_quarantine(Arc::clone(&store)).await;
     test_receipts_keys_and_action_outcomes(Arc::clone(&store)).await;
+    test_scoped_recovery_lineage_and_compensators(Arc::clone(&store)).await;
 }
 
 async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
@@ -2150,4 +2151,96 @@ async fn test_receipts_keys_and_action_outcomes<S: StateStore + 'static>(store: 
         .unwrap();
     assert_eq!(ev.len(), 1);
     assert_eq!(ev[0].verification_status, "passed");
+}
+
+async fn test_scoped_recovery_lineage_and_compensators<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = orbit_core::TenantId::new("recovery-tenant").unwrap();
+    let ws_id = orbit_core::WorkspaceId::from_uuid(Uuid::new_v4());
+    let wf_id = WorkflowId::from_uuid(Uuid::new_v4());
+    let task_a = TaskId::from_uuid(Uuid::new_v4());
+    let digest = |s: &str| ContentDigest::new(orbit_core::sha256_hex(s.as_bytes())).unwrap();
+
+    // Register compensator contract
+    let comp = orbit_core::RegisteredCompensatorContract {
+        tool_id: "create_branch".into(),
+        compensator_tool_id: "delete_branch".into(),
+        arg_mapping_json: serde_json::json!({"branch": "feat-1"}),
+        reversibility_class: orbit_core::EffectReversibilityClass::CompensatableSaga,
+    };
+    store
+        .upsert_saga_compensator(&tenant, &comp, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .get_saga_compensator(&tenant, "create_branch")
+            .await
+            .unwrap()
+            .unwrap()
+            .compensator_tool_id,
+        "delete_branch"
+    );
+    assert_eq!(
+        store.list_saga_compensators(&tenant).await.unwrap().len(),
+        1
+    );
+
+    // Record file delta lineage
+    let deltas = vec![orbit_core::WorkspaceCommitFileDelta {
+        commit_id: Uuid::new_v4().to_string(),
+        task_id: task_a,
+        rel_path: "src/a.rs".into(),
+        pre_version: 0,
+        pre_sha256: None,
+        pre_artifact_ref: None,
+        post_version: 1,
+        post_sha256: Some(digest("a-v1")),
+        op_kind: "upsert".into(),
+    }];
+    store
+        .record_workspace_commit_files(&tenant, ws_id, &deltas, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .list_workspace_commit_files_for_task(&tenant, ws_id, task_a)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Apply atomic revert & verify audit row
+    let rec = store
+        .apply_workspace_revert_atomic(orbit_state::ApplyWorkspaceRevertParams {
+            recovery_id: orbit_core::RecoveryId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant.clone(),
+            workspace_id: ws_id,
+            target_task_id: task_a,
+            workflow_id: wf_id,
+            recovery_scope: orbit_core::RecoveryScope::Full,
+            status: orbit_core::RecoveryPlanStatus::Ready,
+            file_actions: vec![orbit_core::FileRevertAction::DeleteCreatedFile {
+                rel_path: "src/a.rs".into(),
+                from_version: 0,
+                from_sha256: Some(digest("a-v1")),
+            }],
+            skipped_conflicts: vec![],
+            compensated_sagas: vec![],
+            untouched_irreversible: vec![],
+            actor: "operator".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rec.status, "ready");
+    assert_eq!(
+        store
+            .list_recovery_executions(&tenant, Some(ws_id), 20)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
 }

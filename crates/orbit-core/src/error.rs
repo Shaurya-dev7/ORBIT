@@ -584,6 +584,26 @@ pub enum CoreError {
     /// Signing key has been revoked and cannot sign or satisfy strict verification.
     #[error("signing key '{kid}' is revoked: {reason}")]
     SigningKeyRevoked { kid: String, reason: String },
+
+    /// Full recovery refused because irreversible or OUTCOME_UNKNOWN external effects exist.
+    #[error("recovery blocked by irreversible external effect(s): {reason}")]
+    RecoveryIrreversibleBlocked { reason: String },
+
+    /// Selective revert conflicted with subsequent commits by sibling tasks.
+    #[error("recovery dependency conflict: {reason}")]
+    RecoveryDependencyConflict { reason: String },
+
+    /// Required pre-image or base snapshot blob is missing from ArtifactStore.
+    #[error("recovery snapshot missing for '{rel_path}': {reason}")]
+    RecoverySnapshotMissing { rel_path: String, reason: String },
+
+    /// No deterministic compensator contract is registered for a CompensatableSaga tool.
+    #[error("saga compensator missing for tool '{tool_id}'")]
+    SagaCompensatorMissing { tool_id: String },
+
+    /// Replay workspace base tree SHA does not match the recorded commit/receipt base.
+    #[error("replay workspace base mismatch: expected {expected}, actual {actual}")]
+    ReplayWorkspaceBaseMismatch { expected: String, actual: String },
 }
 
 impl CoreError {
@@ -705,6 +725,11 @@ impl CoreError {
             Self::ReceiptVerificationFailed { .. } => "RECEIPT_VERIFICATION_FAILED",
             Self::SigningKeyNotFound { .. } => "SIGNING_KEY_NOT_FOUND",
             Self::SigningKeyRevoked { .. } => "SIGNING_KEY_REVOKED",
+            Self::RecoveryIrreversibleBlocked { .. } => "RECOVERY_IRREVERSIBLE_BLOCKED",
+            Self::RecoveryDependencyConflict { .. } => "RECOVERY_DEPENDENCY_CONFLICT",
+            Self::RecoverySnapshotMissing { .. } => "RECOVERY_SNAPSHOT_MISSING",
+            Self::SagaCompensatorMissing { .. } => "SAGA_COMPENSATOR_MISSING",
+            Self::ReplayWorkspaceBaseMismatch { .. } => "REPLAY_WORKSPACE_BASE_MISMATCH",
         }
     }
 

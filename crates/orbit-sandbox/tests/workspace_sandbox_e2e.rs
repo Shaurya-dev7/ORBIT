@@ -299,3 +299,30 @@ fn oci_mounts_mark_canonical_readonly_and_scratch_rw() {
     assert!(!scratch_mount.read_only);
     assert_eq!(scratch_mount.host_path, scratch.to_string_lossy());
 }
+
+#[test]
+fn from_base_snapshot_reconstructs_exact_base_tree_sha_in_isolated_scratch() {
+    let base = TempDirGuard::new("ws-sbx-snap");
+    let scratch = base.path().join("scratch");
+    let mut snapshot = std::collections::BTreeMap::new();
+    snapshot.insert("src/lib.rs".to_string(), b"pub fn v1() {}\n".to_vec());
+    snapshot.insert("README.md".to_string(), b"# Orbit\n".to_vec());
+
+    let (session, base_tree_sha) = WorkspaceSandboxSession::from_base_snapshot(
+        &snapshot,
+        scratch.clone(),
+        WorkspaceEnforcementPolicy::AllowDevFallback,
+        false,
+    )
+    .expect("from_base_snapshot must succeed");
+    assert_eq!(base_tree_sha.as_str().len(), 64);
+
+    // Mutate scratch layer; base manifest & tree SHA stay intact
+    std::fs::write(scratch.join("src/lib.rs"), b"pub fn v2() {}\n").unwrap();
+    session.verify_canonical_intact().unwrap();
+    let patch = session.extract_scratch_patch().unwrap();
+    assert_eq!(patch.base_tree_sha, base_tree_sha);
+    assert_ne!(patch.post_tree_sha, base_tree_sha);
+    assert_eq!(patch.ops.len(), 1);
+    let _ = std::fs::remove_dir_all(session.canonical_root());
+}

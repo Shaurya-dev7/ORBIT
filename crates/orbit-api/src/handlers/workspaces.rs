@@ -611,6 +611,66 @@ pub async fn commit_workspace_patch(
         _ => None,
     };
 
+    // Snapshot pre-commit canonical bytes + versions BEFORE applying DB/disk mutations (F1.3 Lancet lineage).
+    let pre_files_map: std::collections::BTreeMap<String, StoredWorkspaceFile> = state
+        .store
+        .list_workspace_files(&principal.tenant_id, workspace_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .into_iter()
+        .map(|f| (f.rel_path.clone(), f))
+        .collect();
+    type PreSnapshotRow = (
+        String,
+        String,
+        u64,
+        Option<ContentDigest>,
+        Option<String>,
+        Option<ContentDigest>,
+    );
+    let mut pre_snapshots: Vec<PreSnapshotRow> = Vec::with_capacity(normalized_ops.len());
+    for (op, (target_path, _)) in normalized_ops.iter().zip(disk_actions.iter()) {
+        let rel = op.rel_path().to_string();
+        let op_kind = match op {
+            WorkspacePatchOp::Upsert { .. } => "upsert",
+            WorkspacePatchOp::Delete { .. } => "delete",
+        }
+        .to_string();
+        let pre_version = pre_files_map.get(&rel).map(|f| f.file_version).unwrap_or(0);
+        let (pre_sha, pre_art) = if pre_version > 0 && target_path.is_file() {
+            match std::fs::read(target_path) {
+                Ok(pre_bytes) => {
+                    let sha = ContentDigest::new(sha256_hex(&pre_bytes))
+                        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+                    let pref = state
+                        .artifacts
+                        .put_bytes(&pre_bytes)
+                        .await
+                        .map_err(|e| ApiError::from_state(e, rid))?;
+                    let art_ref = match pref {
+                        orbit_core::PayloadRef::Blob { digest, .. } => Some(digest.to_string()),
+                        orbit_core::PayloadRef::Inline { body, .. } => {
+                            let d = sha256_hex(body.as_bytes());
+                            Some(d)
+                        }
+                    };
+                    (Some(sha), art_ref)
+                }
+                Err(_) => (
+                    pre_files_map.get(&rel).map(|f| f.content_sha256.clone()),
+                    None,
+                ),
+            }
+        } else {
+            (None, None)
+        };
+        let post_sha = match op {
+            WorkspacePatchOp::Upsert { content_sha256, .. } => Some(content_sha256.clone()),
+            WorkspacePatchOp::Delete { .. } => None,
+        };
+        pre_snapshots.push((rel, op_kind, pre_version, pre_sha, pre_art, post_sha));
+    }
+
     let outcome = state
         .store
         .commit_workspace_patch_atomic(CommitWorkspacePatchParams {
@@ -641,6 +701,7 @@ pub async fn commit_workspace_patch(
             for (target_path, action) in disk_actions {
                 match action {
                     DiskAction::Write(bytes) => {
+                        let _ = state.artifacts.put_bytes(&bytes).await;
                         if let Some(parent) = target_path.parent() {
                             std::fs::create_dir_all(parent).map_err(|e| {
                                 ApiError::from_state(
@@ -675,6 +736,47 @@ pub async fn commit_workspace_patch(
                     }
                     DiskAction::Delete | DiskAction::Skip => {}
                 }
+            }
+            // Record F1.3 per-file pre/post lineage deltas for Lancet selective revert.
+            let post_map: std::collections::BTreeMap<String, u64> = updated_files
+                .iter()
+                .map(|f| (f.rel_path.clone(), f.file_version))
+                .collect();
+            let deltas: Vec<orbit_core::WorkspaceCommitFileDelta> = pre_snapshots
+                .into_iter()
+                .map(
+                    |(
+                        rel_path,
+                        op_kind,
+                        pre_version,
+                        pre_sha256,
+                        pre_artifact_ref,
+                        post_sha256,
+                    )| {
+                        let post_version = post_map
+                            .get(&rel_path)
+                            .copied()
+                            .unwrap_or(pre_version.saturating_add(1));
+                        orbit_core::WorkspaceCommitFileDelta {
+                            commit_id: commit.commit_id.to_string(),
+                            task_id,
+                            rel_path,
+                            pre_version,
+                            pre_sha256,
+                            pre_artifact_ref,
+                            post_version,
+                            post_sha256,
+                            op_kind,
+                        }
+                    },
+                )
+                .collect();
+            if !deltas.is_empty() {
+                state
+                    .store
+                    .record_workspace_commit_files(&principal.tenant_id, workspace_id, &deltas, now)
+                    .await
+                    .map_err(|e| ApiError::from_state(e, rid))?;
             }
             Ok((
                 StatusCode::OK,

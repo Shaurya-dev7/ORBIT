@@ -59,6 +59,7 @@ mod coord;
 mod goals;
 mod planning;
 mod receipts;
+mod recovery;
 mod tasks;
 
 pub static MIGRATOR_PG: Migrator = sqlx::migrate!("./migrations_pg");
@@ -3126,6 +3127,79 @@ impl StateStore for PostgresStore {
         limit: u32,
     ) -> Result<Vec<crate::store::StoredActionOutcomeEvidence>, StateError> {
         self.list_action_outcome_evidence_impl(tenant_id, action_class, limit)
+            .await
+    }
+
+    async fn record_workspace_commit_files(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+        deltas: &[orbit_core::WorkspaceCommitFileDelta],
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.record_workspace_commit_files_impl(tenant_id, workspace_id, deltas, now)
+            .await
+    }
+
+    async fn list_workspace_commit_files_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+        task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError> {
+        self.list_workspace_commit_files_for_task_impl(tenant_id, workspace_id, task_id)
+            .await
+    }
+
+    async fn list_subsequent_workspace_commit_files(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+        exclude_task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError> {
+        self.list_subsequent_workspace_commit_files_impl(tenant_id, workspace_id, exclude_task_id)
+            .await
+    }
+
+    async fn apply_workspace_revert_atomic(
+        &self,
+        params: crate::store::ApplyWorkspaceRevertParams,
+    ) -> Result<crate::store::StoredRecoveryExecution, StateError> {
+        self.apply_workspace_revert_atomic_impl(params).await
+    }
+
+    async fn upsert_saga_compensator(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        contract: &orbit_core::RegisteredCompensatorContract,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.upsert_saga_compensator_impl(tenant_id, contract, now)
+            .await
+    }
+
+    async fn get_saga_compensator(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        tool_id: &str,
+    ) -> Result<Option<orbit_core::RegisteredCompensatorContract>, StateError> {
+        self.get_saga_compensator_impl(tenant_id, tool_id).await
+    }
+
+    async fn list_saga_compensators(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::RegisteredCompensatorContract>, StateError> {
+        self.list_saga_compensators_impl(tenant_id).await
+    }
+
+    async fn list_recovery_executions(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: Option<orbit_core::WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredRecoveryExecution>, StateError> {
+        self.list_recovery_executions_impl(tenant_id, workspace_id, limit)
             .await
     }
 

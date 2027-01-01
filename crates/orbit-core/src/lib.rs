@@ -32,6 +32,7 @@ pub mod provider;
 pub mod provider_health;
 pub mod quarantine;
 pub mod receipt;
+pub mod recovery;
 pub mod responses;
 pub mod routing;
 pub mod sandbox;
@@ -147,8 +148,8 @@ pub use hybrid_search::{
 };
 pub use ids::{
     AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GoalId,
-    GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, ReservationId, StepKey, TaskId, ToolId,
-    VerificationId, WorkflowId, MAX_KEY_LEN,
+    GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId, ReservationId, StepKey,
+    TaskId, ToolId, VerificationId, WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,
@@ -197,6 +198,12 @@ pub use receipt::{
     RunReceiptUnsignedInput, SignedRunReceipt, SignerTrustTier, SigningKeyRecord, SigningKeyStatus,
     ToolCallProofEntry, WorkerIdentityBinding, WorkspaceProof, RECEIPT_DSSE_DOMAIN,
     RECEIPT_PAYLOAD_TYPE, RECEIPT_SCHEMA_VERSION,
+};
+pub use recovery::{
+    classify_fork_effect_skip, plan_selective_workspace_revert, validate_replay_workspace_base,
+    FileRevertAction, HonestReplayMode, IrreversibleEffectNotice, RecoveryPlanStatus,
+    RecoveryPreview, RecoveryScope, RegisteredCompensatorContract, SagaCompensationPlanStep,
+    SelectiveRevertPlanInput, WorkspaceCommitFileDelta,
 };
 pub use responses::{
     chat_response_to_responses_body, chat_sse_chunk_to_responses_sse_frames,

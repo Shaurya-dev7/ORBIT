@@ -70,6 +70,7 @@ mod goals;
 mod mcp;
 mod ops;
 mod receipts;
+mod recovery;
 mod tasks;
 mod workspaces;
 
@@ -81,6 +82,7 @@ pub use goals::*;
 pub use mcp::*;
 pub use ops::*;
 pub use receipts::*;
+pub use recovery::*;
 pub use tasks::*;
 pub use workspaces::*;
 
@@ -265,7 +267,10 @@ impl ApiError {
                     | CoreError::ProviderKeyNameConflict { .. }
                     | CoreError::ProjectSlugConflict { .. }
                     | CoreError::ProjectHasActiveTasks { .. }
-                    | CoreError::WorkspaceConflicted { .. } => StatusCode::CONFLICT,
+                    | CoreError::WorkspaceConflicted { .. }
+                    | CoreError::RecoveryIrreversibleBlocked { .. }
+                    | CoreError::RecoveryDependencyConflict { .. }
+                    | CoreError::ReplayWorkspaceBaseMismatch { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
@@ -280,7 +285,8 @@ impl ApiError {
                     | CoreError::ProjectNotFound { .. }
                     | CoreError::WorkspaceNotFound { .. }
                     | CoreError::ReceiptNotFound { .. }
-                    | CoreError::SigningKeyNotFound { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::SigningKeyNotFound { .. }
+                    | CoreError::RecoverySnapshotMissing { .. } => StatusCode::NOT_FOUND,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }
@@ -322,7 +328,8 @@ impl ApiError {
                     CoreError::InvalidInput { .. }
                     | CoreError::ProviderKeyLimitReached { .. }
                     | CoreError::WorkspacePathInvalid { .. }
-                    | CoreError::ReceiptVerificationFailed { .. } => StatusCode::BAD_REQUEST,
+                    | CoreError::ReceiptVerificationFailed { .. }
+                    | CoreError::SagaCompensatorMissing { .. } => StatusCode::BAD_REQUEST,
                 };
                 Self {
                     status,
