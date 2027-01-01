@@ -36,11 +36,14 @@ impl IsolatedSocketSigner {
         {
             use std::time::Duration;
             use tokio::net::windows::named_pipe::ClientOptions;
+            let mut retries = 0u32;
             let mut client = loop {
                 match ClientOptions::new().open(&self.endpoint) {
                     Ok(c) => break c,
-                    Err(e) if e.raw_os_error() == Some(231) => {
-                        // ERROR_PIPE_BUSY: brief retry while daemon re-arms pipe instance.
+                    Err(e) if matches!(e.raw_os_error(), Some(231) | Some(2)) && retries < 25 => {
+                        // ERROR_PIPE_BUSY (231) or transient ERROR_FILE_NOT_FOUND (2) while
+                        // the single-instance Named Pipe daemon re-arms between requests.
+                        retries += 1;
                         tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     Err(e) => return Err(SignerError::Io(e)),

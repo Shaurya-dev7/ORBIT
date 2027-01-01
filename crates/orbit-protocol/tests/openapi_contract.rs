@@ -7,7 +7,7 @@ use serde_json::Value;
 fn openapi_v1_spec_is_valid_3_1_0_with_required_paths_and_schemas() {
     let spec: Value = serde_json::from_str(OPENAPI_V1_JSON).expect("valid OpenAPI JSON");
     assert_eq!(spec["openapi"], "3.1.0");
-    assert_eq!(spec["info"]["version"], "1.0.0");
+    assert_eq!(spec["info"]["version"], env!("CARGO_PKG_VERSION"));
 
     let schemes = spec["components"]["securitySchemes"]
         .as_object()
