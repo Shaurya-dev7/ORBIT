@@ -14,12 +14,13 @@ use orbit_core::{
     MessageStatus, ModelHealthStatus, ModelSpec, NanoUsd, PayloadRef, PaymentProvider,
     PaymentWebhookDelivery, PlanId, PlanStatus, PlannerConfig, PlatformKillSwitches,
     PlatformRateOverrides, PlatformSettings, PriorityCounts, ProjectRecord, ProjectRoutingMode,
-    ProjectStatus, ProviderSpec, ReservationId, Role, StateAcl, StateScope, SupervisionDecision,
-    SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState, TaskTransitionTrigger,
-    TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy, TenantId,
-    TenantInviteRecord, TenantMemberRecord, TenantProfile, TenantQuota, TenantRecord, TenantStatus,
-    ThresholdCrossed, ToolId, ToolSpec, UsageSource, VerificationCheckOutcome, VerificationId,
-    VerificationPolicy, VerificationVerdict, WebhookDeliveryStatus, WorkflowId,
+    ProjectStatus, ProviderSpec, ReservationId, Role, SandboxEnforcementTier, StateAcl, StateScope,
+    SupervisionDecision, SupervisionPolicy, TaintState, TaskId, TaskRecord, TaskState,
+    TaskTransitionTrigger, TenantActivationStatus, TenantCreditAccount, TenantGuardrailPolicy,
+    TenantId, TenantInviteRecord, TenantMemberRecord, TenantProfile, TenantQuota, TenantRecord,
+    TenantStatus, ThresholdCrossed, ToolId, ToolSpec, UsageSource, VerificationCheckOutcome,
+    VerificationId, VerificationPolicy, VerificationVerdict, WebhookDeliveryStatus, WorkflowId,
+    WorkspaceConflictDetail, WorkspaceEnforcementPolicy, WorkspaceId, WorkspacePatchOp,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -1128,6 +1129,158 @@ pub trait StateStore: Send + Sync {
     ) -> Result<bool, StateError> {
         Ok(false)
     }
+
+    async fn register_workspace(
+        &self,
+        params: RegisterWorkspaceParams,
+    ) -> Result<StoredWorkspace, StateError>;
+
+    async fn get_workspace(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+    ) -> Result<Option<StoredWorkspace>, StateError>;
+
+    async fn list_workspaces_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<StoredWorkspace>, StateError>;
+
+    async fn list_workspace_files(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+    ) -> Result<Vec<StoredWorkspaceFile>, StateError>;
+
+    async fn record_workspace_read(
+        &self,
+        params: RecordWorkspaceReadParams,
+    ) -> Result<(), StateError>;
+
+    async fn commit_workspace_patch_atomic(
+        &self,
+        params: CommitWorkspacePatchParams,
+    ) -> Result<CommitWorkspacePatchOutcome, StateError>;
+
+    async fn quarantine_task_atomic(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError>;
+
+    async fn clear_task_quarantine_atomic(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError>;
+
+    // ── F1.2 Signed Run Receipts, Signing Keys & Clean Outcome Evidence ──────
+
+    async fn upsert_receipt_signing_key(
+        &self,
+        tenant_id: &TenantId,
+        key: &orbit_core::SigningKeyRecord,
+    ) -> Result<(), StateError>;
+
+    async fn get_receipt_signing_key(
+        &self,
+        tenant_id: &TenantId,
+        kid: &str,
+    ) -> Result<Option<orbit_core::SigningKeyRecord>, StateError>;
+
+    async fn list_receipt_signing_keys(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<orbit_core::SigningKeyRecord>, StateError>;
+
+    async fn save_run_receipt_atomic(
+        &self,
+        params: SaveRunReceiptParams,
+    ) -> Result<StoredRunReceipt, StateError>;
+
+    async fn get_run_receipt(
+        &self,
+        tenant_id: &TenantId,
+        receipt_id: orbit_core::ReceiptId,
+    ) -> Result<Option<StoredRunReceipt>, StateError>;
+
+    async fn list_run_receipts_for_task(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+    ) -> Result<Vec<StoredRunReceipt>, StateError>;
+
+    async fn list_run_receipts_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        task_id: Option<TaskId>,
+        workspace_id: Option<WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<StoredRunReceipt>, StateError>;
+
+    async fn list_action_outcome_evidence(
+        &self,
+        tenant_id: &TenantId,
+        action_class: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<StoredActionOutcomeEvidence>, StateError>;
+
+    // ── F1.3 Scoped CoW Recovery, Commit File Lineage & Saga Compensators ────
+
+    async fn record_workspace_commit_files(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+        deltas: &[orbit_core::WorkspaceCommitFileDelta],
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn list_workspace_commit_files_for_task(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+        task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError>;
+
+    async fn list_subsequent_workspace_commit_files(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: WorkspaceId,
+        exclude_task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError>;
+
+    async fn apply_workspace_revert_atomic(
+        &self,
+        params: ApplyWorkspaceRevertParams,
+    ) -> Result<StoredRecoveryExecution, StateError>;
+
+    async fn upsert_saga_compensator(
+        &self,
+        tenant_id: &TenantId,
+        contract: &orbit_core::RegisteredCompensatorContract,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError>;
+
+    async fn get_saga_compensator(
+        &self,
+        tenant_id: &TenantId,
+        tool_id: &str,
+    ) -> Result<Option<orbit_core::RegisteredCompensatorContract>, StateError>;
+
+    async fn list_saga_compensators(
+        &self,
+        tenant_id: &TenantId,
+    ) -> Result<Vec<orbit_core::RegisteredCompensatorContract>, StateError>;
+
+    async fn list_recovery_executions(
+        &self,
+        tenant_id: &TenantId,
+        workspace_id: Option<WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<StoredRecoveryExecution>, StateError>;
 
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
@@ -2892,6 +3045,191 @@ pub struct AnalyticsTimeseriesData {
     pub buckets: Vec<AnalyticsBucketData>,
     pub by_provider: Vec<ProviderUsageData>,
     pub by_model: Vec<ModelUsageData>,
+}
+
+/// Persisted coordinated workspace record (`workspaces` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkspace {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub root_path: String,
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persisted authoritative version metadata for a tracked workspace file (`workspace_files` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkspaceFile {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub rel_path: String,
+    pub file_version: u64,
+    pub content_sha256: ContentDigest,
+    pub byte_len: u64,
+    pub updated_by_task_id: Option<TaskId>,
+    pub updated_by_epoch: Option<AttemptEpoch>,
+    pub updated_at: OffsetDateTime,
+}
+
+/// Persisted optimistic workspace commit ledger row (`workspace_commits` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredWorkspaceCommit {
+    pub commit_id: Uuid,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub base_tree_sha: Option<String>,
+    pub post_tree_sha: Option<String>,
+    pub diff_artifact_ref: Option<String>,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    pub status: String,
+    pub conflict_details: Vec<WorkspaceConflictDetail>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::register_workspace`].
+#[derive(Debug, Clone)]
+pub struct RegisterWorkspaceParams {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: TenantId,
+    pub project_id: Option<String>,
+    pub name: String,
+    pub root_path: String,
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::record_workspace_read`].
+#[derive(Debug, Clone)]
+pub struct RecordWorkspaceReadParams {
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub rel_path: String,
+    pub observed_version: u64,
+    pub observed_sha256: Option<ContentDigest>,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::commit_workspace_patch_atomic`].
+#[derive(Debug, Clone)]
+pub struct CommitWorkspacePatchParams {
+    pub commit_id: Uuid,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    pub ops: Vec<WorkspacePatchOp>,
+    pub base_tree_sha: Option<String>,
+    pub post_tree_sha: Option<String>,
+    pub diff_artifact_ref: Option<String>,
+    pub reservation_ttl_secs: u64,
+    pub now: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::apply_workspace_revert_atomic`].
+#[derive(Debug, Clone)]
+pub struct ApplyWorkspaceRevertParams {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub workflow_id: WorkflowId,
+    pub recovery_scope: orbit_core::RecoveryScope,
+    pub status: orbit_core::RecoveryPlanStatus,
+    pub file_actions: Vec<orbit_core::FileRevertAction>,
+    pub skipped_conflicts: Vec<orbit_core::FileRevertAction>,
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    pub untouched_irreversible: Vec<orbit_core::IrreversibleEffectNotice>,
+    pub actor: String,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted audited recovery execution (`recovery_executions` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRecoveryExecution {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub tenant_id: TenantId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub recovery_scope: orbit_core::RecoveryScope,
+    pub status: String,
+    pub reverted_files: Vec<orbit_core::FileRevertAction>,
+    pub skipped_conflicts: Vec<orbit_core::FileRevertAction>,
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    pub untouched_irreversible: Vec<orbit_core::IrreversibleEffectNotice>,
+    pub actor: String,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for [`StateStore::save_run_receipt_atomic`].
+#[derive(Debug, Clone)]
+pub struct SaveRunReceiptParams {
+    pub tenant_id: TenantId,
+    pub workflow_id: WorkflowId,
+    pub execution_mode: ExecutionMode,
+    pub envelope: orbit_core::SignedRunReceipt,
+    pub payload: orbit_core::RunReceiptPayload,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted immutable Run Receipt (`run_receipts` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRunReceipt {
+    pub receipt_id: orbit_core::ReceiptId,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub workspace_id: Option<WorkspaceId>,
+    pub commit_id: Option<String>,
+    pub worker_id: String,
+    pub schema_version: String,
+    pub signer_kid: String,
+    pub signer_trust_tier: orbit_core::SignerTrustTier,
+    pub signer_seq: u64,
+    pub pre_redaction_payload_sha256: ContentDigest,
+    pub redacted: bool,
+    pub envelope: orbit_core::SignedRunReceipt,
+    pub payload_json: String,
+    pub signed_at: OffsetDateTime,
+    pub created_at: OffsetDateTime,
+}
+
+/// Persisted append-only clean action outcome evidence (`action_outcome_evidence` table).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredActionOutcomeEvidence {
+    pub evidence_id: Uuid,
+    pub tenant_id: TenantId,
+    pub receipt_id: orbit_core::ReceiptId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub action_class: String,
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+    pub verification_status: String,
+    pub conflict_status: String,
+    pub human_override: Option<String>,
+    pub recorded_at: OffsetDateTime,
+}
+
+/// Result of [`StateStore::commit_workspace_patch_atomic`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommitWorkspacePatchOutcome {
+    Applied {
+        commit: StoredWorkspaceCommit,
+        updated_files: Vec<StoredWorkspaceFile>,
+    },
+    Conflicted {
+        commit: StoredWorkspaceCommit,
+        conflicts: Vec<WorkspaceConflictDetail>,
+        current_files: Vec<StoredWorkspaceFile>,
+        granted_reservation_keys: Vec<String>,
+        reservation_expires_at: Option<OffsetDateTime>,
+    },
 }
 
 /// Configuration for [`run_gc_pass`].

@@ -1220,6 +1220,268 @@ class OrbitClient:
         _raise_for_orbit_error(resp)
         return resp.json()
 
+    # ------------------------------------------------------------------
+    # Feature 1 (F1.1–F1.3): Workspaces, Quarantine, Receipts & Recovery
+    # ------------------------------------------------------------------
+
+    def register_workspace(
+        self,
+        name: str,
+        root_path: str,
+        *,
+        project_id: str | None = None,
+        enforcement_policy: str = "strict_os_enforced",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": name,
+            "root_path": root_path,
+            "enforcement_policy": enforcement_policy,
+        }
+        if project_id is not None:
+            payload["project_id"] = project_id
+        resp = self._client.post("/v1/workspaces", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_workspaces(self) -> dict[str, Any]:
+        resp = self._client.get("/v1/workspaces")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_workspace_files(self, workspace_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/workspaces/{workspace_id}/files")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_workspace_leases(self, workspace_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/workspaces/{workspace_id}/leases")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def workspace_read(
+        self,
+        workspace_id: UUID | str,
+        rel_path: str,
+        *,
+        task_id: UUID | str | None = None,
+        attempt_epoch: int | None = None,
+        task_token: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if task_id is not None:
+            headers["x-orbit-task-id"] = str(task_id)
+        if attempt_epoch is not None:
+            headers["x-orbit-attempt-epoch"] = str(attempt_epoch)
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+        payload: dict[str, Any] = {"rel_path": rel_path}
+        if attempt_epoch is not None:
+            payload["attempt_epoch"] = attempt_epoch
+        resp = self._client.post(
+            f"/v1/workspaces/{workspace_id}/read", json=payload, headers=headers
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def workspace_commit(
+        self,
+        workspace_id: UUID | str,
+        ops: list[dict[str, Any]],
+        *,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        sandbox_enforcement_tier: str = "unenforced_dev",
+        base_tree_sha: str | None = None,
+        post_tree_sha: str | None = None,
+        diff_text: str | None = None,
+        reservation_ttl_secs: int | None = 15,
+        task_token: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {
+            "x-orbit-task-id": str(task_id),
+            "x-orbit-attempt-epoch": str(attempt_epoch),
+        }
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+        payload: dict[str, Any] = {
+            "attempt_epoch": attempt_epoch,
+            "sandbox_enforcement_tier": sandbox_enforcement_tier,
+            "ops": ops,
+        }
+        if base_tree_sha is not None:
+            payload["base_tree_sha"] = base_tree_sha
+        if post_tree_sha is not None:
+            payload["post_tree_sha"] = post_tree_sha
+        if diff_text is not None:
+            payload["diff_text"] = diff_text
+        if reservation_ttl_secs is not None:
+            payload["reservation_ttl_secs"] = reservation_ttl_secs
+        resp = self._client.post(
+            f"/v1/workspaces/{workspace_id}/commit", json=payload, headers=headers
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def quarantine_task(self, task_id: UUID | str, reason: str) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/tasks/{task_id}/quarantine", json={"reason": reason}
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def clear_task_quarantine(self, task_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.post(f"/v1/tasks/{task_id}/quarantine/clear", json={})
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def mint_receipt(
+        self, task_id: UUID | str, **payload: Any
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/tasks/{task_id}/receipts", json=payload
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_receipts(self, *, task_id: UUID | str | None = None) -> dict[str, Any]:
+        params = {"task_id": str(task_id)} if task_id is not None else None
+        resp = self._client.get("/v1/receipts", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def get_receipt(self, receipt_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/receipts/{receipt_id}")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def verify_receipt(
+        self, receipt_id: UUID | str, *, strict_reject_revoked: bool = False
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/receipts/{receipt_id}/verify",
+            json={"strict_reject_revoked": strict_reject_revoked},
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_receipt_keys(self) -> dict[str, Any]:
+        resp = self._client.get("/v1/keys/receipts")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def rotate_receipt_key(self) -> dict[str, Any]:
+        resp = self._client.post("/v1/keys/receipts/rotate")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def revoke_receipt_key(self, kid: str, reason: str) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/keys/receipts/{kid}/revoke", json={"reason": reason}
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_action_outcome_evidence(
+        self, *, task_id: UUID | str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if task_id is not None:
+            params["task_id"] = str(task_id)
+        resp = self._client.get("/v1/evidence/action-outcomes", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def preview_recovery(
+        self,
+        workspace_id: UUID | str,
+        target_task_id: UUID | str,
+        *,
+        scope: str = "full",
+        acknowledge_irreversible_effects: bool = False,
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/workspaces/{workspace_id}/recover/preview",
+            json={
+                "target_task_id": str(target_task_id),
+                "scope": scope,
+                "acknowledge_irreversible_effects": acknowledge_irreversible_effects,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def execute_recovery(
+        self,
+        workspace_id: UUID | str,
+        target_task_id: UUID | str,
+        *,
+        scope: str = "full",
+        acknowledge_irreversible_effects: bool = False,
+        skip_conflicted_files: bool = False,
+        run_saga_compensations: bool = False,
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/workspaces/{workspace_id}/recover/revert",
+            json={
+                "target_task_id": str(target_task_id),
+                "scope": scope,
+                "acknowledge_irreversible_effects": acknowledge_irreversible_effects,
+                "skip_conflicted_files": skip_conflicted_files,
+                "run_saga_compensations": run_saga_compensations,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def honest_replay(
+        self,
+        task_id: UUID | str,
+        mode: str = "forensic_inspect",
+        *,
+        workspace_id: UUID | str | None = None,
+        fork_after_step: str | None = None,
+        expected_base_tree_sha: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"mode": mode}
+        if workspace_id is not None:
+            payload["workspace_id"] = str(workspace_id)
+        if fork_after_step is not None:
+            payload["fork_after_step"] = fork_after_step
+        if expected_base_tree_sha is not None:
+            payload["expected_base_tree_sha"] = expected_base_tree_sha
+        resp = self._client.post(f"/v1/tasks/{task_id}/replay/honest", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def register_saga_compensator(
+        self,
+        tool_id: str,
+        compensator_tool_id: str,
+        *,
+        arg_mapping_json: dict[str, Any] | None = None,
+        reversibility_class: str = "compensatable_saga",
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/tools/{tool_id}/compensator",
+            json={
+                "compensator_tool_id": compensator_tool_id,
+                "arg_mapping_json": arg_mapping_json or {},
+                "reversibility_class": reversibility_class,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_recovery_executions(
+        self, *, workspace_id: UUID | str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if workspace_id is not None:
+            params["workspace_id"] = str(workspace_id)
+        resp = self._client.get("/v1/recovery/executions", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
 
 class AsyncOrbitClient:
     """Thin asynchronous client for ORBIT's `/v1` HTTP/JSON control plane."""
@@ -1827,5 +2089,273 @@ class AsyncOrbitClient:
                 "reason": reason,
             },
         )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    # ------------------------------------------------------------------
+    # Feature 1 (F1.1–F1.3): Workspaces, Quarantine, Receipts & Recovery
+    # ------------------------------------------------------------------
+
+    async def register_workspace(
+        self,
+        name: str,
+        root_path: str,
+        *,
+        project_id: str | None = None,
+        enforcement_policy: str = "strict_os_enforced",
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "name": name,
+            "root_path": root_path,
+            "enforcement_policy": enforcement_policy,
+        }
+        if project_id is not None:
+            payload["project_id"] = project_id
+        resp = await self._client.post("/v1/workspaces", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_workspaces(self) -> dict[str, Any]:
+        resp = await self._client.get("/v1/workspaces")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_workspace_files(self, workspace_id: UUID | str) -> dict[str, Any]:
+        resp = await self._client.get(f"/v1/workspaces/{workspace_id}/files")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_workspace_leases(self, workspace_id: UUID | str) -> dict[str, Any]:
+        resp = await self._client.get(f"/v1/workspaces/{workspace_id}/leases")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def workspace_read(
+        self,
+        workspace_id: UUID | str,
+        rel_path: str,
+        *,
+        task_id: UUID | str | None = None,
+        attempt_epoch: int | None = None,
+        task_token: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {}
+        if task_id is not None:
+            headers["x-orbit-task-id"] = str(task_id)
+        if attempt_epoch is not None:
+            headers["x-orbit-attempt-epoch"] = str(attempt_epoch)
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+        payload: dict[str, Any] = {"rel_path": rel_path}
+        if attempt_epoch is not None:
+            payload["attempt_epoch"] = attempt_epoch
+        resp = await self._client.post(
+            f"/v1/workspaces/{workspace_id}/read", json=payload, headers=headers
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def workspace_commit(
+        self,
+        workspace_id: UUID | str,
+        ops: list[dict[str, Any]],
+        *,
+        task_id: UUID | str,
+        attempt_epoch: int,
+        sandbox_enforcement_tier: str = "unenforced_dev",
+        base_tree_sha: str | None = None,
+        post_tree_sha: str | None = None,
+        diff_text: str | None = None,
+        reservation_ttl_secs: int | None = 15,
+        task_token: str | None = None,
+    ) -> dict[str, Any]:
+        headers: dict[str, str] = {
+            "x-orbit-task-id": str(task_id),
+            "x-orbit-attempt-epoch": str(attempt_epoch),
+        }
+        if task_token:
+            headers["Authorization"] = f"Bearer {task_token}"
+        payload: dict[str, Any] = {
+            "attempt_epoch": attempt_epoch,
+            "sandbox_enforcement_tier": sandbox_enforcement_tier,
+            "ops": ops,
+        }
+        if base_tree_sha is not None:
+            payload["base_tree_sha"] = base_tree_sha
+        if post_tree_sha is not None:
+            payload["post_tree_sha"] = post_tree_sha
+        if diff_text is not None:
+            payload["diff_text"] = diff_text
+        if reservation_ttl_secs is not None:
+            payload["reservation_ttl_secs"] = reservation_ttl_secs
+        resp = await self._client.post(
+            f"/v1/workspaces/{workspace_id}/commit", json=payload, headers=headers
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def quarantine_task(self, task_id: UUID | str, reason: str) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/quarantine", json={"reason": reason}
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def clear_task_quarantine(self, task_id: UUID | str) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/quarantine/clear", json={}
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def mint_receipt(
+        self, task_id: UUID | str, **payload: Any
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/receipts", json=payload
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_receipts(
+        self, *, task_id: UUID | str | None = None
+    ) -> dict[str, Any]:
+        params = {"task_id": str(task_id)} if task_id is not None else None
+        resp = await self._client.get("/v1/receipts", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def get_receipt(self, receipt_id: UUID | str) -> dict[str, Any]:
+        resp = await self._client.get(f"/v1/receipts/{receipt_id}")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def verify_receipt(
+        self, receipt_id: UUID | str, *, strict_reject_revoked: bool = False
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/receipts/{receipt_id}/verify",
+            json={"strict_reject_revoked": strict_reject_revoked},
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_receipt_keys(self) -> dict[str, Any]:
+        resp = await self._client.get("/v1/keys/receipts")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def rotate_receipt_key(self) -> dict[str, Any]:
+        resp = await self._client.post("/v1/keys/receipts/rotate")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def revoke_receipt_key(self, kid: str, reason: str) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/keys/receipts/{kid}/revoke", json={"reason": reason}
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_action_outcome_evidence(
+        self, *, task_id: UUID | str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if task_id is not None:
+            params["task_id"] = str(task_id)
+        resp = await self._client.get("/v1/evidence/action-outcomes", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def preview_recovery(
+        self,
+        workspace_id: UUID | str,
+        target_task_id: UUID | str,
+        *,
+        scope: str = "full",
+        acknowledge_irreversible_effects: bool = False,
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/workspaces/{workspace_id}/recover/preview",
+            json={
+                "target_task_id": str(target_task_id),
+                "scope": scope,
+                "acknowledge_irreversible_effects": acknowledge_irreversible_effects,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def execute_recovery(
+        self,
+        workspace_id: UUID | str,
+        target_task_id: UUID | str,
+        *,
+        scope: str = "full",
+        acknowledge_irreversible_effects: bool = False,
+        skip_conflicted_files: bool = False,
+        run_saga_compensations: bool = False,
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/workspaces/{workspace_id}/recover/revert",
+            json={
+                "target_task_id": str(target_task_id),
+                "scope": scope,
+                "acknowledge_irreversible_effects": acknowledge_irreversible_effects,
+                "skip_conflicted_files": skip_conflicted_files,
+                "run_saga_compensations": run_saga_compensations,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def honest_replay(
+        self,
+        task_id: UUID | str,
+        mode: str = "forensic_inspect",
+        *,
+        workspace_id: UUID | str | None = None,
+        fork_after_step: str | None = None,
+        expected_base_tree_sha: str | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"mode": mode}
+        if workspace_id is not None:
+            payload["workspace_id"] = str(workspace_id)
+        if fork_after_step is not None:
+            payload["fork_after_step"] = fork_after_step
+        if expected_base_tree_sha is not None:
+            payload["expected_base_tree_sha"] = expected_base_tree_sha
+        resp = await self._client.post(
+            f"/v1/tasks/{task_id}/replay/honest", json=payload
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def register_saga_compensator(
+        self,
+        tool_id: str,
+        compensator_tool_id: str,
+        *,
+        arg_mapping_json: dict[str, Any] | None = None,
+        reversibility_class: str = "compensatable_saga",
+    ) -> dict[str, Any]:
+        resp = await self._client.post(
+            f"/v1/tools/{tool_id}/compensator",
+            json={
+                "compensator_tool_id": compensator_tool_id,
+                "arg_mapping_json": arg_mapping_json or {},
+                "reversibility_class": reversibility_class,
+            },
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_recovery_executions(
+        self, *, workspace_id: UUID | str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if workspace_id is not None:
+            params["workspace_id"] = str(workspace_id)
+        resp = await self._client.get("/v1/recovery/executions", params=params)
         _raise_for_orbit_error(resp)
         return dict(resp.json())

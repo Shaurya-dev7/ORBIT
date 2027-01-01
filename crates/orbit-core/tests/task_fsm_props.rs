@@ -44,6 +44,14 @@ fn trigger_for(from: TaskState, to: TaskState) -> Option<TaskTransitionTrigger> 
                 reason: "heartbeat expired".into(),
             })
         }
+        (TaskState::Running, TaskState::Conflicted) => {
+            Some(TaskTransitionTrigger::WorkspaceConflicted {
+                reason: "stale read dependency".into(),
+            })
+        }
+        (TaskState::Running, TaskState::Quarantined) => Some(TaskTransitionTrigger::Quarantined {
+            reason: "bypass detected".into(),
+        }),
         (TaskState::Running, TaskState::Completed) => Some(TaskTransitionTrigger::Completed),
         (TaskState::Running, TaskState::Failed) => Some(TaskTransitionTrigger::Failed {
             reason: "budget exhausted".into(),
@@ -52,6 +60,11 @@ fn trigger_for(from: TaskState, to: TaskState) -> Option<TaskTransitionTrigger> 
             reason: "cancelled while running".into(),
         }),
         (TaskState::WaitingSync, TaskState::Queued) => Some(TaskTransitionTrigger::SyncReady),
+        (TaskState::WaitingSync, TaskState::Quarantined) => {
+            Some(TaskTransitionTrigger::Quarantined {
+                reason: "quarantined while waiting".into(),
+            })
+        }
         (TaskState::WaitingSync, TaskState::Failed) => Some(TaskTransitionTrigger::Failed {
             reason: "upstream failed".into(),
         }),
@@ -59,6 +72,9 @@ fn trigger_for(from: TaskState, to: TaskState) -> Option<TaskTransitionTrigger> 
             reason: "cancelled while waiting".into(),
         }),
         (TaskState::Paused, TaskState::Queued) => Some(TaskTransitionTrigger::ResumedFromPause),
+        (TaskState::Paused, TaskState::Quarantined) => Some(TaskTransitionTrigger::Quarantined {
+            reason: "quarantined while paused".into(),
+        }),
         (TaskState::Paused, TaskState::Cancelled) => Some(TaskTransitionTrigger::Cancelled {
             reason: "rejected by operator".into(),
         }),
@@ -72,6 +88,29 @@ fn trigger_for(from: TaskState, to: TaskState) -> Option<TaskTransitionTrigger> 
         }
         (TaskState::Recovering, TaskState::Failed) => Some(TaskTransitionTrigger::Failed {
             reason: "checkpoint corrupt".into(),
+        }),
+        (TaskState::Conflicted, TaskState::Queued) => {
+            Some(TaskTransitionTrigger::WorkspaceConflictResolved)
+        }
+        (TaskState::Conflicted, TaskState::Cancelled) => Some(TaskTransitionTrigger::Cancelled {
+            reason: "cancelled after conflict".into(),
+        }),
+        (TaskState::Conflicted, TaskState::Failed) => Some(TaskTransitionTrigger::Failed {
+            reason: "conflict retries exhausted".into(),
+        }),
+        (TaskState::Conflicted, TaskState::Quarantined) => {
+            Some(TaskTransitionTrigger::Quarantined {
+                reason: "repeated bypass".into(),
+            })
+        }
+        (TaskState::Quarantined, TaskState::Queued) => {
+            Some(TaskTransitionTrigger::QuarantineCleared)
+        }
+        (TaskState::Quarantined, TaskState::Cancelled) => Some(TaskTransitionTrigger::Cancelled {
+            reason: "cancelled in quarantine".into(),
+        }),
+        (TaskState::Quarantined, TaskState::Failed) => Some(TaskTransitionTrigger::Failed {
+            reason: "failed in quarantine".into(),
         }),
         _ => None,
     }
@@ -91,6 +130,12 @@ fn any_trigger_to(to: TaskState) -> TaskTransitionTrigger {
         },
         TaskState::Recovering => TaskTransitionTrigger::RecoveryTriggered {
             reason: "recover".into(),
+        },
+        TaskState::Conflicted => TaskTransitionTrigger::WorkspaceConflicted {
+            reason: "conflict".into(),
+        },
+        TaskState::Quarantined => TaskTransitionTrigger::Quarantined {
+            reason: "quarantine".into(),
         },
         TaskState::Completed => TaskTransitionTrigger::Completed,
         TaskState::Failed => TaskTransitionTrigger::Failed {
@@ -142,6 +187,26 @@ fn drive_to_state(target: TaskState) -> TaskRecord {
             task.transition(
                 TaskTransitionTrigger::RecoveryTriggered {
                     reason: "crash".into(),
+                },
+                fixed_time(3),
+            )
+            .unwrap();
+        }
+        TaskState::Conflicted => {
+            task = drive_to_state(TaskState::Running);
+            task.transition(
+                TaskTransitionTrigger::WorkspaceConflicted {
+                    reason: "conflict".into(),
+                },
+                fixed_time(3),
+            )
+            .unwrap();
+        }
+        TaskState::Quarantined => {
+            task = drive_to_state(TaskState::Running);
+            task.transition(
+                TaskTransitionTrigger::Quarantined {
+                    reason: "quarantined".into(),
                 },
                 fixed_time(3),
             )
@@ -227,8 +292,11 @@ fn exhaustive_section_27_transition_matrix() {
         }
     }
 
-    assert_eq!(legal_count, 18, "Section 27 defines exactly 18 legal edges");
-    assert_eq!(illegal_count, 63, "81 - 18 = 63 illegal edges");
+    assert_eq!(
+        legal_count, 29,
+        "11-state FSM defines exactly 29 legal edges"
+    );
+    assert_eq!(illegal_count, 92, "121 - 29 = 92 illegal edges");
 }
 
 #[test]
@@ -394,6 +462,14 @@ fn arb_trigger() -> impl Strategy<Value = TaskTransitionTrigger> {
         Just(TaskTransitionTrigger::RecoveryRequiresApproval {
             reason: "approval".into()
         }),
+        Just(TaskTransitionTrigger::WorkspaceConflicted {
+            reason: "conflict".into()
+        }),
+        Just(TaskTransitionTrigger::WorkspaceConflictResolved),
+        Just(TaskTransitionTrigger::Quarantined {
+            reason: "quarantine".into()
+        }),
+        Just(TaskTransitionTrigger::QuarantineCleared),
     ]
 }
 

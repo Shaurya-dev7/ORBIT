@@ -20,20 +20,24 @@ pub enum TaskState {
     WaitingSync,
     Paused,
     Recovering,
+    Conflicted,
+    Quarantined,
     Completed,
     Failed,
     Cancelled,
 }
 
 impl TaskState {
-    /// All 9 canonical states in fixed order (useful for exhaustive tests).
-    pub const ALL: [Self; 9] = [
+    /// All 11 canonical states in fixed order (useful for exhaustive tests).
+    pub const ALL: [Self; 11] = [
         Self::Created,
         Self::Queued,
         Self::Running,
         Self::WaitingSync,
         Self::Paused,
         Self::Recovering,
+        Self::Conflicted,
+        Self::Quarantined,
         Self::Completed,
         Self::Failed,
         Self::Cancelled,
@@ -60,20 +64,33 @@ impl TaskState {
                 | (Self::Running, Self::WaitingSync)
                 | (Self::Running, Self::Paused)
                 | (Self::Running, Self::Recovering)
+                | (Self::Running, Self::Conflicted)
+                | (Self::Running, Self::Quarantined)
                 | (Self::Running, Self::Completed)
                 | (Self::Running, Self::Failed)
                 | (Self::Running, Self::Cancelled)
                 // WAITING_SYNC ->
                 | (Self::WaitingSync, Self::Queued)
+                | (Self::WaitingSync, Self::Quarantined)
                 | (Self::WaitingSync, Self::Failed)
                 | (Self::WaitingSync, Self::Cancelled)
                 // PAUSED ->
                 | (Self::Paused, Self::Queued)
+                | (Self::Paused, Self::Quarantined)
                 | (Self::Paused, Self::Cancelled)
                 // RECOVERING ->
                 | (Self::Recovering, Self::Queued)
                 | (Self::Recovering, Self::Paused)
                 | (Self::Recovering, Self::Failed)
+                // CONFLICTED ->
+                | (Self::Conflicted, Self::Queued)
+                | (Self::Conflicted, Self::Cancelled)
+                | (Self::Conflicted, Self::Failed)
+                | (Self::Conflicted, Self::Quarantined)
+                // QUARANTINED ->
+                | (Self::Quarantined, Self::Queued)
+                | (Self::Quarantined, Self::Cancelled)
+                | (Self::Quarantined, Self::Failed)
         )
     }
 }
@@ -87,6 +104,8 @@ impl fmt::Display for TaskState {
             Self::WaitingSync => "WAITING_SYNC",
             Self::Paused => "PAUSED",
             Self::Recovering => "RECOVERING",
+            Self::Conflicted => "CONFLICTED",
+            Self::Quarantined => "QUARANTINED",
             Self::Completed => "COMPLETED",
             Self::Failed => "FAILED",
             Self::Cancelled => "CANCELLED",
@@ -127,6 +146,14 @@ pub enum TaskTransitionTrigger {
     RecoveryRequiresApproval { reason: String },
     /// `RUNNING -> QUEUED`: Cooperative preemption by a `Critical` task (preserves `attempt_epoch` and checkpoints).
     Preempt { reason: String },
+    /// `RUNNING -> CONFLICTED`: Optimistic workspace commit conflicted with concurrent updates or leases.
+    WorkspaceConflicted { reason: String },
+    /// `CONFLICTED -> QUEUED`: Workspace conflict resolved and task re-queued for retry.
+    WorkspaceConflictResolved,
+    /// `{RUNNING, PAUSED, WAITING_SYNC, CONFLICTED} -> QUARANTINED`: Task isolated after enforcement or safety violation.
+    Quarantined { reason: String },
+    /// `QUARANTINED -> QUEUED`: Operator cleared quarantine and re-queued task.
+    QuarantineCleared,
 }
 
 impl TaskTransitionTrigger {
@@ -138,11 +165,15 @@ impl TaskTransitionTrigger {
             | Self::SyncReady
             | Self::ResumedFromPause
             | Self::RecoveryReadyToRequeue
-            | Self::Preempt { .. } => TaskState::Queued,
+            | Self::Preempt { .. }
+            | Self::WorkspaceConflictResolved
+            | Self::QuarantineCleared => TaskState::Queued,
             Self::Dispatched => TaskState::Running,
             Self::BlockedOnSync { .. } => TaskState::WaitingSync,
             Self::Paused { .. } | Self::RecoveryRequiresApproval { .. } => TaskState::Paused,
             Self::RecoveryTriggered { .. } => TaskState::Recovering,
+            Self::WorkspaceConflicted { .. } => TaskState::Conflicted,
+            Self::Quarantined { .. } => TaskState::Quarantined,
             Self::Completed => TaskState::Completed,
             Self::AdmissionRejected { .. } | Self::Failed { .. } => TaskState::Failed,
             Self::Cancelled { .. } => TaskState::Cancelled,
@@ -236,13 +267,17 @@ impl TaskRecord {
             | TaskTransitionTrigger::Failed { reason }
             | TaskTransitionTrigger::Cancelled { reason }
             | TaskTransitionTrigger::RecoveryRequiresApproval { reason }
-            | TaskTransitionTrigger::Preempt { reason } => Some(reason.clone()),
+            | TaskTransitionTrigger::Preempt { reason }
+            | TaskTransitionTrigger::WorkspaceConflicted { reason }
+            | TaskTransitionTrigger::Quarantined { reason } => Some(reason.clone()),
             TaskTransitionTrigger::Admitted
             | TaskTransitionTrigger::Dispatched
             | TaskTransitionTrigger::Completed
             | TaskTransitionTrigger::SyncReady
             | TaskTransitionTrigger::ResumedFromPause
-            | TaskTransitionTrigger::RecoveryReadyToRequeue => None,
+            | TaskTransitionTrigger::RecoveryReadyToRequeue
+            | TaskTransitionTrigger::WorkspaceConflictResolved
+            | TaskTransitionTrigger::QuarantineCleared => None,
         };
 
         self.state = to;

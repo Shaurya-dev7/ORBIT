@@ -14,6 +14,7 @@ orbit-state = { path = "../orbit-state" }
 orbit-worker = { path = "../orbit-worker" }
 orbit-gateway = { path = "../orbit-gateway" }
 orbit-sandbox = { path = "../orbit-sandbox" }
+orbit-signer = { path = "../orbit-signer" }
 orbit-observability = { path = "../orbit-observability" }
 axum = { workspace = true }
 tower-http = { version = "0.6", features = ["cors", "compression-br", "compression-gzip"] }
@@ -33,6 +34,7 @@ tracing = { workspace = true }
 sysinfo = { version = "0.37", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
+sqlx = { workspace = true }
 tower = { workspace = true }
 tempfile = { workspace = true }
 tokio-util = { workspace = true }

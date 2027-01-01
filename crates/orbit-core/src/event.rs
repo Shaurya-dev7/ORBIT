@@ -110,6 +110,20 @@ pub enum EventKind {
     ToolDescriptionQuarantined,
     ProvenanceViolationBlocked,
     ProvenanceDeclassified,
+    WorkspaceRegistered,
+    WorkspaceReadRecorded,
+    WorkspaceCommitApplied,
+    WorkspaceCommitConflicted,
+    WorkspaceReservationGranted,
+    TaskQuarantined,
+    TaskQuarantineCleared,
+    ReceiptSigned,
+    ReceiptSigningKeyRotated,
+    ReceiptSigningKeyRevoked,
+    WorkspaceRevertApplied,
+    WorkspaceRevertBlocked,
+    SagaCompensationExecuted,
+    WorkspaceHybridForkCreated,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

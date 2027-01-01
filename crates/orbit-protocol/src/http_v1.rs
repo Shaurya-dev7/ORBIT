@@ -2,16 +2,17 @@
 
 pub use orbit_core::{
     aggregate_cascade_summaries, AtomicClaimVerdict, BarrierStatus, BarrierTimeoutPolicy,
-    BudgetPolicyThresholds, BudgetPressureState, ClaimEntailmentStatus, ConflictPolicy,
-    ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
+    BudgetPolicyThresholds, BudgetPressureState, ClaimEntailmentStatus, ConflictKind,
+    ConflictPolicy, ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
     DeterministicCheckStatus, DeterministicClaimCheck, EvidenceSourceSlice, ExecutionPlan,
     MessageDeliveryKind, MessageStatus, ModelCapability, ModelCostTier, ModelHealthStatus,
     ModelSpec, PlanStatus, PlannedTaskSpec, PlannerConfig, ProviderAuthScheme, ProviderProtocol,
     ProviderQuirks, QuarantinedExtractPolicy, ReplanProposal, RoutingDecision, RoutingMode,
-    RoutingPreference, SandboxPolicy, SkippedModelReason, StateAcl, StateScope,
-    SupervisionDecision, SupervisionPolicy, SurgicalRepairDirective, TaskPriority,
+    RoutingPreference, SandboxEnforcementTier, SandboxPolicy, SkippedModelReason, StateAcl,
+    StateScope, SupervisionDecision, SupervisionPolicy, SurgicalRepairDirective, TaskPriority,
     VerificationCascadeSummary, VerificationCheckOutcome, VerificationCheckSpec,
-    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+    VerificationFailureAction, VerificationPolicy, VerificationVerdict, WorkspaceConflictDetail,
+    WorkspaceEnforcementPolicy, WorkspaceId, WorkspacePatchOp,
 };
 use orbit_core::{
     AgentId, AgentStatus, AttemptEpoch, BarrierId, BudgetDelta, BudgetLimits, Capability,
@@ -4011,4 +4012,403 @@ pub struct DeclassifyProvenanceResponse {
     pub value_ref: String,
     pub sink_tool_name: String,
     pub declassified: bool,
+}
+
+// =========================================================================
+// Coordinated Workspaces & STORM Optimistic Patch Commits (F1)
+// =========================================================================
+
+/// Request body for `POST /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterWorkspaceRequest {
+    pub name: String,
+    pub root_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+}
+
+/// Authoritative workspace record returned by workspace control-plane endpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDto {
+    pub workspace_id: WorkspaceId,
+    pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub name: String,
+    pub root_path: String,
+    pub enforcement_policy: WorkspaceEnforcementPolicy,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/workspaces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkspacesResponse {
+    pub workspaces: Vec<WorkspaceDto>,
+}
+
+/// Authoritative version metadata for a file tracked inside a workspace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceFileDto {
+    pub workspace_id: WorkspaceId,
+    pub rel_path: String,
+    pub file_version: u64,
+    pub content_sha256: ContentDigest,
+    pub byte_len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_by_epoch: Option<AttemptEpoch>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/workspaces/{workspace_id}/files`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkspaceFilesResponse {
+    pub workspace_id: WorkspaceId,
+    pub files: Vec<WorkspaceFileDto>,
+}
+
+/// Response for `GET /v1/workspaces/{workspace_id}/leases`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkspaceLeasesResponse {
+    pub workspace_id: WorkspaceId,
+    pub leases: Vec<LeaseResponse>,
+}
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReadRequest {
+    pub rel_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_epoch: Option<AttemptEpoch>,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/read`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceReadResponse {
+    pub workspace_id: WorkspaceId,
+    pub rel_path: String,
+    pub file_version: u64,
+    pub exists: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<ContentDigest>,
+    pub byte_len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_text: Option<String>,
+}
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCommitRequest {
+    pub attempt_epoch: AttemptEpoch,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    pub ops: Vec<WorkspacePatchOp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_ttl_secs: Option<u64>,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/commit`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceCommitResponse {
+    pub commit_id: Uuid,
+    pub workspace_id: WorkspaceId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub status: String,
+    pub sandbox_enforcement_tier: SandboxEnforcementTier,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tree_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_artifact_ref: Option<String>,
+    #[serde(default)]
+    pub updated_files: Vec<WorkspaceFileDto>,
+    #[serde(default)]
+    pub conflicts: Vec<WorkspaceConflictDetail>,
+    #[serde(default)]
+    pub current_files: Vec<WorkspaceFileDto>,
+    #[serde(default)]
+    pub granted_reservation_keys: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub reservation_expires_at: Option<OffsetDateTime>,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/quarantine`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuarantineTaskRequest {
+    pub reason: String,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/quarantine/clear`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearQuarantineRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+// ── F1.2 Signed Run Receipts, Keyring & Action Outcome Evidence DTOs ─────────
+
+/// Request body for `POST /v1/tasks/{task_id}/receipts`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MintReceiptRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tree_sha: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_sha256: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_artifact_ref: Option<String>,
+    #[serde(default)]
+    pub files_changed: Vec<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<orbit_core::ToolCallProofEntry>,
+    #[serde(default)]
+    pub verifier_verdicts: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub action_outcomes: Vec<orbit_core::ActionOutcomeRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_pool_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_enforcement_tier: Option<SandboxEnforcementTier>,
+    #[serde(default)]
+    pub redact_pii: bool,
+}
+
+/// Authoritative stored Run Receipt response (`orbit.receipt.v1`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunReceiptResponse {
+    pub receipt_id: orbit_core::ReceiptId,
+    pub tenant_id: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_id: Option<String>,
+    pub worker_id: String,
+    pub schema_version: String,
+    pub signer_kid: String,
+    pub signer_trust_tier: orbit_core::SignerTrustTier,
+    pub signer_seq: u64,
+    pub pre_redaction_payload_sha256: ContentDigest,
+    pub redacted: bool,
+    pub envelope: orbit_core::SignedRunReceipt,
+    pub payload: orbit_core::RunReceiptPayload,
+    #[serde(with = "time::serde::rfc3339")]
+    pub signed_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/receipts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListReceiptsResponse {
+    pub receipts: Vec<RunReceiptResponse>,
+}
+
+/// Request body for `POST /v1/receipts/{receipt_id}/verify`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReceiptRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_worker: Option<orbit_core::WorkerIdentityBinding>,
+    #[serde(default)]
+    pub strict_reject_revoked: bool,
+}
+
+/// Response for `POST /v1/receipts/{receipt_id}/verify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifyReceiptResponse {
+    pub result: orbit_core::ReceiptVerificationResult,
+}
+
+/// Response for `GET /v1/keys/receipts` (public verifying keys only; never private bytes).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptKeyringResponse {
+    pub schema_version: String,
+    pub keys: Vec<orbit_core::SigningKeyRecord>,
+}
+
+/// Response for `POST /v1/keys/receipts/rotate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RotateSigningKeyResponse {
+    pub active_key: orbit_core::SigningKeyRecord,
+}
+
+/// Request body for `POST /v1/keys/receipts/{kid}/revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeSigningKeyRequest {
+    pub reason: String,
+}
+
+/// Single clean baseline outcome evidence row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionOutcomeEvidenceDto {
+    pub evidence_id: Uuid,
+    pub receipt_id: orbit_core::ReceiptId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub action_class: String,
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+    pub verification_status: String,
+    pub conflict_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_override: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub recorded_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/evidence/action-outcomes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionOutcomeEvidenceListResponse {
+    pub evidence: Vec<ActionOutcomeEvidenceDto>,
+}
+
+// ── F1.3 Scoped CoW Recovery, Compensators & Honest 3-Mode Replay DTOs ──────
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/recover/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryPreviewRequest {
+    pub target_task_id: TaskId,
+    #[serde(default)]
+    pub scope: orbit_core::RecoveryScope,
+    #[serde(default)]
+    pub acknowledge_irreversible_effects: bool,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/recover/preview`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryPreviewResponse {
+    pub preview: orbit_core::RecoveryPreview,
+}
+
+/// Request body for `POST /v1/workspaces/{workspace_id}/recover/revert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecuteRecoveryRequest {
+    pub target_task_id: TaskId,
+    #[serde(default)]
+    pub scope: orbit_core::RecoveryScope,
+    #[serde(default)]
+    pub acknowledge_irreversible_effects: bool,
+    #[serde(default)]
+    pub skip_conflicted_files: bool,
+    #[serde(default)]
+    pub run_saga_compensations: bool,
+}
+
+/// Response for `POST /v1/workspaces/{workspace_id}/recover/revert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecuteRecoveryResponse {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub scope: orbit_core::RecoveryScope,
+    pub status: String,
+    #[serde(default)]
+    pub reverted_local_files: Vec<orbit_core::FileRevertAction>,
+    #[serde(default)]
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    #[serde(default)]
+    pub skipped_dependency_conflicts: Vec<orbit_core::FileRevertAction>,
+    #[serde(default)]
+    pub untouched_irreversible_effects: Vec<orbit_core::IrreversibleEffectNotice>,
+    #[serde(default)]
+    pub badges: Vec<String>,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/replay/honest`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HonestReplayRequest {
+    pub mode: orbit_core::HonestReplayMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<WorkspaceId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_after_step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_base_tree_sha: Option<ContentDigest>,
+}
+
+/// Response for `POST /v1/tasks/{task_id}/replay/honest`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HonestReplayResponse {
+    pub mode: orbit_core::HonestReplayMode,
+    pub source_task_id: TaskId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_task_id: Option<TaskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_tree_sha: Option<ContentDigest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_summary: Option<serde_json::Value>,
+    #[serde(default)]
+    pub replayed_steps: Vec<String>,
+    #[serde(default)]
+    pub skipped_committed_effects: Vec<serde_json::Value>,
+    pub zero_external_io: bool,
+}
+
+/// Request body for `POST /v1/tools/{tool_id}/compensator`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterSagaCompensatorRequest {
+    pub compensator_tool_id: String,
+    #[serde(default)]
+    pub arg_mapping_json: serde_json::Value,
+    #[serde(default = "default_saga_reversibility")]
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+}
+
+const fn default_saga_reversibility() -> orbit_core::EffectReversibilityClass {
+    orbit_core::EffectReversibilityClass::CompensatableSaga
+}
+
+/// Registered deterministic compensator contract DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SagaCompensatorDto {
+    pub tool_id: String,
+    pub compensator_tool_id: String,
+    pub arg_mapping_json: serde_json::Value,
+    pub reversibility_class: orbit_core::EffectReversibilityClass,
+}
+
+/// Audited recovery execution row DTO.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryExecutionDto {
+    pub recovery_id: orbit_core::RecoveryId,
+    pub workspace_id: WorkspaceId,
+    pub target_task_id: TaskId,
+    pub recovery_scope: orbit_core::RecoveryScope,
+    pub status: String,
+    pub reverted_files: Vec<orbit_core::FileRevertAction>,
+    pub skipped_conflicts: Vec<orbit_core::FileRevertAction>,
+    pub compensated_sagas: Vec<orbit_core::SagaCompensationPlanStep>,
+    pub untouched_irreversible: Vec<orbit_core::IrreversibleEffectNotice>,
+    pub actor: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Response for `GET /v1/recovery/executions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListRecoveryExecutionsResponse {
+    pub executions: Vec<RecoveryExecutionDto>,
 }

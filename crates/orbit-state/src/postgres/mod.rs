@@ -58,6 +58,8 @@ mod cloud;
 mod coord;
 mod goals;
 mod planning;
+mod receipts;
+mod recovery;
 mod tasks;
 
 pub static MIGRATOR_PG: Migrator = sqlx::migrate!("./migrations_pg");
@@ -444,6 +446,8 @@ pub(super) fn state_to_str(state: TaskState) -> &'static str {
         TaskState::WaitingSync => "waiting_sync",
         TaskState::Paused => "paused",
         TaskState::Recovering => "recovering",
+        TaskState::Conflicted => "conflicted",
+        TaskState::Quarantined => "quarantined",
         TaskState::Completed => "completed",
         TaskState::Failed => "failed",
         TaskState::Cancelled => "cancelled",
@@ -458,6 +462,8 @@ pub(super) fn str_to_state(s: &str) -> Result<TaskState, StateError> {
         "waiting_sync" => Ok(TaskState::WaitingSync),
         "paused" => Ok(TaskState::Paused),
         "recovering" => Ok(TaskState::Recovering),
+        "conflicted" => Ok(TaskState::Conflicted),
+        "quarantined" => Ok(TaskState::Quarantined),
         "completed" => Ok(TaskState::Completed),
         "failed" => Ok(TaskState::Failed),
         "cancelled" => Ok(TaskState::Cancelled),
@@ -2988,6 +2994,213 @@ impl StateStore for PostgresStore {
         .await?;
         tx.commit().await?;
         Ok(true)
+    }
+
+    async fn register_workspace(
+        &self,
+        params: crate::store::RegisterWorkspaceParams,
+    ) -> Result<crate::store::StoredWorkspace, StateError> {
+        self.register_workspace_impl(params).await
+    }
+
+    async fn get_workspace(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+    ) -> Result<Option<crate::store::StoredWorkspace>, StateError> {
+        self.get_workspace_impl(tenant_id, workspace_id).await
+    }
+
+    async fn list_workspaces_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredWorkspace>, StateError> {
+        self.list_workspaces_for_tenant_impl(tenant_id).await
+    }
+
+    async fn list_workspace_files(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+    ) -> Result<Vec<crate::store::StoredWorkspaceFile>, StateError> {
+        self.list_workspace_files_impl(tenant_id, workspace_id)
+            .await
+    }
+
+    async fn record_workspace_read(
+        &self,
+        params: crate::store::RecordWorkspaceReadParams,
+    ) -> Result<(), StateError> {
+        self.record_workspace_read_impl(params).await
+    }
+
+    async fn commit_workspace_patch_atomic(
+        &self,
+        params: crate::store::CommitWorkspacePatchParams,
+    ) -> Result<crate::store::CommitWorkspacePatchOutcome, StateError> {
+        self.commit_workspace_patch_atomic_impl(params).await
+    }
+
+    async fn quarantine_task_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError> {
+        self.quarantine_task_atomic_impl(tenant_id, task_id, reason, now)
+            .await
+    }
+
+    async fn clear_task_quarantine_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError> {
+        self.clear_task_quarantine_atomic_impl(tenant_id, task_id, now)
+            .await
+    }
+
+    async fn upsert_receipt_signing_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        key: &orbit_core::SigningKeyRecord,
+    ) -> Result<(), StateError> {
+        self.upsert_receipt_signing_key_impl(tenant_id, key).await
+    }
+
+    async fn get_receipt_signing_key(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        kid: &str,
+    ) -> Result<Option<orbit_core::SigningKeyRecord>, StateError> {
+        self.get_receipt_signing_key_impl(tenant_id, kid).await
+    }
+
+    async fn list_receipt_signing_keys(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::SigningKeyRecord>, StateError> {
+        self.list_receipt_signing_keys_impl(tenant_id).await
+    }
+
+    async fn save_run_receipt_atomic(
+        &self,
+        params: crate::store::SaveRunReceiptParams,
+    ) -> Result<crate::store::StoredRunReceipt, StateError> {
+        self.save_run_receipt_atomic_impl(params).await
+    }
+
+    async fn get_run_receipt(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        receipt_id: orbit_core::ReceiptId,
+    ) -> Result<Option<crate::store::StoredRunReceipt>, StateError> {
+        self.get_run_receipt_impl(tenant_id, receipt_id).await
+    }
+
+    async fn list_run_receipts_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<Vec<crate::store::StoredRunReceipt>, StateError> {
+        self.list_run_receipts_for_task_impl(tenant_id, task_id)
+            .await
+    }
+
+    async fn list_run_receipts_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: Option<TaskId>,
+        workspace_id: Option<orbit_core::WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredRunReceipt>, StateError> {
+        self.list_run_receipts_for_tenant_impl(tenant_id, task_id, workspace_id, limit)
+            .await
+    }
+
+    async fn list_action_outcome_evidence(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        action_class: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredActionOutcomeEvidence>, StateError> {
+        self.list_action_outcome_evidence_impl(tenant_id, action_class, limit)
+            .await
+    }
+
+    async fn record_workspace_commit_files(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+        deltas: &[orbit_core::WorkspaceCommitFileDelta],
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.record_workspace_commit_files_impl(tenant_id, workspace_id, deltas, now)
+            .await
+    }
+
+    async fn list_workspace_commit_files_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+        task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError> {
+        self.list_workspace_commit_files_for_task_impl(tenant_id, workspace_id, task_id)
+            .await
+    }
+
+    async fn list_subsequent_workspace_commit_files(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+        exclude_task_id: TaskId,
+    ) -> Result<Vec<orbit_core::WorkspaceCommitFileDelta>, StateError> {
+        self.list_subsequent_workspace_commit_files_impl(tenant_id, workspace_id, exclude_task_id)
+            .await
+    }
+
+    async fn apply_workspace_revert_atomic(
+        &self,
+        params: crate::store::ApplyWorkspaceRevertParams,
+    ) -> Result<crate::store::StoredRecoveryExecution, StateError> {
+        self.apply_workspace_revert_atomic_impl(params).await
+    }
+
+    async fn upsert_saga_compensator(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        contract: &orbit_core::RegisteredCompensatorContract,
+        now: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        self.upsert_saga_compensator_impl(tenant_id, contract, now)
+            .await
+    }
+
+    async fn get_saga_compensator(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        tool_id: &str,
+    ) -> Result<Option<orbit_core::RegisteredCompensatorContract>, StateError> {
+        self.get_saga_compensator_impl(tenant_id, tool_id).await
+    }
+
+    async fn list_saga_compensators(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<orbit_core::RegisteredCompensatorContract>, StateError> {
+        self.list_saga_compensators_impl(tenant_id).await
+    }
+
+    async fn list_recovery_executions(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: Option<orbit_core::WorkspaceId>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredRecoveryExecution>, StateError> {
+        self.list_recovery_executions_impl(tenant_id, workspace_id, limit)
+            .await
     }
 
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError> {

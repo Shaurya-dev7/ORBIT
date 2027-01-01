@@ -256,6 +256,27 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/demo/simulate"),
         ("GET", "/v1/approvals/pending"),
         ("GET", "/v1/events/stream"),
+        ("POST", "/v1/workspaces"),
+        ("GET", "/v1/workspaces"),
+        ("GET", "/v1/workspaces/{workspace_id}/files"),
+        ("GET", "/v1/workspaces/{workspace_id}/leases"),
+        ("POST", "/v1/workspaces/{workspace_id}/read"),
+        ("POST", "/v1/workspaces/{workspace_id}/commit"),
+        ("POST", "/v1/tasks/{task_id}/quarantine"),
+        ("POST", "/v1/tasks/{task_id}/quarantine/clear"),
+        ("POST", "/v1/tasks/{task_id}/receipts"),
+        ("GET", "/v1/receipts"),
+        ("GET", "/v1/receipts/{receipt_id}"),
+        ("POST", "/v1/receipts/{receipt_id}/verify"),
+        ("GET", "/v1/keys/receipts"),
+        ("POST", "/v1/keys/receipts/rotate"),
+        ("POST", "/v1/keys/receipts/{kid}/revoke"),
+        ("GET", "/v1/evidence/action-outcomes"),
+        ("POST", "/v1/workspaces/{workspace_id}/recover/preview"),
+        ("POST", "/v1/workspaces/{workspace_id}/recover/revert"),
+        ("POST", "/v1/tasks/{task_id}/replay/honest"),
+        ("POST", "/v1/tools/{tool_id}/compensator"),
+        ("GET", "/v1/recovery/executions"),
     ]
 }
 
@@ -734,6 +755,77 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/demo/simulate", post(handlers::simulate_demo))
         .route("/v1/approvals/pending", get(handlers::pending_approvals))
         .route("/v1/events/stream", get(handlers::stream_events))
+        .route(
+            "/v1/workspaces",
+            post(handlers::register_workspace).get(handlers::list_workspaces),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/files",
+            get(handlers::list_workspace_files),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/leases",
+            get(handlers::list_workspace_leases),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/read",
+            post(handlers::read_workspace_file),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/commit",
+            post(handlers::commit_workspace_patch),
+        )
+        .route(
+            "/v1/tasks/{task_id}/quarantine",
+            post(handlers::quarantine_task),
+        )
+        .route(
+            "/v1/tasks/{task_id}/quarantine/clear",
+            post(handlers::clear_task_quarantine),
+        )
+        .route(
+            "/v1/tasks/{task_id}/receipts",
+            post(handlers::mint_task_receipt),
+        )
+        .route("/v1/receipts", get(handlers::list_receipts))
+        .route("/v1/receipts/{receipt_id}", get(handlers::get_receipt))
+        .route(
+            "/v1/receipts/{receipt_id}/verify",
+            post(handlers::verify_receipt),
+        )
+        .route("/v1/keys/receipts", get(handlers::list_receipt_keys))
+        .route(
+            "/v1/keys/receipts/rotate",
+            post(handlers::rotate_receipt_key),
+        )
+        .route(
+            "/v1/keys/receipts/{kid}/revoke",
+            post(handlers::revoke_receipt_key),
+        )
+        .route(
+            "/v1/evidence/action-outcomes",
+            get(handlers::list_action_outcome_evidence),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/recover/preview",
+            post(handlers::preview_workspace_recovery),
+        )
+        .route(
+            "/v1/workspaces/{workspace_id}/recover/revert",
+            post(handlers::execute_workspace_recovery),
+        )
+        .route(
+            "/v1/tasks/{task_id}/replay/honest",
+            post(handlers::honest_replay_task),
+        )
+        .route(
+            "/v1/tools/{tool_id}/compensator",
+            post(handlers::register_saga_compensator),
+        )
+        .route(
+            "/v1/recovery/executions",
+            get(handlers::list_recovery_executions),
+        )
         .fallback(handlers::serve_spa_or_404)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))
         .layer(middleware::from_fn_with_state(
@@ -828,7 +920,9 @@ async fn auth_and_trace_middleware(
                 | "/v1/context/compact"
                 | "/v1/quarantine/extract"
         ) || path == "/v1/state"
-            || path.starts_with("/v1/state/"))
+            || path.starts_with("/v1/state/")
+            || (path.starts_with("/v1/workspaces/")
+                && (path.ends_with("/read") || path.ends_with("/commit"))))
             && req.headers().contains_key("x-orbit-task-id")
             && req.headers().contains_key("x-orbit-attempt-epoch"));
 

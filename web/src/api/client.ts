@@ -253,4 +253,86 @@ export const orbitApi = {
       method: "POST",
       body: JSON.stringify(req),
     }),
+  // Feature 1 (F1.1–F1.3): Workspaces, Quarantine, Receipts & Scoped Recovery
+  listWorkspaces: () =>
+    requestJson<{ workspaces: import("./types").WorkspaceDto[] }>(
+      "/v1/workspaces",
+    ),
+  listWorkspaceFiles: (workspaceId: string) =>
+    requestJson<{ files: import("./types").WorkspaceFileDto[] }>(
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/files`,
+    ),
+  listWorkspaceLeases: (workspaceId: string) =>
+    requestJson<{ leases: import("./types").WorkspaceLeaseDto[] }>(
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/leases`,
+    ),
+  quarantineTask: (taskId: string, reason: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/tasks/${encodeURIComponent(taskId)}/quarantine`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  clearTaskQuarantine: (taskId: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/tasks/${encodeURIComponent(taskId)}/quarantine/clear`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  listReceipts: (taskId?: string) =>
+    requestJson<{ receipts: import("./types").ReceiptRecordDto[] }>(
+      taskId
+        ? `/v1/receipts?task_id=${encodeURIComponent(taskId)}`
+        : "/v1/receipts",
+    ),
+  verifyReceipt: (receiptId: string, strictRejectRevoked = false) =>
+    requestJson<import("./types").VerifyReceiptResponseDto>(
+      `/v1/receipts/${encodeURIComponent(receiptId)}/verify`,
+      {
+        method: "POST",
+        body: JSON.stringify({ strict_reject_revoked: strictRejectRevoked }),
+      },
+    ),
+  listActionOutcomeEvidence: (taskId?: string, limit = 100) =>
+    requestJson<{ evidence: import("./types").ActionOutcomeEvidenceDto[] }>(
+      taskId
+        ? `/v1/evidence/action-outcomes?task_id=${encodeURIComponent(taskId)}&limit=${limit}`
+        : `/v1/evidence/action-outcomes?limit=${limit}`,
+    ),
+  previewRecovery: (
+    workspaceId: string,
+    payload: {
+      target_task_id: string;
+      scope: import("./types").RecoveryScope;
+      acknowledge_irreversible_effects?: boolean;
+    },
+  ) =>
+    requestJson<{ preview: import("./types").RecoveryPreviewDto }>(
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recover/preview`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  executeRecovery: (
+    workspaceId: string,
+    payload: {
+      target_task_id: string;
+      scope: import("./types").RecoveryScope;
+      acknowledge_irreversible_effects?: boolean;
+      skip_conflicted_files?: boolean;
+      run_saga_compensations?: boolean;
+    },
+  ) =>
+    requestJson<import("./types").ExecuteRecoveryResponseDto>(
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recover/revert`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
+  honestReplay: (
+    taskId: string,
+    payload: {
+      mode: import("./types").HonestReplayMode;
+      workspace_id?: string;
+      fork_after_step?: string;
+      expected_base_tree_sha?: string;
+    },
+  ) =>
+    requestJson<import("./types").HonestReplayResponseDto>(
+      `/v1/tasks/${encodeURIComponent(taskId)}/replay/honest`,
+      { method: "POST", body: JSON.stringify(payload) },
+    ),
 };

@@ -124,7 +124,7 @@ pub(crate) fn build_workflow_progress(
                         elapsed_ms: elapsed,
                     });
                 }
-                TaskState::Paused => {
+                TaskState::Paused | TaskState::Conflicted | TaskState::Quarantined => {
                     paused_tasks += 1;
                 }
                 TaskState::Failed | TaskState::Cancelled => {

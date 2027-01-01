@@ -2891,4 +2891,943 @@ impl SqliteStore {
             .map(|r| enum_from_wire(&r.try_get::<String, _>("conflict_policy")?))
             .transpose()
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn append_workspace_event_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        tenant_id: &orbit_core::TenantId,
+        workflow_id: WorkflowId,
+        task_id: Option<TaskId>,
+        attempt_epoch: Option<AttemptEpoch>,
+        execution_mode: ExecutionMode,
+        kind: EventKind,
+        detail: serde_json::Value,
+        ts: OffsetDateTime,
+    ) -> Result<(), StateError> {
+        let ts_str = fmt_ts(ts)?;
+        let wf_str = workflow_id.as_uuid().to_string();
+        let task_str = task_id.map(|t| t.as_uuid().to_string());
+        let epoch_i64 = attempt_epoch.map(|e| e.as_u64() as i64);
+        let mode_str = enum_to_wire(&execution_mode)?;
+        let kind_str = enum_to_wire(&kind)?;
+        let detail_str = serde_json::to_string(&detail)?;
+        sqlx::query(
+            "INSERT INTO events (ts, workflow_id, task_id, attempt_epoch, execution_mode, event_kind, detail_json, tenant_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .bind(ts_str)
+        .bind(wf_str)
+        .bind(task_str)
+        .bind(epoch_i64)
+        .bind(mode_str)
+        .bind(kind_str)
+        .bind(detail_str)
+        .bind(tenant_id.as_str())
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    fn row_to_stored_workspace(
+        row: &SqliteRow,
+    ) -> Result<crate::store::StoredWorkspace, StateError> {
+        let ws_id = orbit_core::WorkspaceId::from_uuid(parse_uuid(row.try_get("workspace_id")?)?);
+        let tenant_id = orbit_core::TenantId::new(row.try_get::<String, _>("tenant_id")?)?;
+        let policy_str: String = row.try_get("enforcement_policy")?;
+        let created_str: String = row.try_get("created_at")?;
+        Ok(crate::store::StoredWorkspace {
+            workspace_id: ws_id,
+            tenant_id,
+            project_id: row.try_get("project_id")?,
+            name: row.try_get("name")?,
+            root_path: row.try_get("root_path")?,
+            enforcement_policy: orbit_core::WorkspaceEnforcementPolicy::parse(&policy_str)?,
+            created_at: parse_ts(&created_str)?,
+        })
+    }
+
+    fn row_to_stored_workspace_file(
+        row: &SqliteRow,
+    ) -> Result<crate::store::StoredWorkspaceFile, StateError> {
+        let ws_id = orbit_core::WorkspaceId::from_uuid(parse_uuid(row.try_get("workspace_id")?)?);
+        let tenant_id = orbit_core::TenantId::new(row.try_get::<String, _>("tenant_id")?)?;
+        let version_i64: i64 = row.try_get("file_version")?;
+        let byte_len_i64: i64 = row.try_get("byte_len")?;
+        let updated_by_task_id = row
+            .try_get::<Option<String>, _>("updated_by_task_id")?
+            .map(|s| parse_uuid(&s).map(TaskId::from_uuid))
+            .transpose()?;
+        let updated_by_epoch = row
+            .try_get::<Option<i64>, _>("updated_by_epoch")?
+            .map(|e| AttemptEpoch::new(e.max(0) as u64));
+        let updated_str: String = row.try_get("updated_at")?;
+        Ok(crate::store::StoredWorkspaceFile {
+            workspace_id: ws_id,
+            tenant_id,
+            rel_path: row.try_get("rel_path")?,
+            file_version: version_i64.max(0) as u64,
+            content_sha256: ContentDigest::new(row.try_get::<String, _>("content_sha256")?)?,
+            byte_len: byte_len_i64.max(0) as u64,
+            updated_by_task_id,
+            updated_by_epoch,
+            updated_at: parse_ts(&updated_str)?,
+        })
+    }
+
+    async fn fetch_task_for_tenant_in_tx(
+        tx: &mut Transaction<'_, Sqlite>,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<StoredTask, StateError> {
+        let row = sqlx::query(
+            "SELECT task_id, workflow_id, agent_id, agent_version, status, attempt_epoch,
+                    priority, idempotency_key, request_digest, input_json, output_json,
+                    budget_limits_json, budget_usage_json, created_at, updated_at,
+                    execution_mode, source_task_id, fork_after_step, taint_state_json, traceparent,
+                    deadline_at, required_tags_json, parent_task_id, dag_node_key, dag_failure_policy
+             FROM tasks WHERE task_id = ?1 AND tenant_id = ?2",
+        )
+        .bind(task_id.as_uuid().to_string())
+        .bind(tenant_id.as_str())
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| StateError::NotFound(format!("task {task_id} not found")))?;
+        row_to_stored_task(&row)
+    }
+
+    pub(super) async fn register_workspace_impl(
+        &self,
+        params: crate::store::RegisterWorkspaceParams,
+    ) -> Result<crate::store::StoredWorkspace, StateError> {
+        let mut tx = self.begin_immediate().await?;
+        let created_str = fmt_ts(params.now)?;
+        let policy_str = params.enforcement_policy.as_str();
+        sqlx::query(
+            "INSERT INTO workspaces (workspace_id, tenant_id, project_id, name, root_path, enforcement_policy, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )
+        .bind(params.workspace_id.as_uuid().to_string())
+        .bind(params.tenant_id.as_str())
+        .bind(params.project_id.as_deref())
+        .bind(&params.name)
+        .bind(&params.root_path)
+        .bind(policy_str)
+        .bind(&created_str)
+        .execute(&mut *tx)
+        .await?;
+
+        Self::append_workspace_event_tx(
+            &mut tx,
+            &params.tenant_id,
+            WorkflowId::from_uuid(Uuid::nil()),
+            None,
+            None,
+            ExecutionMode::Live,
+            EventKind::WorkspaceRegistered,
+            serde_json::json!({
+                "workspace_id": params.workspace_id.to_string(),
+                "project_id": params.project_id,
+                "name": params.name,
+                "root_path": params.root_path,
+                "enforcement_policy": policy_str,
+            }),
+            params.now,
+        )
+        .await?;
+        tx.commit().await?;
+
+        Ok(crate::store::StoredWorkspace {
+            workspace_id: params.workspace_id,
+            tenant_id: params.tenant_id,
+            project_id: params.project_id,
+            name: params.name,
+            root_path: params.root_path,
+            enforcement_policy: params.enforcement_policy,
+            created_at: params.now,
+        })
+    }
+
+    pub(super) async fn get_workspace_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+    ) -> Result<Option<crate::store::StoredWorkspace>, StateError> {
+        let row = sqlx::query(
+            "SELECT workspace_id, tenant_id, project_id, name, root_path, enforcement_policy, created_at
+             FROM workspaces WHERE tenant_id = ?1 AND workspace_id = ?2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(workspace_id.as_uuid().to_string())
+        .fetch_optional(&self.reader_pool)
+        .await?;
+        row.as_ref().map(Self::row_to_stored_workspace).transpose()
+    }
+
+    pub(super) async fn list_workspaces_for_tenant_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+    ) -> Result<Vec<crate::store::StoredWorkspace>, StateError> {
+        let rows = sqlx::query(
+            "SELECT workspace_id, tenant_id, project_id, name, root_path, enforcement_policy, created_at
+             FROM workspaces WHERE tenant_id = ?1 ORDER BY created_at DESC LIMIT 1000",
+        )
+        .bind(tenant_id.as_str())
+        .fetch_all(&self.reader_pool)
+        .await?;
+        rows.iter().map(Self::row_to_stored_workspace).collect()
+    }
+
+    pub(super) async fn list_workspace_files_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        workspace_id: orbit_core::WorkspaceId,
+    ) -> Result<Vec<crate::store::StoredWorkspaceFile>, StateError> {
+        let rows = sqlx::query(
+            "SELECT workspace_id, tenant_id, rel_path, file_version, content_sha256, byte_len,
+                    updated_by_task_id, updated_by_epoch, updated_at
+             FROM workspace_files WHERE tenant_id = ?1 AND workspace_id = ?2
+             ORDER BY rel_path ASC LIMIT 10000",
+        )
+        .bind(tenant_id.as_str())
+        .bind(workspace_id.as_uuid().to_string())
+        .fetch_all(&self.reader_pool)
+        .await?;
+        rows.iter()
+            .map(Self::row_to_stored_workspace_file)
+            .collect()
+    }
+
+    pub(super) async fn record_workspace_read_impl(
+        &self,
+        params: crate::store::RecordWorkspaceReadParams,
+    ) -> Result<(), StateError> {
+        let norm_path = orbit_core::normalize_workspace_rel_path(&params.rel_path)?;
+        let mut tx = self.begin_immediate().await?;
+
+        let ws_exists: Option<String> = sqlx::query_scalar(
+            "SELECT workspace_id FROM workspaces WHERE tenant_id = ?1 AND workspace_id = ?2",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(params.workspace_id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if ws_exists.is_none() {
+            return Err(CoreError::WorkspaceNotFound {
+                workspace_id: params.workspace_id.to_string(),
+            }
+            .into());
+        }
+
+        let task =
+            Self::fetch_task_for_tenant_in_tx(&mut tx, &params.tenant_id, params.task_id).await?;
+        if let Err(err) = task.record.verify_epoch(params.attempt_epoch) {
+            Self::append_workspace_event_tx(
+                &mut tx,
+                &params.tenant_id,
+                task.record.workflow_id,
+                Some(task.record.id),
+                Some(task.record.attempt_epoch),
+                task.execution_mode,
+                EventKind::ZombieEpochRejected,
+                serde_json::json!({
+                    "expected_epoch": task.record.attempt_epoch,
+                    "presented_epoch": params.attempt_epoch,
+                    "op": "record_workspace_read",
+                }),
+                params.now,
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(err.into());
+        }
+
+        let recorded_str = fmt_ts(params.now)?;
+        sqlx::query(
+            "INSERT INTO workspace_read_sets
+                (tenant_id, workspace_id, task_id, attempt_epoch, rel_path, observed_version, observed_sha256, recorded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(task_id, attempt_epoch, rel_path) DO UPDATE SET
+                workspace_id = excluded.workspace_id,
+                observed_version = excluded.observed_version,
+                observed_sha256 = excluded.observed_sha256,
+                recorded_at = excluded.recorded_at",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(params.workspace_id.as_uuid().to_string())
+        .bind(params.task_id.as_uuid().to_string())
+        .bind(params.attempt_epoch.as_u64() as i64)
+        .bind(&norm_path)
+        .bind(params.observed_version as i64)
+        .bind(params.observed_sha256.as_ref().map(|d| d.as_str()))
+        .bind(&recorded_str)
+        .execute(&mut *tx)
+        .await?;
+
+        Self::append_workspace_event_tx(
+            &mut tx,
+            &params.tenant_id,
+            task.record.workflow_id,
+            Some(params.task_id),
+            Some(params.attempt_epoch),
+            task.execution_mode,
+            EventKind::WorkspaceReadRecorded,
+            serde_json::json!({
+                "workspace_id": params.workspace_id.to_string(),
+                "rel_path": norm_path,
+                "observed_version": params.observed_version,
+            }),
+            params.now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn commit_workspace_patch_atomic_impl(
+        &self,
+        params: crate::store::CommitWorkspacePatchParams,
+    ) -> Result<crate::store::CommitWorkspacePatchOutcome, StateError> {
+        let mut normalized_ops = Vec::with_capacity(params.ops.len());
+        for op in params.ops {
+            match op {
+                orbit_core::WorkspacePatchOp::Upsert {
+                    rel_path,
+                    content_sha256,
+                    byte_len,
+                    content_base64,
+                } => {
+                    normalized_ops.push(orbit_core::WorkspacePatchOp::Upsert {
+                        rel_path: orbit_core::normalize_workspace_rel_path(&rel_path)?,
+                        content_sha256,
+                        byte_len,
+                        content_base64,
+                    });
+                }
+                orbit_core::WorkspacePatchOp::Delete { rel_path } => {
+                    normalized_ops.push(orbit_core::WorkspacePatchOp::Delete {
+                        rel_path: orbit_core::normalize_workspace_rel_path(&rel_path)?,
+                    });
+                }
+            }
+        }
+
+        let mut tx = self.begin_immediate().await?;
+
+        let ws_row = sqlx::query(
+            "SELECT workspace_id, tenant_id, project_id, name, root_path, enforcement_policy, created_at
+             FROM workspaces WHERE tenant_id = ?1 AND workspace_id = ?2",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(params.workspace_id.as_uuid().to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| CoreError::WorkspaceNotFound {
+            workspace_id: params.workspace_id.to_string(),
+        })?;
+        let ws = Self::row_to_stored_workspace(&ws_row)?;
+        orbit_core::check_enforcement_tier(ws.enforcement_policy, params.sandbox_enforcement_tier)?;
+
+        let mut task =
+            Self::fetch_task_for_tenant_in_tx(&mut tx, &params.tenant_id, params.task_id).await?;
+        if let Err(err) = task.record.verify_epoch(params.attempt_epoch) {
+            Self::append_workspace_event_tx(
+                &mut tx,
+                &params.tenant_id,
+                task.record.workflow_id,
+                Some(task.record.id),
+                Some(task.record.attempt_epoch),
+                task.execution_mode,
+                EventKind::ZombieEpochRejected,
+                serde_json::json!({
+                    "expected_epoch": task.record.attempt_epoch,
+                    "presented_epoch": params.attempt_epoch,
+                    "op": "commit_workspace_patch",
+                }),
+                params.now,
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(err.into());
+        }
+        if task.record.state == TaskState::Quarantined {
+            return Err(CoreError::TaskQuarantined {
+                task_id: task.record.id,
+                reason: task
+                    .record
+                    .last_transition_reason
+                    .unwrap_or_else(|| "task is quarantined".to_string()),
+            }
+            .into());
+        }
+
+        let read_rows = sqlx::query(
+            "SELECT rel_path, observed_version, observed_sha256
+             FROM workspace_read_sets
+             WHERE tenant_id = ?1 AND workspace_id = ?2 AND task_id = ?3 AND attempt_epoch = ?4",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(params.workspace_id.as_uuid().to_string())
+        .bind(params.task_id.as_uuid().to_string())
+        .bind(params.attempt_epoch.as_u64() as i64)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut read_set = Vec::with_capacity(read_rows.len());
+        for r in read_rows {
+            let observed_sha256 = r
+                .try_get::<Option<String>, _>("observed_sha256")?
+                .map(ContentDigest::new)
+                .transpose()?;
+            read_set.push(orbit_core::WorkspaceReadEntry {
+                rel_path: r.try_get("rel_path")?,
+                observed_version: r.try_get::<i64, _>("observed_version")?.max(0) as u64,
+                observed_sha256,
+            });
+        }
+
+        let file_rows = sqlx::query(
+            "SELECT workspace_id, tenant_id, rel_path, file_version, content_sha256, byte_len,
+                    updated_by_task_id, updated_by_epoch, updated_at
+             FROM workspace_files WHERE tenant_id = ?1 AND workspace_id = ?2",
+        )
+        .bind(params.tenant_id.as_str())
+        .bind(params.workspace_id.as_uuid().to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut stored_files: BTreeMap<String, crate::store::StoredWorkspaceFile> = BTreeMap::new();
+        let mut current_versions: BTreeMap<String, orbit_core::WorkspaceFileVersion> =
+            BTreeMap::new();
+        for r in &file_rows {
+            let sf = Self::row_to_stored_workspace_file(r)?;
+            current_versions.insert(
+                sf.rel_path.clone(),
+                orbit_core::WorkspaceFileVersion {
+                    rel_path: sf.rel_path.clone(),
+                    file_version: sf.file_version,
+                    content_sha256: sf.content_sha256.clone(),
+                    byte_len: sf.byte_len,
+                    updated_by_task_id: sf.updated_by_task_id,
+                    updated_by_epoch: sf.updated_by_epoch,
+                },
+            );
+            stored_files.insert(sf.rel_path.clone(), sf);
+        }
+
+        let key_prefix = format!("workspace:{}:", params.workspace_id);
+        let like_pattern = format!("{key_prefix}%");
+        let lease_rows = sqlx::query(
+            "SELECT resource_key, holder_task_id, attempt_epoch, expires_at
+             FROM leases WHERE resource_key LIKE ?1",
+        )
+        .bind(&like_pattern)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut active_reservation_holders: BTreeMap<String, (TaskId, AttemptEpoch)> =
+            BTreeMap::new();
+        for lr in lease_rows {
+            let exp = parse_ts(&lr.try_get::<String, _>("expires_at")?)?;
+            if exp <= params.now {
+                continue;
+            }
+            let rkey: String = lr.try_get("resource_key")?;
+            if let Some(rel_path) = rkey.strip_prefix(&key_prefix) {
+                let holder_task = TaskId::from_uuid(parse_uuid(lr.try_get("holder_task_id")?)?);
+                let holder_epoch =
+                    AttemptEpoch::new(lr.try_get::<i64, _>("attempt_epoch")?.max(0) as u64);
+                active_reservation_holders
+                    .insert(rel_path.to_string(), (holder_task, holder_epoch));
+            }
+        }
+
+        let created_str = fmt_ts(params.now)?;
+        match orbit_core::validate_storm_commit(
+            &read_set,
+            &normalized_ops,
+            &current_versions,
+            &active_reservation_holders,
+            &params.task_id,
+            params.attempt_epoch,
+        ) {
+            Ok(()) => {
+                let mut updated_files = Vec::new();
+                for op in &normalized_ops {
+                    match op {
+                        orbit_core::WorkspacePatchOp::Upsert {
+                            rel_path,
+                            content_sha256,
+                            byte_len,
+                            ..
+                        } => {
+                            let next_ver = current_versions
+                                .get(rel_path)
+                                .map(|v| v.file_version)
+                                .unwrap_or(0)
+                                .saturating_add(1);
+                            sqlx::query(
+                                "INSERT INTO workspace_files
+                                    (workspace_id, tenant_id, rel_path, file_version, content_sha256,
+                                     byte_len, updated_by_task_id, updated_by_epoch, updated_at)
+                                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                                 ON CONFLICT(workspace_id, rel_path) DO UPDATE SET
+                                    tenant_id = excluded.tenant_id,
+                                    file_version = excluded.file_version,
+                                    content_sha256 = excluded.content_sha256,
+                                    byte_len = excluded.byte_len,
+                                    updated_by_task_id = excluded.updated_by_task_id,
+                                    updated_by_epoch = excluded.updated_by_epoch,
+                                    updated_at = excluded.updated_at",
+                            )
+                            .bind(params.workspace_id.as_uuid().to_string())
+                            .bind(params.tenant_id.as_str())
+                            .bind(rel_path)
+                            .bind(next_ver as i64)
+                            .bind(content_sha256.as_str())
+                            .bind(*byte_len as i64)
+                            .bind(params.task_id.as_uuid().to_string())
+                            .bind(params.attempt_epoch.as_u64() as i64)
+                            .bind(&created_str)
+                            .execute(&mut *tx)
+                            .await?;
+
+                            current_versions.insert(
+                                rel_path.clone(),
+                                orbit_core::WorkspaceFileVersion {
+                                    rel_path: rel_path.clone(),
+                                    file_version: next_ver,
+                                    content_sha256: content_sha256.clone(),
+                                    byte_len: *byte_len,
+                                    updated_by_task_id: Some(params.task_id),
+                                    updated_by_epoch: Some(params.attempt_epoch),
+                                },
+                            );
+                            updated_files.push(crate::store::StoredWorkspaceFile {
+                                workspace_id: params.workspace_id,
+                                tenant_id: params.tenant_id.clone(),
+                                rel_path: rel_path.clone(),
+                                file_version: next_ver,
+                                content_sha256: content_sha256.clone(),
+                                byte_len: *byte_len,
+                                updated_by_task_id: Some(params.task_id),
+                                updated_by_epoch: Some(params.attempt_epoch),
+                                updated_at: params.now,
+                            });
+                        }
+                        orbit_core::WorkspacePatchOp::Delete { rel_path } => {
+                            sqlx::query(
+                                "DELETE FROM workspace_files
+                                 WHERE tenant_id = ?1 AND workspace_id = ?2 AND rel_path = ?3",
+                            )
+                            .bind(params.tenant_id.as_str())
+                            .bind(params.workspace_id.as_uuid().to_string())
+                            .bind(rel_path)
+                            .execute(&mut *tx)
+                            .await?;
+                            current_versions.remove(rel_path);
+                        }
+                    }
+
+                    let res_key = orbit_core::workspace_lease_resource_key(
+                        &params.workspace_id,
+                        op.rel_path(),
+                    );
+                    sqlx::query(
+                        "DELETE FROM leases
+                         WHERE resource_key = ?1 AND holder_task_id = ?2 AND attempt_epoch = ?3",
+                    )
+                    .bind(&res_key)
+                    .bind(params.task_id.as_uuid().to_string())
+                    .bind(params.attempt_epoch.as_u64() as i64)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+
+                sqlx::query(
+                    "INSERT INTO workspace_commits
+                        (commit_id, tenant_id, workspace_id, task_id, attempt_epoch,
+                         base_tree_sha, post_tree_sha, diff_artifact_ref,
+                         sandbox_enforcement_tier, status, conflict_details_json, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'applied', NULL, ?10)",
+                )
+                .bind(params.commit_id.to_string())
+                .bind(params.tenant_id.as_str())
+                .bind(params.workspace_id.as_uuid().to_string())
+                .bind(params.task_id.as_uuid().to_string())
+                .bind(params.attempt_epoch.as_u64() as i64)
+                .bind(params.base_tree_sha.as_deref())
+                .bind(params.post_tree_sha.as_deref())
+                .bind(params.diff_artifact_ref.as_deref())
+                .bind(params.sandbox_enforcement_tier.as_str())
+                .bind(&created_str)
+                .execute(&mut *tx)
+                .await?;
+
+                Self::append_workspace_event_tx(
+                    &mut tx,
+                    &params.tenant_id,
+                    task.record.workflow_id,
+                    Some(params.task_id),
+                    Some(params.attempt_epoch),
+                    task.execution_mode,
+                    EventKind::WorkspaceCommitApplied,
+                    serde_json::json!({
+                        "commit_id": params.commit_id.to_string(),
+                        "workspace_id": params.workspace_id.to_string(),
+                        "ops_count": normalized_ops.len(),
+                        "sandbox_enforcement_tier": params.sandbox_enforcement_tier.as_str(),
+                    }),
+                    params.now,
+                )
+                .await?;
+                tx.commit().await?;
+
+                Ok(crate::store::CommitWorkspacePatchOutcome::Applied {
+                    commit: crate::store::StoredWorkspaceCommit {
+                        commit_id: params.commit_id,
+                        tenant_id: params.tenant_id,
+                        workspace_id: params.workspace_id,
+                        task_id: params.task_id,
+                        attempt_epoch: params.attempt_epoch,
+                        base_tree_sha: params.base_tree_sha,
+                        post_tree_sha: params.post_tree_sha,
+                        diff_artifact_ref: params.diff_artifact_ref,
+                        sandbox_enforcement_tier: params.sandbox_enforcement_tier,
+                        status: "applied".to_string(),
+                        conflict_details: Vec::new(),
+                        created_at: params.now,
+                    },
+                    updated_files,
+                })
+            }
+            Err(conflicts) => {
+                let conflict_json = serde_json::to_string(&conflicts)?;
+                sqlx::query(
+                    "INSERT INTO workspace_commits
+                        (commit_id, tenant_id, workspace_id, task_id, attempt_epoch,
+                         base_tree_sha, post_tree_sha, diff_artifact_ref,
+                         sandbox_enforcement_tier, status, conflict_details_json, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'conflicted', ?10, ?11)",
+                )
+                .bind(params.commit_id.to_string())
+                .bind(params.tenant_id.as_str())
+                .bind(params.workspace_id.as_uuid().to_string())
+                .bind(params.task_id.as_uuid().to_string())
+                .bind(params.attempt_epoch.as_u64() as i64)
+                .bind(params.base_tree_sha.as_deref())
+                .bind(params.post_tree_sha.as_deref())
+                .bind(params.diff_artifact_ref.as_deref())
+                .bind(params.sandbox_enforcement_tier.as_str())
+                .bind(&conflict_json)
+                .bind(&created_str)
+                .execute(&mut *tx)
+                .await?;
+
+                if task.record.state == TaskState::Running {
+                    let prev_state = task.record.state;
+                    let reason = format!(
+                        "workspace {} commit {} conflicted ({} conflicts)",
+                        params.workspace_id,
+                        params.commit_id,
+                        conflicts.len()
+                    );
+                    task.record.transition(
+                        TaskTransitionTrigger::WorkspaceConflicted {
+                            reason: reason.clone(),
+                        },
+                        params.now,
+                    )?;
+                    sqlx::query(
+                        "UPDATE tasks SET status = 'conflicted', updated_at = ?1
+                         WHERE task_id = ?2 AND tenant_id = ?3",
+                    )
+                    .bind(&created_str)
+                    .bind(params.task_id.as_uuid().to_string())
+                    .bind(params.tenant_id.as_str())
+                    .execute(&mut *tx)
+                    .await?;
+                    Self::append_workspace_event_tx(
+                        &mut tx,
+                        &params.tenant_id,
+                        task.record.workflow_id,
+                        Some(params.task_id),
+                        Some(params.attempt_epoch),
+                        task.execution_mode,
+                        EventKind::TaskStateChanged,
+                        serde_json::json!({
+                            "from": prev_state,
+                            "to": TaskState::Conflicted,
+                            "reason": reason,
+                        }),
+                        params.now,
+                    )
+                    .await?;
+                }
+
+                let ttl_secs = params.reservation_ttl_secs.max(1);
+                let expires_at = params.now + TimeDuration::seconds(ttl_secs as i64);
+                let exp_str = fmt_ts(expires_at)?;
+                let mut granted_reservation_keys = Vec::new();
+                let mut seen_targets = std::collections::BTreeSet::new();
+                for op in &normalized_ops {
+                    let path = op.rel_path();
+                    if !seen_targets.insert(path.to_string()) {
+                        continue;
+                    }
+                    if let Some((holder_task, holder_epoch)) = active_reservation_holders.get(path)
+                    {
+                        if (*holder_task, *holder_epoch) != (params.task_id, params.attempt_epoch) {
+                            continue;
+                        }
+                    }
+                    let res_key =
+                        orbit_core::workspace_lease_resource_key(&params.workspace_id, path);
+                    let prev_max_opt: Option<i64> = sqlx::query_scalar(
+                        "SELECT last_fencing_token FROM lease_tokens WHERE resource_key = ?1",
+                    )
+                    .bind(&res_key)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    let new_token =
+                        prev_max_opt.map_or(1u64, |p| (p.max(0) as u64).saturating_add(1));
+                    sqlx::query(
+                        "INSERT INTO lease_tokens (resource_key, last_fencing_token)
+                         VALUES (?1, ?2)
+                         ON CONFLICT(resource_key) DO UPDATE SET
+                            last_fencing_token = excluded.last_fencing_token",
+                    )
+                    .bind(&res_key)
+                    .bind(new_token as i64)
+                    .execute(&mut *tx)
+                    .await?;
+                    sqlx::query(
+                        "INSERT INTO leases
+                            (resource_key, workflow_id, holder_task_id, attempt_epoch, fencing_token, acquired_at, expires_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                         ON CONFLICT(resource_key) DO UPDATE SET
+                            workflow_id = excluded.workflow_id,
+                            holder_task_id = excluded.holder_task_id,
+                            attempt_epoch = excluded.attempt_epoch,
+                            fencing_token = excluded.fencing_token,
+                            acquired_at = excluded.acquired_at,
+                            expires_at = excluded.expires_at",
+                    )
+                    .bind(&res_key)
+                    .bind(task.record.workflow_id.as_uuid().to_string())
+                    .bind(params.task_id.as_uuid().to_string())
+                    .bind(params.attempt_epoch.as_u64() as i64)
+                    .bind(new_token as i64)
+                    .bind(&created_str)
+                    .bind(&exp_str)
+                    .execute(&mut *tx)
+                    .await?;
+
+                    Self::append_workspace_event_tx(
+                        &mut tx,
+                        &params.tenant_id,
+                        task.record.workflow_id,
+                        Some(params.task_id),
+                        Some(params.attempt_epoch),
+                        task.execution_mode,
+                        EventKind::WorkspaceReservationGranted,
+                        serde_json::json!({
+                            "workspace_id": params.workspace_id.to_string(),
+                            "resource_key": res_key,
+                            "fencing_token": new_token,
+                            "expires_at": exp_str,
+                        }),
+                        params.now,
+                    )
+                    .await?;
+                    granted_reservation_keys.push(res_key);
+                }
+
+                let reservation_expires_at =
+                    (!granted_reservation_keys.is_empty()).then_some(expires_at);
+                Self::append_workspace_event_tx(
+                    &mut tx,
+                    &params.tenant_id,
+                    task.record.workflow_id,
+                    Some(params.task_id),
+                    Some(params.attempt_epoch),
+                    task.execution_mode,
+                    EventKind::WorkspaceCommitConflicted,
+                    serde_json::json!({
+                        "commit_id": params.commit_id.to_string(),
+                        "workspace_id": params.workspace_id.to_string(),
+                        "conflicts": conflicts,
+                        "granted_reservation_keys": granted_reservation_keys,
+                    }),
+                    params.now,
+                )
+                .await?;
+                tx.commit().await?;
+
+                let mut relevant_paths = std::collections::BTreeSet::new();
+                for c in &conflicts {
+                    relevant_paths.insert(c.rel_path.clone());
+                }
+                for re in &read_set {
+                    relevant_paths.insert(re.rel_path.clone());
+                }
+                let current_files = relevant_paths
+                    .into_iter()
+                    .filter_map(|p| stored_files.remove(&p))
+                    .collect();
+
+                Ok(crate::store::CommitWorkspacePatchOutcome::Conflicted {
+                    commit: crate::store::StoredWorkspaceCommit {
+                        commit_id: params.commit_id,
+                        tenant_id: params.tenant_id,
+                        workspace_id: params.workspace_id,
+                        task_id: params.task_id,
+                        attempt_epoch: params.attempt_epoch,
+                        base_tree_sha: params.base_tree_sha,
+                        post_tree_sha: params.post_tree_sha,
+                        diff_artifact_ref: params.diff_artifact_ref,
+                        sandbox_enforcement_tier: params.sandbox_enforcement_tier,
+                        status: "conflicted".to_string(),
+                        conflict_details: conflicts.clone(),
+                        created_at: params.now,
+                    },
+                    conflicts,
+                    current_files,
+                    granted_reservation_keys,
+                    reservation_expires_at,
+                })
+            }
+        }
+    }
+
+    pub(super) async fn quarantine_task_atomic_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError> {
+        let mut tx = self.begin_immediate().await?;
+        let mut task = Self::fetch_task_for_tenant_in_tx(&mut tx, tenant_id, task_id).await?;
+        let prev_state = task.record.state;
+        task.record.transition(
+            TaskTransitionTrigger::Quarantined {
+                reason: reason.to_string(),
+            },
+            now,
+        )?;
+        let now_str = fmt_ts(now)?;
+        sqlx::query(
+            "UPDATE tasks SET status = 'quarantined', updated_at = ?1
+             WHERE task_id = ?2 AND tenant_id = ?3",
+        )
+        .bind(&now_str)
+        .bind(task_id.as_uuid().to_string())
+        .bind(tenant_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "DELETE FROM leases WHERE holder_task_id = ?1 AND resource_key LIKE 'workspace:%'",
+        )
+        .bind(task_id.as_uuid().to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        Self::append_workspace_event_tx(
+            &mut tx,
+            tenant_id,
+            task.record.workflow_id,
+            Some(task_id),
+            Some(task.record.attempt_epoch),
+            task.execution_mode,
+            EventKind::TaskQuarantined,
+            serde_json::json!({
+                "from": prev_state,
+                "reason": reason,
+            }),
+            now,
+        )
+        .await?;
+        Self::append_workspace_event_tx(
+            &mut tx,
+            tenant_id,
+            task.record.workflow_id,
+            Some(task_id),
+            Some(task.record.attempt_epoch),
+            task.execution_mode,
+            EventKind::TaskStateChanged,
+            serde_json::json!({
+                "from": prev_state,
+                "to": TaskState::Quarantined,
+                "reason": reason,
+            }),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(task)
+    }
+
+    pub(super) async fn clear_task_quarantine_atomic_impl(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        now: OffsetDateTime,
+    ) -> Result<StoredTask, StateError> {
+        let mut tx = self.begin_immediate().await?;
+        let mut task = Self::fetch_task_for_tenant_in_tx(&mut tx, tenant_id, task_id).await?;
+        if task.record.state != TaskState::Quarantined {
+            return Err(CoreError::InvalidTransition {
+                from: task.record.state,
+                to: TaskState::Queued,
+                reason: "clear_task_quarantine requires task to be QUARANTINED".to_string(),
+            }
+            .into());
+        }
+        let prev_state = task.record.state;
+        task.record
+            .transition(TaskTransitionTrigger::QuarantineCleared, now)?;
+        let now_str = fmt_ts(now)?;
+        sqlx::query(
+            "UPDATE tasks
+             SET status = 'queued', updated_at = ?1, queued_at = COALESCE(queued_at, ?1)
+             WHERE task_id = ?2 AND tenant_id = ?3",
+        )
+        .bind(&now_str)
+        .bind(task_id.as_uuid().to_string())
+        .bind(tenant_id.as_str())
+        .execute(&mut *tx)
+        .await?;
+
+        Self::append_workspace_event_tx(
+            &mut tx,
+            tenant_id,
+            task.record.workflow_id,
+            Some(task_id),
+            Some(task.record.attempt_epoch),
+            task.execution_mode,
+            EventKind::TaskQuarantineCleared,
+            serde_json::json!({
+                "from": prev_state,
+                "to": TaskState::Queued,
+            }),
+            now,
+        )
+        .await?;
+        Self::append_workspace_event_tx(
+            &mut tx,
+            tenant_id,
+            task.record.workflow_id,
+            Some(task_id),
+            Some(task.record.attempt_epoch),
+            task.execution_mode,
+            EventKind::TaskStateChanged,
+            serde_json::json!({
+                "from": prev_state,
+                "to": TaskState::Queued,
+                "reason": "quarantine_cleared",
+            }),
+            now,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(task)
+    }
 }

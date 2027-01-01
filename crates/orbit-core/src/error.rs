@@ -531,6 +531,79 @@ pub enum CoreError {
     /// Invalid input or cryptographic authentication failure.
     #[error("invalid input: {reason}")]
     InvalidInput { reason: String },
+
+    /// Referenced coordinated workspace does not exist.
+    #[error("workspace '{workspace_id}' not found")]
+    WorkspaceNotFound { workspace_id: String },
+
+    /// Optimistic workspace commit conflicted with concurrent file versions or active leases.
+    #[error("workspace '{workspace_id}' conflict: {reason}")]
+    WorkspaceConflicted {
+        workspace_id: String,
+        reason: String,
+    },
+
+    /// Workspace-relative path failed canonicalization or safety checks.
+    #[error("invalid workspace path '{path}': {reason}")]
+    WorkspacePathInvalid { path: String, reason: String },
+
+    /// Strict OS-enforced workspace isolation policy rejected an unenforced sandbox tier.
+    #[error("workspace enforcement required: {reason}")]
+    WorkspaceEnforcementRequired { reason: String },
+
+    /// Detected direct or out-of-band modification bypassing workspace coordination.
+    #[error("workspace '{workspace_id}' bypass detected: {reason}")]
+    WorkspaceBypassDetected {
+        workspace_id: String,
+        reason: String,
+    },
+
+    /// Task is quarantined and cannot proceed until explicitly cleared.
+    #[error("task {task_id} is quarantined: {reason}")]
+    TaskQuarantined {
+        task_id: crate::ids::TaskId,
+        reason: String,
+    },
+
+    /// Referenced signed run receipt does not exist.
+    #[error("receipt '{receipt_id}' not found")]
+    ReceiptNotFound { receipt_id: String },
+
+    /// Signer failed to sign a run receipt payload.
+    #[error("receipt signing failed: {reason}")]
+    ReceiptSigningFailed { reason: String },
+
+    /// Offline or online receipt verification failed.
+    #[error("receipt verification failed: {reason}")]
+    ReceiptVerificationFailed { reason: String },
+
+    /// Referenced receipt signing key ID does not exist in the keyring.
+    #[error("signing key '{kid}' not found")]
+    SigningKeyNotFound { kid: String },
+
+    /// Signing key has been revoked and cannot sign or satisfy strict verification.
+    #[error("signing key '{kid}' is revoked: {reason}")]
+    SigningKeyRevoked { kid: String, reason: String },
+
+    /// Full recovery refused because irreversible or OUTCOME_UNKNOWN external effects exist.
+    #[error("recovery blocked by irreversible external effect(s): {reason}")]
+    RecoveryIrreversibleBlocked { reason: String },
+
+    /// Selective revert conflicted with subsequent commits by sibling tasks.
+    #[error("recovery dependency conflict: {reason}")]
+    RecoveryDependencyConflict { reason: String },
+
+    /// Required pre-image or base snapshot blob is missing from ArtifactStore.
+    #[error("recovery snapshot missing for '{rel_path}': {reason}")]
+    RecoverySnapshotMissing { rel_path: String, reason: String },
+
+    /// No deterministic compensator contract is registered for a CompensatableSaga tool.
+    #[error("saga compensator missing for tool '{tool_id}'")]
+    SagaCompensatorMissing { tool_id: String },
+
+    /// Replay workspace base tree SHA does not match the recorded commit/receipt base.
+    #[error("replay workspace base mismatch: expected {expected}, actual {actual}")]
+    ReplayWorkspaceBaseMismatch { expected: String, actual: String },
 }
 
 impl CoreError {
@@ -641,6 +714,22 @@ impl CoreError {
             Self::ProjectHasActiveTasks { .. } => "PROJECT_HAS_ACTIVE_TASKS",
             Self::AllProvidersExhausted { .. } => "ALL_PROVIDERS_EXHAUSTED",
             Self::InvalidInput { .. } => "INVALID_INPUT",
+            Self::WorkspaceNotFound { .. } => "WORKSPACE_NOT_FOUND",
+            Self::WorkspaceConflicted { .. } => "WORKSPACE_CONFLICTED",
+            Self::WorkspacePathInvalid { .. } => "WORKSPACE_PATH_INVALID",
+            Self::WorkspaceEnforcementRequired { .. } => "WORKSPACE_ENFORCEMENT_REQUIRED",
+            Self::WorkspaceBypassDetected { .. } => "WORKSPACE_BYPASS_DETECTED",
+            Self::TaskQuarantined { .. } => "TASK_QUARANTINED",
+            Self::ReceiptNotFound { .. } => "RECEIPT_NOT_FOUND",
+            Self::ReceiptSigningFailed { .. } => "RECEIPT_SIGNING_FAILED",
+            Self::ReceiptVerificationFailed { .. } => "RECEIPT_VERIFICATION_FAILED",
+            Self::SigningKeyNotFound { .. } => "SIGNING_KEY_NOT_FOUND",
+            Self::SigningKeyRevoked { .. } => "SIGNING_KEY_REVOKED",
+            Self::RecoveryIrreversibleBlocked { .. } => "RECOVERY_IRREVERSIBLE_BLOCKED",
+            Self::RecoveryDependencyConflict { .. } => "RECOVERY_DEPENDENCY_CONFLICT",
+            Self::RecoverySnapshotMissing { .. } => "RECOVERY_SNAPSHOT_MISSING",
+            Self::SagaCompensatorMissing { .. } => "SAGA_COMPENSATOR_MISSING",
+            Self::ReplayWorkspaceBaseMismatch { .. } => "REPLAY_WORKSPACE_BASE_MISMATCH",
         }
     }
 
@@ -657,6 +746,7 @@ impl CoreError {
                 | Self::LeaseRequired { .. }
                 | Self::LeaseHeld { .. }
                 | Self::MailboxRateLimited { .. }
+                | Self::WorkspaceConflicted { .. }
         )
     }
 }

@@ -6,6 +6,7 @@ import { AppShell } from "./components/AppShell";
 import OverviewPage from "./pages/OverviewPage";
 
 const WorkflowsPage = lazy(() => import("./pages/WorkflowsPage"));
+const WorkspacesPage = lazy(() => import("./pages/WorkspacesPage"));
 const TaskDetailPage = lazy(() => import("./pages/TaskDetailPage"));
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
 const ProvidersPage = lazy(() => import("./pages/ProvidersPage"));
@@ -45,6 +46,14 @@ export function App() {
                   element={
                     <Suspense fallback={<PageLoader />}>
                       <WorkflowsPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/workspaces"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <WorkspacesPage />
                     </Suspense>
                   }
                 />

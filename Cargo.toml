@@ -12,6 +12,7 @@ members = [
     "crates/orbit-sandbox",
     "crates/orbit-cli",
     "crates/orbit-keygen",
+    "crates/orbit-signer",
     "crates/orbitd",
 ]
 

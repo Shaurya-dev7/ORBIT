@@ -1195,3 +1195,56 @@ class TaskContext:
             gateway_url=gateway_url,
         )
         return dict(resp.json()["bundle"])
+
+    def workspace_read(
+        self,
+        workspace_id: UUID | str,
+        rel_path: str,
+        *,
+        gateway_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Reads a tracked workspace file through the kernel boundary with task epoch fencing."""
+        resp = self._gateway_request(
+            "POST",
+            f"/v1/workspaces/{workspace_id}/read",
+            json_body={
+                "rel_path": rel_path,
+                "attempt_epoch": self.attempt_epoch,
+            },
+            gateway_url=gateway_url,
+        )
+        return dict(resp.json())
+
+    def workspace_commit(
+        self,
+        workspace_id: UUID | str,
+        ops: list[dict[str, Any]],
+        *,
+        sandbox_enforcement_tier: str = "unenforced_dev",
+        base_tree_sha: str | None = None,
+        post_tree_sha: str | None = None,
+        diff_text: str | None = None,
+        reservation_ttl_secs: int | None = 15,
+        gateway_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Commits workspace patch operations through STORM OCC with this task's fencing epoch."""
+        payload: dict[str, Any] = {
+            "attempt_epoch": self.attempt_epoch,
+            "sandbox_enforcement_tier": sandbox_enforcement_tier,
+            "ops": ops,
+        }
+        if base_tree_sha is not None:
+            payload["base_tree_sha"] = base_tree_sha
+        if post_tree_sha is not None:
+            payload["post_tree_sha"] = post_tree_sha
+        if diff_text is not None:
+            payload["diff_text"] = diff_text
+        if reservation_ttl_secs is not None:
+            payload["reservation_ttl_secs"] = reservation_ttl_secs
+        resp = self._gateway_request(
+            "POST",
+            f"/v1/workspaces/{workspace_id}/commit",
+            json_body=payload,
+            gateway_url=gateway_url,
+        )
+        return dict(resp.json())

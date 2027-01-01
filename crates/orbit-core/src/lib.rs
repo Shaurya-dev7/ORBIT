@@ -31,6 +31,8 @@ pub mod provenance;
 pub mod provider;
 pub mod provider_health;
 pub mod quarantine;
+pub mod receipt;
+pub mod recovery;
 pub mod responses;
 pub mod routing;
 pub mod sandbox;
@@ -41,6 +43,7 @@ pub mod tool;
 pub mod tool_ops;
 pub mod verification;
 pub mod watchdog;
+pub mod workspace_coord;
 
 pub use admin::{
     build_offline_keygen_commands, classify_vps_vitals, compute_admin_audit_hash,
@@ -145,8 +148,8 @@ pub use hybrid_search::{
 };
 pub use ids::{
     AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GoalId,
-    GrantId, IdempotencyKey, MessageId, PlanId, ReservationId, StepKey, TaskId, ToolId,
-    VerificationId, WorkflowId, MAX_KEY_LEN,
+    GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId, ReservationId, StepKey,
+    TaskId, ToolId, VerificationId, WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,
@@ -186,6 +189,21 @@ pub use provider_health::{
 };
 pub use quarantine::{
     validate_quarantined_output, validate_quarantined_schema, QuarantinedExtractPolicy,
+};
+pub use receipt::{
+    build_dsse_pae, canonical_json_bytes, canonicalize_json_rfc8785,
+    compute_tool_calls_merkle_root, decode_receipt_payload_unverified, hex_encode_lower,
+    verify_receipt_offline, wrap_signed_receipt, ActionOutcomeRecord, EffectReversibilityClass,
+    ReceiptVerificationResult, ReceiptVerificationStatus, RunReceiptPayload,
+    RunReceiptUnsignedInput, SignedRunReceipt, SignerTrustTier, SigningKeyRecord, SigningKeyStatus,
+    ToolCallProofEntry, WorkerIdentityBinding, WorkspaceProof, RECEIPT_DSSE_DOMAIN,
+    RECEIPT_PAYLOAD_TYPE, RECEIPT_SCHEMA_VERSION,
+};
+pub use recovery::{
+    classify_fork_effect_skip, plan_selective_workspace_revert, validate_replay_workspace_base,
+    FileRevertAction, HonestReplayMode, IrreversibleEffectNotice, RecoveryPlanStatus,
+    RecoveryPreview, RecoveryScope, RegisteredCompensatorContract, SagaCompensationPlanStep,
+    SelectiveRevertPlanInput, WorkspaceCommitFileDelta,
 };
 pub use responses::{
     chat_response_to_responses_body, chat_sse_chunk_to_responses_sse_frames,
@@ -248,4 +266,10 @@ pub use watchdog::{
     trigram_jaccard_similarity, CallFingerprint, LoopIntervention, SelfHealingConfig,
     SpiralPattern, TaskWatchdogState, TrajectoryObservation, UsageSource, WatchdogConfig,
     WatchdogOperationKind, WatchdogVerdict,
+};
+pub use workspace_coord::{
+    check_enforcement_tier, normalize_workspace_rel_path, validate_storm_commit,
+    workspace_lease_resource_key, ConflictKind, SandboxEnforcementTier, WorkspaceConflictDetail,
+    WorkspaceEnforcementPolicy, WorkspaceFileVersion, WorkspaceId, WorkspacePatchOp,
+    WorkspaceReadEntry, DEFAULT_WORKSPACE_RESERVATION_TTL_SECS,
 };

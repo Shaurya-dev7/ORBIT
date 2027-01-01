@@ -106,6 +106,16 @@ define_uuid_id!(
     GoalId
 );
 
+define_uuid_id!(
+    /// Identifier of an immutable signed Run Receipt (`orbit.receipt.v1`).
+    ReceiptId
+);
+
+define_uuid_id!(
+    /// Identifier of an audited scoped recovery execution (`recovery_executions`).
+    RecoveryId
+);
+
 /// Monotonic fencing epoch assigned to each task execution attempt (`attempt_epoch`).
 ///
 /// Tasks start at `AttemptEpoch::ZERO` (`0`) upon admission (`Created -> Queued`)

@@ -69,7 +69,10 @@ mod gateway;
 mod goals;
 mod mcp;
 mod ops;
+mod receipts;
+mod recovery;
 mod tasks;
+mod workspaces;
 
 pub use admin::*;
 pub use cloud::*;
@@ -78,7 +81,10 @@ pub use gateway::*;
 pub use goals::*;
 pub use mcp::*;
 pub use ops::*;
+pub use receipts::*;
+pub use recovery::*;
 pub use tasks::*;
+pub use workspaces::*;
 
 /// Shared application state for `orbit-api`.
 #[derive(Clone)]
@@ -230,7 +236,11 @@ impl ApiError {
                     | CoreError::LicenseBindingMismatch { .. }
                     | CoreError::LicenseVersionExceeded { .. }
                     | CoreError::LicenseExpired { .. }
-                    | CoreError::ProjectScopeMismatch { .. } => StatusCode::FORBIDDEN,
+                    | CoreError::ProjectScopeMismatch { .. }
+                    | CoreError::WorkspaceEnforcementRequired { .. }
+                    | CoreError::WorkspaceBypassDetected { .. }
+                    | CoreError::TaskQuarantined { .. }
+                    | CoreError::SigningKeyRevoked { .. } => StatusCode::FORBIDDEN,
                     CoreError::Unauthenticated { .. } | CoreError::ApiKeyInvalid { .. } => {
                         StatusCode::UNAUTHORIZED
                     }
@@ -256,7 +266,11 @@ impl ApiError {
                     | CoreError::PlanInvalidState { .. }
                     | CoreError::ProviderKeyNameConflict { .. }
                     | CoreError::ProjectSlugConflict { .. }
-                    | CoreError::ProjectHasActiveTasks { .. } => StatusCode::CONFLICT,
+                    | CoreError::ProjectHasActiveTasks { .. }
+                    | CoreError::WorkspaceConflicted { .. }
+                    | CoreError::RecoveryIrreversibleBlocked { .. }
+                    | CoreError::RecoveryDependencyConflict { .. }
+                    | CoreError::ReplayWorkspaceBaseMismatch { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
@@ -268,7 +282,11 @@ impl ApiError {
                     | CoreError::VerificationNotFound { .. }
                     | CoreError::TenantNotFound { .. }
                     | CoreError::ProviderKeyNotFound { .. }
-                    | CoreError::ProjectNotFound { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::ProjectNotFound { .. }
+                    | CoreError::WorkspaceNotFound { .. }
+                    | CoreError::ReceiptNotFound { .. }
+                    | CoreError::SigningKeyNotFound { .. }
+                    | CoreError::RecoverySnapshotMissing { .. } => StatusCode::NOT_FOUND,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }
@@ -281,7 +299,8 @@ impl ApiError {
                     CoreError::TransientStore { .. }
                     | CoreError::SandboxUnavailable { .. }
                     | CoreError::VaultMasterKeyMissing => StatusCode::SERVICE_UNAVAILABLE,
-                    CoreError::AllProvidersExhausted { .. } => StatusCode::BAD_GATEWAY,
+                    CoreError::AllProvidersExhausted { .. }
+                    | CoreError::ReceiptSigningFailed { .. } => StatusCode::BAD_GATEWAY,
                     CoreError::ToolTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
                     CoreError::EpochOverflow { .. }
                     | CoreError::BudgetOverflow { .. }
@@ -306,9 +325,11 @@ impl ApiError {
                             ),
                         };
                     }
-                    CoreError::InvalidInput { .. } | CoreError::ProviderKeyLimitReached { .. } => {
-                        StatusCode::BAD_REQUEST
-                    }
+                    CoreError::InvalidInput { .. }
+                    | CoreError::ProviderKeyLimitReached { .. }
+                    | CoreError::WorkspacePathInvalid { .. }
+                    | CoreError::ReceiptVerificationFailed { .. }
+                    | CoreError::SagaCompensatorMissing { .. } => StatusCode::BAD_REQUEST,
                 };
                 Self {
                     status,

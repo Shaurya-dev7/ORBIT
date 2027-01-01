@@ -857,3 +857,176 @@ export interface DeclassifyProvenanceResponse {
   sink_tool_name: string;
   declassified: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Feature 1 (F1.1–F1.3): Workspaces, Signed Run Receipts & Scoped Recovery
+// ---------------------------------------------------------------------------
+
+export type WorkspaceEnforcementPolicy =
+  | "strict_os_enforced"
+  | "allow_dev_fallback";
+
+export interface WorkspaceDto {
+  workspace_id: string;
+  tenant_id?: string;
+  project_id?: string | null;
+  name: string;
+  root_path: string;
+  enforcement_policy: WorkspaceEnforcementPolicy | string;
+  created_at?: string;
+}
+
+export interface WorkspaceFileDto {
+  workspace_id: string;
+  rel_path: string;
+  file_version: number;
+  content_sha256: string;
+  byte_len?: number;
+  updated_by_task_id?: string | null;
+  updated_at?: string;
+}
+
+export interface WorkspaceLeaseDto {
+  resource_key: string;
+  holder_task_id: string;
+  attempt_epoch: number;
+  fencing_token?: number;
+  expires_at: string;
+}
+
+export interface ListWorkspacesResponse {
+  workspaces: WorkspaceDto[];
+}
+
+export interface ListWorkspaceFilesResponse {
+  files: WorkspaceFileDto[];
+}
+
+export interface ListWorkspaceLeasesResponse {
+  leases: WorkspaceLeaseDto[];
+}
+
+export interface WorkspaceReadResponse {
+  workspace_id: string;
+  rel_path: string;
+  file_version: number;
+  content_sha256?: string | null;
+  content_base64?: string | null;
+  exists?: boolean;
+}
+
+export interface WorkspaceCommitResponse {
+  workspace_id: string;
+  commit_id?: string;
+  task_id: string;
+  attempt_epoch: number;
+  status: string;
+  committed_files?: WorkspaceFileDto[];
+  conflicts?: Array<Record<string, unknown>>;
+  base_tree_sha?: string | null;
+  post_tree_sha?: string | null;
+}
+
+export interface RunReceiptEnvelope {
+  schema_version: string;
+  signer_kid: string;
+  signer_seq: number;
+  signature_hex: string;
+  payload: Record<string, unknown>;
+}
+
+export interface RunReceiptVerificationResult {
+  valid: boolean;
+  status: string;
+  detail: string;
+  signer_kid?: string | null;
+  signer_trust_tier?: string | null;
+}
+
+export interface VerifyReceiptResponse {
+  receipt_id?: string | null;
+  result: RunReceiptVerificationResult;
+}
+
+export interface SigningKeyRecord {
+  kid: string;
+  signer_trust_tier: string;
+  status: string;
+  public_key_hex: string;
+  created_at?: string;
+  revoked_at?: string | null;
+  revocation_reason?: string | null;
+}
+
+export interface ReceiptKeyringResponse {
+  keys: SigningKeyRecord[];
+}
+
+export type RecoveryScope = "full" | "local_workspace_only";
+
+export interface RecoveryPreview {
+  target_task_id: string;
+  workspace_id: string;
+  scope: RecoveryScope | string;
+  status: string;
+  file_actions: Array<Record<string, unknown>>;
+  saga_compensations: Array<Record<string, unknown>>;
+  irreversible_effects: Array<Record<string, unknown>>;
+}
+
+export interface RecoveryPreviewResponse {
+  preview: RecoveryPreview;
+}
+
+export interface ExecuteRecoveryResponse {
+  recovery_id: string;
+  workspace_id: string;
+  target_task_id: string;
+  status: string;
+  reverted_files: Array<Record<string, unknown>>;
+  skipped_dependency_conflicts: Array<Record<string, unknown>>;
+  compensated_sagas: Array<Record<string, unknown>>;
+  untouched_irreversible_effects: Array<Record<string, unknown>>;
+  badges: string[];
+}
+
+export type HonestReplayMode =
+  | "forensic_inspect"
+  | "recorded_replay"
+  | "hybrid_fork";
+
+export interface HonestReplayResponse {
+  mode: HonestReplayMode | string;
+  source_task_id: string;
+  forked_task_id?: string | null;
+  base_tree_sha?: string | null;
+  receipt_summary?: Record<string, unknown> | null;
+  replayed_steps: string[];
+  skipped_committed_effects: Array<Record<string, unknown>>;
+  zero_external_io: boolean;
+}
+
+export interface SagaCompensatorDto {
+  tool_id: string;
+  compensator_tool_id: string;
+  arg_mapping_json: Record<string, unknown>;
+  reversibility_class: string;
+}
+
+export interface RecoveryExecutionDto {
+  recovery_id: string;
+  workspace_id: string;
+  target_task_id: string;
+  recovery_scope: string;
+  status: string;
+  reverted_files: Array<Record<string, unknown>>;
+  skipped_conflicts: Array<Record<string, unknown>>;
+  compensated_sagas: Array<Record<string, unknown>>;
+  untouched_irreversible: Array<Record<string, unknown>>;
+  actor: string;
+  created_at?: string;
+}
+
+export interface ListRecoveryExecutionsResponse {
+  executions: RecoveryExecutionDto[];
+}

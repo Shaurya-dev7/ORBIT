@@ -87,15 +87,26 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Replay a recorded execution in zero-network or hybrid-fork mode.
+    /// Replay a recorded execution in zero-network or hybrid-fork mode (or `orbit replay honest <task_id>`).
     Replay {
-        task_id: Uuid,
+        /// Task UUID, or literal `honest` for F1.3 honest 3-mode replay.
+        target: String,
+        /// Task UUID when using `orbit replay honest <task_id>`.
+        honest_task_id: Option<Uuid>,
         #[arg(long, value_enum, default_value_t = ReplayModeArg::Recorded)]
         mode: ReplayModeArg,
         #[arg(long = "fork-after")]
         fork_after: Option<String>,
+        #[arg(long = "fork-after-step")]
+        fork_after_step: Option<String>,
+        #[arg(long)]
+        workspace: Option<Uuid>,
+        #[arg(long = "expected-base-tree-sha")]
+        expected_base_tree_sha: Option<String>,
         #[arg(long)]
         wait: bool,
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect and manage registered external tools.
     Tools {
@@ -221,6 +232,26 @@ enum Commands {
         #[arg(long)]
         list: bool,
     },
+    /// Inspect and verify signed Run Receipts (`orbit.receipt.v1`).
+    Receipts {
+        #[command(subcommand)]
+        action: ReceiptsAction,
+    },
+    /// Manage receipt signing keys and export public keyrings.
+    Keys {
+        #[command(subcommand)]
+        action: KeysAction,
+    },
+    /// Inspect isolated workspaces, versioned files, and active leases.
+    Workspaces {
+        #[command(subcommand)]
+        action: WorkspacesAction,
+    },
+    /// Preview and execute scoped CoW recovery (Lancet file revert + LIFO Saga compensators).
+    Recover {
+        #[command(subcommand)]
+        action: RecoverAction,
+    },
     /// Offline commercial license verification (zero network calls).
     License {
         #[command(subcommand)]
@@ -233,6 +264,53 @@ enum Commands {
         /// List available offline guide topics.
         #[arg(long)]
         list: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ReceiptsAction {
+    /// Inspect a signed run receipt by receipt_id or task_id.
+    Inspect {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a signed run receipt (works 100% offline with a JSON file + `--keyring`).
+    Verify {
+        target: String,
+        #[arg(long)]
+        keyring: Option<PathBuf>,
+        #[arg(long)]
+        strict_revoked: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeysAction {
+    /// List public receipt signing keys.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export the public receipt signing keyring JSON for offline verification.
+    Export {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Rotate the active receipt signing key.
+    Rotate {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a receipt signing key by kid.
+    Revoke {
+        kid: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -548,10 +626,76 @@ enum ToolsAction {
     },
 }
 
+#[derive(Subcommand)]
+enum WorkspacesAction {
+    /// List registered workspaces.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List tracked versioned files in a workspace.
+    Files {
+        workspace_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List active workspace leases and contention state.
+    Leases {
+        workspace_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum RecoveryScopeArg {
+    Full,
+    #[value(name = "local_workspace_only")]
+    LocalWorkspaceOnly,
+}
+
+#[derive(Subcommand)]
+enum RecoverAction {
+    /// Preview a scoped CoW recovery plan without mutating files or external systems.
+    Preview {
+        workspace_id: Uuid,
+        #[arg(long)]
+        task: Uuid,
+        #[arg(long, value_enum, default_value_t = RecoveryScopeArg::Full)]
+        scope: RecoveryScopeArg,
+        #[arg(long = "ack-irreversible")]
+        ack_irreversible: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Execute a scoped CoW revert (fails closed on irreversible effects or sibling conflicts).
+    Revert {
+        workspace_id: Uuid,
+        #[arg(long)]
+        task: Uuid,
+        #[arg(long, value_enum, default_value_t = RecoveryScopeArg::Full)]
+        scope: RecoveryScopeArg,
+        #[arg(long = "ack-irreversible")]
+        ack_irreversible: bool,
+        #[arg(long = "skip-conflicts")]
+        skip_conflicts: bool,
+        #[arg(long = "run-sagas")]
+        run_sagas: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum ReplayModeArg {
     Recorded,
     Hybrid,
+    #[value(name = "forensic_inspect")]
+    ForensicInspect,
+    #[value(name = "recorded_replay")]
+    RecordedReplay,
+    #[value(name = "hybrid_fork")]
+    HybridFork,
 }
 
 #[derive(Subcommand)]
@@ -566,6 +710,20 @@ enum TasksAction {
     List {
         #[arg(long)]
         status: Option<String>,
+    },
+    /// Quarantine a task to block downstream commits and DAG edges.
+    Quarantine {
+        task_id: Uuid,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Release a quarantined task after operator review.
+    ReleaseQuarantine {
+        task_id: Uuid,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -697,6 +855,56 @@ async fn run() -> anyhow::Result<()> {
                     }
                 }
             }
+            TasksAction::Quarantine {
+                task_id,
+                reason,
+                json,
+            } => {
+                let http = reqwest::Client::new();
+                let url = format!(
+                    "{}/v1/tasks/{task_id}/quarantine",
+                    cli.url.trim_end_matches('/')
+                );
+                let mut req = http
+                    .post(&url)
+                    .json(&serde_json::json!({ "reason": reason }));
+                if let Some(ref k) = cli.api_key {
+                    req = req.header("authorization", format!("Bearer {k}"));
+                }
+                let resp = req.send().await?;
+                let status = resp.status();
+                let body: serde_json::Value = resp.json().await?;
+                if !status.is_success() {
+                    anyhow::bail!("quarantine failed ({status}): {body}");
+                }
+                if json || cli.json {
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                } else {
+                    println!("Task {task_id} -> QUARANTINED ({reason})");
+                }
+            }
+            TasksAction::ReleaseQuarantine { task_id, json } => {
+                let http = reqwest::Client::new();
+                let url = format!(
+                    "{}/v1/tasks/{task_id}/quarantine/clear",
+                    cli.url.trim_end_matches('/')
+                );
+                let mut req = http.post(&url).json(&serde_json::json!({}));
+                if let Some(ref k) = cli.api_key {
+                    req = req.header("authorization", format!("Bearer {k}"));
+                }
+                let resp = req.send().await?;
+                let status = resp.status();
+                let body: serde_json::Value = resp.json().await?;
+                if !status.is_success() {
+                    anyhow::bail!("release-quarantine failed ({status}): {body}");
+                }
+                if json || cli.json {
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                } else {
+                    println!("Task {task_id} -> QUARANTINE RELEASED");
+                }
+            }
         },
         Commands::Trace { task_id } => {
             let exec = client.get_execution(task_id).await?;
@@ -779,14 +987,88 @@ async fn run() -> anyhow::Result<()> {
             }
         }
         Commands::Replay {
-            task_id,
+            target,
+            honest_task_id,
             mode,
             fork_after,
+            fork_after_step,
+            workspace,
+            expected_base_tree_sha,
             wait,
+            json,
         } => {
+            if target.eq_ignore_ascii_case("honest") {
+                let tid = honest_task_id.ok_or_else(|| {
+                    anyhow::anyhow!("usage: orbit replay honest <task_id> --mode <forensic_inspect|recorded_replay|hybrid_fork>")
+                })?;
+                let mode_str = match mode {
+                    ReplayModeArg::ForensicInspect => "forensic_inspect",
+                    ReplayModeArg::Recorded | ReplayModeArg::RecordedReplay => "recorded_replay",
+                    ReplayModeArg::Hybrid | ReplayModeArg::HybridFork => "hybrid_fork",
+                };
+                let http = reqwest::Client::new();
+                let url = format!(
+                    "{}/v1/tasks/{tid}/replay/honest",
+                    cli.url.trim_end_matches('/')
+                );
+                let mut payload = serde_json::json!({ "mode": mode_str });
+                if let Some(ws) = workspace {
+                    payload["workspace_id"] = serde_json::json!(ws);
+                }
+                if let Some(step) = fork_after_step.or(fork_after) {
+                    payload["fork_after_step"] = serde_json::json!(step);
+                }
+                if let Some(sha) = expected_base_tree_sha {
+                    payload["expected_base_tree_sha"] = serde_json::json!(sha);
+                }
+                let mut req = http.post(&url).json(&payload);
+                if let Some(ref k) = cli.api_key {
+                    req = req.header("authorization", format!("Bearer {k}"));
+                }
+                let resp = req.send().await?;
+                let status = resp.status();
+                let body: serde_json::Value = resp.json().await?;
+                if !status.is_success() {
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    }
+                    anyhow::bail!("honest replay failed ({status}): {body}");
+                }
+                if json || cli.json {
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                } else {
+                    println!(
+                        "Honest replay mode={} source={} forked={} zero_external_io={}",
+                        body["mode"].as_str().unwrap_or(mode_str),
+                        tid,
+                        body["forked_task_id"].as_str().unwrap_or("-"),
+                        body["zero_external_io"].as_bool().unwrap_or(false)
+                    );
+                    if let Some(steps) = body["replayed_steps"].as_array() {
+                        println!("  Replayed steps: {}", steps.len());
+                    }
+                    if let Some(skipped) = body["skipped_committed_effects"].as_array() {
+                        if !skipped.is_empty() {
+                            println!(
+                                "  Skipped committed effects (ALREADY_COMMITTED_SKIPPED): {}",
+                                skipped.len()
+                            );
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            let task_id = Uuid::parse_str(&target).map_err(|_| {
+                anyhow::anyhow!("invalid task_id '{target}' (expected UUID or 'honest')")
+            })?;
             let exec_mode = match mode {
-                ReplayModeArg::Recorded => ExecutionMode::RecordedReplay,
-                ReplayModeArg::Hybrid => ExecutionMode::HybridFork,
+                ReplayModeArg::Recorded | ReplayModeArg::RecordedReplay => {
+                    ExecutionMode::RecordedReplay
+                }
+                ReplayModeArg::Hybrid | ReplayModeArg::HybridFork => ExecutionMode::HybridFork,
+                ReplayModeArg::ForensicInspect => {
+                    anyhow::bail!("use `orbit replay honest <task_id> --mode forensic_inspect`")
+                }
             };
             let res = client
                 .replay_execution(task_id, exec_mode, fork_after)
@@ -806,7 +1088,7 @@ async fn run() -> anyhow::Result<()> {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     final_task = client.get_task(replay_uuid).await?;
                 }
-                if cli.json {
+                if json || cli.json {
                     println!("{}", serde_json::to_string_pretty(&final_task)?);
                 } else {
                     println!(
@@ -821,7 +1103,7 @@ async fn run() -> anyhow::Result<()> {
                         final_task.state
                     );
                 }
-            } else if cli.json {
+            } else if json || cli.json {
                 println!("{}", serde_json::to_string_pretty(&res)?);
             } else {
                 println!(
@@ -1786,6 +2068,458 @@ async fn run() -> anyhow::Result<()> {
                         "Enqueued steering directive {} for task {} (status={})",
                         res.directive_id, res.task_id, res.status
                     );
+                }
+            }
+        }
+        Commands::Receipts { action } => match action {
+            ReceiptsAction::Inspect { id, json } => {
+                let http = reqwest::Client::new();
+                let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+                let url = if Uuid::parse_str(&id).is_ok() {
+                    format!("{}/v1/receipts/{id}", cli.url.trim_end_matches('/'))
+                } else {
+                    format!("{}/v1/receipts?task_id={id}", cli.url.trim_end_matches('/'))
+                };
+                let mut req = http.get(&url);
+                if let Some(ref auth) = auth_hdr {
+                    req = req.header("authorization", auth);
+                }
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| anyhow::anyhow!("failed to query receipts: {e}"))?;
+                let val: serde_json::Value = if resp.status().is_success() {
+                    resp.json().await?
+                } else {
+                    let list_url =
+                        format!("{}/v1/receipts?task_id={id}", cli.url.trim_end_matches('/'));
+                    let mut list_req = http.get(&list_url);
+                    if let Some(ref auth) = auth_hdr {
+                        list_req = list_req.header("authorization", auth);
+                    }
+                    let list_resp = list_req.send().await?;
+                    if !list_resp.status().is_success() {
+                        anyhow::bail!("receipt/task '{id}' not found");
+                    }
+                    list_resp.json().await?
+                };
+                let _ = json;
+                println!("{}", serde_json::to_string_pretty(&val)?);
+            }
+            ReceiptsAction::Verify {
+                target,
+                keyring,
+                strict_revoked,
+                json,
+            } => {
+                let target_path = PathBuf::from(&target);
+                if target_path.exists() {
+                    // 100% offline verification path (zero orbitd network calls!).
+                    let raw_receipt = std::fs::read_to_string(&target_path).map_err(|e| {
+                        anyhow::anyhow!("failed to read {}: {e}", target_path.display())
+                    })?;
+                    let doc: serde_json::Value = serde_json::from_str(&raw_receipt)?;
+                    let envelope: orbit_core::SignedRunReceipt =
+                        if let Some(env_val) = doc.get("envelope") {
+                            serde_json::from_value(env_val.clone())?
+                        } else {
+                            serde_json::from_value(doc)?
+                        };
+                    let kr_path = keyring.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "--keyring <path> is required for offline receipt file verification"
+                        )
+                    })?;
+                    let raw_kr = std::fs::read_to_string(&kr_path).map_err(|e| {
+                        anyhow::anyhow!("failed to read {}: {e}", kr_path.display())
+                    })?;
+                    let kr_val: serde_json::Value = serde_json::from_str(&raw_kr)?;
+                    let keys: Vec<orbit_core::SigningKeyRecord> =
+                        if let Some(k_arr) = kr_val.get("keys") {
+                            serde_json::from_value(k_arr.clone())?
+                        } else {
+                            serde_json::from_value(kr_val)?
+                        };
+                    let result =
+                        orbit_core::verify_receipt_offline(&envelope, &keys, None, strict_revoked);
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!(
+                            "Receipt verification: {} ({})",
+                            result.status.code().to_uppercase(),
+                            result.detail
+                        );
+                    }
+                    if !result.valid {
+                        std::process::exit(1);
+                    }
+                } else {
+                    let http = reqwest::Client::new();
+                    let url = format!(
+                        "{}/v1/receipts/{target}/verify",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http
+                        .post(&url)
+                        .json(&serde_json::json!({ "strict_reject_revoked": strict_revoked }));
+                    if let Some(ref k) = cli.api_key {
+                        req = req.header("authorization", format!("Bearer {k}"));
+                    }
+                    let resp = req
+                        .send()
+                        .await
+                        .map_err(|e| anyhow::anyhow!("failed to verify receipt via orbitd: {e}"))?;
+                    let body: orbit_protocol::VerifyReceiptResponse = resp.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "Receipt verification: {} ({})",
+                            body.result.status.code().to_uppercase(),
+                            body.result.detail
+                        );
+                    }
+                    if !body.result.valid {
+                        std::process::exit(1);
+                    }
+                }
+            }
+        },
+        Commands::Keys { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            match action {
+                KeysAction::List { json } => {
+                    let url = format!("{}/v1/keys/receipts", cli.url.trim_end_matches('/'));
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_protocol::ReceiptKeyringResponse =
+                        req.send().await?.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        for k in &body.keys {
+                            println!(
+                                "{} | {} | {} | {}",
+                                k.kid,
+                                k.signer_trust_tier.as_str(),
+                                k.status.as_str(),
+                                &k.public_key_hex[..16.min(k.public_key_hex.len())]
+                            );
+                        }
+                    }
+                }
+                KeysAction::Export { out } => {
+                    let url = format!("{}/v1/keys/receipts", cli.url.trim_end_matches('/'));
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_protocol::ReceiptKeyringResponse =
+                        req.send().await?.json().await?;
+                    std::fs::write(&out, serde_json::to_string_pretty(&body)?).map_err(|e| {
+                        anyhow::anyhow!("failed to write keyring to {}: {e}", out.display())
+                    })?;
+                    println!(
+                        "Exported {} public key(s) to {}",
+                        body.keys.len(),
+                        out.display()
+                    );
+                }
+                KeysAction::Rotate { json } => {
+                    let url = format!("{}/v1/keys/receipts/rotate", cli.url.trim_end_matches('/'));
+                    let mut req = http.post(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_protocol::RotateSigningKeyResponse =
+                        req.send().await?.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "Rotated active receipt signing key to {} ({})",
+                            body.active_key.kid,
+                            body.active_key.signer_trust_tier.as_str()
+                        );
+                    }
+                }
+                KeysAction::Revoke { kid, reason, json } => {
+                    let url = format!(
+                        "{}/v1/keys/receipts/{kid}/revoke",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http
+                        .post(&url)
+                        .json(&serde_json::json!({ "reason": reason }));
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let body: orbit_core::SigningKeyRecord = req.send().await?.json().await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!("Revoked receipt signing key {}", body.kid);
+                    }
+                }
+            }
+        }
+        Commands::Workspaces { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            match action {
+                WorkspacesAction::List { json } => {
+                    let url = format!("{}/v1/workspaces", cli.url.trim_end_matches('/'));
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let resp = req.send().await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        anyhow::bail!("workspaces list failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "{:<36}  {:<18}  {:<22}  ROOT",
+                            "WORKSPACE_ID", "NAME", "POLICY"
+                        );
+                        if let Some(list) = body["workspaces"].as_array() {
+                            for w in list {
+                                println!(
+                                    "{:<36}  {:<18}  {:<22}  {}",
+                                    w["workspace_id"].as_str().unwrap_or("-"),
+                                    w["name"].as_str().unwrap_or("-"),
+                                    w["enforcement_policy"].as_str().unwrap_or("-"),
+                                    w["root_path"].as_str().unwrap_or("-")
+                                );
+                            }
+                        }
+                    }
+                }
+                WorkspacesAction::Files { workspace_id, json } => {
+                    let url = format!(
+                        "{}/v1/workspaces/{workspace_id}/files",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let resp = req.send().await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        anyhow::bail!("workspaces files failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "{:<32}  {:<6}  {:<14}  TASK_ID",
+                            "REL_PATH", "VER", "SHA256"
+                        );
+                        if let Some(files) = body["files"].as_array() {
+                            for f in files {
+                                let sha = f["content_sha256"].as_str().unwrap_or("-");
+                                let short = &sha[..sha.len().min(12)];
+                                println!(
+                                    "{:<32}  {:<6}  {:<14}  {}",
+                                    f["rel_path"].as_str().unwrap_or("-"),
+                                    f["file_version"].as_u64().unwrap_or(0),
+                                    short,
+                                    f["updated_by_task_id"].as_str().unwrap_or("-")
+                                );
+                            }
+                        }
+                    }
+                }
+                WorkspacesAction::Leases { workspace_id, json } => {
+                    let url = format!(
+                        "{}/v1/workspaces/{workspace_id}/leases",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http.get(&url);
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let resp = req.send().await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        anyhow::bail!("workspaces leases failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        let now = time::OffsetDateTime::now_utc();
+                        println!(
+                            "{:<36}  {:<36}  {:<6}  TTL_S",
+                            "RESOURCE_KEY", "HOLDER_TASK", "EPOCH"
+                        );
+                        if let Some(leases) = body["leases"].as_array() {
+                            for l in leases {
+                                let ttl = l["expires_at"]
+                                    .as_str()
+                                    .and_then(|s| {
+                                        time::OffsetDateTime::parse(
+                                            s,
+                                            &time::format_description::well_known::Rfc3339,
+                                        )
+                                        .ok()
+                                    })
+                                    .map(|exp| (exp - now).whole_seconds().max(0))
+                                    .unwrap_or(0);
+                                println!(
+                                    "{:<36}  {:<36}  {:<6}  {}s",
+                                    l["resource_key"].as_str().unwrap_or("-"),
+                                    l["holder_task_id"].as_str().unwrap_or("-"),
+                                    l["attempt_epoch"].as_u64().unwrap_or(0),
+                                    ttl
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Commands::Recover { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            match action {
+                RecoverAction::Preview {
+                    workspace_id,
+                    task,
+                    scope,
+                    ack_irreversible,
+                    json,
+                } => {
+                    let scope_str = match scope {
+                        RecoveryScopeArg::Full => "full",
+                        RecoveryScopeArg::LocalWorkspaceOnly => "local_workspace_only",
+                    };
+                    let url = format!(
+                        "{}/v1/workspaces/{workspace_id}/recover/preview",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http.post(&url).json(&serde_json::json!({
+                        "target_task_id": task,
+                        "scope": scope_str,
+                        "acknowledge_irreversible_effects": ack_irreversible,
+                    }));
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let resp = req.send().await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        anyhow::bail!("recover preview failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        let p = &body["preview"];
+                        println!(
+                            "Recovery Preview (status={})",
+                            p["status"].as_str().unwrap_or("-")
+                        );
+                        println!(
+                            "LOCAL FILES ({}):",
+                            p["file_actions"].as_array().map_or(0, Vec::len)
+                        );
+                        if let Some(actions) = p["file_actions"].as_array() {
+                            for a in actions {
+                                println!(
+                                    "  - {} {}",
+                                    a["action"].as_str().unwrap_or("-"),
+                                    a["rel_path"].as_str().unwrap_or("-")
+                                );
+                            }
+                        }
+                        println!(
+                            "SAGA COMPENSATORS ({}):",
+                            p["saga_compensations"].as_array().map_or(0, Vec::len)
+                        );
+                        if let Some(sagas) = p["saga_compensations"].as_array() {
+                            for s in sagas {
+                                println!(
+                                    "  - seq={} tool={}",
+                                    s["step_seq"].as_u64().unwrap_or(0),
+                                    s["compensator_tool_id"].as_str().unwrap_or("-")
+                                );
+                            }
+                        }
+                        println!(
+                            "IRREVERSIBLE EXTERNAL EFFECTS ({}):",
+                            p["irreversible_effects"].as_array().map_or(0, Vec::len)
+                        );
+                        if let Some(irr) = p["irreversible_effects"].as_array() {
+                            for e in irr {
+                                println!(
+                                    "  ! {} [{}] {}",
+                                    e["capability"].as_str().unwrap_or("-"),
+                                    e["status"].as_str().unwrap_or("-"),
+                                    e["honest_notice"].as_str().unwrap_or("")
+                                );
+                            }
+                        }
+                    }
+                }
+                RecoverAction::Revert {
+                    workspace_id,
+                    task,
+                    scope,
+                    ack_irreversible,
+                    skip_conflicts,
+                    run_sagas,
+                    json,
+                } => {
+                    let scope_str = match scope {
+                        RecoveryScopeArg::Full => "full",
+                        RecoveryScopeArg::LocalWorkspaceOnly => "local_workspace_only",
+                    };
+                    let url = format!(
+                        "{}/v1/workspaces/{workspace_id}/recover/revert",
+                        cli.url.trim_end_matches('/')
+                    );
+                    let mut req = http.post(&url).json(&serde_json::json!({
+                        "target_task_id": task,
+                        "scope": scope_str,
+                        "acknowledge_irreversible_effects": ack_irreversible,
+                        "skip_conflicted_files": skip_conflicts,
+                        "run_saga_compensations": run_sagas,
+                    }));
+                    if let Some(ref auth) = auth_hdr {
+                        req = req.header("authorization", auth);
+                    }
+                    let resp = req.send().await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        if json || cli.json {
+                            println!("{}", serde_json::to_string_pretty(&body)?);
+                        }
+                        anyhow::bail!("recover revert failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "Recovery {} status={} reverted_files={} skipped_conflicts={} badges={}",
+                            body["recovery_id"].as_str().unwrap_or("-"),
+                            body["status"].as_str().unwrap_or("-"),
+                            body["reverted_files"].as_array().map_or(0, Vec::len),
+                            body["skipped_dependency_conflicts"].as_array().map_or(0, Vec::len),
+                            body["badges"]
+                        );
+                    }
                 }
             }
         }

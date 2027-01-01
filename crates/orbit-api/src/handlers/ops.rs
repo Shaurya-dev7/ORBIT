@@ -36,6 +36,8 @@ pub async fn prometheus_metrics(State(state): State<AppState>, headers: HeaderMa
                 orbit_core::TaskState::Running => counts.running += n,
                 orbit_core::TaskState::WaitingSync => counts.waiting_sync += n,
                 orbit_core::TaskState::Paused => counts.paused += n,
+                orbit_core::TaskState::Conflicted => counts.conflicted += n,
+                orbit_core::TaskState::Quarantined => counts.quarantined += n,
                 orbit_core::TaskState::Recovering => counts.recovering += n,
                 orbit_core::TaskState::Completed => counts.completed += n,
                 orbit_core::TaskState::Failed => counts.failed += n,
@@ -608,7 +610,9 @@ pub async fn dashboard_summary(
                 active_tasks_count += 1;
             }
             TaskState::Created | TaskState::Queued => queued_tasks_count += 1,
-            TaskState::Paused => paused_tasks_count += 1,
+            TaskState::Paused | TaskState::Conflicted | TaskState::Quarantined => {
+                paused_tasks_count += 1;
+            }
             TaskState::Completed => completed_tasks_count += 1,
             TaskState::Failed | TaskState::Cancelled => failed_tasks_count += 1,
         }
