@@ -907,4 +907,129 @@ export class OrbitClient {
     if (workspaceId) params.set("workspace_id", workspaceId);
     return this.requestJson("GET", `/v1/recovery/executions?${params.toString()}`);
   }
+
+  // ------------------------------------------------------------------
+  // Feature 2 (F2.1–F2.3): Worker Cards, Gatekeeper & Earned Autonomy
+  // ------------------------------------------------------------------
+
+  async registerWorkerCard(req: {
+    manifest?: Record<string, unknown>;
+    manifest_yaml?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", "/v1/worker-cards", req);
+  }
+
+  async validateWorkerCard(req: {
+    manifest?: Record<string, unknown>;
+    manifest_yaml?: string;
+  }): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", "/v1/worker-cards/validate", req);
+  }
+
+  async listWorkerCards(opts?: {
+    slug?: string;
+    status?: string;
+    limit?: number;
+  }): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams();
+    if (opts?.slug) params.set("slug", opts.slug);
+    if (opts?.status) params.set("status", opts.status);
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return this.requestJson("GET", `/v1/worker-cards${qs}`);
+  }
+
+  async getWorkerCard(cardId: string): Promise<Record<string, unknown>> {
+    return this.requestJson("GET", `/v1/worker-cards/${encodeURIComponent(cardId)}`);
+  }
+
+  async revokeWorkerCard(
+    cardId: string,
+    reason: string,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/revoke`,
+      { reason },
+    );
+  }
+
+  async getWorkerCardA2a(cardId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "GET",
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/a2a-card`,
+    );
+  }
+
+  async evaluateGatekeeper(
+    req: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", "/v1/gatekeeper/evaluate", req);
+  }
+
+  async getCardAutonomy(cardId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "GET",
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/autonomy`,
+    );
+  }
+
+  async requestTrustPromotion(
+    cardId: string,
+    req: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/promotions`,
+      req,
+    );
+  }
+
+  async listTrustPromotions(status?: string): Promise<Record<string, unknown>> {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    return this.requestJson("GET", `/v1/autonomy/promotions${qs}`);
+  }
+
+  async decideTrustPromotion(
+    requestId: string,
+    approve: boolean,
+    note = "",
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/autonomy/promotions/${encodeURIComponent(requestId)}/decide`,
+      { approve, note },
+    );
+  }
+
+  async evaluateCardDrift(
+    cardId: string,
+    req: Record<string, unknown> = {},
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/evaluate-drift`,
+      req,
+    );
+  }
+
+  async listCardAuditLog(cardId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "GET",
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/audit-log`,
+    );
+  }
+
+  async listCardSchedules(): Promise<Record<string, unknown>> {
+    return this.requestJson("GET", "/v1/schedules");
+  }
+
+  async triggerCardSchedule(
+    scheduleId: string,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/schedules/${encodeURIComponent(scheduleId)}/trigger`,
+    );
+  }
 }

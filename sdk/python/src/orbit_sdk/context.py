@@ -355,6 +355,7 @@ class TaskContext:
         idempotency_key: str | None = None,
         observed_definition_digest: str | None = None,
         approved_taint_override: bool = False,
+        release_token: str | None = None,
         gateway_url: str | None = None,
     ) -> dict[str, Any]:
         """Invokes an external tool/MCP syscall through ORBIT's mandatory Tool Gateway."""
@@ -371,6 +372,8 @@ class TaskContext:
             "X-Orbit-Attempt-Epoch": str(self.attempt_epoch),
             **_worker_auth_headers(self._task_token),
         }
+        if release_token is not None:
+            headers["X-Orbit-Release-Token"] = release_token
         if self.traceparent:
             headers["traceparent"] = self.traceparent
         payload: dict[str, Any] = {
@@ -379,6 +382,8 @@ class TaskContext:
             "arguments": arguments if arguments is not None else {},
             "approved_taint_override": approved_taint_override,
         }
+        if release_token is not None:
+            payload["release_token"] = release_token
         if idempotency_key is not None:
             payload["idempotency_key"] = idempotency_key
         if observed_definition_digest is not None:

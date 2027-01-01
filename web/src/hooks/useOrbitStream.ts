@@ -29,6 +29,11 @@ const RESYNC_QUERY_KEYS = [
   "workspaceLeases",
   "receipts",
   "recoveryExecutions",
+  "workerCards",
+  "autonomyPromotions",
+  "cardAutonomy",
+  "cardSchedules",
+  "gatekeeperTokens",
 ] as const;
 
 const F1_SSE_EVENT_KINDS = new Set([
@@ -42,6 +47,21 @@ const F1_SSE_EVENT_KINDS = new Set([
   "workspace_revert_blocked",
   "saga_compensation_executed",
   "workspace_hybrid_fork_created",
+  "worker_card_registered",
+  "worker_card_revoked",
+  "worker_card_compiled_to_task",
+  "verifier_attestation_recorded",
+  "gatekeeper_release_granted",
+  "gatekeeper_release_denied",
+  "gatekeeper_release_consumed",
+  "trust_tier_promotion_requested",
+  "trust_tier_promoted",
+  "trust_tier_auto_demoted",
+  "autonomy_drift_detected",
+  "card_schedule_created",
+  "card_schedule_dispatched",
+  "card_schedule_blocked",
+  "scheduled_audit_probe_triggered",
 ]);
 
 interface ParsedSseFrame {

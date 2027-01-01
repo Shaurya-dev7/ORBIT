@@ -1482,6 +1482,166 @@ class OrbitClient:
         _raise_for_orbit_error(resp)
         return dict(resp.json())
 
+    # ------------------------------------------------------------------
+    # Feature 2 (F2.1–F2.3): Worker Cards, Gatekeeper & Earned Autonomy
+    # ------------------------------------------------------------------
+
+    def register_worker_card(
+        self,
+        *,
+        manifest: dict[str, Any] | None = None,
+        manifest_yaml: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if manifest is not None:
+            body["manifest"] = manifest
+        if manifest_yaml is not None:
+            body["manifest_yaml"] = manifest_yaml
+        resp = self._client.post("/v1/worker-cards", json=body)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def validate_worker_card(
+        self,
+        *,
+        manifest: dict[str, Any] | None = None,
+        manifest_yaml: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if manifest is not None:
+            body["manifest"] = manifest
+        if manifest_yaml is not None:
+            body["manifest_yaml"] = manifest_yaml
+        resp = self._client.post("/v1/worker-cards/validate", json=body)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_worker_cards(
+        self, *, slug: str | None = None, status: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if slug is not None:
+            params["slug"] = slug
+        if status is not None:
+            params["status"] = status
+        resp = self._client.get("/v1/worker-cards", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def get_worker_card(self, card_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/worker-cards/{card_id}")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def revoke_worker_card(self, card_id: UUID | str, reason: str) -> dict[str, Any]:
+        resp = self._client.post(f"/v1/worker-cards/{card_id}/revoke", json={"reason": reason})
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def get_worker_card_a2a(self, card_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/worker-cards/{card_id}/a2a-card")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def record_verifier_attestation(
+        self, task_id: UUID | str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        resp = self._client.post(f"/v1/tasks/{task_id}/verifier-attestations", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_verifier_attestations(self, task_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/tasks/{task_id}/verifier-attestations")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def evaluate_gatekeeper(self, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = self._client.post("/v1/gatekeeper/evaluate", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_gatekeeper_tokens(
+        self, *, task_id: UUID | str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if task_id is not None:
+            params["task_id"] = str(task_id)
+        resp = self._client.get("/v1/gatekeeper/tokens", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def get_card_autonomy(
+        self,
+        card_id: UUID | str,
+        *,
+        statistical_governance: bool = False,
+        min_baseline: int | None = None,
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {}
+        if statistical_governance:
+            params["statistical_governance"] = "true"
+        if min_baseline is not None:
+            params["min_baseline"] = min_baseline
+        resp = self._client.get(f"/v1/worker-cards/{card_id}/autonomy", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def request_trust_promotion(
+        self, card_id: UUID | str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        resp = self._client.post(f"/v1/worker-cards/{card_id}/promotions", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_trust_promotions(
+        self, *, status: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if status is not None:
+            params["status"] = status
+        resp = self._client.get("/v1/autonomy/promotions", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def decide_trust_promotion(
+        self, request_id: UUID | str, *, approve: bool, note: str = ""
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/autonomy/promotions/{request_id}/decide",
+            json={"approve": approve, "note": note},
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def evaluate_card_drift(
+        self, card_id: UUID | str, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        resp = self._client.post(
+            f"/v1/worker-cards/{card_id}/evaluate-drift", json=payload or {}
+        )
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_card_audit_log(self, card_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.get(f"/v1/worker-cards/{card_id}/audit-log")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def create_card_schedule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = self._client.post("/v1/schedules", json=payload)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def list_card_schedules(self) -> dict[str, Any]:
+        resp = self._client.get("/v1/schedules")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    def trigger_card_schedule(self, schedule_id: UUID | str) -> dict[str, Any]:
+        resp = self._client.post(f"/v1/schedules/{schedule_id}/trigger")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
 
 class AsyncOrbitClient:
     """Thin asynchronous client for ORBIT's `/v1` HTTP/JSON control plane."""
@@ -2357,5 +2517,42 @@ class AsyncOrbitClient:
         if workspace_id is not None:
             params["workspace_id"] = str(workspace_id)
         resp = await self._client.get("/v1/recovery/executions", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def register_worker_card(
+        self,
+        *,
+        manifest: dict[str, Any] | None = None,
+        manifest_yaml: str | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if manifest is not None:
+            body["manifest"] = manifest
+        if manifest_yaml is not None:
+            body["manifest_yaml"] = manifest_yaml
+        resp = await self._client.post("/v1/worker-cards", json=body)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_worker_cards(
+        self, *, slug: str | None = None, status: str | None = None, limit: int = 100
+    ) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if slug is not None:
+            params["slug"] = slug
+        if status is not None:
+            params["status"] = status
+        resp = await self._client.get("/v1/worker-cards", params=params)
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def get_card_autonomy(self, card_id: UUID | str) -> dict[str, Any]:
+        resp = await self._client.get(f"/v1/worker-cards/{card_id}/autonomy")
+        _raise_for_orbit_error(resp)
+        return dict(resp.json())
+
+    async def list_card_schedules(self) -> dict[str, Any]:
+        resp = await self._client.get("/v1/schedules")
         _raise_for_orbit_error(resp)
         return dict(resp.json())

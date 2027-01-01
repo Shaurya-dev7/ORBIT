@@ -518,11 +518,30 @@ pub async fn evaluate_card_drift(
                 to_tier: target_tier,
                 trigger_kind: trigger_kind.to_string(),
                 actor: principal.subject,
-                reason,
+                reason: reason.clone(),
                 now,
             })
             .await
             .map_err(|e| ApiError::from_state(e, rid))?;
+        let _ = state
+            .store
+            .record_event(RecordEventParams {
+                ts: now,
+                workflow_id: WorkflowId::from_uuid(Uuid::nil()),
+                task_id: None,
+                attempt_epoch: None,
+                execution_mode: ExecutionMode::Live,
+                kind: EventKind::AutonomyDriftDetected,
+                detail: serde_json::json!({
+                    "card_id": card_id,
+                    "card_digest": card.card_digest,
+                    "action_risk_class": risk.as_str(),
+                    "zero_tolerance_fault": drift.zero_tolerance_fault,
+                    "cusum_score": drift.cusum_score,
+                    "reason": reason,
+                }),
+            })
+            .await;
         return Ok((
             StatusCode::OK,
             Json(EvaluateDriftResponse {

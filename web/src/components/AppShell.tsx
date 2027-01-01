@@ -26,6 +26,7 @@ const NAV_ITEMS = [
   { to: "/", label: "Overview", icon: Activity, end: true },
   { to: "/workflows", label: "Workflows", icon: GitBranch },
   { to: "/workspaces", label: "Workspaces", icon: FolderGit2 },
+  { to: "/worker-cards", label: "Worker Cards", icon: ShieldAlert },
   { to: "/analytics", label: "Analytics & Savings", icon: BarChart3 },
   { to: "/providers", label: "LLM Providers", icon: Globe },
   { to: "/memory", label: "Memory", icon: Database },

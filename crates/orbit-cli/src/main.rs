@@ -247,6 +247,21 @@ enum Commands {
         #[command(subcommand)]
         action: WorkspacesAction,
     },
+    /// Manage compiled, content-addressed Worker Cards (F2.1).
+    Cards {
+        #[command(subcommand)]
+        action: CardsAction,
+    },
+    /// Inspect earned automation status, promotion queue, drift, and audit logs (F2.3).
+    Autonomy {
+        #[command(subcommand)]
+        action: AutonomyAction,
+    },
+    /// List and trigger policy-guarded Worker Card schedules (F2.3).
+    Schedules {
+        #[command(subcommand)]
+        action: SchedulesAction,
+    },
     /// Preview and execute scoped CoW recovery (Lancet file revert + LIFO Saga compensators).
     Recover {
         #[command(subcommand)]
@@ -627,6 +642,119 @@ enum ToolsAction {
 }
 
 #[derive(Subcommand)]
+enum CardsAction {
+    /// Register and compile a Worker Card from a YAML or JSON manifest file.
+    Register {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dry-run validate and compute card_digest without DB writes.
+    Validate {
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List registered Worker Cards.
+    List {
+        #[arg(long)]
+        slug: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a compiled Worker Card and its trust states.
+    Inspect {
+        card_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a Worker Card and quarantine its trust states.
+    Revoke {
+        card_id: Uuid,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export an A2A-compatible discovery card JSON.
+    A2a {
+        card_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum AutonomyAction {
+    /// Show earned autonomy status, Wilson 95% LCB, and drift report for a Worker Card.
+    Status {
+        card_id: Uuid,
+        #[arg(long)]
+        statistical_governance: bool,
+        #[arg(long)]
+        min_baseline: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request a human-gated trust-tier promotion.
+    RequestPromotion {
+        card_id: Uuid,
+        #[arg(long)]
+        risk: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List trust-tier promotion requests.
+    Queue {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve or reject a pending promotion request.
+    Decide {
+        request_id: Uuid,
+        #[arg(long)]
+        decision: String,
+        #[arg(long, default_value = "")]
+        note: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate zero-tolerance faults and CUSUM/dual-window drift for a Worker Card.
+    EvaluateDrift {
+        card_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show append-only trust-tier audit log for a Worker Card.
+    AuditLog {
+        card_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SchedulesAction {
+    /// List policy-guarded Worker Card schedules.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Trigger a policy-guarded schedule run.
+    Trigger {
+        schedule_id: Uuid,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum WorkspacesAction {
     /// List registered workspaces.
     List {
@@ -741,11 +869,28 @@ struct TraceBundle<E, EV, C, EF> {
     effects: EF,
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(err) = run().await {
-        eprintln!("error: {err}");
-        std::process::exit(1);
+fn main() {
+    let exit_code = std::thread::Builder::new()
+        .name("orbit-cli-main".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("failed to initialize tokio runtime");
+            rt.block_on(async {
+                if let Err(err) = run().await {
+                    eprintln!("error: {err}");
+                    return 1;
+                }
+                0
+            })
+        })
+        .expect("failed to spawn orbit-cli main thread")
+        .join()
+        .expect("orbit-cli main thread panicked");
+    if exit_code != 0 {
+        std::process::exit(exit_code);
     }
 }
 
@@ -2520,6 +2665,372 @@ async fn run() -> anyhow::Result<()> {
                             body["badges"]
                         );
                     }
+                }
+            }
+        }
+        Commands::Cards { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            let base = cli.url.trim_end_matches('/');
+            let send_f2 = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+                if let Some(ref auth) = auth_hdr {
+                    req.header("authorization", auth)
+                } else {
+                    req
+                }
+            };
+            match action {
+                CardsAction::Register { path, json } => {
+                    let raw = std::fs::read_to_string(&path)?;
+                    let payload = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml")
+                    }) {
+                        serde_json::json!({ "manifest_yaml": raw })
+                    } else {
+                        let m: serde_json::Value = serde_json::from_str(&raw)?;
+                        serde_json::json!({ "manifest": m })
+                    };
+                    let resp = send_f2(http.post(format!("{base}/v1/worker-cards")).json(&payload))
+                        .send()
+                        .await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        if json || cli.json {
+                            println!("{}", serde_json::to_string_pretty(&body)?);
+                        }
+                        anyhow::bail!("cards register failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "Registered card {} slug={} v{} digest={}",
+                            body["card_id"].as_str().unwrap_or("-"),
+                            body["slug"].as_str().unwrap_or("-"),
+                            body["version_seq"].as_u64().unwrap_or(0),
+                            body["card_digest"].as_str().unwrap_or("-"),
+                        );
+                    }
+                }
+                CardsAction::Validate { path, json } => {
+                    let raw = std::fs::read_to_string(&path)?;
+                    let payload = if path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml")
+                    }) {
+                        serde_json::json!({ "manifest_yaml": raw })
+                    } else {
+                        let m: serde_json::Value = serde_json::from_str(&raw)?;
+                        serde_json::json!({ "manifest": m })
+                    };
+                    let resp = send_f2(
+                        http.post(format!("{base}/v1/worker-cards/validate"))
+                            .json(&payload),
+                    )
+                    .send()
+                    .await?;
+                    let status = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !status.is_success() {
+                        if json || cli.json {
+                            println!("{}", serde_json::to_string_pretty(&body)?);
+                        }
+                        anyhow::bail!("cards validate failed ({status}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "valid={} digest={} budget={}",
+                            body["valid"].as_bool().unwrap_or(false),
+                            body["card_digest"].as_str().unwrap_or("-"),
+                            body["max_budget_nano_usd"].as_u64().unwrap_or(0),
+                        );
+                    }
+                }
+                CardsAction::List { slug, status, json } => {
+                    let mut q = Vec::new();
+                    if let Some(s) = slug {
+                        q.push(format!("slug={s}"));
+                    }
+                    if let Some(st) = status {
+                        q.push(format!("status={st}"));
+                    }
+                    let qs = if q.is_empty() {
+                        String::new()
+                    } else {
+                        format!("?{}", q.join("&"))
+                    };
+                    let resp = send_f2(http.get(format!("{base}/v1/worker-cards{qs}")))
+                        .send()
+                        .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("cards list failed ({st_code}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else if let Some(arr) = body["worker_cards"].as_array() {
+                        for c in arr {
+                            println!(
+                                "{}  {} v{}  {}  {}",
+                                c["card_id"].as_str().unwrap_or("-"),
+                                c["slug"].as_str().unwrap_or("-"),
+                                c["version_seq"].as_u64().unwrap_or(0),
+                                c["status"].as_str().unwrap_or("-"),
+                                c["card_digest"].as_str().unwrap_or("-"),
+                            );
+                        }
+                    }
+                }
+                CardsAction::Inspect { card_id, json } => {
+                    let resp = send_f2(http.get(format!("{base}/v1/worker-cards/{card_id}")))
+                        .send()
+                        .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("cards inspect failed ({st_code}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "card_id={} slug={} v{} status={}",
+                            body["card_id"].as_str().unwrap_or("-"),
+                            body["slug"].as_str().unwrap_or("-"),
+                            body["version_seq"].as_u64().unwrap_or(0),
+                            body["status"].as_str().unwrap_or("-"),
+                        );
+                        println!(
+                            "digest={} model_pin={} max_budget_nano_usd={}",
+                            body["card_digest"].as_str().unwrap_or("-"),
+                            body["model_pin"].as_str().unwrap_or("-"),
+                            body["max_budget_nano_usd"].as_u64().unwrap_or(0),
+                        );
+                        println!("trust_states={}", body["trust_states_by_risk"]);
+                    }
+                }
+                CardsAction::Revoke {
+                    card_id,
+                    reason,
+                    json,
+                } => {
+                    let resp = send_f2(
+                        http.post(format!("{base}/v1/worker-cards/{card_id}/revoke"))
+                            .json(&serde_json::json!({ "reason": reason })),
+                    )
+                    .send()
+                    .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("cards revoke failed ({st_code}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!("Revoked card {card_id}");
+                    }
+                }
+                CardsAction::A2a { card_id, json } => {
+                    let resp =
+                        send_f2(http.get(format!("{base}/v1/worker-cards/{card_id}/a2a-card")))
+                            .send()
+                            .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("cards a2a failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+            }
+        }
+        Commands::Autonomy { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            let base = cli.url.trim_end_matches('/');
+            let send_f2 = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+                if let Some(ref auth) = auth_hdr {
+                    req.header("authorization", auth)
+                } else {
+                    req
+                }
+            };
+            match action {
+                AutonomyAction::Status {
+                    card_id,
+                    statistical_governance,
+                    min_baseline,
+                    json,
+                } => {
+                    let mut q = Vec::new();
+                    if statistical_governance {
+                        q.push("statistical_governance=true".to_string());
+                    }
+                    if let Some(mb) = min_baseline {
+                        q.push(format!("min_baseline={mb}"));
+                    }
+                    let qs = if q.is_empty() {
+                        String::new()
+                    } else {
+                        format!("?{}", q.join("&"))
+                    };
+                    let resp =
+                        send_f2(http.get(format!("{base}/v1/worker-cards/{card_id}/autonomy{qs}")))
+                            .send()
+                            .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("autonomy status failed ({st_code}): {body}");
+                    }
+                    if json || cli.json {
+                        println!("{}", serde_json::to_string_pretty(&body)?);
+                    } else {
+                        println!(
+                            "card={} stage={} min_baseline={}",
+                            card_id,
+                            body["stage"].as_str().unwrap_or("-"),
+                            body["min_baseline_evidence_count"].as_u64().unwrap_or(0)
+                        );
+                    }
+                }
+                AutonomyAction::RequestPromotion {
+                    card_id,
+                    risk,
+                    to,
+                    json,
+                } => {
+                    let resp = send_f2(
+                        http.post(format!("{base}/v1/worker-cards/{card_id}/promotions"))
+                            .json(&serde_json::json!({
+                                "action_risk_class": risk,
+                                "target_tier": to,
+                            })),
+                    )
+                    .send()
+                    .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        if json || cli.json {
+                            println!("{}", serde_json::to_string_pretty(&body)?);
+                        }
+                        anyhow::bail!("autonomy request-promotion failed ({st_code}): {body}");
+                    }
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+                AutonomyAction::Queue { status, json } => {
+                    let qs = status.map(|s| format!("?status={s}")).unwrap_or_default();
+                    let resp = send_f2(http.get(format!("{base}/v1/autonomy/promotions{qs}")))
+                        .send()
+                        .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("autonomy queue failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+                AutonomyAction::Decide {
+                    request_id,
+                    decision,
+                    note,
+                    json,
+                } => {
+                    let approve = match decision.as_str() {
+                        "approve" => true,
+                        "reject" => false,
+                        other => anyhow::bail!("invalid decision '{other}'; use approve|reject"),
+                    };
+                    let resp = send_f2(
+                        http.post(format!("{base}/v1/autonomy/promotions/{request_id}/decide"))
+                            .json(&serde_json::json!({ "approve": approve, "note": note })),
+                    )
+                    .send()
+                    .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("autonomy decide failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+                AutonomyAction::EvaluateDrift { card_id, json } => {
+                    let resp = send_f2(
+                        http.post(format!("{base}/v1/worker-cards/{card_id}/evaluate-drift"))
+                            .json(&serde_json::json!({})),
+                    )
+                    .send()
+                    .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("autonomy evaluate-drift failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+                AutonomyAction::AuditLog { card_id, json } => {
+                    let resp =
+                        send_f2(http.get(format!("{base}/v1/worker-cards/{card_id}/audit-log")))
+                            .send()
+                            .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("autonomy audit-log failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+            }
+        }
+        Commands::Schedules { action } => {
+            let http = reqwest::Client::new();
+            let auth_hdr = cli.api_key.as_deref().map(|k| format!("Bearer {k}"));
+            let base = cli.url.trim_end_matches('/');
+            let send_f2 = |req: reqwest::RequestBuilder| -> reqwest::RequestBuilder {
+                if let Some(ref auth) = auth_hdr {
+                    req.header("authorization", auth)
+                } else {
+                    req
+                }
+            };
+            match action {
+                SchedulesAction::List { json } => {
+                    let resp = send_f2(http.get(format!("{base}/v1/schedules")))
+                        .send()
+                        .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        anyhow::bail!("schedules list failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                }
+                SchedulesAction::Trigger { schedule_id, json } => {
+                    let resp =
+                        send_f2(http.post(format!("{base}/v1/schedules/{schedule_id}/trigger")))
+                            .send()
+                            .await?;
+                    let st_code = resp.status();
+                    let body: serde_json::Value = resp.json().await?;
+                    if !st_code.is_success() {
+                        if json || cli.json {
+                            println!("{}", serde_json::to_string_pretty(&body)?);
+                        }
+                        anyhow::bail!("schedules trigger failed ({st_code}): {body}");
+                    }
+                    let _ = json;
+                    println!("{}", serde_json::to_string_pretty(&body)?);
                 }
             }
         }
