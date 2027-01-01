@@ -28,6 +28,7 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::breaker::{CircuitBreakerTripped, LoopCircuitBreaker, VelocityWatchdog};
+use crate::lru_cache::{BoundedLruCache, LruCacheStats};
 use crate::pricing::{ModelRate, PricingTable};
 use crate::shaper::RateLimitShaper;
 use crate::vault::SecretVault;
@@ -948,7 +949,9 @@ pub struct LlmGateway<S: StateStore + ?Sized> {
     budget: Arc<Mutex<BudgetCoordinator>>,
     http: reqwest::Client,
     task_cache_stats: Arc<std::sync::Mutex<HashMap<TaskId, (u64, f64)>>>,
-    prefix_affinity: Arc<std::sync::Mutex<HashMap<String, String>>>,
+    prefix_affinity: Arc<std::sync::Mutex<BoundedLruCache<(String, String), String>>>,
+    token_calibration:
+        Arc<std::sync::Mutex<BoundedLruCache<String, orbit_core::TokenCalibrationState>>>,
     pii_policy: Arc<std::sync::RwLock<orbit_core::PiiPolicyConfig>>,
     vault_master_key: Arc<std::sync::RwLock<Option<[u8; 32]>>>,
     require_tenant_byok: Arc<std::sync::atomic::AtomicBool>,
@@ -999,7 +1002,8 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             budget: Arc::new(Mutex::new(budget)),
             http,
             task_cache_stats: Arc::new(std::sync::Mutex::new(HashMap::new())),
-            prefix_affinity: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            prefix_affinity: Arc::new(std::sync::Mutex::new(BoundedLruCache::new(4096))),
+            token_calibration: Arc::new(std::sync::Mutex::new(BoundedLruCache::new(512))),
             pii_policy: Arc::new(std::sync::RwLock::new(pii_policy_from_env())),
             vault_master_key: Arc::new(std::sync::RwLock::new(vault_master_key_from_env())),
             require_tenant_byok: Arc::new(std::sync::atomic::AtomicBool::new(
@@ -1570,6 +1574,15 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
     #[must_use]
     pub fn health_registry(&self) -> Arc<crate::health::ProviderHealthRegistry> {
         Arc::clone(&self.health_registry)
+    }
+
+    /// Returns lightweight stats for the tenant-scoped bounded LRU `prefix_affinity` cache.
+    #[must_use]
+    pub fn prefix_affinity_stats(&self) -> LruCacheStats {
+        self.prefix_affinity
+            .lock()
+            .map(|g| g.stats())
+            .unwrap_or_default()
     }
 
     #[must_use]
@@ -2836,11 +2849,13 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .get("messages")
             .and_then(|v| v.as_array())
             .map(|msgs| orbit_core::prefix_affinity_key(Some(wf_id), msgs));
+        let aff_tenant_id = self.resolve_task_tenant_id(req.task_id).await;
         let preferred_provider: Option<String> = affinity_key_opt.as_ref().and_then(|k| {
+            let scoped_key = (aff_tenant_id.as_str().to_string(), k.clone());
             self.prefix_affinity
                 .lock()
                 .ok()
-                .and_then(|m| m.get(k).cloned())
+                .and_then(|mut m| m.get(&scoped_key).cloned())
         });
 
         let (ordered_indices, min_retry_after_secs) = if let Some(ref excl) = exclude_provider {
@@ -4538,12 +4553,39 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             && preferred_provider.as_deref() == Some(active_provider.as_str());
         if let Some(ref aff_key) = affinity_key_opt {
             if let Ok(mut guard) = self.prefix_affinity.lock() {
-                if guard.len() >= 4096 && !guard.contains_key(aff_key) {
-                    if let Some(evict_key) = guard.keys().next().cloned() {
-                        guard.remove(&evict_key);
+                guard.insert(
+                    (tenant_id.as_str().to_string(), aff_key.clone()),
+                    active_provider.clone(),
+                );
+            }
+        }
+        if let Some(actual_prompt) = parsed_json
+            .pointer("/usage/prompt_tokens")
+            .and_then(|v| v.as_u64())
+        {
+            if actual_prompt > 0 {
+                let est = upstream_body
+                    .get("messages")
+                    .and_then(|v| v.as_array())
+                    .map(|msgs| {
+                        msgs.iter()
+                            .map(|m| {
+                                m.get("content")
+                                    .and_then(|c| c.as_str())
+                                    .map(orbit_core::estimate_tokens_approx)
+                                    .unwrap_or(0)
+                            })
+                            .sum::<u64>()
+                    })
+                    .unwrap_or(0);
+                if est > 0 {
+                    if let Ok(mut cal) = self.token_calibration.lock() {
+                        let key = active_model.clone();
+                        let mut st = cal.get(&key).cloned().unwrap_or_default();
+                        st.calibrate(est, actual_prompt);
+                        cal.insert(key, st);
                     }
                 }
-                guard.insert(aff_key.clone(), active_provider.clone());
             }
         }
 
@@ -6210,10 +6252,11 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             .and_then(|v| v.as_array())
             .map(|msgs| orbit_core::prefix_affinity_key(Some(wf_id), msgs));
         let preferred_provider: Option<String> = affinity_key_opt.as_ref().and_then(|k| {
+            let scoped_key = (tenant_id.as_str().to_string(), k.clone());
             self.prefix_affinity
                 .lock()
                 .ok()
-                .and_then(|m| m.get(k).cloned())
+                .and_then(|mut m| m.get(&scoped_key).cloned())
         });
         let ranked = self.health_registry.rank_candidates_with_affinity(
             &rank_inputs,
@@ -7013,12 +7056,10 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         preferred_provider.as_deref() == Some(active_provider_res.as_str());
                     if let Some(ref aff_key) = affinity_key_opt {
                         if let Ok(mut guard) = self.prefix_affinity.lock() {
-                            if guard.len() >= 4096 && !guard.contains_key(aff_key) {
-                                if let Some(evict_key) = guard.keys().next().cloned() {
-                                    guard.remove(&evict_key);
-                                }
-                            }
-                            guard.insert(aff_key.clone(), active_provider_res.clone());
+                            guard.insert(
+                                (tenant_id.as_str().to_string(), aff_key.clone()),
+                                active_provider_res.clone(),
+                            );
                         }
                     }
 

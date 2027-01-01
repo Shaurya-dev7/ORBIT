@@ -512,6 +512,7 @@ fn cache_aware_compaction_defers_warm_cache_at_75pct_and_compacts_at_88pct() {
         preview_chars: 40,
         warm_cache_hit_ratio_threshold: 0.50,
         warm_cache_defer_until_window_ratio: 0.85,
+        ..Default::default()
     };
 
     let msgs_75 = vec![

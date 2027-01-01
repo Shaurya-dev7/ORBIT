@@ -32,6 +32,15 @@ pub fn estimate_tools_schema_tokens(tools: Option<&Value>) -> u64 {
     }
 }
 
+/// Canonicalizes OpenAI tool definitions deterministically for stable KV prompt caching.
+#[must_use]
+pub fn canonicalize_openai_tools(tools: &Value) -> Value {
+    match tools.as_array() {
+        Some(arr) => Value::Array(orbit_core::canonicalize_tool_definitions(arr)),
+        None => tools.clone(),
+    }
+}
+
 /// Converts OpenAI-format JSON messages into pure `orbit-core` [`CompactionMessage`]s.
 #[must_use]
 pub fn openai_messages_to_core(messages: &[Value]) -> Vec<CompactionMessage> {
@@ -53,13 +62,13 @@ pub fn openai_messages_to_core(messages: &[Value]) -> Vec<CompactionMessage> {
                 .map(str::to_string);
             let tool_calls_val = m.get("tool_calls").and_then(|v| v.as_array());
             let has_tool_calls = tool_calls_val.is_some_and(|a| !a.is_empty());
-            let pinned = m.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false);
-            // Never infer steering from untrusted Tool message content.
+            let pinned = m.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false)
+                || m.get("rule_pin").and_then(|v| v.as_bool()).unwrap_or(false);
+            // Metadata-only pinning: NEVER infer steering or pinning from message text substrings.
             let is_steering = m
                 .get("is_steering")
                 .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-                || (role != CompactionRole::Tool && content.contains("<system-reminder>"));
+                .unwrap_or(false);
             let tool_calls_json = tool_calls_val
                 .filter(|arr| !arr.is_empty())
                 .map(|arr| serde_json::to_string(arr).unwrap_or_default());

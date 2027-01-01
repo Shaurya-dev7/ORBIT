@@ -3,12 +3,14 @@
 //! Slashes prompt token burn via reversible observation masking (Stage 1) and
 //! structured middle-span rollup (Stage 2) while strictly preserving:
 //! 1. Leading KV-cacheable System/Developer/pinned prefix messages.
-//! 2. Trailing recent turns and `Assistant(has_tool_calls)` -> `Tool` pairs.
-//! 3. Any `pinned`, `is_steering`, or `<system-reminder>` directive in the middle.
+//! 2. Trailing recent turns and indivisible `Assistant(has_tool_calls)` -> `Tool` spans.
+//! 3. Trusted metadata-pinned (`pinned`, `is_steering`) directives — NEVER pinning
+//!    via untrusted `<system-reminder>` substring matching.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::context_builder::sha256_hex;
 use crate::ids::ContentDigest;
@@ -26,6 +28,15 @@ pub struct CompactionConfig {
     pub warm_cache_hit_ratio_threshold: f64,
     #[serde(default = "default_warm_cache_defer_ratio")]
     pub warm_cache_defer_until_window_ratio: f64,
+    /// High-water breakpoint ratio for cache-safe hysteresis compaction.
+    #[serde(default = "default_compact_trigger_ratio")]
+    pub compact_trigger_ratio: f64,
+    /// Low-water target ratio compacted down to at a breakpoint.
+    #[serde(default = "default_compact_target_ratio")]
+    pub compact_target_ratio: f64,
+    /// Number of trailing tool-call/result spans kept unmasked.
+    #[serde(default = "default_keep_recent_tool_spans")]
+    pub keep_recent_tool_spans: usize,
 }
 
 const fn default_warm_cache_hit_ratio() -> f64 {
@@ -34,6 +45,18 @@ const fn default_warm_cache_hit_ratio() -> f64 {
 
 const fn default_warm_cache_defer_ratio() -> f64 {
     0.85
+}
+
+const fn default_compact_trigger_ratio() -> f64 {
+    0.80
+}
+
+const fn default_compact_target_ratio() -> f64 {
+    0.55
+}
+
+const fn default_keep_recent_tool_spans() -> usize {
+    3
 }
 
 impl Default for CompactionConfig {
@@ -47,6 +70,9 @@ impl Default for CompactionConfig {
             preview_chars: 240,
             warm_cache_hit_ratio_threshold: default_warm_cache_hit_ratio(),
             warm_cache_defer_until_window_ratio: default_warm_cache_defer_ratio(),
+            compact_trigger_ratio: default_compact_trigger_ratio(),
+            compact_target_ratio: default_compact_target_ratio(),
+            keep_recent_tool_spans: default_keep_recent_tool_spans(),
         }
     }
 }
@@ -118,40 +144,200 @@ pub struct CompactionPlan {
     pub compacted_messages: Vec<CompactionMessage>,
 }
 
-/// Deterministic UTF-8 byte-aware approximate token estimator.
-/// ASCII averages ~4 bytes/token; multi-byte scripts (CJK, Devanagari, emoji)
-/// conservatively charge ~1 token per non-ASCII character/byte-group to avoid
-/// 6x-8x underestimation before upstream `context_length_exceeded`.
+/// Indivisible message span ensuring `Assistant(has_tool_calls)` and all immediately
+/// following `Tool` results are always kept, masked, or evicted together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtomicMessageSpan {
+    pub indices: Vec<usize>,
+    pub protected: bool,
+    pub is_tool_span: bool,
+}
+
+/// Groups `messages` into indivisible [`AtomicMessageSpan`]s so compaction can never
+/// orphan a `Tool` result or leave a dangling `Assistant(has_tool_calls)` turn.
 #[must_use]
-pub fn estimate_tokens_approx(text: &str) -> u64 {
-    let mut ascii_bytes = 0u64;
-    let mut non_ascii_chars = 0u64;
-    for ch in text.chars() {
-        if ch.is_ascii() {
-            ascii_bytes += 1;
-        } else {
-            non_ascii_chars += 1;
+pub fn group_atomic_message_spans(messages: &[CompactionMessage]) -> Vec<AtomicMessageSpan> {
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < messages.len() {
+        let mut indices = vec![i];
+        let mut protected = is_protected_middle(&messages[i])
+            || matches!(
+                messages[i].role,
+                CompactionRole::System | CompactionRole::Developer
+            );
+        let is_tool_span =
+            messages[i].role == CompactionRole::Assistant && messages[i].has_tool_calls;
+        i += 1;
+        if is_tool_span {
+            while i < messages.len() && messages[i].role == CompactionRole::Tool {
+                // Never allow untrusted Tool content to pin the span; only explicit trusted metadata counts.
+                if messages[i].pinned || messages[i].is_steering {
+                    protected = true;
+                }
+                indices.push(i);
+                i += 1;
+            }
+        }
+        spans.push(AtomicMessageSpan {
+            indices,
+            protected,
+            is_tool_span,
+        });
+    }
+    spans
+}
+
+/// Deterministically sorts OpenAI/JSON tool definitions by tool name (`function.name`
+/// or `name`) so identical tool sets always serialize byte-identically for KV prompt caching.
+#[must_use]
+pub fn canonicalize_tool_definitions(tools: &[Value]) -> Vec<Value> {
+    fn tool_name(v: &Value) -> &str {
+        v.get("function")
+            .and_then(|f| f.get("name"))
+            .and_then(|n| n.as_str())
+            .or_else(|| v.get("name").and_then(|n| n.as_str()))
+            .unwrap_or("")
+    }
+    let mut out = tools.to_vec();
+    out.sort_by(|a, b| {
+        tool_name(a)
+            .cmp(tool_name(b))
+            .then_with(|| a.to_string().cmp(&b.to_string()))
+    });
+    out
+}
+
+/// Pure EMA-calibrated token calibration state (bounded to `[0.5, 2.5]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenCalibrationState {
+    pub ema_ratio: f64,
+    pub samples: u64,
+    pub alpha: f64,
+}
+
+impl Default for TokenCalibrationState {
+    fn default() -> Self {
+        Self {
+            ema_ratio: 1.0,
+            samples: 0,
+            alpha: 0.2,
         }
     }
-    ascii_bytes
-        .div_ceil(4)
-        .saturating_add(non_ascii_chars)
-        .saturating_add(4)
+}
+
+impl TokenCalibrationState {
+    /// Updates the EMA multiplier using observed `actual_prompt_tokens / estimated`.
+    pub fn calibrate(&mut self, estimated: u64, actual_prompt_tokens: u64) {
+        if estimated == 0 || actual_prompt_tokens == 0 {
+            return;
+        }
+        let raw_ratio = (actual_prompt_tokens as f64) / (estimated as f64);
+        if !raw_ratio.is_finite() {
+            return;
+        }
+        let clamped_obs = raw_ratio.clamp(0.5, 2.5);
+        let alpha = self.alpha.clamp(0.01, 1.0);
+        if self.samples == 0 {
+            self.ema_ratio = clamped_obs;
+        } else {
+            self.ema_ratio = ((1.0 - alpha) * self.ema_ratio + alpha * clamped_obs).clamp(0.5, 2.5);
+        }
+        self.samples = self.samples.saturating_add(1);
+    }
+
+    /// Applies the calibrated EMA ratio to a baseline token estimate.
+    #[must_use]
+    pub fn apply(&self, baseline_estimate: u64) -> u64 {
+        let ratio = if self.ema_ratio.is_finite() {
+            self.ema_ratio.clamp(0.5, 2.5)
+        } else {
+            1.0
+        };
+        ((baseline_estimate as f64) * ratio).ceil().max(1.0) as u64
+    }
+}
+
+/// Pure byte + structural token estimator distinguishing ASCII prose (~4.0 B/tok),
+/// dense JSON/code punctuation (~2.9 B/tok), and multi-byte UTF-8 / CJK (~1.7 B/tok).
+pub struct TokenEstimator;
+
+impl TokenEstimator {
+    #[must_use]
+    pub fn estimate_text(text: &str) -> u64 {
+        if text.is_empty() {
+            return 4;
+        }
+        let mut ascii_prose = 0u64;
+        let mut ascii_punct = 0u64;
+        let mut multibyte_bytes = 0u64;
+
+        for ch in text.chars() {
+            if ch.is_ascii() {
+                if matches!(
+                    ch,
+                    '{' | '}'
+                        | '['
+                        | ']'
+                        | ':'
+                        | ','
+                        | '"'
+                        | '\''
+                        | ';'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
+                        | '='
+                        | '/'
+                        | '\\'
+                ) {
+                    ascii_punct += 1;
+                } else {
+                    ascii_prose += 1;
+                }
+            } else {
+                multibyte_bytes += ch.len_utf8() as u64;
+            }
+        }
+
+        // Weighted byte-per-token approximations: prose ~4.0, code/JSON punct ~2.8, CJK/UTF-8 ~1.7
+        let weighted = (ascii_prose as f64) / 4.0
+            + (ascii_punct as f64) / 2.8
+            + (multibyte_bytes as f64) / 1.7;
+        (weighted.ceil() as u64).saturating_add(4)
+    }
+
+    #[must_use]
+    pub fn estimate_message(msg: &CompactionMessage) -> u64 {
+        let content_toks = Self::estimate_text(&msg.content);
+        let tc_toks = msg
+            .tool_calls_json
+            .as_deref()
+            .map(Self::estimate_text)
+            .unwrap_or(0);
+        content_toks.saturating_add(tc_toks)
+    }
+}
+
+/// Deterministic UTF-8 byte-aware approximate token estimator.
+#[must_use]
+pub fn estimate_tokens_approx(text: &str) -> u64 {
+    TokenEstimator::estimate_text(text)
 }
 
 fn message_tokens(msg: &CompactionMessage) -> u64 {
     msg.estimated_tokens
-        .unwrap_or_else(|| estimate_tokens_approx(&msg.content))
+        .unwrap_or_else(|| TokenEstimator::estimate_message(msg))
 }
 
 fn total_tokens(messages: &[CompactionMessage]) -> u64 {
     messages.iter().map(message_tokens).sum()
 }
 
+/// Metadata-only pinning guard: NEVER inspects untrusted message text for magic substrings.
 fn is_protected_middle(msg: &CompactionMessage) -> bool {
-    msg.pinned
-        || msg.is_steering
-        || (msg.role != CompactionRole::Tool && msg.content.contains("<system-reminder>"))
+    msg.pinned || msg.is_steering
 }
 
 fn utf8_safe_preview(text: &str, max_chars: usize) -> String {

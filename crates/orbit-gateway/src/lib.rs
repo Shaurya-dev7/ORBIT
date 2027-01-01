@@ -5,6 +5,7 @@ pub mod breaker;
 pub mod compaction;
 pub mod context_builder;
 pub mod health;
+pub mod lru_cache;
 pub mod planner;
 pub mod pricing;
 pub mod proxy;
@@ -20,6 +21,7 @@ pub use compaction::{
 };
 pub use context_builder::ContextBuilderService;
 pub use health::{DispatchGuard, ProviderHealthRegistry, ProviderHealthSnapshot};
+pub use lru_cache::{BoundedLruCache, LruCacheStats};
 pub use planner::PlanningEngine;
 pub use pricing::{ModelRate, NormalizedUsage, PricingTable};
 pub use proxy::{

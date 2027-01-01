@@ -104,9 +104,10 @@ pub use comms::{
     SupervisionDecision, SupervisionPolicy,
 };
 pub use compaction::{
-    estimate_tokens_approx, plan_context_compaction, plan_context_compaction_with_cache_state,
+    canonicalize_tool_definitions, estimate_tokens_approx, group_atomic_message_spans,
+    plan_context_compaction, plan_context_compaction_with_cache_state, AtomicMessageSpan,
     CompactionConfig, CompactionMessage, CompactionPlan, CompactionRole, CompactionStage,
-    OffloadSpan,
+    OffloadSpan, TokenCalibrationState, TokenEstimator,
 };
 pub use context_builder::{
     assemble_context_bundle, merge_taint_states, sha256_hex, strip_raw_history, ArtifactCandidate,
