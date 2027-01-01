@@ -672,4 +672,223 @@ export class OrbitClient {
   async getMetrics(): Promise<MetricsSnapshotResponse> {
     return this.requestJson<MetricsSnapshotResponse>("GET", "/v1/metrics");
   }
+
+  // ------------------------------------------------------------------
+  // Feature 1 (F1.1–F1.3): Workspaces, Quarantine, Receipts & Recovery
+  // ------------------------------------------------------------------
+
+  async registerWorkspace(req: {
+    name: string;
+    root_path: string;
+    project_id?: string | null;
+    enforcement_policy?: "strict_os_enforced" | "allow_dev_fallback";
+  }): Promise<import("./types.js").WorkspaceDto> {
+    return this.requestJson("POST", "/v1/workspaces", req);
+  }
+
+  async listWorkspaces(): Promise<import("./types.js").ListWorkspacesResponse> {
+    return this.requestJson("GET", "/v1/workspaces");
+  }
+
+  async listWorkspaceFiles(
+    workspaceId: string,
+  ): Promise<import("./types.js").ListWorkspaceFilesResponse> {
+    return this.requestJson(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/files`,
+    );
+  }
+
+  async listWorkspaceLeases(
+    workspaceId: string,
+  ): Promise<import("./types.js").ListWorkspaceLeasesResponse> {
+    return this.requestJson(
+      "GET",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/leases`,
+    );
+  }
+
+  async workspaceRead(
+    workspaceId: string,
+    req: { rel_path: string; attempt_epoch?: number },
+  ): Promise<import("./types.js").WorkspaceReadResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/read`,
+      req,
+    );
+  }
+
+  async workspaceCommit(
+    workspaceId: string,
+    req: {
+      attempt_epoch: number;
+      sandbox_enforcement_tier: string;
+      ops: Array<Record<string, unknown>>;
+      base_tree_sha?: string;
+      post_tree_sha?: string;
+      diff_text?: string;
+      reservation_ttl_secs?: number;
+    },
+  ): Promise<import("./types.js").WorkspaceCommitResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/commit`,
+      req,
+    );
+  }
+
+  async quarantineTask(
+    taskId: string,
+    reason: string,
+  ): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/quarantine`,
+      { reason },
+    );
+  }
+
+  async clearTaskQuarantine(taskId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/quarantine/clear`,
+      {},
+    );
+  }
+
+  async listReceipts(taskId?: string): Promise<Record<string, unknown>> {
+    const q = taskId ? `?task_id=${encodeURIComponent(taskId)}` : "";
+    return this.requestJson("GET", `/v1/receipts${q}`);
+  }
+
+  async getReceipt(receiptId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(
+      "GET",
+      `/v1/receipts/${encodeURIComponent(receiptId)}`,
+    );
+  }
+
+  async verifyReceipt(
+    receiptId: string,
+    strictRejectRevoked = false,
+  ): Promise<import("./types.js").VerifyReceiptResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/receipts/${encodeURIComponent(receiptId)}/verify`,
+      { strict_reject_revoked: strictRejectRevoked },
+    );
+  }
+
+  async listReceiptKeys(): Promise<import("./types.js").ReceiptKeyringResponse> {
+    return this.requestJson("GET", "/v1/keys/receipts");
+  }
+
+  async rotateReceiptKey(): Promise<Record<string, unknown>> {
+    return this.requestJson("POST", "/v1/keys/receipts/rotate");
+  }
+
+  async revokeReceiptKey(
+    kid: string,
+    reason: string,
+  ): Promise<import("./types.js").SigningKeyRecord> {
+    return this.requestJson(
+      "POST",
+      `/v1/keys/receipts/${encodeURIComponent(kid)}/revoke`,
+      { reason },
+    );
+  }
+
+  async listActionOutcomeEvidence(
+    taskId?: string,
+    limit = 100,
+  ): Promise<Record<string, unknown>> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (taskId) params.set("task_id", taskId);
+    return this.requestJson("GET", `/v1/evidence/outcomes?${params.toString()}`);
+  }
+
+  async previewRecovery(
+    workspaceId: string,
+    req: {
+      target_task_id: string;
+      scope: import("./types.js").RecoveryScope;
+      acknowledge_irreversible_effects?: boolean;
+    },
+  ): Promise<import("./types.js").RecoveryPreviewResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recover/preview`,
+      {
+        target_task_id: req.target_task_id,
+        scope: req.scope,
+        acknowledge_irreversible_effects:
+          req.acknowledge_irreversible_effects ?? false,
+      },
+    );
+  }
+
+  async executeRecovery(
+    workspaceId: string,
+    req: {
+      target_task_id: string;
+      scope: import("./types.js").RecoveryScope;
+      acknowledge_irreversible_effects?: boolean;
+      skip_conflicted_files?: boolean;
+      run_saga_compensations?: boolean;
+    },
+  ): Promise<import("./types.js").ExecuteRecoveryResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recover/revert`,
+      {
+        target_task_id: req.target_task_id,
+        scope: req.scope,
+        acknowledge_irreversible_effects:
+          req.acknowledge_irreversible_effects ?? false,
+        skip_conflicted_files: req.skip_conflicted_files ?? false,
+        run_saga_compensations: req.run_saga_compensations ?? false,
+      },
+    );
+  }
+
+  async honestReplay(
+    taskId: string,
+    req: {
+      mode: import("./types.js").HonestReplayMode;
+      workspace_id?: string;
+      fork_after_step?: string;
+      expected_base_tree_sha?: string;
+    },
+  ): Promise<import("./types.js").HonestReplayResponse> {
+    return this.requestJson(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/replay/honest`,
+      req,
+    );
+  }
+
+  async registerSagaCompensator(
+    toolId: string,
+    req: {
+      compensator_tool_id: string;
+      arg_mapping_json?: Record<string, unknown>;
+      reversibility_class?: string;
+    },
+  ): Promise<import("./types.js").SagaCompensatorDto> {
+    return this.requestJson(
+      "POST",
+      `/v1/tools/${encodeURIComponent(toolId)}/compensator`,
+      req,
+    );
+  }
+
+  async listRecoveryExecutions(
+    workspaceId?: string,
+    limit = 100,
+  ): Promise<import("./types.js").ListRecoveryExecutionsResponse> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (workspaceId) params.set("workspace_id", workspaceId);
+    return this.requestJson("GET", `/v1/recovery/executions?${params.toString()}`);
+  }
 }

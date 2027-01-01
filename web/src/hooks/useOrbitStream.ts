@@ -24,7 +24,25 @@ const RESYNC_QUERY_KEYS = [
   "pendingApprovals",
   "providers",
   "analytics",
+  "workspaces",
+  "workspaceFiles",
+  "workspaceLeases",
+  "receipts",
+  "recoveryExecutions",
 ] as const;
+
+const F1_SSE_EVENT_KINDS = new Set([
+  "workspace_commit_applied",
+  "workspace_commit_conflicted",
+  "workspace_reservation_granted",
+  "task_quarantined",
+  "task_quarantine_cleared",
+  "receipt_signed",
+  "workspace_revert_applied",
+  "workspace_revert_blocked",
+  "saga_compensation_executed",
+  "workspace_hybrid_fork_created",
+]);
 
 interface ParsedSseFrame {
   id: string | null;
@@ -192,6 +210,18 @@ export function useOrbitStream(maxEvents = 100): StreamState {
                   }
                   if (active && typeof ev.seq_id === "number") {
                     setEvents((prev) => [ev, ...prev].slice(0, maxEvents));
+                    if (
+                      typeof ev.kind === "string" &&
+                      F1_SSE_EVENT_KINDS.has(ev.kind)
+                    ) {
+                      void queryClient.invalidateQueries({ queryKey: ["workspaces"] });
+                      void queryClient.invalidateQueries({ queryKey: ["workspaceFiles"] });
+                      void queryClient.invalidateQueries({ queryKey: ["workspaceLeases"] });
+                      void queryClient.invalidateQueries({ queryKey: ["receipts"] });
+                      void queryClient.invalidateQueries({ queryKey: ["recoveryExecutions"] });
+                      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+                      void queryClient.invalidateQueries({ queryKey: ["task"] });
+                    }
                   }
                 } catch {
                   // Ignore non-JSON keepalive/control frames

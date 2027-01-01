@@ -151,6 +151,25 @@ pub async fn execute_workspace_recovery(
     .await?;
 
     if preview.status == RecoveryPlanStatus::BlockedIrreversible {
+        if let Ok(Some(task)) = state.store.get_task(req.target_task_id).await {
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: task.record.workflow_id,
+                    task_id: Some(req.target_task_id),
+                    attempt_epoch: Some(task.record.attempt_epoch),
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::WorkspaceRevertBlocked,
+                    detail: serde_json::json!({
+                        "actor": principal.subject,
+                        "workspace_id": workspace_id,
+                        "reason": "irreversible_or_outcome_unknown",
+                        "irreversible_count": preview.irreversible_effects.len(),
+                    }),
+                })
+                .await;
+        }
         return Err(ApiError::from_state(
             StateError::Core(CoreError::RecoveryIrreversibleBlocked {
                 reason: format!(
@@ -306,6 +325,25 @@ pub async fn execute_workspace_recovery(
                     step.status = "failed".to_string();
                 }
             }
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: task.record.workflow_id,
+                    task_id: Some(req.target_task_id),
+                    attempt_epoch: Some(task.record.attempt_epoch),
+                    execution_mode: ExecutionMode::Live,
+                    kind: EventKind::SagaCompensationExecuted,
+                    detail: serde_json::json!({
+                        "actor": principal.subject,
+                        "workspace_id": workspace_id,
+                        "effect_id": step.effect_id,
+                        "compensator_tool_id": step.compensator_tool_id,
+                        "step_seq": step.step_seq,
+                        "status": step.status,
+                    }),
+                })
+                .await;
         }
     }
 
@@ -558,7 +596,25 @@ pub async fn honest_replay_task(
                     }));
                 }
             }
-            let _ = source;
+            let _ = state
+                .store
+                .record_event(RecordEventParams {
+                    ts: now,
+                    workflow_id: source.record.workflow_id,
+                    task_id: Some(fork_task_id),
+                    attempt_epoch: Some(source.record.attempt_epoch),
+                    execution_mode: ExecutionMode::HybridFork,
+                    kind: EventKind::WorkspaceHybridForkCreated,
+                    detail: serde_json::json!({
+                        "actor": principal.subject,
+                        "source_task_id": source_task_id,
+                        "forked_task_id": fork_task_id,
+                        "workspace_id": req.workspace_id,
+                        "fork_after_step": req.fork_after_step,
+                        "skipped_committed_count": skipped_committed_effects.len(),
+                    }),
+                })
+                .await;
             let replayed_steps = checkpoints.iter().map(|c| c.step_key.to_string()).collect();
             Ok(Json(HonestReplayResponse {
                 mode: req.mode,

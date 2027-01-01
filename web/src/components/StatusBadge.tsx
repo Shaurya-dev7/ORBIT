@@ -12,6 +12,8 @@ const STATUS_MAP: Record<string, string> = {
   recovering: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
   paused: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
   outcome_unknown: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
+  conflicted: "border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#FCD34D]",
+  quarantined: "border-[#EF4444]/50 bg-[#EF4444]/15 text-[#FCA5A5]",
   draining: "border-[#F59E0B]/30 bg-[#F59E0B]/10 text-[#FBBF24]",
   failed: "border-[#F43F5E]/30 bg-[#F43F5E]/10 text-[#FB7185]",
   cancelled: "border-[#64748B]/30 bg-[#64748B]/10 text-[#94A3B8]",

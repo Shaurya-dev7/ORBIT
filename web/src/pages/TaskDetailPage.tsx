@@ -1,8 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, PauseCircle, RotateCcw, Send, XCircle } from "lucide-react";
+import {
+  ArrowLeft,
+  PauseCircle,
+  RotateCcw,
+  Send,
+  ShieldCheck,
+  ShieldOff,
+  XCircle,
+} from "lucide-react";
 import { orbitApi } from "../api/client";
+import { ReceiptInspectorDrawer } from "../components/ReceiptInspectorDrawer";
+import { RecoveryReplayDrawer } from "../components/RecoveryReplayDrawer";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatTimestamp, shortId } from "../lib/format";
 
@@ -123,6 +133,8 @@ export default function TaskDetailPage() {
   const [steerInput, setSteerInput] = useState("");
   const [steerConfirmation, setSteerConfirmation] = useState<string | null>(null);
   const [steerError, setSteerError] = useState<string | null>(null);
+  const [receiptOpen, setReceiptOpen] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
 
   const taskQuery = useQuery({
     queryKey: ["task", taskId],
@@ -189,7 +201,35 @@ export default function TaskDetailPage() {
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["task", taskId] }),
   });
 
+  const releaseQuarantineMutation = useMutation({
+    mutationFn: () => orbitApi.clearTaskQuarantine(taskId),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+      void queryClient.invalidateQueries({ queryKey: ["taskEvents", taskId] });
+    },
+  });
+
+  const receiptsQuery = useQuery({
+    queryKey: ["receipts", taskId],
+    queryFn: () => orbitApi.listReceipts(taskId),
+    enabled: Boolean(taskId),
+  });
+
+  const workspacesQuery = useQuery({
+    queryKey: ["workspaces"],
+    queryFn: orbitApi.listWorkspaces,
+  });
+
+  const outcomesQuery = useQuery({
+    queryKey: ["actionOutcomes", taskId],
+    queryFn: () => orbitApi.listActionOutcomeEvidence(taskId),
+    enabled: Boolean(taskId),
+  });
+
   const task = taskQuery.data;
+  const receipts = receiptsQuery.data?.receipts ?? [];
+  const defaultWorkspaceId = workspacesQuery.data?.workspaces?.[0]?.workspace_id ?? "";
+  const isQuarantined = task?.state.toLowerCase() === "quarantined";
   const events = eventsQuery.data?.events ?? [];
   const effects = effectsQuery.data?.effects ?? [];
   const checkpoints = checkpointsQuery.data ?? [];
@@ -250,6 +290,23 @@ export default function TaskDetailPage() {
           </button>
           <button
             type="button"
+            onClick={() => setReceiptOpen(true)}
+            disabled={receipts.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#34D399] hover:bg-[#161B26] disabled:opacity-40"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Receipt Proof
+          </button>
+          <button
+            type="button"
+            onClick={() => setRecoveryOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#60A5FA] hover:bg-[#161B26]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
+            Recovery &amp; Replay
+          </button>
+          <button
+            type="button"
             onClick={() => cancelMutation.mutate()}
             disabled={cancelMutation.isPending}
             className="inline-flex items-center gap-1.5 rounded-md border border-[#F43F5E]/30 bg-[#F43F5E]/10 px-3 py-1.5 text-xs text-[#FB7185] hover:bg-[#F43F5E]/20"
@@ -259,6 +316,48 @@ export default function TaskDetailPage() {
           </button>
         </div>
       </div>
+
+      {isQuarantined && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EF4444]/50 bg-[#EF4444]/10 p-4 text-xs text-[#FCA5A5]">
+          <div className="flex items-center gap-2.5">
+            <ShieldOff className="h-4 w-4 shrink-0 text-[#F87171]" />
+            <div>
+              <div className="font-semibold text-white">
+                Task Quarantined — Downstream commits &amp; DAG edges blocked
+              </div>
+              <p className="text-[#FCA5A5]">
+                Operator review is required before releasing this task from quarantine.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm("Release this task from quarantine?")) {
+                releaseQuarantineMutation.mutate();
+              }
+            }}
+            disabled={releaseQuarantineMutation.isPending}
+            className="rounded-md bg-[#EF4444] px-3 py-1.5 font-semibold text-white hover:bg-[#DC2626] disabled:opacity-50"
+          >
+            {releaseQuarantineMutation.isPending ? "Releasing..." : "Release Quarantine"}
+          </button>
+        </section>
+      )}
+
+      <ReceiptInspectorDrawer
+        open={receiptOpen}
+        onClose={() => setReceiptOpen(false)}
+        receipt={receipts[0] ?? null}
+        outcomes={outcomesQuery.data?.outcomes ?? []}
+      />
+
+      <RecoveryReplayDrawer
+        open={recoveryOpen}
+        onClose={() => setRecoveryOpen(false)}
+        taskId={taskId}
+        workspaceId={defaultWorkspaceId}
+      />
 
       {/* Live Steer Bar */}
       {task && !isTerminal && (

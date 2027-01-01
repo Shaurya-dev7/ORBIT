@@ -1192,3 +1192,209 @@ class InvokeToolBatchResponse(BaseModel):
     wall_time_ms: int
     task_taint: dict[str, Any] = Field(default_factory=dict)
     results: list[BatchToolResult] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Feature 1 (F1.1–F1.3): Workspaces, Signed Run Receipts & Scoped Recovery
+# ---------------------------------------------------------------------------
+
+
+class WorkspaceDto(BaseModel):
+    workspace_id: str
+    tenant_id: str = "default"
+    project_id: str | None = None
+    name: str
+    root_path: str
+    enforcement_policy: str = "strict_os_enforced"
+    created_at: str | None = None
+
+
+class WorkspaceFileDto(BaseModel):
+    workspace_id: str
+    rel_path: str
+    file_version: int
+    content_sha256: str
+    byte_len: int = 0
+    updated_by_task_id: str | None = None
+    updated_at: str | None = None
+
+
+class WorkspaceLeaseDto(BaseModel):
+    resource_key: str
+    holder_task_id: str
+    attempt_epoch: int
+    fencing_token: int | None = None
+    expires_at: str
+
+
+class WorkspaceReadResponse(BaseModel):
+    workspace_id: str
+    rel_path: str
+    file_version: int
+    content_sha256: str | None = None
+    content_base64: str | None = None
+    exists: bool = True
+
+
+class WorkspaceCommitResponse(BaseModel):
+    workspace_id: str
+    commit_id: str | None = None
+    task_id: str
+    attempt_epoch: int
+    status: str = "applied"
+    committed_files: list[WorkspaceFileDto] = Field(default_factory=list)
+    conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    base_tree_sha: str | None = None
+    post_tree_sha: str | None = None
+
+
+class ListWorkspacesResponse(BaseModel):
+    workspaces: list[WorkspaceDto] = Field(default_factory=list)
+
+
+class ListWorkspaceFilesResponse(BaseModel):
+    files: list[WorkspaceFileDto] = Field(default_factory=list)
+
+
+class ListWorkspaceLeasesResponse(BaseModel):
+    leases: list[WorkspaceLeaseDto] = Field(default_factory=list)
+
+
+class RunReceiptPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    receipt_id: str
+    task_id: str
+    workflow_id: str | None = None
+    agent_id: str | None = None
+    attempt_epoch: int | None = None
+    base_tree_sha: str | None = None
+    post_tree_sha: str | None = None
+    signer_trust_tier: str = "local_dev"
+    sandbox_enforcement_tier: str = "unenforced_dev"
+    redacted: bool = False
+    pre_redaction_payload_sha256: str | None = None
+
+
+class RunReceiptEnvelope(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    schema_version: str = "orbit.receipt.v1"
+    signer_kid: str
+    signer_seq: int = 0
+    signature_hex: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunReceiptVerificationResult(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    valid: bool
+    status: str
+    detail: str = ""
+    signer_kid: str | None = None
+    signer_trust_tier: str | None = None
+
+
+class VerifyReceiptResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    receipt_id: str | None = None
+    result: RunReceiptVerificationResult
+
+
+class SigningKeyRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    kid: str
+    signer_trust_tier: str = "local_dev"
+    status: str = "active"
+    public_key_hex: str
+    created_at: str | None = None
+    revoked_at: str | None = None
+    revocation_reason: str | None = None
+
+
+class ReceiptKeyringResponse(BaseModel):
+    keys: list[SigningKeyRecord] = Field(default_factory=list)
+
+
+class ActionOutcomeEvidenceDto(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    outcome_id: str | None = None
+    task_id: str | None = None
+    action_kind: str | None = None
+    reversibility_class: str | None = None
+    status: str | None = None
+    created_at: str | None = None
+
+
+class RecoveryPreview(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    target_task_id: str
+    workspace_id: str
+    scope: str = "full"
+    status: str
+    file_actions: list[dict[str, Any]] = Field(default_factory=list)
+    saga_compensations: list[dict[str, Any]] = Field(default_factory=list)
+    irreversible_effects: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class RecoveryPreviewResponse(BaseModel):
+    preview: RecoveryPreview
+
+
+class ExecuteRecoveryResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    recovery_id: str
+    workspace_id: str
+    target_task_id: str
+    status: str
+    reverted_files: list[dict[str, Any]] = Field(default_factory=list)
+    skipped_dependency_conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    compensated_sagas: list[dict[str, Any]] = Field(default_factory=list)
+    untouched_irreversible_effects: list[dict[str, Any]] = Field(default_factory=list)
+    badges: list[str] = Field(default_factory=list)
+
+
+class HonestReplayResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    mode: str
+    source_task_id: str
+    forked_task_id: str | None = None
+    base_tree_sha: str | None = None
+    receipt_summary: dict[str, Any] | None = None
+    replayed_steps: list[str] = Field(default_factory=list)
+    skipped_committed_effects: list[dict[str, Any]] = Field(default_factory=list)
+    zero_external_io: bool = True
+
+
+class SagaCompensatorDto(BaseModel):
+    tool_id: str
+    compensator_tool_id: str
+    arg_mapping_json: dict[str, Any] = Field(default_factory=dict)
+    reversibility_class: str = "compensatable_saga"
+
+
+class RecoveryExecutionDto(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    recovery_id: str
+    workspace_id: str
+    target_task_id: str
+    recovery_scope: str
+    status: str
+    reverted_files: list[dict[str, Any]] = Field(default_factory=list)
+    skipped_conflicts: list[dict[str, Any]] = Field(default_factory=list)
+    compensated_sagas: list[dict[str, Any]] = Field(default_factory=list)
+    untouched_irreversible: list[dict[str, Any]] = Field(default_factory=list)
+    actor: str = ""
+    created_at: str | None = None
+
+
+class ListRecoveryExecutionsResponse(BaseModel):
+    executions: list[RecoveryExecutionDto] = Field(default_factory=list)

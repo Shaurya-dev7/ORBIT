@@ -300,3 +300,215 @@ async fn cli_status_agents_tasks_trace_approve_and_kill_e2e() {
     let _ = srv_task.await;
     let _ = sup_task.await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f1_4_workspaces_quarantine_recover_and_honest_replay_cli_e2e() {
+    let dir = TempDir::new().unwrap();
+    let repo_dir = TempDir::new().unwrap();
+    let store: Arc<dyn orbit_state::StateStore> = Arc::new(
+        SqliteStore::connect(&dir.path().join("cli-f14.db"), false)
+            .await
+            .unwrap(),
+    );
+    let artifacts = Arc::new(LocalArtifactStore::new(dir.path()));
+    let ipc_addr = default_ipc_address(dir.path(), Uuid::new_v4());
+    let cfg = SupervisorConfig::new(find_mock_worker_bin(), ipc_addr);
+    let supervisor = Arc::new(Supervisor::new(Arc::clone(&store), cfg));
+
+    let app = build_router(AppState {
+        store: Arc::clone(&store),
+        artifacts,
+        supervisor: supervisor.handle(),
+        gateway: None,
+        tool_gateway: None,
+        planner: None,
+        context_builder: None,
+        verifier: None,
+        api_key: None,
+        auth_config: orbit_api::AuthConfig::default(),
+        ui_dir: None,
+        cors_origins: vec![],
+        draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: Arc::new(orbit_api::OpsRuntimeState::default()),
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}");
+    let shutdown = CancellationToken::new();
+    let srv_shut = shutdown.clone();
+    let srv_task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { srv_shut.cancelled().await })
+            .await
+            .unwrap();
+    });
+
+    let now = OffsetDateTime::now_utc();
+    let agent_id = AgentId::from_uuid(Uuid::new_v4());
+    store
+        .register_agent(&AgentSpec {
+            agent_id,
+            name: "f14-cli-agent".to_string(),
+            version: "1.0.0".to_string(),
+            runtime: "python".to_string(),
+            entrypoint: "agent.py".to_string(),
+            capability_ceiling: CapabilitySet::new(),
+            default_budget: BudgetLimits::default(),
+            checkpoint_schema_version: 1,
+            status: AgentStatus::Active,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let wf_id = WorkflowId::from_uuid(Uuid::new_v4());
+    store
+        .ensure_workflow(wf_id, &BudgetLimits::default(), now)
+        .await
+        .unwrap();
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    store
+        .submit_task(SubmitTaskParams {
+            task_id,
+            workflow_id: wf_id,
+            agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "normal".to_string(),
+            idempotency_key: IdempotencyKey::new("cli-f14-task").unwrap(),
+            request_digest: ContentDigest::new("b".repeat(64)).unwrap(),
+            input_json: serde_json::json!({}),
+            requested_caps: CapabilitySet::new(),
+            budget_limits: BudgetLimits::default(),
+            deadline_at: None,
+            required_tags: vec![],
+            now,
+        })
+        .await
+        .unwrap();
+    store
+        .transition_task(task_id, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    store
+        .transition_task(task_id, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    // Register a workspace via HTTP
+    let http = reqwest::Client::new();
+    let ws_resp: serde_json::Value = http
+        .post(format!("{url}/v1/workspaces"))
+        .json(&serde_json::json!({
+            "name": "cli-ws",
+            "root_path": repo_dir.path().to_string_lossy(),
+            "enforcement_policy": "allow_dev_fallback"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ws_id = ws_resp["workspace_id"].as_str().unwrap().to_string();
+    let task_str = task_id.to_string();
+
+    // 1. workspaces list / files / leases
+    for args in [
+        vec!["workspaces", "list", "--json"],
+        vec!["workspaces", "files", &ws_id, "--json"],
+        vec!["workspaces", "leases", &ws_id, "--json"],
+    ] {
+        let out = run_orbit(&url, &args).await;
+        assert!(
+            out.status.success(),
+            "orbit {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    }
+
+    // 2. tasks quarantine / release-quarantine
+    let q_out = run_orbit(
+        &url,
+        &[
+            "tasks",
+            "quarantine",
+            &task_str,
+            "--reason",
+            "operator audit",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        q_out.status.success(),
+        "quarantine failed: {}",
+        String::from_utf8_lossy(&q_out.stderr)
+    );
+    let rq_out = run_orbit(&url, &["tasks", "release-quarantine", &task_str, "--json"]).await;
+    assert!(
+        rq_out.status.success(),
+        "release-quarantine failed: {}",
+        String::from_utf8_lossy(&rq_out.stderr)
+    );
+
+    // 3. recover preview / revert
+    let prev_out = run_orbit(
+        &url,
+        &[
+            "recover", "preview", &ws_id, "--task", &task_str, "--scope", "full", "--json",
+        ],
+    )
+    .await;
+    assert!(
+        prev_out.status.success(),
+        "recover preview failed: {}",
+        String::from_utf8_lossy(&prev_out.stderr)
+    );
+    let rev_out = run_orbit(
+        &url,
+        &[
+            "recover",
+            "revert",
+            &ws_id,
+            "--task",
+            &task_str,
+            "--scope",
+            "local_workspace_only",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        rev_out.status.success(),
+        "recover revert failed: {}",
+        String::from_utf8_lossy(&rev_out.stderr)
+    );
+
+    // 4. replay honest forensic_inspect
+    let rep_out = run_orbit(
+        &url,
+        &[
+            "replay",
+            "honest",
+            &task_str,
+            "--mode",
+            "forensic_inspect",
+            "--workspace",
+            &ws_id,
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        rep_out.status.success(),
+        "replay honest failed: {}",
+        String::from_utf8_lossy(&rep_out.stderr)
+    );
+    let rep_val: serde_json::Value = serde_json::from_slice(&rep_out.stdout).unwrap();
+    assert_eq!(rep_val["zero_external_io"], true);
+
+    shutdown.cancel();
+    let _ = srv_task.await;
+}
