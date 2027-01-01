@@ -2,6 +2,13 @@
 
 All notable changes to **ORBIT** are documented in this file.
 
+## [1.1.0] - 2027-01-01
+
+- **P0:** 3-tier cross-family verification cascade + `INV-05` plan completion guard, `OrbitApp` decorators, 3-line LangGraph/OpenAI drop-in adapters, auto-DAG context handoff, and async LLM I/O slot offloading.
+- **P1:** Cache-safe breakpoint compaction, metadata-only pinning, EMA token calibration, tenant-scoped bounded LRU prefix cache, RAII `ProbeLease`, per-provider AIMD concurrency, reconnecting typed `pg_notify`, and soft-budget model downgrade.
+- **P2:** CaMeL value-level capability provenance + `/provenance/declassify`, pre-context MCP tool poisoning quarantine, single-tx hot-path write coalescing (`+71%` W2 throughput, `2.7x` W3 CAS speed, `-25%` W1 p50), and SQL `GROUP BY` metrics.
+- **P3/P4:** Firecracker + gVisor (`runsc`) tiered sandbox with IMDS blocking, full zero-dep TypeScript SDK parity, `SingleFlight` coalescer + exhaustive FSM/SimChaos/`1,024`-SSE gates, offline `orbit guide [topic]` + `traps`, `SKILL.md`/`llms.txt`, and SHA-256 installers.
+
 ## [1.0.0] - 2026-12-19
 
 ### Phase 1 — ORBIT Local Kernel

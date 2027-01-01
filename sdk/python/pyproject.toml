@@ -1,6 +1,6 @@
 [project]
 name = "orbit-sdk"
-version = "1.0.0"
+version = "1.1.0"
 description = "Thin Python SDK for the ORBIT userspace execution kernel"
 requires-python = ">=3.11"
 dependencies = [

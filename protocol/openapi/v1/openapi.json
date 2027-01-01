@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ORBIT Agent Execution Kernel API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Language-neutral v1 HTTP/JSON control plane and mandatory LLM/Tool syscall gateway for the ORBIT userspace agent execution kernel.",
     "license": {
       "name": "Apache-2.0"

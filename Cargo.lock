@@ -2407,7 +2407,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-api"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-cli"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2470,7 +2470,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-gateway"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2511,7 +2511,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-grpc"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -2544,7 +2544,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-keygen"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2561,7 +2561,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-observability"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
@@ -2573,7 +2573,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-protocol"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "orbit-core",
  "serde",
@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-sandbox"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "orbit-core",
@@ -2601,7 +2601,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-state"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "orbit-worker"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "async-trait",
  "orbit-core",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "orbitd"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "axum",
