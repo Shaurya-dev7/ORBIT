@@ -166,14 +166,88 @@ pub async fn inject_dag_child_contexts(
             continue;
         }
 
-        let context_value = serde_json::json!({
+        // Skip duplicate ContextBundle assembly if the child already has an explicit bundle or _orbit_context.
+        let already_has_bundle = child
+            .input_json
+            .get("context_bundle_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.trim().is_empty());
+        let already_has_ctx = child.input_json.get("_orbit_context").is_some();
+
+        let parent_summary_inputs: Vec<(String, serde_json::Value)> = parent_ids
+            .iter()
+            .filter_map(|pid| {
+                let p = by_id.get(pid)?;
+                let nk = p
+                    .dag_node_key
+                    .clone()
+                    .unwrap_or_else(|| pid.as_uuid().to_string());
+                let val = p.output_json.clone().unwrap_or(serde_json::Value::Null);
+                Some((nk, val))
+            })
+            .collect();
+        let compact_summaries =
+            orbit_core::collect_parent_bundle_inputs(&parent_summary_inputs, 2048);
+
+        let mut context_bundle_id: Option<String> = None;
+        if !already_has_bundle && !already_has_ctx {
+            let upstream_cands: Vec<orbit_core::UpstreamCandidate> = parent_ids
+                .iter()
+                .filter_map(|pid| {
+                    let p = by_id.get(pid)?;
+                    let nk = p
+                        .dag_node_key
+                        .clone()
+                        .unwrap_or_else(|| pid.as_uuid().to_string());
+                    Some(orbit_core::UpstreamCandidate {
+                        node_key: nk,
+                        task_id: *pid,
+                        source_model_id: None,
+                        output_json: p.output_json.clone().unwrap_or(serde_json::Value::Null),
+                        taint: p.taint_state.clone(),
+                        offloaded_artifact: None,
+                    })
+                })
+                .collect();
+            let bundle_id = orbit_core::ContextBundleId::from_uuid(Uuid::new_v4());
+            let budget_cfg = orbit_core::ContextBudgetConfig::default();
+            if let Ok(bundle) = orbit_core::assemble_context_bundle(
+                bundle_id,
+                workflow_id,
+                child_id,
+                None,
+                upstream_cands,
+                Vec::new(),
+                Vec::new(),
+                &budget_cfg,
+                now,
+            ) {
+                if state
+                    .store
+                    .save_context_bundle(orbit_state::SaveContextBundleParams { bundle })
+                    .await
+                    .is_ok()
+                {
+                    context_bundle_id = Some(bundle_id.as_uuid().to_string());
+                }
+            }
+        }
+
+        let mut context_value = serde_json::json!({
             "parents": parent_entries,
+            "parent_summaries": compact_summaries
+                .into_iter()
+                .map(|(k, s)| serde_json::json!({ "node_key": k, "summary": s }))
+                .collect::<Vec<_>>(),
             "taint": {
                 "untrusted_external": combined_taint.is_tainted(),
                 "confidential": taint_is_confidential(&combined_taint),
             },
             "injected_at": now.format(&time::format_description::well_known::Rfc3339).unwrap_or_default(),
         });
+        if let Some(bid) = context_bundle_id {
+            context_value["context_bundle_id"] = serde_json::json!(bid);
+        }
 
         let applied = state
             .store

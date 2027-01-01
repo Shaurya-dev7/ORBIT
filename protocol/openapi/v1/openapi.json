@@ -1323,6 +1323,35 @@
           },
           "reason": {
             "type": "string"
+          },
+          "tier_resolved": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "VerificationCascadeSummary": {
+        "type": "object",
+        "properties": {
+          "tier1_verified": {
+            "type": "integer"
+          },
+          "tier1_rejected": {
+            "type": "integer"
+          },
+          "tier2_resolved": {
+            "type": "integer"
+          },
+          "tier3_judge_attempts": {
+            "type": "integer"
+          },
+          "fallback_judges_tried": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -1394,6 +1423,18 @@
             ]
           },
           "enforce_cross_family": {
+            "type": "boolean"
+          },
+          "strict_cross_family": {
+            "type": "boolean"
+          },
+          "small_verifier_model_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "strict_numeric_grounding": {
             "type": "boolean"
           },
           "evidence_context_bundle_id": {

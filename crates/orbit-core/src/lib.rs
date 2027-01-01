@@ -161,8 +161,9 @@ pub use pii::{
     PiiTransformResult,
 };
 pub use planning::{
-    validate_replan_eligibility, validate_untrusted_plan, ExecutionPlan, PlanStatus,
-    PlannedTaskSpec, PlannerConfig, ReplanProposal,
+    assess_goal_complexity, collect_parent_bundle_inputs, validate_plan_completion,
+    validate_replan_eligibility, validate_untrusted_plan, ComplexityAssessment, ExecutionPlan,
+    PlanStatus, PlannedTaskSpec, PlannerConfig, ReplanProposal,
 };
 pub use provider::{
     builtin_provider_presets, resolve_provider_and_model, validate_provider_id,
@@ -223,11 +224,15 @@ pub use tool_ops::{
     BatchValidationConfig, ToolSearchMatch, ToolSearchQuery, ValidatedToolBatch,
 };
 pub use verification::{
-    build_surgical_repair_directive, decide_verification_verdict, evaluate_atomic_claim_verdicts,
-    evaluate_deterministic_check, normalize_model_family, select_cross_family_judge_candidates,
-    select_cross_family_judge_model, AtomicClaimVerdict, ClaimEntailmentStatus,
-    SurgicalRepairDirective, VerificationCheckOutcome, VerificationCheckSpec,
-    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+    aggregate_cascade_summaries, build_surgical_repair_directive, decide_verification_verdict,
+    evaluate_atomic_claim_verdicts, evaluate_deterministic_check, normalize_model_family,
+    rank_cross_family_judge_models, rank_cross_family_judge_models_with_tpm,
+    select_cross_family_judge_candidates, select_cross_family_judge_model,
+    select_top_evidence_slices, verify_claim_deterministically,
+    verify_claim_deterministically_with_options, AtomicClaimVerdict, ClaimEntailmentStatus,
+    DeterministicCheckStatus, DeterministicClaimCheck, EvidenceSourceSlice,
+    SurgicalRepairDirective, VerificationCascadeSummary, VerificationCheckOutcome,
+    VerificationCheckSpec, VerificationFailureAction, VerificationPolicy, VerificationVerdict,
 };
 pub use watchdog::{
     normalize_semantic_text, semantic_signature, simhash64, simhash_similarity,

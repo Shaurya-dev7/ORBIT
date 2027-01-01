@@ -927,6 +927,15 @@ class AtomicClaimVerdict(BaseModel):
     status: ClaimEntailmentStatus
     witness_source_id: str | None = None
     reason: str
+    tier_resolved: int | None = None
+
+
+class VerificationCascadeSummary(BaseModel):
+    tier1_verified: int = 0
+    tier1_rejected: int = 0
+    tier2_resolved: int = 0
+    tier3_judge_attempts: int = 0
+    fallback_judges_tried: list[str] = Field(default_factory=list)
 
 
 class SurgicalRepairDirective(BaseModel):
@@ -951,7 +960,9 @@ class VerificationCheckSpec(BaseModel):
     acceptance_criteria: list[str] = Field(default_factory=list)
     min_score: int = 70
     enforce_cross_family: bool = False
+    strict_cross_family: bool = False
     producer_model_id: str | None = None
+    small_verifier_model_id: str | None = None
     evidence_context_bundle_id: UUID | None = None
     allowed_identifiers: list[str] = Field(default_factory=list)
     pattern_regex: str | None = None
@@ -961,6 +972,7 @@ class VerificationCheckSpec(BaseModel):
     min_supported_ratio: float = 1.0
     fail_on_contradiction: bool = True
     allow_labeled_estimates: bool = True
+    strict_numeric_grounding: bool = False
     custom_rubric: str | None = None
 
     @classmethod
@@ -988,10 +1000,13 @@ class VerificationCheckSpec(BaseModel):
         evidence_context_bundle_id: UUID,
         producer_model_id: str | None = None,
         enforce_cross_family: bool = True,
+        strict_cross_family: bool = False,
+        small_verifier_model_id: str | None = None,
         max_claims: int = 24,
         min_supported_ratio: float = 1.0,
         fail_on_contradiction: bool = True,
         allow_labeled_estimates: bool = True,
+        strict_numeric_grounding: bool = False,
         custom_rubric: str | None = None,
     ) -> VerificationCheckSpec:
         return cls(
@@ -1000,10 +1015,13 @@ class VerificationCheckSpec(BaseModel):
             evidence_context_bundle_id=evidence_context_bundle_id,
             producer_model_id=producer_model_id,
             enforce_cross_family=enforce_cross_family,
+            strict_cross_family=strict_cross_family,
+            small_verifier_model_id=small_verifier_model_id,
             max_claims=max_claims,
             min_supported_ratio=min_supported_ratio,
             fail_on_contradiction=fail_on_contradiction,
             allow_labeled_estimates=allow_labeled_estimates,
+            strict_numeric_grounding=strict_numeric_grounding,
             custom_rubric=custom_rubric,
         )
 
@@ -1027,6 +1045,7 @@ class VerificationRecordDto(BaseModel):
     remediation_count: int = 0
     verifier_model_id: str | None = None
     detail: str
+    cascade_summary: VerificationCascadeSummary | None = None
     created_at: datetime
 
 
@@ -1035,6 +1054,7 @@ class VerificationResponse(BaseModel):
     replan_triggered_plan: ExecutionPlanResponse | None = None
     feedback_directive: str | None = None
     surgical_repair: SurgicalRepairDirective | None = None
+    cascade_summary: VerificationCascadeSummary | None = None
 
 
 class ListVerificationsResponse(BaseModel):

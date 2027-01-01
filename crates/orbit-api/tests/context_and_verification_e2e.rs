@@ -567,7 +567,9 @@ async fn deterministic_and_llm_judge_verification_with_metrics_and_remediation()
                 acceptance_criteria: vec!["Explains ORBIT cleanly".to_string()],
                 min_score: 75,
                 enforce_cross_family: false,
+                strict_cross_family: false,
                 producer_model_id: None,
+                small_verifier_model_id: None,
                 evidence_context_bundle_id: None,
             },
         ],
@@ -1070,7 +1072,9 @@ async fn cross_family_evidence_grounded_verifier_and_retry_with_feedback() {
                         acceptance_criteria: vec!["No fabricated latency".to_string()],
                         min_score: 80,
                         enforce_cross_family: true,
+                        strict_cross_family: false,
                         producer_model_id: Some("provider-a:model-a".to_string()),
+                        small_verifier_model_id: None,
                         evidence_context_bundle_id: Some(built.bundle.bundle_id),
                     }],
                     on_failure: VerificationFailureAction::RetryWithFeedback,
@@ -1373,11 +1377,14 @@ async fn atomic_claims_cross_family_and_surgical_repair_e2e() {
                 },
                 producer_model_id: Some("provider-a:model-a".to_string()),
                 enforce_cross_family: true,
+                strict_cross_family: false,
                 evidence_context_bundle_id: bundle_id,
                 max_claims: 24,
                 min_supported_ratio: 1.0,
                 fail_on_contradiction: true,
                 allow_labeled_estimates: true,
+                strict_numeric_grounding: false,
+                small_verifier_model_id: None,
                 custom_rubric: None,
             },
         ],
@@ -1594,11 +1601,14 @@ async fn atomic_claims_fails_over_across_cross_family_judge_candidates_on_429() 
                 "provider-a:nvidia/nemotron-3.5-super-vl-120b-a12b".to_string(),
             ),
             enforce_cross_family: true,
+            strict_cross_family: false,
             evidence_context_bundle_id: bundle_id,
             max_claims: 20,
             min_supported_ratio: 0.95,
             fail_on_contradiction: true,
             allow_labeled_estimates: true,
+            strict_numeric_grounding: false,
+            small_verifier_model_id: None,
             custom_rubric: None,
         }],
         on_failure: VerificationFailureAction::RetryWithFeedback,
@@ -1631,6 +1641,780 @@ async fn atomic_claims_fails_over_across_cross_family_judge_candidates_on_429() 
         resp.verification.verifier_model_id.as_deref(),
         Some("provider-a:qwen/qwen4-35b-a3b")
     );
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn p02_tier1_short_circuit_and_fabrication_catch_zero_llm_calls() {
+    let harness = TestHarness::start(vec![]).await;
+    let aid = harness.register_agent("tier1-agent").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    let src_tid = harness.submit_task_with_state(wf, aid, "t1-src").await;
+    harness
+        .store
+        .transition_task(src_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(src_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    harness
+        .store
+        .write_shared_state(WriteStateParams {
+            scope: StateScope::Workflow,
+            scope_id: wf.as_uuid().to_string(),
+            key: "exact_metrics".to_string(),
+            value: json!({ "summary": "Kernel achieved 48.42% pass rate and $0.002 cap." }),
+            expected_version: 0,
+            conflict_policy: Some(orbit_core::ConflictPolicy::RejectStale),
+            base_value: None,
+            acl: None,
+            ttl_seconds: None,
+            summary: Some("Kernel achieved 48.42% pass rate and $0.002 cap.".to_string()),
+            tags: vec![],
+            embedding: None,
+            embedding_model: None,
+            tenant_id: None,
+            caller: orbit_state::StateCallerContext {
+                task_id: Some(src_tid),
+                attempt_epoch: Some(AttemptEpoch::new(1)),
+                principals: vec![src_tid.as_uuid().to_string(), wf.as_uuid().to_string()],
+            },
+            now,
+        })
+        .await
+        .unwrap();
+
+    let (sc, bundle_val) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/context/build",
+        Some(json!({
+            "workflow_id": wf,
+            "target_task_id": src_tid,
+            "blackboard_keys": [{
+                "scope": "workflow",
+                "scope_id": wf.as_uuid().to_string(),
+                "key": "exact_metrics"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(sc, StatusCode::CREATED, "bundle={bundle_val}");
+    let bundle_id: orbit_core::ContextBundleId =
+        serde_json::from_value(bundle_val["bundle"]["bundle_id"].clone()).unwrap();
+
+    let policy = VerificationPolicy {
+        checks: vec![VerificationCheckSpec::AtomicClaims {
+            routing_mode: RoutingMode::Fixed {
+                model_id: "family-a:model".to_string(),
+            },
+            producer_model_id: Some("family-a:model".to_string()),
+            enforce_cross_family: true,
+            strict_cross_family: true,
+            evidence_context_bundle_id: bundle_id,
+            max_claims: 20,
+            min_supported_ratio: 1.0,
+            fail_on_contradiction: true,
+            allow_labeled_estimates: true,
+            strict_numeric_grounding: true,
+            small_verifier_model_id: None,
+            custom_rubric: None,
+        }],
+        on_failure: VerificationFailureAction::Fail,
+        max_remediations: 0,
+    };
+
+    // Valid structured claim resolves at Tier 1 with 0 LLM calls
+    let (s_ok, b_ok) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(src_tid),
+                target_output: json!({
+                    "claims": [{
+                        "claim_id": "c1",
+                        "claim_text": "Kernel achieved 48.42% pass rate and $0.002 cap.",
+                        "witness_source_id": "[SRC-01]",
+                        "span_quote": "48.42% pass rate and $0.002 cap."
+                    }]
+                }),
+                policy: policy.clone(),
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_ok, StatusCode::CREATED, "b_ok={b_ok}");
+    let resp_ok: VerificationResponse = serde_json::from_value(b_ok).unwrap();
+    assert_eq!(resp_ok.verification.verdict, VerificationVerdict::Passed);
+    assert!(resp_ok.verification.verifier_model_id.is_none());
+    assert_eq!(
+        resp_ok.cascade_summary.as_ref().map(|c| c.tier1_verified),
+        Some(1)
+    );
+    assert_eq!(harness.captured_bodies.lock().unwrap().len(), 0);
+
+    // Fake witness_source_id and altered span_quote rejected deterministically at Tier 1 ($0)
+    let (s_bad, b_bad) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(src_tid),
+                target_output: json!({
+                    "claims": [
+                        {
+                            "claim_id": "c_fake_src",
+                            "claim_text": "Kernel achieved 48.42%.",
+                            "witness_source_id": "[SRC-99]",
+                            "span_quote": "48.42%"
+                        },
+                        {
+                            "claim_id": "c_bad_span",
+                            "claim_text": "Kernel achieved 48.42%.",
+                            "witness_source_id": "[SRC-01]",
+                            "span_quote": "99.99% pass rate"
+                        }
+                    ]
+                }),
+                policy,
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_bad, StatusCode::CREATED, "b_bad={b_bad}");
+    let resp_bad: VerificationResponse = serde_json::from_value(b_bad).unwrap();
+    assert_eq!(resp_bad.verification.verdict, VerificationVerdict::Failed);
+    assert_eq!(
+        resp_bad.cascade_summary.as_ref().map(|c| c.tier1_rejected),
+        Some(2)
+    );
+    assert!(resp_bad.verification.outcomes[0].claims[0]
+        .reason
+        .contains("unknown witness_source_id"));
+    assert!(resp_bad.verification.outcomes[0].claims[1]
+        .reason
+        .contains("span_quote not found"));
+    assert_eq!(harness.captured_bodies.lock().unwrap().len(), 0);
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn p02_tier2_small_verifier_receives_isolated_per_source_slice() {
+    let tier2_reply = json!({
+        "status": "supported",
+        "confidence": 0.96,
+        "uncertain": false,
+        "witness_source_id": "[SRC-01]",
+        "reason": "Source A confirms deployment latency target"
+    })
+    .to_string();
+    let harness = TestHarness::start(vec![tier2_reply]).await;
+    let aid = harness.register_agent("tier2-agent").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    harness
+        .store
+        .register_model(
+            &ModelSpec {
+                model_id: "family-b:nli-small-8b".to_string(),
+                provider: "family-b".to_string(),
+                display_name: "Small Verifier 8B".to_string(),
+                capabilities: vec![ModelCapability::StructuredOutput],
+                context_window_tokens: 32_000,
+                cost_tier: ModelCostTier::Economy,
+                input_nano_usd_per_token: 10,
+                output_nano_usd_per_token: 10,
+                expected_latency_ms: 40,
+                health: ModelHealthStatus::Healthy,
+                enabled: true,
+                upstream_model_id: None,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+
+    let src_tid = harness.submit_task_with_state(wf, aid, "t2-src").await;
+    harness
+        .store
+        .transition_task(src_tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(src_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+
+    for (k, summary_txt) in [
+        (
+            "source_a",
+            "SOURCE_A_ONLY: latency remained under threshold",
+        ),
+        (
+            "source_b",
+            "SOURCE_B_SECRET: unrelated confidential payload 777",
+        ),
+    ] {
+        harness
+            .store
+            .write_shared_state(WriteStateParams {
+                scope: StateScope::Workflow,
+                scope_id: wf.as_uuid().to_string(),
+                key: k.to_string(),
+                value: json!({ "text": summary_txt }),
+                expected_version: 0,
+                conflict_policy: Some(orbit_core::ConflictPolicy::RejectStale),
+                base_value: None,
+                acl: None,
+                ttl_seconds: None,
+                summary: Some(summary_txt.to_string()),
+                tags: vec![],
+                embedding: None,
+                embedding_model: None,
+                tenant_id: None,
+                caller: orbit_state::StateCallerContext {
+                    task_id: Some(src_tid),
+                    attempt_epoch: Some(AttemptEpoch::new(1)),
+                    principals: vec![src_tid.as_uuid().to_string(), wf.as_uuid().to_string()],
+                },
+                now,
+            })
+            .await
+            .unwrap();
+    }
+
+    let (sc, bundle_val) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/context/build",
+        Some(json!({
+            "workflow_id": wf,
+            "target_task_id": src_tid,
+            "blackboard_keys": [
+                { "scope": "workflow", "scope_id": wf.as_uuid().to_string(), "key": "source_a" },
+                { "scope": "workflow", "scope_id": wf.as_uuid().to_string(), "key": "source_b" }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(sc, StatusCode::CREATED, "bundle={bundle_val}");
+    let bundle_id: orbit_core::ContextBundleId =
+        serde_json::from_value(bundle_val["bundle"]["bundle_id"].clone()).unwrap();
+
+    let (s_ver, b_ver) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: Some(src_tid),
+                target_output: json!({
+                    "claims": [{
+                        "claim_id": "c_t2",
+                        "claim_text": "Deployment stayed fast and responsive.",
+                        "witness_source_id": "[SRC-01]"
+                    }]
+                }),
+                policy: VerificationPolicy {
+                    checks: vec![VerificationCheckSpec::AtomicClaims {
+                        routing_mode: RoutingMode::Fixed {
+                            model_id: "family-a:model".to_string(),
+                        },
+                        producer_model_id: Some("family-a:model".to_string()),
+                        enforce_cross_family: true,
+                        strict_cross_family: true,
+                        evidence_context_bundle_id: bundle_id,
+                        max_claims: 10,
+                        min_supported_ratio: 1.0,
+                        fail_on_contradiction: true,
+                        allow_labeled_estimates: true,
+                        strict_numeric_grounding: false,
+                        small_verifier_model_id: Some("family-b:nli-small-8b".to_string()),
+                        custom_rubric: None,
+                    }],
+                    on_failure: VerificationFailureAction::Fail,
+                    max_remediations: 0,
+                },
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s_ver, StatusCode::CREATED, "b_ver={b_ver}");
+    let resp: VerificationResponse = serde_json::from_value(b_ver).unwrap();
+    assert_eq!(resp.verification.verdict, VerificationVerdict::Passed);
+    assert_eq!(
+        resp.verification.verifier_model_id.as_deref(),
+        Some("family-b:nli-small-8b")
+    );
+    assert_eq!(
+        resp.cascade_summary.as_ref().map(|c| c.tier2_resolved),
+        Some(1)
+    );
+    assert_eq!(
+        resp.verification.outcomes[0].claims[0].tier_resolved,
+        Some(2)
+    );
+
+    {
+        let captured = harness.captured_bodies.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        let sent_prompt = captured[0].to_string();
+        assert!(sent_prompt.contains("SOURCE_A_ONLY"));
+        assert!(!sent_prompt.contains("SOURCE_B_SECRET"));
+    }
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn p02_tier3_cross_family_429_failover_and_fail_closed_exhaustion() {
+    // Call 1: family-b:judge-1 -> 429 -> fails over to family-c:judge-2 -> 200 OK
+    // Call 2 (strict_cross_family=true, family-b cooling down + family-c returns 429) -> EscalatedForHuman, producer NEVER called
+    let judge_ok = json!({
+        "passed": true,
+        "score": 92,
+        "reason": "Cross-family fallback judge verified output"
+    })
+    .to_string();
+    let harness = TestHarness::start(vec![
+        "__HTTP_429__".to_string(),
+        judge_ok,
+        "__HTTP_429__".to_string(),
+        "__HTTP_429__".to_string(),
+    ])
+    .await;
+    let aid = harness.register_agent("tier3-agent").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    for (model_id, prov, tier, lat) in [
+        ("family-a:model", "family-a", ModelCostTier::Premium, 100),
+        ("family-b:judge-1", "family-b", ModelCostTier::Premium, 150),
+        ("family-c:judge-2", "family-c", ModelCostTier::Standard, 200),
+    ] {
+        harness
+            .store
+            .register_model(
+                &ModelSpec {
+                    model_id: model_id.to_string(),
+                    provider: prov.to_string(),
+                    display_name: model_id.to_string(),
+                    capabilities: vec![
+                        ModelCapability::Reasoning,
+                        ModelCapability::StructuredOutput,
+                    ],
+                    context_window_tokens: 128_000,
+                    cost_tier: tier,
+                    input_nano_usd_per_token: 100,
+                    output_nano_usd_per_token: 100,
+                    expected_latency_ms: lat,
+                    health: ModelHealthStatus::Healthy,
+                    enabled: true,
+                    upstream_model_id: None,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+    }
+
+    let _seed_tid = harness.submit_task_with_state(wf, aid, "t3-seed").await;
+
+    let policy = VerificationPolicy {
+        checks: vec![VerificationCheckSpec::LlmJudge {
+            routing_mode: RoutingMode::Fixed {
+                model_id: "family-a:model".to_string(),
+            },
+            rubric: "Verify factual integrity".to_string(),
+            acceptance_criteria: vec!["Zero hallucinated claims".to_string()],
+            min_score: 80,
+            enforce_cross_family: true,
+            strict_cross_family: true,
+            producer_model_id: Some("family-a:model".to_string()),
+            small_verifier_model_id: None,
+            evidence_context_bundle_id: None,
+        }],
+        on_failure: VerificationFailureAction::RetryWithFeedback,
+        max_remediations: 1,
+    };
+
+    // Pass 1: judge-1 hits 429 -> failover to judge-2 succeeds cleanly
+    let (s1, b1) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: None,
+                target_output: json!({ "summary": "Deterministic summary" }),
+                policy: policy.clone(),
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::CREATED, "b1={b1}");
+    let r1: VerificationResponse = serde_json::from_value(b1).unwrap();
+    assert_eq!(r1.verification.verdict, VerificationVerdict::Passed);
+    assert_eq!(
+        r1.verification.verifier_model_id.as_deref(),
+        Some("family-c:judge-2")
+    );
+    let cs1 = r1.cascade_summary.expect("cascade summary");
+    assert_eq!(cs1.tier3_judge_attempts, 2);
+    assert_eq!(
+        cs1.fallback_judges_tried,
+        vec![
+            "family-b:judge-1".to_string(),
+            "family-c:judge-2".to_string()
+        ]
+    );
+
+    // Pass 2: judge-1 is skipped (circuit open) and judge-2 returns 429 -> strict_cross_family fails closed
+    let (s2, b2) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: None,
+                task_id: None,
+                target_output: json!({ "summary": "Should not pass without cross-family judge" }),
+                policy,
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(s2, StatusCode::CREATED, "b2={b2}");
+    let r2: VerificationResponse = serde_json::from_value(b2).unwrap();
+    assert_eq!(
+        r2.verification.verdict,
+        VerificationVerdict::EscalatedForHuman
+    );
+    assert!(!r2.verification.outcomes[0].passed);
+    assert!(r2.verification.outcomes[0]
+        .detail
+        .contains("no healthy cross-family judge available"));
+    assert!(r2.verification.verifier_model_id.is_none());
+
+    // Confirm producer family ("family-a:model") was NEVER called
+    {
+        let bodies = harness.captured_bodies.lock().unwrap();
+        assert!(bodies
+            .iter()
+            .all(|b| !b.to_string().contains("family-a:model")));
+    }
+
+    let _ = aid;
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn p02_inv05_plan_cannot_complete_with_unresolved_outcome_unknown() {
+    let harness = TestHarness::start(vec![]).await;
+    let aid = harness.register_agent("plan-inv05-agent").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    let plan_id = orbit_core::PlanId::from_uuid(Uuid::new_v4());
+    let plan = orbit_core::ExecutionPlan {
+        plan_id,
+        workflow_id: wf,
+        goal: "Execute guarded plan".to_string(),
+        plan_version: 1,
+        schema_version: 1,
+        planner_model_id: "planner".to_string(),
+        tasks: vec![orbit_core::PlannedTaskSpec {
+            node_key: "n1".to_string(),
+            agent_id: aid.as_uuid().to_string(),
+            description: "External step".to_string(),
+            input: json!({}),
+            depends_on: vec![],
+            required_capabilities: vec![],
+            routing_mode: None,
+            priority: Default::default(),
+            estimated_cost_nano_usd: 0,
+            acceptance_criteria: vec![],
+        }],
+        failure_policy: orbit_core::DagFailurePolicy::default(),
+        supervision_policy: orbit_core::SupervisionPolicy::default(),
+        status: orbit_core::PlanStatus::Executing,
+        replan_count: 0,
+        rejection_reason: None,
+        short_circuited_single_agent: false,
+        created_at: now,
+    };
+    harness
+        .store
+        .save_execution_plan(orbit_state::SaveExecutionPlanParams {
+            plan: plan.clone(),
+            planner_config: PlannerConfig::default(),
+            capability_ceiling: vec![],
+            now,
+        })
+        .await
+        .unwrap();
+
+    let tid = harness
+        .submit_task_with_state(wf, aid, "plan-eff-task")
+        .await;
+    harness
+        .store
+        .transition_task(tid, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_task(tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+    let eff_id = EffectId::from_uuid(Uuid::new_v4());
+    harness
+        .store
+        .begin_effect(
+            &EffectRecord {
+                effect_id: eff_id,
+                task_id: tid,
+                attempt_epoch: AttemptEpoch::new(1),
+                capability: Capability::net_egress("api.example.com", WildcardPolicy::Deny)
+                    .unwrap(),
+                idempotency_key: IdempotencyKey::new("eff-plan-inv05").unwrap(),
+                request_digest: ContentDigest::new("7".repeat(64)).unwrap(),
+                status: EffectStatus::Pending,
+                receipt_ref: None,
+                resolution_source: None,
+                updated_at: now,
+            },
+            now,
+        )
+        .await
+        .unwrap();
+    harness
+        .store
+        .transition_effect(
+            eff_id,
+            Some(AttemptEpoch::new(1)),
+            EffectTransition::MarkOutcomeUnknown,
+            now,
+        )
+        .await
+        .unwrap();
+
+    // Even with a passing deterministic check, INV-05 blocks plan completion and escalates
+    let (st, body) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/verifications/run",
+        Some(
+            serde_json::to_value(&RunVerificationRequest {
+                workflow_id: wf,
+                plan_id: Some(plan_id),
+                task_id: Some(tid),
+                target_output: json!({ "status": "ok" }),
+                policy: VerificationPolicy {
+                    checks: vec![VerificationCheckSpec::RequiredKeywords {
+                        must_contain: vec!["ok".to_string()],
+                        must_not_contain: vec![],
+                        case_sensitive: false,
+                    }],
+                    on_failure: VerificationFailureAction::Fail,
+                    max_remediations: 0,
+                },
+                capability_ceiling: vec![],
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "body={body}");
+    let resp: VerificationResponse = serde_json::from_value(body).unwrap();
+    assert_eq!(
+        resp.verification.verdict,
+        VerificationVerdict::EscalatedForHuman
+    );
+    let stored_plan = harness
+        .store
+        .get_execution_plan(plan_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(stored_plan.plan.status, orbit_core::PlanStatus::Completed);
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn p01_auto_short_circuit_simple_skips_planner_llm_zero_calls() {
+    let harness = TestHarness::start(vec![]).await;
+    let aid = harness.register_agent("solo-worker").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+
+    let (st, body) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/plans",
+        Some(
+            serde_json::to_value(&CreatePlanRequest {
+                goal: "Summarize the latest release notes.".to_string(),
+                workflow_id: Some(wf),
+                planner_config: PlannerConfig {
+                    auto_short_circuit_simple: true,
+                    auto_inject_parent_context: true,
+                    ..Default::default()
+                },
+                capability_ceiling: vec![],
+                available_agent_ids: Some(vec![aid]),
+                auto_execute: true,
+            })
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "body={body}");
+    let resp: ExecutionPlanResponse = serde_json::from_value(body).unwrap();
+    assert!(resp.plan.short_circuited_single_agent);
+    assert_eq!(resp.plan.planner_model_id, "kernel:short-circuit");
+    assert_eq!(resp.plan.tasks.len(), 1);
+    assert_eq!(resp.submitted_task_ids_by_node.len(), 1);
+    {
+        let captured = harness.captured_bodies.lock().unwrap();
+        assert_eq!(captured.len(), 0, "expected 0 planner LLM calls");
+    }
+    harness.stop().await;
+}
+
+#[tokio::test]
+async fn p01_auto_inject_parent_context_attaches_bundle_idempotently() {
+    let harness = TestHarness::start(vec![]).await;
+    let aid = harness.register_agent("dag-ctx-agent").await;
+    let wf = WorkflowId::from_uuid(Uuid::new_v4());
+    let now = OffsetDateTime::now_utc();
+
+    let (st, dag_body) = send_req(
+        &harness.base_url,
+        Method::POST,
+        "/v1/workflows/dag",
+        Some(json!({
+            "workflow_id": wf,
+            "nodes": [
+                {
+                    "node_key": "parent_a",
+                    "agent_id": aid,
+                    "agent_version": "1.0.0",
+                    "idempotency_key": "p01-parent-a",
+                    "input": { "step": "parent" }
+                },
+                {
+                    "node_key": "child_b",
+                    "agent_id": aid,
+                    "agent_version": "1.0.0",
+                    "idempotency_key": "p01-child-b",
+                    "input": { "step": "child" },
+                    "depends_on": ["parent_a"]
+                }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "dag_body={dag_body}");
+    let parent_tid: TaskId =
+        serde_json::from_value(dag_body["task_ids_by_node"]["parent_a"].clone()).unwrap();
+    let child_tid: TaskId =
+        serde_json::from_value(dag_body["task_ids_by_node"]["child_b"].clone()).unwrap();
+
+    harness
+        .store
+        .transition_task(parent_tid, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .unwrap();
+    harness
+        .store
+        .complete_task_fenced(
+            parent_tid,
+            AttemptEpoch::new(1),
+            json!({ "summary": "Parent A produced 42 verified facts." }),
+            now,
+        )
+        .await
+        .unwrap();
+
+    let app_state = AppState {
+        store: Arc::clone(&harness.store),
+        artifacts: Arc::new(LocalArtifactStore::new(harness._dir.path())),
+        supervisor: {
+            let sup_cfg = SupervisorConfig::new(
+                "orbit_mock_worker".into(),
+                default_ipc_address(harness._dir.path(), Uuid::new_v4()),
+            );
+            Supervisor::new(Arc::clone(&harness.store), sup_cfg).handle()
+        },
+        gateway: None,
+        tool_gateway: None,
+        planner: None,
+        context_builder: None,
+        verifier: None,
+        api_key: None,
+        auth_config: orbit_api::AuthConfig::default(),
+        ui_dir: None,
+        cors_origins: vec![],
+        draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: Arc::new(orbit_api::OpsRuntimeState::default()),
+    };
+
+    let n1 = orbit_api::inject_dag_child_contexts(&app_state, wf, now)
+        .await
+        .unwrap();
+    assert_eq!(n1, 1);
+
+    // Second invocation must be 100% idempotent (no duplicate bundles created)
+    let n2 = orbit_api::inject_dag_child_contexts(&app_state, wf, now)
+        .await
+        .unwrap();
+    assert_eq!(n2, 0);
+
+    let child = harness.store.get_task(child_tid).await.unwrap().unwrap();
+    let orbit_ctx = &child.input_json["_orbit_context"];
+    assert!(orbit_ctx["context_bundle_id"].as_str().is_some());
+    assert!(orbit_ctx["parent_summaries"][0]["summary"]
+        .as_str()
+        .is_some_and(|s| s.contains("42 verified facts")));
+
+    let bundles = harness
+        .store
+        .list_context_bundles_for_workflow(wf)
+        .await
+        .unwrap();
+    assert_eq!(bundles.len(), 1);
 
     harness.stop().await;
 }

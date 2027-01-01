@@ -1719,11 +1719,13 @@ pub async fn get_verification(
         rid,
     )
     .await?;
+    let cascade_summary = verification.cascade_summary.clone();
     Ok(Json(VerificationResponse {
         verification,
         replan_triggered_plan: None,
         feedback_directive: None,
         surgical_repair: None,
+        cascade_summary,
     }))
 }
 

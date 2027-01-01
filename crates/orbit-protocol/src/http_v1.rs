@@ -1,5 +1,18 @@
 //! Language-neutral Stage 1 HTTP/JSON DTOs (`/v1/...`).
 
+pub use orbit_core::{
+    aggregate_cascade_summaries, AtomicClaimVerdict, BarrierStatus, BarrierTimeoutPolicy,
+    BudgetPolicyThresholds, BudgetPressureState, ClaimEntailmentStatus, ConflictPolicy,
+    ContextBudgetConfig, ContextBundle, ContextSourceItem, DagFailurePolicy,
+    DeterministicCheckStatus, DeterministicClaimCheck, EvidenceSourceSlice, ExecutionPlan,
+    MessageDeliveryKind, MessageStatus, ModelCapability, ModelCostTier, ModelHealthStatus,
+    ModelSpec, PlanStatus, PlannedTaskSpec, PlannerConfig, ProviderAuthScheme, ProviderProtocol,
+    ProviderQuirks, QuarantinedExtractPolicy, ReplanProposal, RoutingDecision, RoutingMode,
+    RoutingPreference, SandboxPolicy, SkippedModelReason, StateAcl, StateScope,
+    SupervisionDecision, SupervisionPolicy, SurgicalRepairDirective, TaskPriority,
+    VerificationCascadeSummary, VerificationCheckOutcome, VerificationCheckSpec,
+    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
+};
 use orbit_core::{
     AgentId, AgentStatus, AttemptEpoch, BarrierId, BudgetDelta, BudgetLimits, Capability,
     CheckpointKind, ContentDigest, EffectId, EffectResolutionSource, EffectStatus, EventKind,
@@ -7,17 +20,6 @@ use orbit_core::{
     PriorityCounts, Role, StepKey, TaintState, TaskId, TaskState, TenantId, TenantQuota,
     TenantRecord, TenantStatus, ToolId, ToolKind, ToolReplayPolicy, ToolSideEffectClass,
     ToolTrustLevel, VerificationId, WorkflowId,
-};
-pub use orbit_core::{
-    AtomicClaimVerdict, BarrierStatus, BarrierTimeoutPolicy, BudgetPolicyThresholds,
-    BudgetPressureState, ClaimEntailmentStatus, ConflictPolicy, ContextBudgetConfig, ContextBundle,
-    ContextSourceItem, DagFailurePolicy, ExecutionPlan, MessageDeliveryKind, MessageStatus,
-    ModelCapability, ModelCostTier, ModelHealthStatus, ModelSpec, PlanStatus, PlannedTaskSpec,
-    PlannerConfig, ProviderAuthScheme, ProviderProtocol, ProviderQuirks, QuarantinedExtractPolicy,
-    ReplanProposal, RoutingDecision, RoutingMode, RoutingPreference, SandboxPolicy,
-    SkippedModelReason, StateAcl, StateScope, SupervisionDecision, SupervisionPolicy,
-    SurgicalRepairDirective, TaskPriority, VerificationCheckOutcome, VerificationCheckSpec,
-    VerificationFailureAction, VerificationPolicy, VerificationVerdict,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -1686,6 +1688,8 @@ pub struct VerificationRecordDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verifier_model_id: Option<String>,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascade_summary: Option<VerificationCascadeSummary>,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
@@ -1700,6 +1704,8 @@ pub struct VerificationResponse {
     pub feedback_directive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surgical_repair: Option<SurgicalRepairDirective>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascade_summary: Option<VerificationCascadeSummary>,
 }
 
 /// Response returned by `GET /v1/workflows/{workflow_id}/verifications`.

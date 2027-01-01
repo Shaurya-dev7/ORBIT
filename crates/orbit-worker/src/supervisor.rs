@@ -112,6 +112,8 @@ pub struct SupervisorConfig {
     pub allow_local_http_push: bool,
     /// HTTP timeout for `http_push` / `webhook` dispatch calls.
     pub http_push_timeout: Duration,
+    /// Maximum concurrent async LLM/HTTP I/O waits parked with their compute slot released.
+    pub max_inflight_io_waits: usize,
     /// Deterministic clock source (defaults to [`SystemClock`]; override with [`orbit_core::VirtualClock`] in tests).
     pub clock: Arc<dyn OrbitClock>,
 }
@@ -157,6 +159,12 @@ impl SupervisorConfig {
                 .filter(|&ms| ms > 0)
                 .unwrap_or(30_000),
         );
+        let default_max_global = SchedulerConfig::default().max_global_concurrency;
+        let max_inflight_io_waits = std::env::var("ORBIT_MAX_INFLIGHT_IO_WAITS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or_else(|| default_max_global.saturating_mul(8).max(16));
         let max_queue_depth = std::env::var("ORBIT_MAX_QUEUE_DEPTH")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -215,6 +223,7 @@ impl SupervisorConfig {
                 .filter(|s| !s.trim().is_empty()),
             allow_local_http_push,
             http_push_timeout,
+            max_inflight_io_waits,
             clock: Arc::new(SystemClock),
         }
     }

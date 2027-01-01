@@ -44,6 +44,7 @@ fn sample_plan(tasks: Vec<PlannedTaskSpec>, now: OffsetDateTime) -> ExecutionPla
         status: PlanStatus::Draft,
         replan_count: 0,
         rejection_reason: None,
+        short_circuited_single_agent: false,
         created_at: now,
     }
 }
@@ -179,4 +180,46 @@ proptest! {
             prop_assert!(res.is_ok());
         }
     }
+}
+
+#[test]
+fn p01_complexity_short_circuit_and_parent_bundle_inputs_are_deterministic() {
+    use orbit_core::{assess_goal_complexity, collect_parent_bundle_inputs};
+
+    let simple = assess_goal_complexity("Summarize the quarterly sales report.", None, false);
+    assert!(simple.single_agent_recommended, "simple={simple:?}");
+    assert!(simple.score < 40);
+
+    let complex = assess_goal_complexity(
+        "Research competitor pricing, then cross-verify against benchmarks and audit and summarize in parallel.",
+        None,
+        false,
+    );
+    assert!(!complex.single_agent_recommended, "complex={complex:?}");
+    assert!(complex.score >= 40);
+
+    let fanout = assess_goal_complexity("Summarize this.", None, true);
+    assert!(!fanout.single_agent_recommended);
+
+    let hinted = assess_goal_complexity("Summarize this.", Some(3), false);
+    assert!(!hinted.single_agent_recommended);
+
+    // UTF-8 safe bounded truncation & deterministic node_key ordering
+    let parents = vec![
+        (
+            "z_node".to_string(),
+            json!({ "summary": "🦀🦀🦀🦀🦀 alpha beta gamma delta" }),
+        ),
+        (
+            "a_node".to_string(),
+            json!({ "artifact_ref": "sha256:abc" }),
+        ),
+    ];
+    let collected = collect_parent_bundle_inputs(&parents, 40);
+    assert_eq!(collected.len(), 2);
+    assert_eq!(collected[0].0, "a_node");
+    assert_eq!(collected[0].1, "artifact:sha256:abc");
+    assert_eq!(collected[1].0, "z_node");
+    assert!(collected[0].1.len() + collected[1].1.len() <= 40);
+    assert!(std::str::from_utf8(collected[1].1.as_bytes()).is_ok());
 }

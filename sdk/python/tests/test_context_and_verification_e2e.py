@@ -656,6 +656,43 @@ def test_python_inventory_grounding_and_atomic_claims_surgical_repair(tmp_path: 
         )
         assert res2.verification.verdict == VerificationVerdict.PASSED
         assert res2.surgical_repair is None
+
+        # P0.2 strict_cross_family & Tier-1 zero-LLM deterministic catch from Python SDK
+        t1_check = VerificationCheckSpec.atomic_claims(
+            routing_mode={"mode": "fixed", "model_id": "provider-a:model-a"},
+            evidence_context_bundle_id=bundle_id,
+            producer_model_id="provider-a:model-a",
+            enforce_cross_family=True,
+            strict_cross_family=True,
+            strict_numeric_grounding=True,
+        )
+        assert t1_check.strict_cross_family is True
+        assert t1_check.strict_numeric_grounding is True
+
+        res_t1 = client.run_verification(
+            workflow_id=wf_id,
+            task_id=task.task_id,
+            target_output={
+                "claims": [
+                    {
+                        "claim_id": "c_fake",
+                        "claim_text": "Pass rate was 48.42%.",
+                        "witness_source_id": "[SRC-99]",
+                        "span_quote": "48.42% pass rate",
+                    }
+                ]
+            },
+            policy={
+                "checks": [t1_check.model_dump(mode="json", by_alias=True, exclude_none=True)],
+                "on_failure": "fail",
+                "max_remediations": 0,
+            },
+        )
+        assert res_t1.verification.verdict == VerificationVerdict.FAILED
+        assert res_t1.verification.verifier_model_id is None
+        assert res_t1.cascade_summary is not None
+        assert res_t1.cascade_summary.tier1_rejected == 1
+        assert "unknown witness_source_id" in res_t1.verification.outcomes[0]["claims"][0]["reason"]
     finally:
         proc.terminate()
         try:

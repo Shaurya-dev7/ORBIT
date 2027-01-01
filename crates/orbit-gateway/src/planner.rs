@@ -8,11 +8,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use orbit_core::{
-    validate_replan_eligibility, validate_untrusted_plan, AgentId, AgentSpec, AgentStatus,
-    AttemptEpoch, BudgetLimits, Capability, CapabilityGrant, CapabilitySet, ContentDigest,
-    CoreError, DagFailurePolicy, EventKind, ExecutionMode, ExecutionPlan, GrantId, IdempotencyKey,
-    NanoUsd, PlanId, PlanStatus, PlannedTaskSpec, PlannerConfig, ReplanProposal, SupervisionPolicy,
-    TaskId, TaskPriority, TaskState, TaskTransitionTrigger, WildcardPolicy, WorkflowId,
+    assess_goal_complexity, evaluate_goal_complexity, validate_replan_eligibility,
+    validate_untrusted_plan, AgentId, AgentRoleCard, AgentSpec, AgentStatus, AttemptEpoch,
+    BudgetLimits, Capability, CapabilityGrant, CapabilitySet, ContentDigest, CoreError,
+    DagFailurePolicy, EventKind, ExecutionMode, ExecutionPlan, GoalExecutionMode,
+    GoalRoutingDecision, GrantId, IdempotencyKey, NanoUsd, PlanId, PlanStatus, PlannedTaskSpec,
+    PlannerConfig, ReplanProposal, SupervisionPolicy, TaskId, TaskPriority, TaskState,
+    TaskTransitionTrigger, WildcardPolicy, WorkflowId,
 };
 use orbit_protocol::{
     CreatePlanRequest, ExecutionPlanResponse, PlanRevisionDto, TriggerReplanRequest,
@@ -163,67 +165,122 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
             agent_summary.push(obj);
         }
 
-        let prompt_messages = vec![
-            json!({
-                "role": "system",
-                "content": PLANNER_SYSTEM_PROMPT,
-            }),
-            json!({
-                "role": "user",
-                "content": serde_json::to_string(&json!({
-                    "goal": req.goal,
-                    "available_agents": agent_summary,
-                    "max_plan_tasks": req.planner_config.max_plan_tasks,
-                })).map_err(StateError::Serialization)?
-            }),
-        ];
-
-        let (selected_model, raw_content) = self
-            .invoke_planner_llm(
+        let complexity = assess_goal_complexity(&req.goal, None, false);
+        let mut plan = if req.planner_config.auto_short_circuit_simple
+            && complexity.single_agent_recommended
+            && !agents_map.is_empty()
+        {
+            let mut candidates: Vec<(AgentSpec, AgentRoleCard)> =
+                Vec::with_capacity(agents_map.len());
+            for a in agents_map.values() {
+                let card = self
+                    .store
+                    .get_agent_role_card(a.agent_id, &a.version)
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                candidates.push((a.clone(), card));
+            }
+            let chosen_id = match evaluate_goal_complexity(
+                &req.goal,
+                &candidates,
+                GoalExecutionMode::ForceSingleAgent,
+            ) {
+                GoalRoutingDecision::SingleAgentFastPath { agent_id, .. } => agent_id.to_string(),
+                GoalRoutingDecision::MultiAgentDag { .. } => candidates[0].0.agent_id.to_string(),
+            };
+            ExecutionPlan {
+                plan_id,
                 workflow_id,
-                tenant_id,
-                &req.planner_config,
-                &wf_limits,
-                prompt_messages,
-                now,
-            )
-            .await?;
+                goal: req.goal.clone(),
+                plan_version: 1,
+                schema_version: 1,
+                planner_model_id: "kernel:short-circuit".to_string(),
+                tasks: vec![PlannedTaskSpec {
+                    node_key: "step_1".to_string(),
+                    agent_id: chosen_id,
+                    description: req.goal.clone(),
+                    input: json!({ "goal": req.goal }),
+                    depends_on: Vec::new(),
+                    required_capabilities: Vec::new(),
+                    routing_mode: None,
+                    priority: TaskPriority::Normal,
+                    estimated_cost_nano_usd: 0,
+                    acceptance_criteria: Vec::new(),
+                }],
+                failure_policy: DagFailurePolicy::FailFast,
+                supervision_policy: SupervisionPolicy::IsolateFailedBranch,
+                status: PlanStatus::Draft,
+                replan_count: 0,
+                rejection_reason: None,
+                short_circuited_single_agent: true,
+                created_at: now,
+            }
+        } else {
+            let prompt_messages = vec![
+                json!({
+                    "role": "system",
+                    "content": PLANNER_SYSTEM_PROMPT,
+                }),
+                json!({
+                    "role": "user",
+                    "content": serde_json::to_string(&json!({
+                        "goal": req.goal,
+                        "available_agents": agent_summary,
+                        "max_plan_tasks": req.planner_config.max_plan_tasks,
+                    })).map_err(StateError::Serialization)?
+                }),
+            ];
 
-        let mut plan = match parse_plan_proposal(
-            plan_id,
-            workflow_id,
-            &req.goal,
-            1,
-            &selected_model,
-            &raw_content,
-            now,
-        ) {
-            Ok(p) => p,
-            Err(err) => {
-                let rejected = ExecutionPlan {
-                    plan_id,
+            let (selected_model, raw_content) = self
+                .invoke_planner_llm(
                     workflow_id,
-                    goal: req.goal.clone(),
-                    plan_version: 1,
-                    schema_version: 1,
-                    planner_model_id: selected_model.clone(),
-                    tasks: Vec::new(),
-                    failure_policy: DagFailurePolicy::FailFast,
-                    supervision_policy: SupervisionPolicy::IsolateFailedBranch,
-                    status: PlanStatus::Rejected,
-                    replan_count: 0,
-                    rejection_reason: Some(err.to_string()),
-                    created_at: now,
-                };
-                self.persist_rejected_plan(
-                    &rejected,
+                    tenant_id,
                     &req.planner_config,
-                    &ceiling_grants,
-                    err.to_string(),
+                    &wf_limits,
+                    prompt_messages,
                     now,
                 )
                 .await?;
-                return Err(err.into());
+
+            match parse_plan_proposal(
+                plan_id,
+                workflow_id,
+                &req.goal,
+                1,
+                &selected_model,
+                &raw_content,
+                now,
+            ) {
+                Ok(p) => p,
+                Err(err) => {
+                    let rejected = ExecutionPlan {
+                        plan_id,
+                        workflow_id,
+                        goal: req.goal.clone(),
+                        plan_version: 1,
+                        schema_version: 1,
+                        planner_model_id: selected_model.clone(),
+                        tasks: Vec::new(),
+                        failure_policy: DagFailurePolicy::FailFast,
+                        supervision_policy: SupervisionPolicy::IsolateFailedBranch,
+                        status: PlanStatus::Rejected,
+                        replan_count: 0,
+                        rejection_reason: Some(err.to_string()),
+                        short_circuited_single_agent: false,
+                        created_at: now,
+                    };
+                    self.persist_rejected_plan(
+                        &rejected,
+                        &req.planner_config,
+                        &ceiling_grants,
+                        err.to_string(),
+                        now,
+                    )
+                    .await?;
+                    return Err(err.into());
+                }
             }
         };
 
@@ -586,6 +643,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
             status: PlanStatus::Executing,
             replan_count: next_replan_count,
             rejection_reason: None,
+            short_circuited_single_agent: false,
             created_at: stored.plan.created_at,
         };
 
@@ -1143,6 +1201,7 @@ fn parse_plan_proposal(
         status: PlanStatus::Draft,
         replan_count: 0,
         rejection_reason: None,
+        short_circuited_single_agent: false,
         created_at: now,
     })
 }

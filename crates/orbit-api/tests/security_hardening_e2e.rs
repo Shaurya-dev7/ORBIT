@@ -507,6 +507,7 @@ async fn rbac_tenant_isolation_cors_put_no_dummy_workflows_and_bounded_summary()
                 status: PlanStatus::PausedForApproval,
                 replan_count: 0,
                 rejection_reason: None,
+                short_circuited_single_agent: false,
                 created_at: now,
             },
             planner_config: PlannerConfig::default(),

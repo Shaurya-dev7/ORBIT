@@ -466,3 +466,143 @@ class AsyncOrbitOpenAIClient:
     def _next_step_key(self) -> str:
         self._seq += 1
         return f"{self._prefix}:chat:{self._seq}"
+
+
+class OrbitOpenAIAgentsRunner:
+    """Thin 3-line runner routing OpenAI chat/responses calls through `orbit-gateway`
+    with durable task identity, budget caps, PII masking, and step checkpoint memoization.
+    """
+
+    def __init__(
+        self,
+        orbit_client: Any,
+        *,
+        workflow_id: Any,
+        task_id: Any,
+        attempt_epoch: int = 1,
+        step_key_prefix: str = "openai-agents",
+        routing_policy: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        timeout: float = 120.0,
+    ) -> None:
+        self._orbit_client = orbit_client
+        raw_base = (
+            getattr(orbit_client, "base_url", None)
+            or getattr(orbit_client, "_base_url", None)
+            or str(orbit_client._client.base_url)
+        )
+        self._base = str(raw_base).rstrip("/")
+        self._workflow_id = workflow_id
+        self._task_id = task_id
+        self._attempt_epoch = attempt_epoch
+        self._prefix = step_key_prefix
+        self._routing_policy = routing_policy
+        self._extra_headers = dict(extra_headers or {})
+        self._timeout = timeout
+        self._seq = 0
+        self._memo: dict[str, dict[str, Any]] = {}
+
+    def _next_step_key(self) -> str:
+        self._seq += 1
+        return f"{self._prefix}:call:{self._seq}"
+
+    def _headers(self, step_key: str) -> dict[str, str]:
+        headers: dict[str, str] = {
+            "X-Orbit-Task-Id": str(self._task_id),
+            "X-Orbit-Attempt-Epoch": str(self._attempt_epoch),
+            "X-Orbit-Step-Key": step_key,
+        }
+        api_key = getattr(self._orbit_client, "_api_key", None) or os.environ.get("ORBIT_API_KEY")
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        headers.update(self._extra_headers)
+        return headers
+
+    def run_chat(
+        self,
+        *,
+        model: str = "auto",
+        messages: list[dict[str, Any]],
+        step_key: str | None = None,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        **extra: Any,
+    ) -> dict[str, Any]:
+        effective_step = step_key or self._next_step_key()
+        if effective_step in self._memo:
+            return self._memo[effective_step]
+
+        body: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            **extra,
+        }
+        if temperature is not None:
+            body["temperature"] = temperature
+        if max_tokens is not None:
+            body["max_tokens"] = max_tokens
+        if self._routing_policy is not None:
+            body["routing_policy"] = self._routing_policy
+
+        resp = httpx.post(
+            f"{self._base}/v1/chat/completions",
+            headers=self._headers(effective_step),
+            json=body,
+            timeout=self._timeout,
+        )
+        _raise_gateway_error(resp)
+        data = resp.json()
+        self._memo[effective_step] = data
+        return data
+
+    def reset_sequence(self) -> None:
+        self._seq = 0
+
+
+class _WrappedOpenAICompletions:
+    def __init__(self, runner: OrbitOpenAIAgentsRunner) -> None:
+        self._runner = runner
+
+    def create(self, **kwargs: Any) -> dict[str, Any]:
+        return self._runner.run_chat(**kwargs)
+
+
+class _WrappedOpenAIChat:
+    def __init__(self, runner: OrbitOpenAIAgentsRunner) -> None:
+        self.completions = _WrappedOpenAICompletions(runner)
+
+
+class _WrappedOpenAIClient:
+    """Drop-in wrapper forwarding `.chat.completions.create(...)` through `orbit-gateway`."""
+
+    def __init__(self, raw_client: Any, runner: OrbitOpenAIAgentsRunner) -> None:
+        self._raw = raw_client
+        self.orbit_runner = runner
+        self.chat = _WrappedOpenAIChat(runner)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._raw, name)
+
+
+def wrap_openai_client(
+    client: Any,
+    orbit_client: Any,
+    *,
+    workflow_id: Any,
+    task_id: Any,
+    attempt_epoch: int = 1,
+    step_key_prefix: str = "openai-wrap",
+    routing_policy: dict[str, Any] | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> _WrappedOpenAIClient:
+    """3-line wrapper routing an existing OpenAI client's chat calls through `orbit-gateway`."""
+    runner = OrbitOpenAIAgentsRunner(
+        orbit_client,
+        workflow_id=workflow_id,
+        task_id=task_id,
+        attempt_epoch=attempt_epoch,
+        step_key_prefix=step_key_prefix,
+        routing_policy=routing_policy,
+        extra_headers=extra_headers,
+    )
+    return _WrappedOpenAIClient(client, runner)

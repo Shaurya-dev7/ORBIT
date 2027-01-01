@@ -303,7 +303,9 @@ fn cross_family_judge_selection_and_retry_with_feedback_verdicts() {
             acceptance_criteria: vec!["Zero fabricated numbers".to_string()],
             min_score: 80,
             enforce_cross_family: true,
+            strict_cross_family: false,
             producer_model_id: Some("nvidia/nemotron-3.5-super-vl-120b-a12b".to_string()),
+            small_verifier_model_id: None,
             evidence_context_bundle_id: None,
         }],
         on_failure: VerificationFailureAction::RetryWithFeedback,
@@ -410,6 +412,7 @@ fn atomic_claim_verdicts_and_surgical_repair_respect_thresholds_estimates_and_in
             status: ClaimEntailmentStatus::Supported,
             witness_source_id: Some("bench_metrics".to_string()),
             reason: "Directly entailed".to_string(),
+            tier_resolved: None,
         },
         AtomicClaimVerdict {
             claim_id: "c2".to_string(),
@@ -418,6 +421,7 @@ fn atomic_claim_verdicts_and_surgical_repair_respect_thresholds_estimates_and_in
             status: ClaimEntailmentStatus::LabeledEstimate,
             witness_source_id: None,
             reason: "Explicitly labeled estimate".to_string(),
+            tier_resolved: None,
         },
         AtomicClaimVerdict {
             claim_id: "c3".to_string(),
@@ -426,6 +430,7 @@ fn atomic_claim_verdicts_and_surgical_repair_respect_thresholds_estimates_and_in
             status: ClaimEntailmentStatus::Unsupported,
             witness_source_id: None,
             reason: "Not present in evidence".to_string(),
+            tier_resolved: None,
         },
     ];
 
@@ -451,6 +456,7 @@ fn atomic_claim_verdicts_and_surgical_repair_respect_thresholds_estimates_and_in
             status: ClaimEntailmentStatus::Contradicted,
             witness_source_id: Some("log".to_string()),
             reason: "Log shows 2 errors".to_string(),
+            tier_resolved: None,
         },
     ];
     let (contra_outcome, _) = evaluate_atomic_claim_verdicts(0, &contra, true, 0.5, true, true);
@@ -472,11 +478,14 @@ fn atomic_claim_verdicts_and_surgical_repair_respect_thresholds_estimates_and_in
             },
             producer_model_id: Some("provider-a:model-a".to_string()),
             enforce_cross_family: true,
+            strict_cross_family: false,
             evidence_context_bundle_id: ContextBundleId::from_uuid(Uuid::from_u128(99)),
             max_claims: 24,
             min_supported_ratio: 1.0,
             fail_on_contradiction: true,
             allow_labeled_estimates: true,
+            strict_numeric_grounding: false,
+            small_verifier_model_id: None,
             custom_rubric: None,
         }],
         on_failure: VerificationFailureAction::RetryWithFeedback,
@@ -700,6 +709,7 @@ fn outcome_unknown_blocks_passed_and_unbracketed_inventory_caught() {
         score: Some(100),
         detail: "ok".into(),
         claims: Vec::new(),
+        cascade_summary: None,
     }];
     assert_eq!(
         decide_verification_verdict(&pass_outcome, &policy, 0, true),
@@ -709,4 +719,206 @@ fn outcome_unknown_blocks_passed_and_unbracketed_inventory_caught() {
         decide_verification_verdict(&pass_outcome, &policy, 0, false),
         VerificationVerdict::Passed
     );
+}
+
+#[test]
+fn tier1_deterministic_provenance_and_protected_value_checks() {
+    use orbit_core::{
+        verify_claim_deterministically, verify_claim_deterministically_with_options,
+        DeterministicCheckStatus, EvidenceSourceSlice,
+    };
+
+    let sources = vec![
+        EvidenceSourceSlice {
+            source_id: "[SRC-01]".to_string(),
+            content:
+                "Benchmark achieved 48.42% pass rate on CVE-2025-1234 at $0.002 cost on 2026-12-31."
+                    .to_string(),
+        },
+        EvidenceSourceSlice {
+            source_id: "[SRC-02]".to_string(),
+            content: "Secondary baseline recorded 79.1 score.".to_string(),
+        },
+    ];
+
+    // Valid exact match short-circuits at Tier 1 ($0)
+    let ok = verify_claim_deterministically(
+        "The benchmark reached 48.42% on CVE-2025-1234 at $0.002.",
+        Some("[SRC-01]"),
+        Some("achieved   48.42% pass rate on CVE-2025-1234"),
+        &sources,
+    );
+    assert_eq!(ok.status, DeterministicCheckStatus::VerifiedExact);
+
+    // Fake witness_source_id rejected deterministically
+    let fake_src = verify_claim_deterministically(
+        "Accuracy was 48.42%.",
+        Some("[SRC-99]"),
+        Some("48.42%"),
+        &sources,
+    );
+    assert_eq!(
+        fake_src.status,
+        DeterministicCheckStatus::ContradictedOrMissing
+    );
+    assert!(fake_src.reason.contains("unknown witness_source_id"));
+
+    // Altered span_quote rejected deterministically
+    let bad_span = verify_claim_deterministically(
+        "Accuracy was 48.42%.",
+        Some("[SRC-01]"),
+        Some("achieved 99.99% pass rate"),
+        &sources,
+    );
+    assert_eq!(
+        bad_span.status,
+        DeterministicCheckStatus::ContradictedOrMissing
+    );
+    assert!(bad_span.reason.contains("span_quote not found"));
+
+    // Ungrounded protected value flags NeedsModelVerification (or ContradictedOrMissing in strict mode)
+    let needs_model = verify_claim_deterministically(
+        "Baseline score was 88.8 on the evaluation.",
+        Some("[SRC-02]"),
+        None,
+        &sources,
+    );
+    assert_eq!(
+        needs_model.status,
+        DeterministicCheckStatus::NeedsModelVerification
+    );
+    assert!(needs_model.reason.contains("88.8"));
+
+    let strict_fail = verify_claim_deterministically_with_options(
+        "c_strict",
+        "Baseline score was 88.8 on the evaluation.",
+        Some("[SRC-02]"),
+        None,
+        &sources,
+        true,
+    );
+    assert_eq!(
+        strict_fail.status,
+        DeterministicCheckStatus::ContradictedOrMissing
+    );
+}
+
+#[test]
+fn rank_cross_family_excludes_open_providers_and_rotates_diversity() {
+    use orbit_core::{rank_cross_family_judge_models, rank_cross_family_judge_models_with_tpm};
+    use std::collections::{BTreeMap, HashSet};
+
+    let mk = |id: &str, prov: &str, tier: ModelCostTier, lat: u32, ctx: u32| ModelSpec {
+        model_id: id.to_string(),
+        provider: prov.to_string(),
+        display_name: id.to_string(),
+        capabilities: vec![
+            ModelCapability::Reasoning,
+            ModelCapability::StructuredOutput,
+        ],
+        context_window_tokens: ctx,
+        cost_tier: tier,
+        input_nano_usd_per_token: 100,
+        output_nano_usd_per_token: 100,
+        expected_latency_ms: lat,
+        health: ModelHealthStatus::Healthy,
+        enabled: true,
+        upstream_model_id: None,
+    };
+
+    let models = vec![
+        mk(
+            "openai:gpt-5",
+            "openai",
+            ModelCostTier::Premium,
+            400,
+            128_000,
+        ),
+        mk(
+            "anthropic:claude-4",
+            "anthropic",
+            ModelCostTier::Premium,
+            300,
+            200_000,
+        ),
+        mk(
+            "anthropic:deepseek-r1",
+            "anthropic",
+            ModelCostTier::Standard,
+            350,
+            128_000,
+        ),
+        mk(
+            "groq:qwen3-32b",
+            "groq",
+            ModelCostTier::Standard,
+            200,
+            128_000,
+        ),
+        mk(
+            "gemini:gemini-2.5-pro",
+            "gemini",
+            ModelCostTier::Premium,
+            250,
+            1_000_000,
+        ),
+    ];
+
+    let mut excluded = HashSet::new();
+    excluded.insert("anthropic".to_string());
+    let ranked = rank_cross_family_judge_models("openai:gpt-5", &models, &excluded);
+    let ids: Vec<&str> = ranked.iter().map(|m| m.model_id.as_str()).collect();
+    assert!(!ids.iter().any(|id| id.starts_with("openai:")));
+    assert!(!ids.iter().any(|id| id.starts_with("anthropic:")));
+    assert_eq!(ids, vec!["gemini:gemini-2.5-pro", "groq:qwen3-32b"]);
+
+    // With TPM metadata: low-TPM free tier provider ranks after high-headroom provider
+    let mut tpm = BTreeMap::new();
+    tpm.insert("gemini".to_string(), 6_000u32);
+    tpm.insert("groq".to_string(), 100_000u32);
+    let ranked_tpm =
+        rank_cross_family_judge_models_with_tpm("openai:gpt-5", &models, &excluded, &tpm);
+    assert_eq!(ranked_tpm[0].model_id, "groq:qwen3-32b");
+}
+
+#[test]
+fn inv05_plan_completion_blocks_when_outcome_unknown_unresolved() {
+    use orbit_core::{
+        validate_plan_completion, CoreError, DagFailurePolicy, EffectId, ExecutionPlan, PlanId,
+        PlanStatus, PlannedTaskSpec, SupervisionPolicy,
+    };
+
+    let now = OffsetDateTime::from_unix_timestamp(1_770_000_000).unwrap();
+    let plan = ExecutionPlan {
+        plan_id: PlanId::from_uuid(Uuid::from_u128(10)),
+        workflow_id: WorkflowId::from_uuid(Uuid::from_u128(20)),
+        goal: "Ship safely".to_string(),
+        plan_version: 1,
+        schema_version: 1,
+        planner_model_id: "planner".to_string(),
+        tasks: vec![PlannedTaskSpec {
+            node_key: "step1".to_string(),
+            agent_id: Uuid::from_u128(30).to_string(),
+            description: "run".to_string(),
+            input: json!({}),
+            depends_on: vec![],
+            required_capabilities: vec![],
+            routing_mode: None,
+            priority: Default::default(),
+            estimated_cost_nano_usd: 0,
+            acceptance_criteria: vec![],
+        }],
+        failure_policy: DagFailurePolicy::default(),
+        supervision_policy: SupervisionPolicy::default(),
+        status: PlanStatus::Executing,
+        replan_count: 0,
+        rejection_reason: None,
+        short_circuited_single_agent: false,
+        created_at: now,
+    };
+
+    let eff = EffectId::from_uuid(Uuid::from_u128(99));
+    let err = validate_plan_completion(&plan, true, Some(eff)).unwrap_err();
+    assert!(matches!(err, CoreError::BlindRetryForbidden { effect_id } if effect_id == eff));
+    assert!(validate_plan_completion(&plan, false, None).is_ok());
 }

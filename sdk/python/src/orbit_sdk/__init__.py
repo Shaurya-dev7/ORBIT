@@ -2,12 +2,18 @@
 
 __version__ = "1.0.0"
 
+from orbit_sdk.adapters import (
+    OrbitLangGraphSaver,
+    OrbitOpenAIAgentsRunner,
+    wrap_openai_client,
+)
 from orbit_sdk.client import (
     AsyncOrbitClient,
     OrbitClient,
     verify_orbit_webhook_signature,
 )
 from orbit_sdk.context import TaskContext
+from orbit_sdk.decorators import OrbitApp
 from orbit_sdk.errors import (
     BackpressureError,
     BarrierInvalidQuorumError,
@@ -151,6 +157,7 @@ from orbit_sdk.models import (
     ToolSearchMatch,
     ToolSideEffectClass,
     ToolTrustLevel,
+    VerificationCascadeSummary,
     VerificationCheckSpec,
     VerificationFailureAction,
     VerificationRecordDto,
@@ -238,7 +245,10 @@ __all__ = [
     "ListSteeringResponse",
     "ModelResponse",
     "NoEligibleModelError",
+    "OrbitApp",
     "OrbitClient",
+    "OrbitLangGraphSaver",
+    "OrbitOpenAIAgentsRunner",
     "PlanBudgetExceededError",
     "PlanCapabilityEscalationError",
     "PlanInvalidStateError",
@@ -302,6 +312,7 @@ __all__ = [
     "ToolTimeoutError",
     "ToolTrustLevel",
     "VelocityWatchdogTrippedError",
+    "VerificationCascadeSummary",
     "VerificationCheckSpec",
     "VerificationFailedError",
     "VerificationFailureAction",
@@ -311,4 +322,5 @@ __all__ = [
     "WorkflowSummaryResponse",
     "__version__",
     "verify_orbit_webhook_signature",
+    "wrap_openai_client",
 ]

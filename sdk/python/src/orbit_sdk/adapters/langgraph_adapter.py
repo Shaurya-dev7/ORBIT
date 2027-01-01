@@ -370,3 +370,240 @@ class OrbitLangGraphRunner:
             return self._compiled.invoke(initial_state, config=merged_cfg)
         finally:
             _CURRENT_CTX.reset(tok)
+
+
+class OrbitLangGraphSaver:
+    """3-line drop-in LangGraph checkpointer backed durably by ORBIT's CAS Blackboard.
+
+    Accepts either an `OrbitClient` (with optional `workflow_id`/`task_id`) or a
+    `TaskContext`, and works cleanly with zero required `langgraph` installation.
+
+    Example:
+        ```python
+        from orbit_sdk import OrbitClient, OrbitLangGraphSaver
+
+        saver = OrbitLangGraphSaver(OrbitClient("http://127.0.0.1:8080"))
+        graph = builder.compile(checkpointer=saver)
+        ```
+    """
+
+    def __init__(
+        self,
+        client_or_ctx: Any,
+        *,
+        scope_id: str | UUID | None = None,
+        task_id: str | UUID | None = None,
+        attempt_epoch: int | None = None,
+        scope_kind: StateScope = StateScope.WORKFLOW,
+    ) -> None:
+        self._client_or_ctx = client_or_ctx
+        self._is_ctx = isinstance(client_or_ctx, TaskContext)
+        self._scope_kind = scope_kind
+        if self._is_ctx:
+            self._scope_id = str(scope_id or client_or_ctx.task_id)
+            self._task_id = str(task_id or client_or_ctx.task_id)
+            self._attempt_epoch = int(
+                attempt_epoch if attempt_epoch is not None else client_or_ctx.attempt_epoch
+            )
+        else:
+            self._scope_id = str(scope_id or "langgraph-default")
+            self._task_id = str(task_id) if task_id is not None else None
+            if attempt_epoch is not None:
+                self._attempt_epoch = int(attempt_epoch)
+            elif task_id is not None:
+                try:
+                    dto = client_or_ctx.get_task(UUID(str(task_id)))
+                    self._attempt_epoch = int(dto.attempt_epoch)
+                except Exception:
+                    self._attempt_epoch = 0
+            else:
+                self._attempt_epoch = 0
+
+    def _thread_id(self, config: dict[str, Any]) -> str:
+        cfg = config.get("configurable") or {}
+        return str(cfg.get("thread_id") or "default")
+
+    def _safe_key(self, raw: str) -> str:
+        return raw.replace(":", "_").replace("/", "_")
+
+    def _read_version_and_value(self, key: str) -> tuple[int, Any | None]:
+        if self._is_ctx:
+            try:
+                entry = self._client_or_ctx.state_read(self._scope_kind, self._scope_id, key)
+                return entry.version, entry.value
+            except StateNotFoundError:
+                return 0, None
+        headers: dict[str, str] = {}
+        if self._task_id:
+            headers["X-Orbit-Task-Id"] = self._task_id
+            headers["X-Orbit-Attempt-Epoch"] = str(self._attempt_epoch)
+        resp = self._client_or_ctx._client.get(
+            f"/v1/state/{self._scope_kind.value}/{self._scope_id}/{key}",
+            headers=headers or None,
+        )
+        if resp.status_code == 404:
+            return 0, None
+        resp.raise_for_status()
+        data = resp.json()
+        entry_obj = data.get("entry") or data
+        return int(entry_obj.get("version", 0)), entry_obj.get("value")
+
+    def _write_cas(self, key: str, value: Any, expected_version: int) -> None:
+        if self._is_ctx:
+            self._client_or_ctx.state_write(
+                self._scope_kind, self._scope_id, key, value, expected_version=expected_version
+            )
+            return
+        headers: dict[str, str] = {}
+        if self._task_id:
+            headers["X-Orbit-Task-Id"] = self._task_id
+            headers["X-Orbit-Attempt-Epoch"] = str(self._attempt_epoch)
+        resp = self._client_or_ctx._client.put(
+            f"/v1/state/{self._scope_kind.value}/{self._scope_id}/{key}",
+            headers=headers or None,
+            json={
+                "value": value,
+                "expected_version": expected_version,
+                "conflict_policy": "reject_stale",
+            },
+        )
+        resp.raise_for_status()
+
+    def put(
+        self,
+        config: dict[str, Any],
+        checkpoint: dict[str, Any],
+        metadata: dict[str, Any],
+        new_versions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        thread_id = self._thread_id(config)
+        cp_id = str(checkpoint.get("id") or uuid4())
+        cp_key = self._safe_key(f"lgs_{thread_id}_cp_{cp_id}")
+        latest_key = self._safe_key(f"lgs_{thread_id}_latest")
+        history_key = self._safe_key(f"lgs_{thread_id}_history")
+
+        record = {
+            "config": {
+                "configurable": {
+                    "thread_id": thread_id,
+                    "checkpoint_id": cp_id,
+                }
+            },
+            "checkpoint": checkpoint,
+            "metadata": metadata,
+            "new_versions": new_versions or {},
+            "parent_config": config,
+        }
+        ver, _ = self._read_version_and_value(cp_key)
+        self._write_cas(cp_key, record, ver)
+
+        l_ver, _ = self._read_version_and_value(latest_key)
+        self._write_cas(latest_key, record, l_ver)
+
+        h_ver, hist_val = self._read_version_and_value(history_key)
+        history: list[str] = list(hist_val) if isinstance(hist_val, list) else []
+        if cp_id not in history:
+            history.append(cp_id)
+        self._write_cas(history_key, history, h_ver)
+        return record["config"]
+
+    async def aput(
+        self,
+        config: dict[str, Any],
+        checkpoint: dict[str, Any],
+        metadata: dict[str, Any],
+        new_versions: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.put(config, checkpoint, metadata, new_versions)
+
+    def get_tuple(self, config: dict[str, Any]) -> CheckpointTuple | None:
+        thread_id = self._thread_id(config)
+        cfg = config.get("configurable") or {}
+        cp_id = cfg.get("checkpoint_id")
+        key = (
+            self._safe_key(f"lgs_{thread_id}_cp_{cp_id}")
+            if cp_id
+            else self._safe_key(f"lgs_{thread_id}_latest")
+        )
+        _, rec = self._read_version_and_value(key)
+        if not isinstance(rec, dict):
+            return None
+        resolved_id = (rec.get("config") or {}).get("configurable", {}).get("checkpoint_id")
+        writes_key = self._safe_key(f"lgs_{thread_id}_writes_{resolved_id}")
+        _, writes_val = self._read_version_and_value(writes_key)
+        pending = [tuple(w) for w in writes_val] if isinstance(writes_val, list) else None
+        return CheckpointTuple(
+            config=rec["config"],
+            checkpoint=rec["checkpoint"],
+            metadata=rec.get("metadata") or {},
+            parent_config=rec.get("parent_config"),
+            pending_writes=pending,
+        )
+
+    async def aget_tuple(self, config: dict[str, Any]) -> CheckpointTuple | None:
+        return self.get_tuple(config)
+
+    def list(
+        self,
+        config: dict[str, Any] | None,
+        *,
+        filter: dict[str, Any] | None = None,  # noqa: A002
+        before: dict[str, Any] | None = None,
+        limit: int | None = None,
+    ) -> Iterator[CheckpointTuple]:
+        cfg = config or {"configurable": {"thread_id": "default"}}
+        thread_id = self._thread_id(cfg)
+        history_key = self._safe_key(f"lgs_{thread_id}_history")
+        _, hist_val = self._read_version_and_value(history_key)
+        ids: list[str] = list(reversed(hist_val)) if isinstance(hist_val, list) else []
+        before_id = ((before or {}).get("configurable") or {}).get("checkpoint_id")
+        if before_id and before_id in ids:
+            ids = ids[ids.index(before_id) + 1 :]
+        emitted = 0
+        for cid in ids:
+            tup = self.get_tuple({"configurable": {"thread_id": thread_id, "checkpoint_id": cid}})
+            if tup is None:
+                continue
+            if filter and any(tup.metadata.get(k) != v for k, v in filter.items()):
+                continue
+            yield tup
+            emitted += 1
+            if limit is not None and emitted >= limit:
+                break
+
+    async def alist(
+        self,
+        config: dict[str, Any] | None,
+        *,
+        filter: dict[str, Any] | None = None,  # noqa: A002
+        before: dict[str, Any] | None = None,
+        limit: int | None = None,
+    ) -> AsyncIterator[CheckpointTuple]:
+        for tup in self.list(config, filter=filter, before=before, limit=limit):
+            yield tup
+
+    def put_writes(
+        self,
+        config: dict[str, Any],
+        writes: list[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",  # noqa: ARG002
+    ) -> None:
+        thread_id = self._thread_id(config)
+        cfg = config.get("configurable") or {}
+        cp_id = cfg.get("checkpoint_id") or "latest"
+        writes_key = self._safe_key(f"lgs_{thread_id}_writes_{cp_id}")
+        ver, existing = self._read_version_and_value(writes_key)
+        arr: list[list[Any]] = list(existing) if isinstance(existing, list) else []
+        for channel, value in writes:
+            arr.append([task_id, channel, value])
+        self._write_cas(writes_key, arr, ver)
+
+    async def aput_writes(
+        self,
+        config: dict[str, Any],
+        writes: list[tuple[str, Any]],
+        task_id: str,
+        task_path: str = "",
+    ) -> None:
+        self.put_writes(config, writes, task_id, task_path)

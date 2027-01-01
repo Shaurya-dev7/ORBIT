@@ -48,6 +48,12 @@ pub struct PlannerConfig {
     /// Optional explicit model ID to invoke for planning/replanning (overrides automatic routing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planner_model_id: Option<String>,
+    /// When `true`, concise single-objective goals bypass the LLM planner and emit a 1-task plan (`0` planner tokens).
+    #[serde(default)]
+    pub auto_short_circuit_simple: bool,
+    /// When `true`, completed parent task outputs are bundled and attached to newly ready child tasks on edge unblock.
+    #[serde(default)]
+    pub auto_inject_parent_context: bool,
 }
 
 fn default_planner_routing_mode() -> RoutingMode {
@@ -76,6 +82,8 @@ impl Default for PlannerConfig {
             require_human_approval: false,
             budget_limit_nano_usd: None,
             planner_model_id: None,
+            auto_short_circuit_simple: false,
+            auto_inject_parent_context: false,
         }
     }
 }
@@ -122,6 +130,9 @@ pub struct ExecutionPlan {
     pub replan_count: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejection_reason: Option<String>,
+    /// `true` when the planner short-circuited directly to a 1-task plan without calling an LLM.
+    #[serde(default)]
+    pub short_circuited_single_agent: bool,
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
 }
@@ -253,4 +264,196 @@ pub fn validate_replan_eligibility(
         });
     }
     Ok(())
+}
+
+/// Guards transitions to [`PlanStatus::Completed`] against `INV-05`:
+/// a plan MUST NOT be marked `Completed` while any external side effect in its
+/// workflow remains in `OUTCOME_UNKNOWN`.
+pub fn validate_plan_completion(
+    plan: &ExecutionPlan,
+    has_unresolved_outcome_unknown: bool,
+    outcome_unknown_effect: Option<EffectId>,
+) -> Result<(), CoreError> {
+    if has_unresolved_outcome_unknown {
+        return Err(CoreError::BlindRetryForbidden {
+            effect_id: outcome_unknown_effect.unwrap_or_else(|| EffectId::from_uuid(Uuid::nil())),
+        });
+    }
+    if !matches!(plan.status, PlanStatus::Executing | PlanStatus::Validated) {
+        return Err(CoreError::PlanInvalidState {
+            reason: format!(
+                "plan {} in status {:?} cannot transition to Completed",
+                plan.plan_id, plan.status
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Deterministic goal complexity score used to skip multi-agent LLM planning on simple goals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComplexityAssessment {
+    pub score: u8,
+    pub single_agent_recommended: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+/// Deterministically assesses goal complexity (`0..=100`) without I/O or system clock calls.
+///
+/// Recommends `single_agent_recommended == true` when a goal is concise, single-objective,
+/// has no explicit fan-out or verification stage cues, and `requested_steps_hint <= 1`.
+#[must_use]
+pub fn assess_goal_complexity(
+    goal: &str,
+    requested_steps_hint: Option<usize>,
+    requires_multi_tool_fanout: bool,
+) -> ComplexityAssessment {
+    let trimmed = goal.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let word_count = trimmed.split_whitespace().count();
+
+    let mut score: u32 = 0;
+    let mut reasons = Vec::new();
+
+    if word_count > 60 {
+        score += 35;
+        reasons.push(format!("long goal ({word_count} words)"));
+    } else if word_count > 30 {
+        score += 20;
+        reasons.push(format!("moderate goal length ({word_count} words)"));
+    } else if word_count > 16 {
+        score += 10;
+    } else {
+        reasons.push(format!("concise goal ({word_count} words)"));
+    }
+
+    let clause_markers = [";", "\n-", "\n*", "\n1.", "\n2."];
+    let clause_hits: usize = clause_markers
+        .iter()
+        .map(|m| lower.matches(m).count())
+        .sum();
+    if clause_hits > 0 {
+        let add = (clause_hits.min(4) * 12) as u32;
+        score += add;
+        reasons.push(format!("multiple sub-clauses ({clause_hits})"));
+    }
+
+    let multi_step_cues = [
+        " then ",
+        " and then ",
+        " after that ",
+        " followed by ",
+        " step 1",
+        " step 2",
+        " phase 1",
+        " phase 2",
+        " in parallel",
+        " fan out",
+        " fan-out",
+        " cross-verify",
+        " audit and ",
+        " research and ",
+        " verify against",
+        " multiple agents",
+        " sub-agent",
+        " pipeline",
+        " dag",
+    ];
+    let cue_hits: usize = multi_step_cues
+        .iter()
+        .filter(|c| lower.contains(*c))
+        .count();
+    if cue_hits > 0 {
+        let add = (cue_hits.min(4) * 20) as u32;
+        score += add;
+        reasons.push(format!("multi-step/verification cues ({cue_hits})"));
+    }
+
+    if requires_multi_tool_fanout {
+        score += 45;
+        reasons.push("requires_multi_tool_fanout=true".to_string());
+    }
+
+    if let Some(hint) = requested_steps_hint {
+        if hint >= 3 {
+            score += 45;
+            reasons.push(format!("requested_steps_hint={hint}"));
+        } else if hint == 2 {
+            score += 30;
+            reasons.push("requested_steps_hint=2".to_string());
+        } else {
+            reasons.push(format!("requested_steps_hint={hint}"));
+        }
+    }
+
+    let clamped = score.min(100) as u8;
+    let single_agent_recommended =
+        clamped < 40 && !requires_multi_tool_fanout && requested_steps_hint.is_none_or(|h| h <= 1);
+    if single_agent_recommended {
+        reasons.push("single-agent fast path eligible".to_string());
+    }
+
+    ComplexityAssessment {
+        score: clamped,
+        single_agent_recommended,
+        reasons,
+    }
+}
+
+/// Truncates `s` to at most `max_bytes` along a valid UTF-8 character boundary.
+fn truncate_utf8_safe(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > max_bytes {
+            break;
+        }
+        end = next;
+    }
+    &s[..end]
+}
+
+/// Deterministically extracts bounded, UTF-8-safe `(node_key, summary)` entries from
+/// completed parent task outputs without exceeding `max_bytes` across all entries combined.
+#[must_use]
+pub fn collect_parent_bundle_inputs(
+    parent_outputs: &[(String, serde_json::Value)],
+    max_bytes: usize,
+) -> Vec<(String, String)> {
+    if parent_outputs.is_empty() || max_bytes == 0 {
+        return Vec::new();
+    }
+
+    let mut ordered: Vec<&(String, serde_json::Value)> = parent_outputs.iter().collect();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let count = ordered.len();
+    let per_parent_cap = (max_bytes / count).max(1);
+    let mut remaining = max_bytes;
+    let mut out = Vec::with_capacity(count);
+
+    for (key, val) in ordered {
+        if remaining == 0 {
+            break;
+        }
+        let raw = if let Some(s) = val.get("summary").and_then(|v| v.as_str()) {
+            s.to_string()
+        } else if let Some(s) = val.get("artifact_ref").and_then(|v| v.as_str()) {
+            format!("artifact:{s}")
+        } else if let Some(s) = val.as_str() {
+            s.to_string()
+        } else {
+            serde_json::to_string(val).unwrap_or_default()
+        };
+        let budget = per_parent_cap.min(remaining);
+        let clipped = truncate_utf8_safe(raw.trim(), budget);
+        remaining = remaining.saturating_sub(clipped.len());
+        out.push((key.clone(), clipped.to_string()));
+    }
+
+    out
 }

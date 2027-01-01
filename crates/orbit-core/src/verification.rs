@@ -5,6 +5,8 @@
 //! resolution honoring `INV-05` (`OUTCOME_UNKNOWN` blocks automatic replanning and
 //! escalates to human review).
 
+use std::collections::{BTreeMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 
 use crate::ids::ContextBundleId;
@@ -41,8 +43,12 @@ pub enum VerificationCheckSpec {
         min_score: u8,
         #[serde(default)]
         enforce_cross_family: bool,
+        #[serde(default)]
+        strict_cross_family: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         producer_model_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        small_verifier_model_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         evidence_context_bundle_id: Option<ContextBundleId>,
     },
@@ -62,6 +68,8 @@ pub enum VerificationCheckSpec {
         producer_model_id: Option<String>,
         #[serde(default = "default_true")]
         enforce_cross_family: bool,
+        #[serde(default)]
+        strict_cross_family: bool,
         evidence_context_bundle_id: ContextBundleId,
         #[serde(default = "default_max_claims")]
         max_claims: usize,
@@ -71,6 +79,10 @@ pub enum VerificationCheckSpec {
         fail_on_contradiction: bool,
         #[serde(default = "default_true")]
         allow_labeled_estimates: bool,
+        #[serde(default)]
+        strict_numeric_grounding: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        small_verifier_model_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         custom_rubric: Option<String>,
     },
@@ -138,6 +150,77 @@ pub struct AtomicClaimVerdict {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness_source_id: Option<String>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tier_resolved: Option<u8>,
+}
+
+/// Telemetry summarizing how claims/checks flowed across the 3-tier verification cascade.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerificationCascadeSummary {
+    #[serde(default)]
+    pub tier1_verified: usize,
+    #[serde(default)]
+    pub tier1_rejected: usize,
+    #[serde(default)]
+    pub tier2_resolved: usize,
+    #[serde(default)]
+    pub tier3_judge_attempts: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_judges_tried: Vec<String>,
+}
+
+/// Bounded authoritative evidence slice keyed by source identifier (`[SRC-01]`, etc.).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceSourceSlice {
+    pub source_id: String,
+    pub content: String,
+}
+
+/// Deterministic Tier 1 classification for a claim evaluated without an LLM judge call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeterministicCheckStatus {
+    VerifiedExact,
+    ContradictedOrMissing,
+    NeedsModelVerification,
+}
+
+/// Output of [`verify_claim_deterministically`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeterministicClaimCheck {
+    pub claim_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_quote: Option<String>,
+    pub status: DeterministicCheckStatus,
+    pub reason: String,
+}
+
+/// Aggregates [`VerificationCascadeSummary`] across multiple check outcomes.
+#[must_use]
+pub fn aggregate_cascade_summaries(
+    outcomes: &[VerificationCheckOutcome],
+) -> Option<VerificationCascadeSummary> {
+    let mut combined = VerificationCascadeSummary::default();
+    let mut any = false;
+    for outcome in outcomes {
+        if let Some(cs) = &outcome.cascade_summary {
+            any = true;
+            combined.tier1_verified = combined.tier1_verified.saturating_add(cs.tier1_verified);
+            combined.tier1_rejected = combined.tier1_rejected.saturating_add(cs.tier1_rejected);
+            combined.tier2_resolved = combined.tier2_resolved.saturating_add(cs.tier2_resolved);
+            combined.tier3_judge_attempts = combined
+                .tier3_judge_attempts
+                .saturating_add(cs.tier3_judge_attempts);
+            for j in &cs.fallback_judges_tried {
+                if !combined.fallback_judges_tried.contains(j) {
+                    combined.fallback_judges_tried.push(j.clone());
+                }
+            }
+        }
+    }
+    any.then_some(combined)
 }
 
 /// Contract-bounded surgical repair directive preserving verified claims while targeting
@@ -162,6 +245,26 @@ pub struct VerificationCheckOutcome {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims: Vec<AtomicClaimVerdict>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cascade_summary: Option<VerificationCascadeSummary>,
+}
+
+fn plain_outcome(
+    check_index: usize,
+    kind: &str,
+    passed: bool,
+    score: Option<u8>,
+    detail: String,
+) -> VerificationCheckOutcome {
+    VerificationCheckOutcome {
+        check_index,
+        kind: kind.to_string(),
+        passed,
+        score,
+        detail,
+        claims: Vec::new(),
+        cascade_summary: None,
+    }
 }
 
 /// Final verdict produced by the Verification Engine.
@@ -187,22 +290,14 @@ pub fn evaluate_deterministic_check(
     match spec {
         VerificationCheckSpec::JsonSchema { schema } => {
             match validate_json_against_schema(output_json, schema) {
-                Ok(()) => VerificationCheckOutcome {
+                Ok(()) => plain_outcome(
                     check_index,
-                    kind: "json_schema".to_string(),
-                    passed: true,
-                    score: None,
-                    detail: "json_schema check passed".to_string(),
-                    claims: Vec::new(),
-                },
-                Err(reason) => VerificationCheckOutcome {
-                    check_index,
-                    kind: "json_schema".to_string(),
-                    passed: false,
-                    score: None,
-                    detail: reason,
-                    claims: Vec::new(),
-                },
+                    "json_schema",
+                    true,
+                    None,
+                    "json_schema check passed".to_string(),
+                ),
+                Err(reason) => plain_outcome(check_index, "json_schema", false, None, reason),
             }
         }
         VerificationCheckSpec::RequiredKeywords {
@@ -223,14 +318,13 @@ pub fn evaluate_deterministic_check(
                     kw.to_lowercase()
                 };
                 if !hay.contains(&needle) {
-                    return VerificationCheckOutcome {
+                    return plain_outcome(
                         check_index,
-                        kind: "required_keywords".to_string(),
-                        passed: false,
-                        score: None,
-                        detail: format!("missing required keyword '{kw}'"),
-                        claims: Vec::new(),
-                    };
+                        "required_keywords",
+                        false,
+                        None,
+                        format!("missing required keyword '{kw}'"),
+                    );
                 }
             }
             for kw in must_not_contain {
@@ -240,24 +334,22 @@ pub fn evaluate_deterministic_check(
                     kw.to_lowercase()
                 };
                 if hay.contains(&needle) {
-                    return VerificationCheckOutcome {
+                    return plain_outcome(
                         check_index,
-                        kind: "required_keywords".to_string(),
-                        passed: false,
-                        score: None,
-                        detail: format!("forbidden keyword '{kw}' present"),
-                        claims: Vec::new(),
-                    };
+                        "required_keywords",
+                        false,
+                        None,
+                        format!("forbidden keyword '{kw}' present"),
+                    );
                 }
             }
-            VerificationCheckOutcome {
+            plain_outcome(
                 check_index,
-                kind: "required_keywords".to_string(),
-                passed: true,
-                score: None,
-                detail: "required_keywords check passed".to_string(),
-                claims: Vec::new(),
-            }
+                "required_keywords",
+                true,
+                None,
+                "required_keywords check passed".to_string(),
+            )
         }
         VerificationCheckSpec::NumericRange {
             json_pointer,
@@ -265,66 +357,60 @@ pub fn evaluate_deterministic_check(
             max,
         } => {
             let Some(val) = output_json.pointer(json_pointer) else {
-                return VerificationCheckOutcome {
+                return plain_outcome(
                     check_index,
-                    kind: "numeric_range".to_string(),
-                    passed: false,
-                    score: None,
-                    detail: format!("json_pointer '{json_pointer}' not found"),
-                    claims: Vec::new(),
-                };
+                    "numeric_range",
+                    false,
+                    None,
+                    format!("json_pointer '{json_pointer}' not found"),
+                );
             };
             let Some(num) = val.as_f64() else {
-                return VerificationCheckOutcome {
+                return plain_outcome(
                     check_index,
-                    kind: "numeric_range".to_string(),
-                    passed: false,
-                    score: None,
-                    detail: format!("value at '{json_pointer}' is not a number"),
-                    claims: Vec::new(),
-                };
+                    "numeric_range",
+                    false,
+                    None,
+                    format!("value at '{json_pointer}' is not a number"),
+                );
             };
             if let Some(lo) = min {
                 if num < *lo {
-                    return VerificationCheckOutcome {
+                    return plain_outcome(
                         check_index,
-                        kind: "numeric_range".to_string(),
-                        passed: false,
-                        score: None,
-                        detail: format!("value {num} at '{json_pointer}' is below min {lo}"),
-                        claims: Vec::new(),
-                    };
+                        "numeric_range",
+                        false,
+                        None,
+                        format!("value {num} at '{json_pointer}' is below min {lo}"),
+                    );
                 }
             }
             if let Some(hi) = max {
                 if num > *hi {
-                    return VerificationCheckOutcome {
+                    return plain_outcome(
                         check_index,
-                        kind: "numeric_range".to_string(),
-                        passed: false,
-                        score: None,
-                        detail: format!("value {num} at '{json_pointer}' exceeds max {hi}"),
-                        claims: Vec::new(),
-                    };
+                        "numeric_range",
+                        false,
+                        None,
+                        format!("value {num} at '{json_pointer}' exceeds max {hi}"),
+                    );
                 }
             }
-            VerificationCheckOutcome {
+            plain_outcome(
                 check_index,
-                kind: "numeric_range".to_string(),
-                passed: true,
-                score: None,
-                detail: "numeric_range check passed".to_string(),
-                claims: Vec::new(),
-            }
+                "numeric_range",
+                true,
+                None,
+                "numeric_range check passed".to_string(),
+            )
         }
-        VerificationCheckSpec::LlmJudge { .. } => VerificationCheckOutcome {
+        VerificationCheckSpec::LlmJudge { .. } => plain_outcome(
             check_index,
-            kind: "llm_judge".to_string(),
-            passed: false,
-            score: None,
-            detail: "llm_judge requires gateway evaluation".to_string(),
-            claims: Vec::new(),
-        },
+            "llm_judge",
+            false,
+            None,
+            "llm_judge requires gateway evaluation".to_string(),
+        ),
         VerificationCheckSpec::InventoryGrounding {
             allowed_identifiers,
             pattern_regex,
@@ -338,14 +424,13 @@ pub fn evaluate_deterministic_check(
             *forbid_unlisted,
             *max_unlisted,
         ),
-        VerificationCheckSpec::AtomicClaims { .. } => VerificationCheckOutcome {
+        VerificationCheckSpec::AtomicClaims { .. } => plain_outcome(
             check_index,
-            kind: "atomic_claims".to_string(),
-            passed: false,
-            score: None,
-            detail: "atomic_claims requires gateway evaluation".to_string(),
-            claims: Vec::new(),
-        },
+            "atomic_claims",
+            false,
+            None,
+            "atomic_claims requires gateway evaluation".to_string(),
+        ),
     }
 }
 
@@ -438,6 +523,7 @@ pub fn evaluate_atomic_claim_verdicts(
                     score: Some(0),
                     detail: "no atomic claims extracted from substantive target output".to_string(),
                     claims: Vec::new(),
+                    cascade_summary: None,
                 },
                 Some(directive),
             );
@@ -450,6 +536,7 @@ pub fn evaluate_atomic_claim_verdicts(
                 score: Some(100),
                 detail: "no factual claims to verify".to_string(),
                 claims: Vec::new(),
+                cascade_summary: None,
             },
             None,
         );
@@ -497,6 +584,7 @@ pub fn evaluate_atomic_claim_verdicts(
             score: Some(score),
             detail,
             claims: verdicts.to_vec(),
+            cascade_summary: None,
         },
         directive,
     )
@@ -572,6 +660,7 @@ fn evaluate_inventory_grounding(
         score: Some(score),
         detail,
         claims: Vec::new(),
+        cascade_summary: None,
     }
 }
 
@@ -796,22 +885,409 @@ pub fn normalize_model_family(model_id: &str) -> (Option<String>, String) {
     (vendor, slug_clean.to_string())
 }
 
-/// Returns an ordered list of ALL eligible cross-family judge [`ModelSpec`] candidates
-/// distinct from `producer_model_id`, preferring different provider/vendor, healthy status,
-/// `Standard`/`Premium` over `Economy`, `Reasoning`/`StructuredOutput` capabilities, and lower latency.
+fn normalize_ws_lower(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_ws = true;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_ws = false;
+        }
+    }
+    if out.ends_with(' ') {
+        out.pop();
+    }
+    out
+}
+
+fn canonical_source_key(id: &str) -> String {
+    id.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn find_matching_source<'a>(
+    witness_source_id: &str,
+    sources: &'a [EvidenceSourceSlice],
+) -> Option<&'a EvidenceSourceSlice> {
+    let key = canonical_source_key(witness_source_id);
+    if key.is_empty() {
+        return None;
+    }
+    sources
+        .iter()
+        .find(|s| canonical_source_key(&s.source_id) == key)
+}
+
+fn is_explicit_derived_estimate(claim_text: &str) -> bool {
+    let lower = claim_text.to_ascii_lowercase();
+    lower.contains("derived estimate")
+        || lower.contains("estimated")
+        || lower.contains("approx.")
+        || lower.contains("approximately")
+        || lower.split_whitespace().any(|w| w.starts_with('~'))
+}
+
+fn strip_numeric_commas(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b','
+            && i > 0
+            && i + 1 < bytes.len()
+            && bytes[i - 1].is_ascii_digit()
+            && bytes[i + 1].is_ascii_digit()
+        {
+            continue;
+        }
+        out.push(b as char);
+    }
+    out
+}
+
+fn extract_protected_factual_tokens(claim_text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for raw in claim_text.split_whitespace() {
+        let trimmed = raw.trim_matches(|c: char| {
+            matches!(
+                c,
+                ',' | '.' | ';' | ':' | '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '"' | '\''
+            )
+        });
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+        let is_cve_or_id = lower.starts_with("cve-")
+            || lower.starts_with("arxiv:")
+            || (trimmed.len() >= 7
+                && trimmed.len() <= 40
+                && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+                && trimmed.bytes().any(|b| b.is_ascii_digit())
+                && trimmed
+                    .bytes()
+                    .any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F')));
+        let is_currency = trimmed.starts_with('$') && has_digit;
+        let is_percent = trimmed.ends_with('%') && has_digit;
+        let starts_numeric = trimmed
+            .as_bytes()
+            .first()
+            .is_some_and(|b| b.is_ascii_digit() || ((*b == b'-' || *b == b'+') && has_digit));
+        let is_version = lower.starts_with('v')
+            && trimmed
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_digit())
+            && trimmed.contains('.');
+
+        if (is_cve_or_id || is_currency || is_percent || starts_numeric || is_version)
+            && !tokens
+                .iter()
+                .any(|t: &String| t.eq_ignore_ascii_case(trimmed))
+        {
+            tokens.push(trimmed.to_string());
+        }
+    }
+    tokens
+}
+
+fn token_present_in_text(token: &str, haystack_ws_lower: &str) -> bool {
+    let needle = token.to_ascii_lowercase();
+    if bounded_substring_match(&needle, haystack_ws_lower) {
+        return true;
+    }
+    let needle_nocomma = strip_numeric_commas(&needle);
+    let hay_nocomma = strip_numeric_commas(haystack_ws_lower);
+    if needle_nocomma != needle && bounded_substring_match(&needle_nocomma, &hay_nocomma) {
+        return true;
+    }
+    if let Some(stripped) = needle_nocomma.strip_prefix('$') {
+        if bounded_substring_match(stripped, &hay_nocomma) {
+            return true;
+        }
+    }
+    false
+}
+
+fn bounded_substring_match(needle: &str, haystack: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let hb = haystack.as_bytes();
+    let mut start = 0usize;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let abs_start = start + pos;
+        let abs_end = abs_start + needle.len();
+        let left_ok = abs_start == 0
+            || !hb[abs_start - 1].is_ascii_alphanumeric() && hb[abs_start - 1] != b'.';
+        let right_ok =
+            abs_end == hb.len() || !hb[abs_end].is_ascii_alphanumeric() && hb[abs_end] != b'.';
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs_start + 1;
+    }
+    false
+}
+
+/// Deterministic Tier 1 provenance & protected-value checker (`$0`, zero LLM calls).
+///
+/// Enforces:
+/// 1. Supplied `witness_source_id` must exist in `sources`.
+/// 2. Supplied `span_quote` (whitespace/case normalized) must match verbatim in the matched source
+///    (or across `sources` if `witness_source_id` is `None`).
+/// 3. Protected factual tokens (numbers, percentages, currency, dates, CVE/arXiv/commit IDs)
+///    are verified against the matched evidence slice; ungrounded tokens trigger
+///    `NeedsModelVerification` (or `ContradictedOrMissing` when `strict_numeric_grounding == true`).
+/// 4. Claims with a matched `witness_source_id`, verbatim `span_quote` (or verbatim normalized
+///    claim text), and all protected tokens grounded resolve immediately as `VerifiedExact`.
 #[must_use]
-pub fn select_cross_family_judge_candidates<'a>(
+pub fn verify_claim_deterministically(
+    claim_text: &str,
+    witness_source_id: Option<&str>,
+    span_quote: Option<&str>,
+    sources: &[EvidenceSourceSlice],
+) -> DeterministicClaimCheck {
+    verify_claim_deterministically_with_options(
+        "c1",
+        claim_text,
+        witness_source_id,
+        span_quote,
+        sources,
+        false,
+    )
+}
+
+/// Parameterized variant of [`verify_claim_deterministically`] supporting explicit `claim_id`
+/// and `strict_numeric_grounding`.
+#[must_use]
+pub fn verify_claim_deterministically_with_options(
+    claim_id: &str,
+    claim_text: &str,
+    witness_source_id: Option<&str>,
+    span_quote: Option<&str>,
+    sources: &[EvidenceSourceSlice],
+    strict_numeric_grounding: bool,
+) -> DeterministicClaimCheck {
+    let owned_witness = witness_source_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let owned_quote = span_quote
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let matched_source = if let Some(ref wid) = owned_witness {
+        match find_matching_source(wid, sources) {
+            Some(src) => Some(src),
+            None => {
+                let reason = format!("unknown witness_source_id '{wid}'");
+                return DeterministicClaimCheck {
+                    claim_id: claim_id.to_string(),
+                    witness_source_id: owned_witness,
+                    span_quote: owned_quote,
+                    status: DeterministicCheckStatus::ContradictedOrMissing,
+                    reason,
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    let mut span_matched = false;
+    if let Some(ref quote) = owned_quote {
+        let norm_quote = normalize_ws_lower(quote);
+        let found = match matched_source {
+            Some(src) => normalize_ws_lower(&src.content).contains(&norm_quote),
+            None => sources
+                .iter()
+                .any(|s| normalize_ws_lower(&s.content).contains(&norm_quote)),
+        };
+        if !found {
+            return DeterministicClaimCheck {
+                claim_id: claim_id.to_string(),
+                witness_source_id: owned_witness,
+                span_quote: owned_quote,
+                status: DeterministicCheckStatus::ContradictedOrMissing,
+                reason: "span_quote not found in evidence source".to_string(),
+            };
+        }
+        span_matched = true;
+    }
+
+    let protected_tokens = extract_protected_factual_tokens(claim_text);
+    let derived_estimate = is_explicit_derived_estimate(claim_text);
+    let norm_sources: Vec<String> = sources
+        .iter()
+        .map(|s| normalize_ws_lower(&s.content))
+        .collect();
+    let matched_norm = matched_source.map(|s| normalize_ws_lower(&s.content));
+
+    let mut missing_all = Vec::new();
+    let mut missing_in_pinned = Vec::new();
+    for tok in &protected_tokens {
+        let in_any = norm_sources
+            .iter()
+            .any(|hay| token_present_in_text(tok, hay));
+        if !in_any {
+            missing_all.push(tok.clone());
+        } else if let Some(ref pinned_hay) = matched_norm {
+            if !token_present_in_text(tok, pinned_hay) {
+                missing_in_pinned.push(tok.clone());
+            }
+        }
+    }
+
+    if !missing_all.is_empty() && !derived_estimate {
+        let status = if strict_numeric_grounding {
+            DeterministicCheckStatus::ContradictedOrMissing
+        } else {
+            DeterministicCheckStatus::NeedsModelVerification
+        };
+        return DeterministicClaimCheck {
+            claim_id: claim_id.to_string(),
+            witness_source_id: owned_witness,
+            span_quote: owned_quote,
+            status,
+            reason: format!("ungrounded protected value(s): {}", missing_all.join(", ")),
+        };
+    }
+
+    if !missing_in_pinned.is_empty() && !derived_estimate {
+        return DeterministicClaimCheck {
+            claim_id: claim_id.to_string(),
+            witness_source_id: owned_witness,
+            span_quote: owned_quote,
+            status: DeterministicCheckStatus::NeedsModelVerification,
+            reason: format!(
+                "protected value(s) absent from cited witness slice: {}",
+                missing_in_pinned.join(", ")
+            ),
+        };
+    }
+
+    if matched_source.is_some() && span_matched && !derived_estimate {
+        return DeterministicClaimCheck {
+            claim_id: claim_id.to_string(),
+            witness_source_id: owned_witness,
+            span_quote: owned_quote,
+            status: DeterministicCheckStatus::VerifiedExact,
+            reason:
+                "verified deterministically against cited witness_source_id and verbatim span_quote"
+                    .to_string(),
+        };
+    }
+
+    DeterministicClaimCheck {
+        claim_id: claim_id.to_string(),
+        witness_source_id: owned_witness,
+        span_quote: owned_quote,
+        status: DeterministicCheckStatus::NeedsModelVerification,
+        reason: if derived_estimate {
+            "labeled estimate requires model verification".to_string()
+        } else {
+            "requires semantic model verification".to_string()
+        },
+    }
+}
+
+/// Selects the per-source slice(s) for Tier 2 isolated verification:
+/// returns ONLY the matched `witness_source_id` when cited, or up to `limit`
+/// highest lexical-overlap slices otherwise (preventing cross-source conflation).
+#[must_use]
+pub fn select_top_evidence_slices<'a>(
+    claim_text: &str,
+    witness_source_id: Option<&str>,
+    sources: &'a [EvidenceSourceSlice],
+    limit: usize,
+) -> Vec<&'a EvidenceSourceSlice> {
+    if let Some(wid) = witness_source_id {
+        if let Some(matched) = find_matching_source(wid, sources) {
+            return vec![matched];
+        }
+    }
+    if sources.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+
+    let claim_terms: HashSet<String> = normalize_ws_lower(claim_text)
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .filter(|w| w.len() >= 3 || w.bytes().any(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+        .collect();
+
+    let mut scored: Vec<(usize, usize, &'a EvidenceSourceSlice)> = sources
+        .iter()
+        .enumerate()
+        .map(|(idx, src)| {
+            let src_norm = normalize_ws_lower(&src.content);
+            let overlap = claim_terms
+                .iter()
+                .filter(|term| src_norm.contains(term.as_str()))
+                .count();
+            (overlap, idx, src)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().take(limit).map(|(_, _, s)| s).collect()
+}
+
+/// Ranks ALL eligible cross-family judge [`ModelSpec`] candidates distinct from
+/// `producer_model_id`, excluding providers in `excluded_providers` (e.g. circuits
+/// currently `Open`), preferring capacity headroom, non-Economy tiers, and provider diversity.
+#[must_use]
+pub fn rank_cross_family_judge_models<'a>(
     producer_model_id: &str,
     candidates: &'a [ModelSpec],
+    excluded_providers: &HashSet<String>,
+) -> Vec<&'a ModelSpec> {
+    rank_cross_family_judge_models_with_tpm(
+        producer_model_id,
+        candidates,
+        excluded_providers,
+        &BTreeMap::new(),
+    )
+}
+
+/// Capacity-aware variant of [`rank_cross_family_judge_models`] accepting optional
+/// per-provider TPM ceilings (`default_tpm`) to prefer higher-headroom providers over
+/// tiny free-tier caps when metadata is available.
+#[must_use]
+pub fn rank_cross_family_judge_models_with_tpm<'a>(
+    producer_model_id: &str,
+    candidates: &'a [ModelSpec],
+    excluded_providers: &HashSet<String>,
+    provider_tpm: &BTreeMap<String, u32>,
 ) -> Vec<&'a ModelSpec> {
     let (prod_vendor, prod_family) = normalize_model_family(producer_model_id);
-    let mut eligible: Vec<(&'a ModelSpec, bool)> = candidates
+    let excluded_lower: HashSet<String> = excluded_providers
+        .iter()
+        .map(|p| p.trim().to_ascii_lowercase())
+        .collect();
+
+    let mut eligible: Vec<(&'a ModelSpec, bool, u32, bool)> = candidates
         .iter()
         .filter(|m| {
             if !m.enabled || m.health == ModelHealthStatus::Unavailable {
                 return false;
             }
             if m.model_id.eq_ignore_ascii_case(producer_model_id) {
+                return false;
+            }
+            if excluded_lower.contains(&m.provider.trim().to_ascii_lowercase()) {
                 return false;
             }
             let (_, cand_family) = normalize_model_family(&m.model_id);
@@ -828,34 +1304,73 @@ pub fn select_cross_family_judge_candidates<'a>(
                     .zip(prod_vendor.as_deref())
                     .map(|(cv, pv)| !cv.eq_ignore_ascii_case(pv))
                     .unwrap_or(true);
-            (m, diff_provider)
+            let tpm = provider_tpm
+                .get(&m.provider.trim().to_ascii_lowercase())
+                .copied()
+                .unwrap_or(u32::MAX);
+            let healthy_headroom = tpm >= 20_000 && m.context_window_tokens >= 32_000;
+            (m, diff_provider, tpm, healthy_headroom)
         })
         .collect();
 
-    eligible.sort_by(|(a, a_diff_prov), (b, b_diff_prov)| {
-        b_diff_prov
-            .cmp(a_diff_prov)
-            .then_with(|| {
-                (a.health != ModelHealthStatus::Healthy)
-                    .cmp(&(b.health != ModelHealthStatus::Healthy))
-            })
-            .then_with(|| {
-                (b.cost_tier != crate::routing::ModelCostTier::Economy)
-                    .cmp(&(a.cost_tier != crate::routing::ModelCostTier::Economy))
-            })
-            .then_with(|| b.cost_tier.cmp(&a.cost_tier))
-            .then_with(|| {
-                let a_caps = u8::from(a.capabilities.contains(&ModelCapability::Reasoning))
-                    + u8::from(a.capabilities.contains(&ModelCapability::StructuredOutput));
-                let b_caps = u8::from(b.capabilities.contains(&ModelCapability::Reasoning))
-                    + u8::from(b.capabilities.contains(&ModelCapability::StructuredOutput));
-                b_caps.cmp(&a_caps)
-            })
-            .then_with(|| a.expected_latency_ms.cmp(&b.expected_latency_ms))
-            .then_with(|| a.model_id.cmp(&b.model_id))
-    });
+    eligible.sort_by(
+        |(a, a_diff_prov, a_tpm, a_headroom), (b, b_diff_prov, b_tpm, b_headroom)| {
+            b_diff_prov
+                .cmp(a_diff_prov)
+                .then_with(|| {
+                    (a.health != ModelHealthStatus::Healthy)
+                        .cmp(&(b.health != ModelHealthStatus::Healthy))
+                })
+                .then_with(|| b_headroom.cmp(a_headroom))
+                .then_with(|| b_tpm.cmp(a_tpm))
+                .then_with(|| {
+                    (b.cost_tier != crate::routing::ModelCostTier::Economy)
+                        .cmp(&(a.cost_tier != crate::routing::ModelCostTier::Economy))
+                })
+                .then_with(|| b.cost_tier.cmp(&a.cost_tier))
+                .then_with(|| {
+                    let a_caps = u8::from(a.capabilities.contains(&ModelCapability::Reasoning))
+                        + u8::from(a.capabilities.contains(&ModelCapability::StructuredOutput));
+                    let b_caps = u8::from(b.capabilities.contains(&ModelCapability::Reasoning))
+                        + u8::from(b.capabilities.contains(&ModelCapability::StructuredOutput));
+                    b_caps.cmp(&a_caps)
+                })
+                .then_with(|| b.context_window_tokens.cmp(&a.context_window_tokens))
+                .then_with(|| a.expected_latency_ms.cmp(&b.expected_latency_ms))
+                .then_with(|| a.model_id.cmp(&b.model_id))
+        },
+    );
 
-    eligible.into_iter().map(|(m, _)| m).collect()
+    // Diversity interleave: spread top fallback slots across distinct providers/vendors so
+    // transient provider outages (429/503) do not retry the exact same provider twice first.
+    let mut primary_per_provider: Vec<&'a ModelSpec> = Vec::with_capacity(eligible.len());
+    let mut remainder: Vec<&'a ModelSpec> = Vec::new();
+    let mut seen_provider_keys: HashSet<String> = HashSet::new();
+    for (m, _, _, _) in eligible {
+        let (vendor, _) = normalize_model_family(&m.model_id);
+        let diversity_key = format!(
+            "{}:{}",
+            m.provider.trim().to_ascii_lowercase(),
+            vendor.unwrap_or_default()
+        );
+        if seen_provider_keys.insert(diversity_key) {
+            primary_per_provider.push(m);
+        } else {
+            remainder.push(m);
+        }
+    }
+    primary_per_provider.extend(remainder);
+    primary_per_provider
+}
+
+/// Returns an ordered list of ALL eligible cross-family judge [`ModelSpec`] candidates
+/// distinct from `producer_model_id`.
+#[must_use]
+pub fn select_cross_family_judge_candidates<'a>(
+    producer_model_id: &str,
+    candidates: &'a [ModelSpec],
+) -> Vec<&'a ModelSpec> {
+    rank_cross_family_judge_models(producer_model_id, candidates, &HashSet::new())
 }
 
 /// Selects the top cross-family judge [`ModelSpec`] distinct from `producer_model_id`.
@@ -864,7 +1379,7 @@ pub fn select_cross_family_judge_model<'a>(
     producer_model_id: &str,
     candidates: &'a [ModelSpec],
 ) -> Option<&'a ModelSpec> {
-    select_cross_family_judge_candidates(producer_model_id, candidates)
+    rank_cross_family_judge_models(producer_model_id, candidates, &HashSet::new())
         .into_iter()
         .next()
 }
