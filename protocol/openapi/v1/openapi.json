@@ -5369,6 +5369,30 @@
         }
       }
     },
+    "/v1/tasks/{task_id}/provenance/declassify": {
+      "post": {
+        "tags": [
+          "LLM & Tool Syscall Gateway"
+        ],
+        "summary": "Explicitly declassify a tracked value reference for a specific sink tool",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Provenance declassification processed"
+          }
+        }
+      }
+    },
     "/v1/topics/publish": {
       "post": {
         "tags": [

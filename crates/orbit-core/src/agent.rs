@@ -32,7 +32,7 @@ impl fmt::Display for AgentStatus {
 }
 
 /// Immutable, versioned agent blueprint (`REQ-LFC-001`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentSpec {
     pub agent_id: AgentId,
     pub version: String,

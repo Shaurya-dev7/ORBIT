@@ -122,6 +122,8 @@ class BudgetLimits(BaseModel):
     model_calls: int | None = None
     tool_calls: int | None = None
     runtime_seconds: int | None = None
+    soft_downgrade_ratio: float | None = None
+    soft_downgrade_model_id: str | None = None
 
 
 class BudgetDelta(BaseModel):

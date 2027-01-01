@@ -86,6 +86,20 @@ export class ToolQuarantinedError extends OrbitError {
   }
 }
 
+export class ToolDescriptionPoisonedError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "ToolDescriptionPoisonedError";
+  }
+}
+
+export class ProvenancePolicyViolationError extends OrbitError {
+  constructor(err: ApiErrorResponse) {
+    super(err);
+    this.name = "ProvenancePolicyViolationError";
+  }
+}
+
 export function isApiErrorResponse(value: unknown): value is ApiErrorResponse {
   if (typeof value !== "object" || value === null) return false;
   const v = value as Record<string, unknown>;
@@ -108,6 +122,8 @@ const ERROR_CODE_MAP: Record<string, new (err: ApiErrorResponse) => OrbitError> 
   BACKPRESSURE: BackpressureError,
   VERIFICATION_FAILED: VerificationFailedError,
   TOOL_QUARANTINED: ToolQuarantinedError,
+  TOOL_DESCRIPTION_POISONED: ToolDescriptionPoisonedError,
+  PROVENANCE_POLICY_VIOLATION: ProvenancePolicyViolationError,
 };
 
 export function errorFromApi(err: ApiErrorResponse): OrbitError {

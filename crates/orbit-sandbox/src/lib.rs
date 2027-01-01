@@ -1,11 +1,21 @@
-//! Tier 2 Isolation Sandboxes for ORBIT (`Wasmtime` + hardened OCI containers).
+//! Tier 2 Isolation Sandboxes for ORBIT (`Firecracker` + `gVisor runsc` + hardened OCI + `Wasmtime`).
 
+pub mod firecracker;
 pub mod oci;
 pub mod wasm;
 
-use orbit_core::{CapabilitySet, CoreError, IsolationTier, SandboxExecutionMetrics, SandboxPolicy};
+use std::path::Path;
+
+use orbit_core::{
+    select_sandbox_backend, CapabilitySet, CoreError, HostSandboxCapabilities, IsolationTier,
+    OciIsolationRuntime, SandboxExecutionMetrics, SandboxPolicy, SandboxRuntimeBackend,
+};
 use time::OffsetDateTime;
 
+pub use firecracker::{
+    build_firecracker_vm_config_json, build_jailer_args, FirecrackerConfig,
+    FirecrackerSandboxExecutor,
+};
 pub use oci::{build_oci_run_args, OciContainerExecutor, OciContainerSpec, OciMount};
 pub use wasm::WasmSandboxExecutor;
 
@@ -66,4 +76,96 @@ pub trait SandboxExecutor: Send + Sync {
     fn tier(&self) -> IsolationTier;
     async fn execute(&self, request: SandboxExecRequest)
         -> Result<SandboxExecResult, SandboxError>;
+}
+
+/// Pluggable two-tier sandbox router dispatching to Firecracker, gVisor (`runsc`), OCI, or Wasm.
+pub struct TieredSandboxRouter {
+    firecracker: FirecrackerSandboxExecutor,
+    oci: OciContainerExecutor,
+    wasm: WasmSandboxExecutor,
+    caps: HostSandboxCapabilities,
+}
+
+impl TieredSandboxRouter {
+    pub fn new(
+        firecracker: FirecrackerSandboxExecutor,
+        oci: OciContainerExecutor,
+        wasm: WasmSandboxExecutor,
+        caps: HostSandboxCapabilities,
+    ) -> Self {
+        Self {
+            firecracker,
+            oci,
+            wasm,
+            caps,
+        }
+    }
+
+    pub fn detect_defaults() -> Result<Self, SandboxError> {
+        let fc = FirecrackerSandboxExecutor::default();
+        let oci = OciContainerExecutor::default();
+        let wasm = WasmSandboxExecutor::new()?;
+        let caps = HostSandboxCapabilities {
+            kvm_available: cfg!(target_os = "linux") && Path::new("/dev/kvm").exists(),
+            firecracker_bin_available: Path::new(&fc.config().firecracker_bin).exists(),
+            runsc_available: Path::new("/usr/bin/runsc").exists()
+                || Path::new("/usr/local/bin/runsc").exists(),
+            oci_cli_available: which_exists("docker") || which_exists("podman"),
+            wasm_enabled: true,
+        };
+        Ok(Self::new(fc, oci, wasm, caps))
+    }
+
+    #[must_use]
+    pub fn host_capabilities(&self) -> HostSandboxCapabilities {
+        self.caps
+    }
+
+    pub fn select_backend(
+        &self,
+        policy: &SandboxPolicy,
+    ) -> Result<SandboxRuntimeBackend, CoreError> {
+        select_sandbox_backend(policy, &self.caps)
+    }
+}
+
+fn which_exists(bin: &str) -> bool {
+    let Some(paths) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&paths) {
+        if dir.join(bin).exists() || dir.join(format!("{bin}.exe")).exists() {
+            return true;
+        }
+    }
+    false
+}
+
+#[async_trait::async_trait]
+impl SandboxExecutor for TieredSandboxRouter {
+    fn tier(&self) -> IsolationTier {
+        IsolationTier::Tier2Container
+    }
+
+    async fn execute(
+        &self,
+        mut request: SandboxExecRequest,
+    ) -> Result<SandboxExecResult, SandboxError> {
+        let backend = self.select_backend(&request.policy)?;
+        match backend {
+            SandboxRuntimeBackend::Firecracker => self.firecracker.execute(request).await,
+            SandboxRuntimeBackend::GvisorRunsc => {
+                request.policy.oci_runtime = OciIsolationRuntime::GVisor;
+                request.policy.tier = IsolationTier::Tier2Container;
+                self.oci.execute(request).await
+            }
+            SandboxRuntimeBackend::OciDefault => {
+                request.policy.tier = IsolationTier::Tier2Container;
+                self.oci.execute(request).await
+            }
+            SandboxRuntimeBackend::Wasm | SandboxRuntimeBackend::Auto => {
+                self.wasm.execute(request).await
+            }
+        }
+    }
 }

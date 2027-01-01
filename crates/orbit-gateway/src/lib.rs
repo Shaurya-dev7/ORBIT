@@ -10,6 +10,7 @@ pub mod planner;
 pub mod pricing;
 pub mod proxy;
 pub mod shaper;
+pub mod singleflight;
 pub mod streaming;
 pub mod tool_gateway;
 pub mod vault;
@@ -20,7 +21,10 @@ pub use compaction::{
     apply_compaction_to_openai_messages, compact_messages_with_artifacts, openai_messages_to_core,
 };
 pub use context_builder::ContextBuilderService;
-pub use health::{DispatchGuard, ProviderHealthRegistry, ProviderHealthSnapshot};
+pub use health::{
+    CooldownNotificationPublisher, DispatchGuard, InflightSlotGuard, ProbeLease,
+    ProviderHealthRegistry, ProviderHealthSnapshot,
+};
 pub use lru_cache::{BoundedLruCache, LruCacheStats};
 pub use planner::PlanningEngine;
 pub use pricing::{ModelRate, NormalizedUsage, PricingTable};
@@ -30,6 +34,7 @@ pub use proxy::{
     ProjectDispatchContext,
 };
 pub use shaper::{RateLimitConfig, RateLimitShaper};
+pub use singleflight::{SingleFlight, SingleFlightOutcome, SingleFlightStats};
 pub use streaming::{synthesize_openai_sse_frames, SseTeeAccumulator, MAX_SSE_FRAME_BYTES};
 pub use tool_gateway::{
     compute_tool_definition_digest, ToolGateway, ToolGatewayConfig, ToolInvokeInput,

@@ -103,7 +103,7 @@ pub struct HealthResponse {
 }
 
 /// `POST /v1/agents` request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RegisterAgentRequest {
     pub agent_id: AgentId,
     pub version: String,
@@ -157,7 +157,7 @@ pub struct AgentResponse {
 }
 
 /// `POST /v1/goals` request for the One-Command Smart Goal Runner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunGoalRequest {
     pub goal: String,
     #[serde(default)]
@@ -228,7 +228,7 @@ pub struct ListAgentsResponse {
 }
 
 /// `POST /v1/tasks` request (`REQ-TSK-001`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubmitTaskRequest {
     pub workflow_id: WorkflowId,
     pub agent_id: AgentId,
@@ -724,7 +724,7 @@ pub struct MetricsSnapshotResponse {
 }
 
 /// Single node specification inside `POST /v1/workflows/dag` (`REQ-WFL-001`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DagNodeSpec {
     pub node_key: String,
     pub agent_id: AgentId,
@@ -751,7 +751,7 @@ pub struct DagNodeSpec {
 }
 
 /// Request body for `POST /v1/workflows/dag`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubmitDagRequest {
     pub workflow_id: WorkflowId,
     #[serde(default)]
@@ -771,7 +771,7 @@ pub struct SubmitDagResponse {
 }
 
 /// Request body for `POST /v1/tasks/{task_id}/children` (`INV-06`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpawnChildTaskRequest {
     pub agent_id: AgentId,
     pub agent_version: String,
@@ -3993,4 +3993,22 @@ pub struct TenantDashboardResponse {
     pub project_summaries: Vec<DashboardProjectSummaryDto>,
     pub incident_feed: Vec<DashboardIncidentDto>,
     pub ledger: Vec<DashboardLedgerRowDto>,
+}
+
+/// Request body for `POST /v1/tasks/{task_id}/provenance/declassify` (P2.1 CaMeL).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclassifyProvenanceRequest {
+    pub value_ref: String,
+    pub sink_tool_name: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// Response for `POST /v1/tasks/{task_id}/provenance/declassify` (P2.1 CaMeL).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclassifyProvenanceResponse {
+    pub task_id: TaskId,
+    pub value_ref: String,
+    pub sink_tool_name: String,
+    pub declassified: bool,
 }

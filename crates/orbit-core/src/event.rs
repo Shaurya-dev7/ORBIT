@@ -107,6 +107,9 @@ pub enum EventKind {
     GoalContextInjected,
     GoalCompleted,
     GoalFailed,
+    ToolDescriptionQuarantined,
+    ProvenanceViolationBlocked,
+    ProvenanceDeclassified,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

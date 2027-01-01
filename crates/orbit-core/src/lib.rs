@@ -27,6 +27,7 @@ pub mod ids;
 pub mod license;
 pub mod pii;
 pub mod planning;
+pub mod provenance;
 pub mod provider;
 pub mod provider_health;
 pub mod quarantine;
@@ -69,9 +70,9 @@ pub use billing::{
     DEFAULT_SUPPLIER_SAC_CODE, MAX_RULE46_INVOICE_NUMBER_LEN,
 };
 pub use budget::{
-    BudgetDelta, BudgetDimension, BudgetHierarchy, BudgetLimits, BudgetReservation, BudgetScope,
-    BudgetThresholds, BudgetTier, NanoUsd, SettlementReport, ThresholdCrossed, ThresholdKind,
-    MAX_SAFE_BUDGET_UNITS,
+    evaluate_soft_budget_downgrade, BudgetDelta, BudgetDimension, BudgetHierarchy, BudgetLimits,
+    BudgetReservation, BudgetScope, BudgetThresholds, BudgetTier, NanoUsd, SettlementReport,
+    SoftBudgetDecision, ThresholdCrossed, ThresholdKind, MAX_SAFE_BUDGET_UNITS,
 };
 pub use capability::{
     verify_bound_params, AuthorizationDecision, Capability, CapabilityGrant, CapabilitySet,
@@ -166,6 +167,11 @@ pub use planning::{
     validate_replan_eligibility, validate_untrusted_plan, ComplexityAssessment, ExecutionPlan,
     PlanStatus, PlannedTaskSpec, PlannerConfig, ReplanProposal,
 };
+pub use provenance::{
+    evaluate_tool_argument_provenance, scan_tool_definition_for_poisoning, ProvenanceDecision,
+    ProvenanceEnforcementMode, ProvenanceOrigin, ProvenanceViolation, SinkPolicy,
+    ToolDescriptionScanResult, ValueProvenance,
+};
 pub use provider::{
     builtin_provider_presets, resolve_provider_and_model, validate_provider_id,
     validate_provider_spec, ProviderAuthScheme, ProviderProtocol, ProviderQuirks, ProviderSpec,
@@ -173,8 +179,9 @@ pub use provider::{
 pub use provider_health::{
     classify_upstream_error, parse_rate_limit_headers, prefix_affinity_key,
     rank_candidates_by_health, rank_candidates_with_affinity,
-    rank_candidates_with_affinity_and_default, CircuitState, CircuitTransition, DispatchPermit,
-    EffectiveCircuitState, ParsedRateLimitHint, ProviderCooldownSignal, ProviderHealthConfig,
+    rank_candidates_with_affinity_and_default, AimdConfig, AimdLimiterState, CircuitState,
+    CircuitTransition, DispatchPermit, EffectiveCircuitState, ParsedRateLimitHint,
+    ProviderCooldownNotification, ProviderCooldownSignal, ProviderHealthConfig,
     ProviderHealthState, RankedCandidates, UpstreamErrorKind,
 };
 pub use quarantine::{
@@ -190,8 +197,9 @@ pub use routing::{
     ModelSpec, RoutingDecision, RoutingMode, RoutingPreference, SkippedModelReason,
 };
 pub use sandbox::{
-    validate_container_mount_path, validate_http_push_entrypoint, validate_sandbox_policy,
-    ComputeQuota, IsolationTier, OciIsolationRuntime, SandboxExecutionMetrics, SandboxPolicy,
+    select_sandbox_backend, validate_container_mount_path, validate_http_push_entrypoint,
+    validate_sandbox_policy, ComputeQuota, HostSandboxCapabilities, IsolationTier,
+    OciIsolationRuntime, SandboxExecutionMetrics, SandboxPolicy, SandboxRuntimeBackend,
     DEFAULT_CONTAINER_MAX_MEMORY_BYTES, DEFAULT_CONTAINER_MAX_PIDS,
     DEFAULT_SANDBOX_MAX_OUTPUT_BYTES, DEFAULT_SANDBOX_WALL_TIME_MS, DEFAULT_WASM_MAX_FUEL,
     DEFAULT_WASM_MAX_MEMORY_BYTES,

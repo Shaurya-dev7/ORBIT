@@ -1515,6 +1515,7 @@ async fn conformance_postgres_rls_nobypass() {
         replan_count: 0,
         rejection_reason: None,
         created_at: now,
+        short_circuited_single_agent: false,
     };
     rls_store
         .save_execution_plan(orbit_state::SaveExecutionPlanParams {
@@ -1662,4 +1663,67 @@ async fn conformance_postgres_rls_nobypass() {
         "tenant_b must not mutate tenant_a task"
     );
     tb_tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn p21_value_provenance_roundtrip_and_tenant_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("prov.db");
+    let store = SqliteStore::connect_with_config(&db, SqliteConfig::default())
+        .await
+        .unwrap();
+    let tenant_a = orbit_core::TenantId::new("tenant-a").unwrap();
+    let tenant_b = orbit_core::TenantId::new("tenant-b").unwrap();
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    let record = orbit_core::ValueProvenance {
+        value_ref: "orbit://artifact/deadbeef".to_string(),
+        origin: orbit_core::ProvenanceOrigin::ToolOutput {
+            tool_name: "fetch_web".to_string(),
+            server_id: None,
+        },
+        taint: TaintState::Tainted {
+            sources: vec!["fetch_web".to_string()],
+        },
+        allowed_readers: None,
+        sink_policy: orbit_core::SinkPolicy::ReadOnlyOnly,
+        declassified_for_sinks: Vec::new(),
+    };
+
+    store
+        .upsert_value_provenance(&tenant_a, task_id, &record)
+        .await
+        .unwrap();
+
+    let rows_a = store
+        .list_value_provenance_for_task(&tenant_a, task_id)
+        .await
+        .unwrap();
+    assert_eq!(rows_a.len(), 1);
+    assert_eq!(rows_a[0].value_ref, "orbit://artifact/deadbeef");
+
+    let rows_b = store
+        .list_value_provenance_for_task(&tenant_b, task_id)
+        .await
+        .unwrap();
+    assert!(
+        rows_b.is_empty(),
+        "tenant_b must not see tenant_a provenance"
+    );
+
+    assert!(!store
+        .declassify_value_provenance(&tenant_b, task_id, "orbit://artifact/deadbeef", "http_post")
+        .await
+        .unwrap());
+    assert!(store
+        .declassify_value_provenance(&tenant_a, task_id, "orbit://artifact/deadbeef", "http_post")
+        .await
+        .unwrap());
+    let after = store
+        .list_value_provenance_for_task(&tenant_a, task_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        after[0].declassified_for_sinks,
+        vec!["http_post".to_string()]
+    );
 }

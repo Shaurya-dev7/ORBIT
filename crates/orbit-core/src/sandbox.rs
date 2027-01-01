@@ -126,6 +126,126 @@ impl OciIsolationRuntime {
     }
 }
 
+/// Pluggable hardware/OS sandbox runtime backend selector (`P3.1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxRuntimeBackend {
+    #[default]
+    Auto,
+    Firecracker,
+    GvisorRunsc,
+    OciDefault,
+    Wasm,
+}
+
+/// Detected host sandbox capabilities passed explicitly into [`select_sandbox_backend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HostSandboxCapabilities {
+    pub kvm_available: bool,
+    pub firecracker_bin_available: bool,
+    pub runsc_available: bool,
+    pub oci_cli_available: bool,
+    pub wasm_enabled: bool,
+}
+
+const fn default_gateway_socket_only() -> bool {
+    true
+}
+
+/// Pure deterministic selector choosing the strongest permitted sandbox backend.
+pub fn select_sandbox_backend(
+    policy: &SandboxPolicy,
+    caps: &HostSandboxCapabilities,
+) -> Result<SandboxRuntimeBackend, CoreError> {
+    let fc_ok = caps.kvm_available && caps.firecracker_bin_available;
+    let gvisor_ok = caps.runsc_available && caps.oci_cli_available;
+
+    match policy.preferred_backend {
+        SandboxRuntimeBackend::Firecracker => {
+            if fc_ok {
+                Ok(SandboxRuntimeBackend::Firecracker)
+            } else {
+                Err(CoreError::SandboxPolicyViolation {
+                    reason:
+                        "Firecracker backend requested but KVM or firecracker binary is unavailable"
+                            .to_string(),
+                })
+            }
+        }
+        SandboxRuntimeBackend::GvisorRunsc => {
+            if gvisor_ok {
+                Ok(SandboxRuntimeBackend::GvisorRunsc)
+            } else {
+                Err(CoreError::SandboxPolicyViolation {
+                    reason: "gVisor (runsc) backend requested but runsc or OCI CLI is unavailable"
+                        .to_string(),
+                })
+            }
+        }
+        SandboxRuntimeBackend::OciDefault => {
+            if policy.require_hardware_isolation {
+                return Err(CoreError::SandboxPolicyViolation {
+                    reason: "require_hardware_isolation forbids OciDefault (runc)".to_string(),
+                });
+            }
+            if caps.oci_cli_available {
+                Ok(SandboxRuntimeBackend::OciDefault)
+            } else {
+                Err(CoreError::SandboxPolicyViolation {
+                    reason: "OciDefault backend requested but OCI CLI is unavailable".to_string(),
+                })
+            }
+        }
+        SandboxRuntimeBackend::Wasm => {
+            if policy.require_hardware_isolation {
+                return Err(CoreError::SandboxPolicyViolation {
+                    reason:
+                        "require_hardware_isolation requires Firecracker microVM or gVisor (runsc)"
+                            .to_string(),
+                });
+            }
+            if caps.wasm_enabled {
+                Ok(SandboxRuntimeBackend::Wasm)
+            } else {
+                Err(CoreError::SandboxPolicyViolation {
+                    reason: "Wasm backend requested but Wasmtime runtime is disabled".to_string(),
+                })
+            }
+        }
+        SandboxRuntimeBackend::Auto => {
+            if policy.tier == IsolationTier::Tier2Wasm
+                && !policy.require_hardware_isolation
+                && caps.wasm_enabled
+            {
+                return Ok(SandboxRuntimeBackend::Wasm);
+            }
+            if fc_ok {
+                return Ok(SandboxRuntimeBackend::Firecracker);
+            }
+            if gvisor_ok {
+                return Ok(SandboxRuntimeBackend::GvisorRunsc);
+            }
+            if policy.require_hardware_isolation {
+                return Err(CoreError::SandboxPolicyViolation {
+                    reason: "require_hardware_isolation is enabled but neither Firecracker (KVM) nor gVisor (runsc) is available".to_string(),
+                });
+            }
+            if policy.tier == IsolationTier::Tier2Wasm && caps.wasm_enabled {
+                return Ok(SandboxRuntimeBackend::Wasm);
+            }
+            if caps.oci_cli_available {
+                return Ok(SandboxRuntimeBackend::OciDefault);
+            }
+            if caps.wasm_enabled {
+                return Ok(SandboxRuntimeBackend::Wasm);
+            }
+            Err(CoreError::SandboxPolicyViolation {
+                reason: "no compatible Tier 2 sandbox runtime available on this host".to_string(),
+            })
+        }
+    }
+}
+
 /// Complete Tier 2 sandbox policy attached to a tool or execution.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxPolicy {
@@ -143,6 +263,12 @@ pub struct SandboxPolicy {
     pub block_cloud_imds: bool,
     #[serde(default)]
     pub egress_allowlist: Vec<String>,
+    #[serde(default)]
+    pub preferred_backend: SandboxRuntimeBackend,
+    #[serde(default)]
+    pub require_hardware_isolation: bool,
+    #[serde(default = "default_gateway_socket_only")]
+    pub gateway_socket_only: bool,
 }
 
 const fn default_block_cloud_imds() -> bool {
@@ -161,6 +287,9 @@ impl SandboxPolicy {
             strict_kernel_isolation: false,
             block_cloud_imds: true,
             egress_allowlist: Vec::new(),
+            preferred_backend: SandboxRuntimeBackend::Auto,
+            require_hardware_isolation: false,
+            gateway_socket_only: true,
         }
     }
 
@@ -175,6 +304,9 @@ impl SandboxPolicy {
             strict_kernel_isolation: false,
             block_cloud_imds: true,
             egress_allowlist: Vec::new(),
+            preferred_backend: SandboxRuntimeBackend::Auto,
+            require_hardware_isolation: false,
+            gateway_socket_only: true,
         }
     }
 }

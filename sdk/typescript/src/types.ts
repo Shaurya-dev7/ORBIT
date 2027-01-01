@@ -54,6 +54,10 @@ export interface BudgetLimits {
   model_calls?: number | null;
   tool_calls?: number | null;
   runtime_seconds?: number | null;
+  /** P1.2: Ratio in (0.0, 1.0) at which gateway gracefully downgrades model tier before hard cap. */
+  soft_downgrade_ratio?: number | null;
+  /** P1.2: Cheaper fallback model ID selected when spend >= soft_downgrade_ratio and < 1.0. */
+  soft_downgrade_model_id?: string | null;
 }
 
 export interface BudgetDelta {
@@ -821,4 +825,35 @@ export interface AuditExportResponse {
   event_count: number;
   bundle_digest: string;
   events: Array<Record<string, unknown>>;
+}
+
+/** P0.2: 3-tier cross-family verification cascade summary. */
+export interface VerificationCascadeSummary {
+  tier_resolved?: number | null;
+  strict_cross_family?: boolean;
+  small_verifier_model_id?: string | null;
+  strict_numeric_grounding?: boolean;
+  cascade_summary?: string | null;
+}
+
+/** P0.1: Complexity short-circuit and auto-DAG context handoff options. */
+export interface PlanningDxOptions {
+  auto_short_circuit_simple?: boolean;
+  auto_inject_parent_context?: boolean;
+  short_circuited_single_agent?: boolean;
+}
+
+/** P2.1: Request body for `POST /v1/tasks/{task_id}/provenance/declassify`. */
+export interface DeclassifyProvenanceRequest {
+  value_ref: string;
+  sink_tool_name: string;
+  reason?: string;
+}
+
+/** P2.1: Response body for `POST /v1/tasks/{task_id}/provenance/declassify`. */
+export interface DeclassifyProvenanceResponse {
+  task_id: string;
+  value_ref: string;
+  sink_tool_name: string;
+  declassified: boolean;
 }

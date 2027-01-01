@@ -930,7 +930,7 @@ impl<S: StateStore + ?Sized + 'static> PlanningEngine<S> {
                 req_digest,
                 json!({ "internal_planner": true }),
                 &planner_caps,
-                *wf_limits,
+                wf_limits.clone(),
                 now,
             )
             .await?;

@@ -58,6 +58,19 @@ pub enum GatewayError {
         message: String,
     },
 
+    #[error("tool '{tool}' quarantined due to poisoned description/schema (rules: {rules:?})")]
+    ToolDescriptionPoisoned { tool: String, rules: Vec<String> },
+
+    #[error(
+        "provenance policy violation on tool '{tool}' at {json_path} for '{value_ref}': {violated_policy}"
+    )]
+    ProvenancePolicyViolation {
+        tool: String,
+        json_path: String,
+        value_ref: String,
+        violated_policy: String,
+    },
+
     #[error("all eligible providers are cooling down; retry after {retry_after_secs}s")]
     AllProvidersCoolingDown { retry_after_secs: u64 },
 
@@ -609,6 +622,8 @@ pub struct LlmProxyResponse {
     pub context_applied: Vec<String>,
     #[serde(default)]
     pub context_taint: orbit_core::TaintState,
+    #[serde(default)]
+    pub budget_downgraded: bool,
 }
 
 /// Streaming SSE response returned by [`LlmGateway::chat_completions_stream`].
@@ -630,6 +645,7 @@ pub struct LlmStreamResponse {
     pub run_id: Option<String>,
     pub context_applied: Vec<String>,
     pub context_taint: orbit_core::TaintState,
+    pub budget_downgraded: bool,
 }
 
 /// Gateway configuration.
@@ -965,7 +981,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         shaper: Arc<RateLimitShaper>,
         pricing: PricingTable,
     ) -> Result<Self, CoreError> {
-        let budget = BudgetCoordinator::new(config.fleet_limits, config.thresholds)?;
+        let budget = BudgetCoordinator::new(config.fleet_limits.clone(), config.thresholds)?;
         let breaker = LoopCircuitBreaker::new(config.max_identical_calls);
         let wd_cfg = WatchdogConfig {
             max_identical_calls: config.max_identical_calls,
@@ -1900,7 +1916,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
 
         let mut routing_decision: Option<RoutingDecision> = None;
-        let model = if let Some(ref pol) = effective_policy {
+        let mut model = if let Some(ref pol) = effective_policy {
             let policy_thresholds = BudgetPolicyThresholds {
                 warn_pct: self.config.thresholds.warn_pct.unwrap_or(70),
                 restrict_premium_pct: self
@@ -1940,6 +1956,52 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         } else {
             requested_model
         };
+
+        // P1.2: Soft-budget graceful model-tier downgrade (runs strictly before the hard 100% cap).
+        let mut budget_downgraded = false;
+        {
+            let task_spent = stored_task.budget_usage.cost_nano_usd.as_u64();
+            let wf_spent = {
+                let b = self.budget.lock().await;
+                b.workflow_spent_nano_usd(wf_id)
+            };
+            let downgrade_check = stored_task
+                .budget_limits
+                .cost_nano_usd
+                .map(|lim| {
+                    orbit_core::evaluate_soft_budget_downgrade(
+                        task_spent,
+                        lim.as_u64(),
+                        &model,
+                        stored_task.budget_limits.soft_downgrade_ratio,
+                        stored_task.budget_limits.soft_downgrade_model_id.as_deref(),
+                    )
+                })
+                .filter(|d| !matches!(d, orbit_core::SoftBudgetDecision::KeepRequested))
+                .or_else(|| {
+                    wf_limits.cost_nano_usd.map(|lim| {
+                        orbit_core::evaluate_soft_budget_downgrade(
+                            wf_spent,
+                            lim.as_u64(),
+                            &model,
+                            wf_limits.soft_downgrade_ratio,
+                            wf_limits.soft_downgrade_model_id.as_deref(),
+                        )
+                    })
+                });
+            if let Some(orbit_core::SoftBudgetDecision::DowngradeTo(cheaper_model)) =
+                downgrade_check
+            {
+                model = cheaper_model.clone();
+                budget_downgraded = true;
+                if let Some(obj) = upstream_body.as_object_mut() {
+                    obj.insert(
+                        "model".to_string(),
+                        serde_json::Value::String(cheaper_model),
+                    );
+                }
+            }
+        }
 
         if !catalog_models.iter().any(|m| m.model_id == model) {
             if let Some(stored_m) = self.store.get_model(&model).await? {
@@ -2127,6 +2189,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         run_id: replayed_run_id,
                         context_applied: rep_parents,
                         context_taint: rep_taint,
+                        budget_downgraded: false,
                     });
                 }
                 return Err(CoreError::ReplayRecordingMissing {
@@ -2184,6 +2247,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 run_id: replayed_run_id,
                                 context_applied: rep_parents,
                                 context_taint: rep_taint,
+                                budget_downgraded: false,
                             });
                         }
                     }
@@ -2256,6 +2320,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                             run_id: None,
                                             context_applied: Vec::new(),
                                             context_taint: orbit_core::TaintState::Clean,
+                                            budget_downgraded: false,
                                         });
                                     }
                                 }
@@ -2340,6 +2405,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 run_id: replayed_run_id,
                                 context_applied: rep_parents,
                                 context_taint: rep_taint,
+                                budget_downgraded: false,
                             });
                         }
                     }
@@ -2478,6 +2544,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     run_id: None,
                     context_applied: Vec::new(),
                     context_taint: orbit_core::TaintState::Clean,
+                    budget_downgraded: false,
                 });
             }
         }
@@ -4657,6 +4724,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             run_id: Some(run_id),
             context_applied,
             context_taint,
+            budget_downgraded,
         })
     }
 
@@ -4959,6 +5027,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         run_id: None,
                         context_applied: Vec::new(),
                         context_taint: orbit_core::TaintState::Clean,
+                        budget_downgraded: false,
                     });
                 }
             }
@@ -5332,6 +5401,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
             run_id: None,
             context_applied: Vec::new(),
             context_taint: orbit_core::TaintState::Clean,
+            budget_downgraded: false,
         })
     }
 
@@ -5442,7 +5512,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         };
 
         let mut routing_decision: Option<RoutingDecision> = None;
-        let model = if let Some(ref pol) = effective_policy {
+        let mut model = if let Some(ref pol) = effective_policy {
             let policy_thresholds = BudgetPolicyThresholds {
                 warn_pct: self.config.thresholds.warn_pct.unwrap_or(70),
                 restrict_premium_pct: self
@@ -5481,6 +5551,52 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
         } else {
             requested_model
         };
+
+        // P1.2: Soft-budget graceful model-tier downgrade (runs strictly before the hard 100% cap).
+        let mut budget_downgraded = false;
+        {
+            let task_spent = stored_task.budget_usage.cost_nano_usd.as_u64();
+            let wf_spent = {
+                let b = self.budget.lock().await;
+                b.workflow_spent_nano_usd(wf_id)
+            };
+            let downgrade_check = stored_task
+                .budget_limits
+                .cost_nano_usd
+                .map(|lim| {
+                    orbit_core::evaluate_soft_budget_downgrade(
+                        task_spent,
+                        lim.as_u64(),
+                        &model,
+                        stored_task.budget_limits.soft_downgrade_ratio,
+                        stored_task.budget_limits.soft_downgrade_model_id.as_deref(),
+                    )
+                })
+                .filter(|d| !matches!(d, orbit_core::SoftBudgetDecision::KeepRequested))
+                .or_else(|| {
+                    wf_limits.cost_nano_usd.map(|lim| {
+                        orbit_core::evaluate_soft_budget_downgrade(
+                            wf_spent,
+                            lim.as_u64(),
+                            &model,
+                            wf_limits.soft_downgrade_ratio,
+                            wf_limits.soft_downgrade_model_id.as_deref(),
+                        )
+                    })
+                });
+            if let Some(orbit_core::SoftBudgetDecision::DowngradeTo(cheaper_model)) =
+                downgrade_check
+            {
+                model = cheaper_model.clone();
+                budget_downgraded = true;
+                if let Some(obj) = upstream_body.as_object_mut() {
+                    obj.insert(
+                        "model".to_string(),
+                        serde_json::Value::String(cheaper_model),
+                    );
+                }
+            }
+        }
 
         if !catalog_models.iter().any(|m| m.model_id == model) {
             if let Some(m) = self.store.get_model(&model).await? {
@@ -5595,6 +5711,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                     run_id: None,
                                     context_applied: Vec::new(),
                                     context_taint: orbit_core::TaintState::Clean,
+                                    budget_downgraded: false,
                                 });
                             }
                         }
@@ -5672,6 +5789,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                                 run_id: replayed_run_id,
                                 context_applied: rep_parents,
                                 context_taint: rep_taint,
+                                budget_downgraded: false,
                             });
                         }
                     }
@@ -5786,6 +5904,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                     run_id: None,
                     context_applied: Vec::new(),
                     context_taint: orbit_core::TaintState::Clean,
+                    budget_downgraded: false,
                 });
             }
         }
@@ -7081,6 +7200,7 @@ impl<S: StateStore + ?Sized + 'static> LlmGateway<S> {
                         run_id: Some(run_id),
                         context_applied,
                         context_taint,
+                        budget_downgraded,
                     });
                 }
                 Ok(resp) => {
@@ -7975,9 +8095,10 @@ mod coderabbit_audit_tests {
             model_calls: Some(10_000),
             tool_calls: Some(10_000),
             runtime_seconds: Some(10_000),
+            ..Default::default()
         };
-        let mut coord =
-            BudgetCoordinator::new(fleet_limits, BudgetThresholds::default()).expect("coord");
+        let mut coord = BudgetCoordinator::new(fleet_limits.clone(), BudgetThresholds::default())
+            .expect("coord");
 
         // Record committed spend on a workflow that is now momentarily idle (no active reservation).
         let hot_wf = WorkflowId::from_uuid(Uuid::new_v4());
@@ -7992,7 +8113,14 @@ mod coderabbit_audit_tests {
             runtime_seconds: 1,
         };
         coord
-            .reserve(res_id, hot_wf, hot_task, fleet_limits, fleet_limits, delta)
+            .reserve(
+                res_id,
+                hot_wf,
+                hot_task,
+                fleet_limits.clone(),
+                fleet_limits.clone(),
+                delta,
+            )
             .expect("reserve hot");
         coord.settle(res_id, delta).expect("settle hot");
         assert_eq!(coord.workflow_spent_nano_usd(hot_wf), 500_000);
@@ -8003,7 +8131,14 @@ mod coderabbit_audit_tests {
             let task = TaskId::from_uuid(Uuid::new_v4());
             let r = ReservationId::from_uuid(Uuid::new_v4());
             coord
-                .reserve(r, wf, task, fleet_limits, fleet_limits, BudgetDelta::ZERO)
+                .reserve(
+                    r,
+                    wf,
+                    task,
+                    fleet_limits.clone(),
+                    fleet_limits.clone(),
+                    BudgetDelta::ZERO,
+                )
                 .expect("reserve zero");
             coord.release(r).expect("release zero");
         }

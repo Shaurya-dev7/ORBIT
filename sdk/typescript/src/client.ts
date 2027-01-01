@@ -653,6 +653,22 @@ export class OrbitClient {
     );
   }
 
+  async declassifyProvenance(
+    taskId: string,
+    req: { value_ref: string; sink_tool_name: string; reason?: string },
+  ): Promise<{
+    task_id: string;
+    value_ref: string;
+    sink_tool_name: string;
+    declassified: boolean;
+  }> {
+    return this.requestJson(
+      "POST",
+      `/v1/tasks/${encodeURIComponent(taskId)}/provenance/declassify`,
+      req,
+    );
+  }
+
   async getMetrics(): Promise<MetricsSnapshotResponse> {
     return this.requestJson<MetricsSnapshotResponse>("GET", "/v1/metrics");
   }

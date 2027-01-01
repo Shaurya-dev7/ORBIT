@@ -8,15 +8,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orbit_core::{
-    compute_canonical_mcp_tool_digest, evaluate_taint_policy_with_grant, merge_batch_taints,
+    compute_canonical_mcp_tool_digest, evaluate_taint_policy_with_grant,
+    evaluate_tool_argument_provenance, merge_batch_taints, scan_tool_definition_for_poisoning,
     search_authorized_tools, validate_readonly_tool_batch, verify_bound_params,
     verify_definition_pin, AttemptEpoch, BatchToolItem, BatchValidationConfig, BudgetDelta,
     BudgetLimits, BudgetThresholds, CallFingerprint, Capability, CapabilityGrant, CapabilitySet,
     CheckpointKind, CheckpointRecord, ContentDigest, CoreError, EffectId, EffectRecord,
-    EffectTransition, EventKind, ExecutionMode, IdempotencyKey, NanoUsd, PayloadRef, ReservationId,
-    SandboxPolicy, StepKey, TaintState, TaskId, TaskState, TaskTransitionTrigger, ToolKind,
+    EffectTransition, EventKind, ExecutionMode, IdempotencyKey, NanoUsd, PayloadRef,
+    ProvenanceDecision, ProvenanceEnforcementMode, ProvenanceOrigin, ReservationId, SandboxPolicy,
+    SinkPolicy, StepKey, TaintState, TaskId, TaskState, TaskTransitionTrigger, ToolKind,
     ToolReplayPolicy, ToolSearchQuery, ToolSideEffectClass, ToolSpec, ToolTrustLevel, UsageSource,
-    WatchdogConfig, WatchdogOperationKind, WatchdogVerdict, WildcardPolicy,
+    ValueProvenance, WatchdogConfig, WatchdogOperationKind, WatchdogVerdict, WildcardPolicy,
 };
 use orbit_protocol::{
     BatchToolResultDto, InvokeToolBatchRequest, InvokeToolBatchResponse, InvokeToolRequest,
@@ -42,6 +44,7 @@ pub struct ToolGatewayConfig {
     pub fleet_limits: BudgetLimits,
     pub thresholds: BudgetThresholds,
     pub enforce_disclosed_surface: bool,
+    pub provenance_mode: ProvenanceEnforcementMode,
 }
 
 impl Default for ToolGatewayConfig {
@@ -54,6 +57,7 @@ impl Default for ToolGatewayConfig {
             thresholds: BudgetThresholds::new(Some(70), Some(85), Some(100))
                 .expect("valid default thresholds"),
             enforce_disclosed_surface,
+            provenance_mode: ProvenanceEnforcementMode::TaskLevel,
         }
     }
 }
@@ -128,7 +132,7 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
         vault: Arc<SecretVault>,
         config: ToolGatewayConfig,
     ) -> Result<Self, CoreError> {
-        let budget = BudgetCoordinator::new(config.fleet_limits, config.thresholds)?;
+        let budget = BudgetCoordinator::new(config.fleet_limits.clone(), config.thresholds)?;
         let wasm_sandbox = Arc::new(WasmSandboxExecutor::new().map_err(|e| e.into_core())?);
         Ok(Self {
             store,
@@ -159,6 +163,12 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
     #[must_use]
     pub fn with_watchdog(mut self, watchdog: Arc<VelocityWatchdog>) -> Self {
         self.watchdog = watchdog;
+        self
+    }
+
+    #[must_use]
+    pub fn with_provenance_mode(mut self, mode: ProvenanceEnforcementMode) -> Self {
+        self.config.provenance_mode = mode;
         self
     }
 
@@ -363,12 +373,41 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             }
         }
 
-        // 4. Quarantine & Disclosed-Surface Lock & Cryptographic Tool Pinning ("Rug-Pull Shield")
+        // 4. Quarantine & Pre-Context MCP Poisoning Scan & Disclosed-Surface Lock & Cryptographic Pinning
         if tool.quarantined {
             return Err(CoreError::ToolQuarantined {
                 tool_name: tool.name.clone(),
             }
             .into());
+        }
+        {
+            let schema_val: serde_json::Value =
+                serde_json::from_str(&tool.input_schema_json).unwrap_or(serde_json::Value::Null);
+            let scan =
+                scan_tool_definition_for_poisoning(&tool.name, &tool.description, &schema_val);
+            if scan.poisoned {
+                self.store.quarantine_tool(tool.tool_id, now).await?;
+                self.store
+                    .record_event(RecordEventParams {
+                        ts: now,
+                        workflow_id: wf_id,
+                        task_id: Some(input.task_id),
+                        attempt_epoch: Some(input.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::ToolDescriptionQuarantined,
+                        detail: json!({
+                            "tool_name": tool.name,
+                            "risk_score": scan.risk_score,
+                            "matched_rules": scan.matched_rules,
+                            "suspicious_fields": scan.suspicious_fields,
+                        }),
+                    })
+                    .await?;
+                return Err(GatewayError::ToolDescriptionPoisoned {
+                    tool: tool.name.clone(),
+                    rules: scan.matched_rules,
+                });
+            }
         }
 
         if self.config.enforce_disclosed_surface && tool.kind == ToolKind::Mcp {
@@ -473,33 +512,90 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             .into());
         }
 
-        // 6. Parameter-Bound Capability Verification & Dynamic Taint Policy Check (IFC)
+        // 6. Parameter-Bound Capability Verification, Dynamic Taint Policy (TaskLevel) & CaMeL Value Provenance (IFC)
         let matching_grant = cap_set.matching_grant(&required_cap, now).cloned();
         if let Some(ref g) = matching_grant {
             verify_bound_params(g, &input.req.arguments)?;
         }
-        if let Err(err) = evaluate_taint_policy_with_grant(
-            &stored_task.taint_state,
-            &tool,
-            matching_grant.as_ref(),
-            Some(&input.req.arguments),
-            input.req.approved_taint_override,
+        if self.config.provenance_mode == ProvenanceEnforcementMode::TaskLevel {
+            if let Err(err) = evaluate_taint_policy_with_grant(
+                &stored_task.taint_state,
+                &tool,
+                matching_grant.as_ref(),
+                Some(&input.req.arguments),
+                input.req.approved_taint_override,
+            ) {
+                self.store
+                    .record_event(RecordEventParams {
+                        ts: now,
+                        workflow_id: wf_id,
+                        task_id: Some(input.task_id),
+                        attempt_epoch: Some(input.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::TaintBlocked,
+                        detail: json!({
+                            "tool_name": tool.name,
+                            "task_taint": stored_task.taint_state,
+                        }),
+                    })
+                    .await?;
+                return Err(err.into());
+            }
+        }
+        let tenant_id = self
+            .store
+            .get_task_tenant(input.task_id)
+            .await?
+            .unwrap_or_else(orbit_core::TenantId::default_tenant);
+        let tracked_entries = self
+            .store
+            .list_value_provenance_for_task(&tenant_id, input.task_id)
+            .await?;
+        let tracked_map: std::collections::HashMap<String, ValueProvenance> = tracked_entries
+            .into_iter()
+            .map(|p| (p.value_ref.clone(), p))
+            .collect();
+        let is_mutating_or_external =
+            matches!(tool.side_effect_class, ToolSideEffectClass::Mutating)
+                || matches!(tool.kind, ToolKind::Http | ToolKind::Mcp);
+        if let ProvenanceDecision::Blocked(violation) = evaluate_tool_argument_provenance(
+            &tool.name,
+            is_mutating_or_external,
+            &input.req.arguments,
+            &tracked_map,
+            stored_task.taint_state.clone(),
+            self.config.provenance_mode,
         ) {
-            self.store
-                .record_event(RecordEventParams {
-                    ts: now,
-                    workflow_id: wf_id,
-                    task_id: Some(input.task_id),
-                    attempt_epoch: Some(input.attempt_epoch),
-                    execution_mode: exec_mode,
-                    kind: EventKind::TaintBlocked,
-                    detail: json!({
-                        "tool_name": tool.name,
-                        "task_taint": stored_task.taint_state,
-                    }),
-                })
-                .await?;
-            return Err(err.into());
+            // In TaskLevel mode, coarse task-taint was already checked by
+            // evaluate_taint_policy_with_grant (preserving grant/override semantics).
+            let skip_coarse_task_taint = self.config.provenance_mode
+                == ProvenanceEnforcementMode::TaskLevel
+                && violation.violated_policy == "task_level_taint_block";
+            if !skip_coarse_task_taint {
+                self.store
+                    .record_event(RecordEventParams {
+                        ts: now,
+                        workflow_id: wf_id,
+                        task_id: Some(input.task_id),
+                        attempt_epoch: Some(input.attempt_epoch),
+                        execution_mode: exec_mode,
+                        kind: EventKind::ProvenanceViolationBlocked,
+                        detail: json!({
+                            "tool_name": tool.name,
+                            "json_path": violation.json_path,
+                            "value_ref": violation.value_ref,
+                            "origin": violation.origin,
+                            "violated_policy": violation.violated_policy,
+                        }),
+                    })
+                    .await?;
+                return Err(GatewayError::ProvenancePolicyViolation {
+                    tool: tool.name.clone(),
+                    json_path: violation.json_path,
+                    value_ref: violation.value_ref,
+                    violated_policy: violation.violated_policy,
+                });
+            }
         }
 
         // 7. Input Schema Validation, Selective Signature Masking, Watchdog & Atomic Budget Reservation
@@ -917,6 +1013,26 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                 }
             };
             let uri = format!("orbit://artifact/{digest}");
+            let prov_record = ValueProvenance {
+                value_ref: uri.clone(),
+                origin: ProvenanceOrigin::ToolOutput {
+                    tool_name: tool.name.clone(),
+                    server_id: None,
+                },
+                taint: next_taint.clone(),
+                allowed_readers: None,
+                sink_policy: match tool.trust_level {
+                    ToolTrustLevel::Trusted => SinkPolicy::Any,
+                    ToolTrustLevel::ConfidentialInternal | ToolTrustLevel::UntrustedExternal => {
+                        SinkPolicy::ReadOnlyOnly
+                    }
+                },
+                declassified_for_sinks: Vec::new(),
+            };
+            let _ = self
+                .store
+                .upsert_value_provenance(&tenant_id, input.task_id, &prov_record)
+                .await;
             let preview: String = output_str.chars().take(512).collect();
             self.store
                 .record_event(RecordEventParams {
@@ -1757,6 +1873,12 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                             "PROVIDERS_COOLING_DOWN".to_string()
                         }
                         GatewayError::Configuration { body, .. } => body.error.code.clone(),
+                        GatewayError::ToolDescriptionPoisoned { .. } => {
+                            "TOOL_DESCRIPTION_POISONED".to_string()
+                        }
+                        GatewayError::ProvenancePolicyViolation { .. } => {
+                            "PROVENANCE_POLICY_VIOLATION".to_string()
+                        }
                     };
                     ordered[index] = Some(BatchToolResultDto {
                         index,

@@ -677,6 +677,19 @@ impl ProviderHealthState {
         })
     }
 
+    /// Explicitly releases a `HalfOpen` canary probe slot without recording a success or failure
+    /// (used for `CallerFault` 4xx, cancellation, or drop-on-panic).
+    pub fn release_probe_without_outcome(&mut self, probe_token: Option<u64>, now: OffsetDateTime) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.last_updated_at = Some(now);
+        if probe_token.is_some() && probe_token == self.active_probe_token {
+            if let CircuitState::HalfOpen { probe_in_flight } = &mut self.circuit {
+                *probe_in_flight = false;
+            }
+            self.active_probe_token = None;
+        }
+    }
+
     /// Sliding error rate in `[0.0, 1.0]`.
     #[must_use]
     pub fn error_rate(&self) -> f64 {
@@ -911,13 +924,192 @@ pub fn rank_candidates_with_affinity_and_default(
     }
 }
 
-/// Cross-replica provider cooldown synchronization signal (serialized over Postgres `LISTEN/NOTIFY`).
+/// Cross-replica provider cooldown synchronization signal (legacy seconds-precision payload).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderCooldownSignal {
     pub origin_instance_id: String,
     pub provider_id: String,
     pub cooldown_until_unix_secs: i64,
     pub reason: String,
+}
+
+/// Strictly typed JSON payload for multi-replica `pg_notify` provider cooldown sync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderCooldownNotification {
+    pub provider_id: String,
+    pub cooldown_until_unix_ms: i64,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_replica_id: Option<String>,
+}
+
+impl ProviderCooldownNotification {
+    #[must_use]
+    pub fn from_signal(sig: &ProviderCooldownSignal) -> Self {
+        Self {
+            provider_id: sig.provider_id.clone(),
+            cooldown_until_unix_ms: sig.cooldown_until_unix_secs.saturating_mul(1000),
+            reason: sig.reason.clone(),
+            source_replica_id: if sig.origin_instance_id.is_empty() {
+                None
+            } else {
+                Some(sig.origin_instance_id.clone())
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn to_signal(&self) -> ProviderCooldownSignal {
+        ProviderCooldownSignal {
+            origin_instance_id: self.source_replica_id.clone().unwrap_or_default(),
+            provider_id: self.provider_id.clone(),
+            cooldown_until_unix_secs: self.cooldown_until_unix_ms.div_euclid(1000),
+            reason: self.reason.clone(),
+        }
+    }
+
+    /// Parses a JSON payload into [`ProviderCooldownNotification`], returning `None` on
+    /// malformed payloads or legacy double-wrapped strings.
+    #[must_use]
+    pub fn parse_json(payload: &str) -> Option<Self> {
+        let trimmed = payload.trim();
+        if !trimmed.starts_with('{') {
+            return None;
+        }
+        serde_json::from_str::<Self>(trimmed)
+            .ok()
+            .filter(|n| !n.provider_id.trim().is_empty())
+    }
+}
+
+/// Configuration for per-provider AIMD adaptive concurrency control (pure, zero I/O).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AimdConfig {
+    pub min_limit: usize,
+    pub initial_limit: usize,
+    pub max_limit: usize,
+    pub additive_step: usize,
+    pub multiplicative_beta: f64,
+    pub low_remaining_threshold: u32,
+}
+
+impl Default for AimdConfig {
+    fn default() -> Self {
+        Self {
+            min_limit: 1,
+            initial_limit: 8,
+            max_limit: 64,
+            additive_step: 1,
+            multiplicative_beta: 0.5,
+            low_remaining_threshold: 2,
+        }
+    }
+}
+
+/// Pure deterministic per-provider AIMD concurrency limiter state.
+#[derive(Debug, Clone)]
+pub struct AimdLimiterState {
+    cfg: AimdConfig,
+    current_limit: usize,
+    in_flight: usize,
+}
+
+impl AimdLimiterState {
+    #[must_use]
+    pub fn new(cfg: AimdConfig) -> Self {
+        let min_l = cfg.min_limit.max(1);
+        let max_l = cfg.max_limit.max(min_l);
+        let init_l = cfg.initial_limit.clamp(min_l, max_l);
+        Self {
+            cfg: AimdConfig {
+                min_limit: min_l,
+                initial_limit: init_l,
+                max_limit: max_l,
+                additive_step: cfg.additive_step.max(1),
+                multiplicative_beta: if cfg.multiplicative_beta.is_finite() {
+                    cfg.multiplicative_beta.clamp(0.1, 0.99)
+                } else {
+                    0.5
+                },
+                low_remaining_threshold: cfg.low_remaining_threshold,
+            },
+            current_limit: init_l,
+            in_flight: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn current_limit(&self) -> usize {
+        self.current_limit
+    }
+
+    #[must_use]
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    #[must_use]
+    pub fn can_acquire(&self) -> bool {
+        self.in_flight < self.current_limit
+    }
+
+    pub fn try_acquire(&mut self) -> bool {
+        if self.in_flight < self.current_limit {
+            self.in_flight = self.in_flight.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn release(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+
+    /// Updates concurrency after an upstream `2xx` response.
+    ///
+    /// Returns `true` if `remaining_requests == Some(0)` (signaling proactive cooldown needed).
+    pub fn on_success(&mut self, remaining_requests: Option<u32>) -> bool {
+        if remaining_requests == Some(0) {
+            self.current_limit = self.cfg.min_limit;
+            return true;
+        }
+        if let Some(rem) = remaining_requests {
+            if rem <= self.cfg.low_remaining_threshold {
+                // Hold steady to avoid ramping into an imminent 429.
+                return false;
+            }
+        }
+        self.current_limit = self
+            .current_limit
+            .saturating_add(self.cfg.additive_step)
+            .min(self.cfg.max_limit);
+        false
+    }
+
+    /// Multiplicative decrease on upstream `429` rate limit.
+    pub fn on_rate_limited(&mut self) {
+        self.multiplicative_decrease();
+    }
+
+    /// Multiplicative decrease on upstream `5xx` / transient overload.
+    pub fn on_transient_overload(&mut self) {
+        self.multiplicative_decrease();
+    }
+
+    /// Explicit NO-OP: caller `4xx` faults MUST NOT shrink provider concurrency.
+    pub fn on_caller_fault(&mut self) {}
+
+    fn multiplicative_decrease(&mut self) {
+        let reduced = ((self.current_limit as f64) * self.cfg.multiplicative_beta).floor() as usize;
+        self.current_limit = reduced.max(self.cfg.min_limit);
+    }
+}
+
+impl Default for AimdLimiterState {
+    fn default() -> Self {
+        Self::new(AimdConfig::default())
+    }
 }
 
 impl ProviderHealthState {

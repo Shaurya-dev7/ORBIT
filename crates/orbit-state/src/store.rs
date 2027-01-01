@@ -1102,6 +1102,33 @@ pub trait StateStore: Send + Sync {
         Ok(())
     }
 
+    async fn upsert_value_provenance(
+        &self,
+        _tenant_id: &TenantId,
+        _task_id: TaskId,
+        _record: &orbit_core::ValueProvenance,
+    ) -> Result<(), StateError> {
+        Ok(())
+    }
+
+    async fn list_value_provenance_for_task(
+        &self,
+        _tenant_id: &TenantId,
+        _task_id: TaskId,
+    ) -> Result<Vec<orbit_core::ValueProvenance>, StateError> {
+        Ok(Vec::new())
+    }
+
+    async fn declassify_value_provenance(
+        &self,
+        _tenant_id: &TenantId,
+        _task_id: TaskId,
+        _value_ref: &str,
+        _sink_tool_name: &str,
+    ) -> Result<bool, StateError> {
+        Ok(false)
+    }
+
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
 

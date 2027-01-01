@@ -322,9 +322,9 @@ async fn main() -> anyhow::Result<()> {
         let pub_store = Arc::clone(&store);
         gateway
             .health_registry()
-            .set_cooldown_publisher(Arc::new(move |sig| {
+            .set_cooldown_notification_publisher(Arc::new(move |notif| {
                 let s = Arc::clone(&pub_store);
-                if let Ok(json) = serde_json::to_string(&sig) {
+                if let Ok(json) = serde_json::to_string(&notif) {
                     tokio::spawn(async move {
                         let _ = s.publish_provider_cooldown(&json).await;
                     });
@@ -334,28 +334,44 @@ async fn main() -> anyhow::Result<()> {
         let pg_sub_store = Arc::clone(pg_store);
         let gw_sync = Arc::clone(&gateway);
         tokio::spawn(async move {
-            let mut backoff_secs = 1u64;
+            let mut backoff_ms = 250u64;
             loop {
                 match pg_sub_store.subscribe_provider_cooldowns().await {
                     Ok(mut cooldown_rx) => {
-                        backoff_secs = 1;
+                        backoff_ms = 250;
                         loop {
                             match cooldown_rx.next_notification().await {
                                 Ok(payload) => {
-                                    if let Ok(sig) = serde_json::from_str::<
-                                        orbit_core::ProviderCooldownSignal,
-                                    >(&payload)
+                                    if let Some(notif) =
+                                        orbit_core::ProviderCooldownNotification::parse_json(
+                                            &payload,
+                                        )
+                                    {
+                                        gw_sync
+                                            .health_registry()
+                                            .apply_remote_cooldown_notification(
+                                                &notif,
+                                                time::OffsetDateTime::now_utc(),
+                                            );
+                                    } else if let Ok(sig) =
+                                        serde_json::from_str::<orbit_core::ProviderCooldownSignal>(
+                                            &payload,
+                                        )
                                     {
                                         gw_sync.health_registry().apply_remote_cooldown(
                                             &sig,
                                             time::OffsetDateTime::now_utc(),
+                                        );
+                                    } else {
+                                        tracing::debug!(
+                                            "ignoring malformed provider cooldown pg_notify payload"
                                         );
                                     }
                                 }
                                 Err(err) => {
                                     tracing::warn!(
                                         error = %err,
-                                        retry_in_secs = backoff_secs,
+                                        retry_in_ms = backoff_ms,
                                         "provider cooldown pg_notify stream disconnected; reconnecting"
                                     );
                                     break;
@@ -366,13 +382,13 @@ async fn main() -> anyhow::Result<()> {
                     Err(err) => {
                         tracing::warn!(
                             error = %err,
-                            retry_in_secs = backoff_secs,
+                            retry_in_ms = backoff_ms,
                             "provider cooldown pg_notify subscribe failed; retrying"
                         );
                     }
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(backoff_secs)).await;
-                backoff_secs = (backoff_secs * 2).min(30);
+                tokio::time::sleep(std::time::Duration::from_millis(backoff_ms)).await;
+                backoff_ms = (backoff_ms.saturating_mul(2)).min(30_000);
             }
         });
     }

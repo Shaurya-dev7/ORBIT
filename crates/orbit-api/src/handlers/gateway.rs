@@ -69,7 +69,7 @@ async fn resolve_task_or_dropin_context(
         runtime: "http".to_string(),
         entrypoint: "dropin_gateway".to_string(),
         capability_ceiling: ceiling.clone(),
-        default_budget: dropin_budget,
+        default_budget: dropin_budget.clone(),
         checkpoint_schema_version: 1,
         status: AgentStatus::Active,
         created_at: now,
@@ -951,6 +951,15 @@ pub async fn llm_chat_completions(
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
             resp.headers_mut().insert("x-orbit-selected-model", val);
         }
+        if stream_res.budget_downgraded {
+            resp.headers_mut().insert(
+                "x-orbit-budget-downgraded",
+                axum::http::HeaderValue::from_static("true"),
+            );
+            if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
+                resp.headers_mut().insert("x-orbit-routed-model", val);
+            }
+        }
         if let Some(ref key_name) = stream_res.key_name_used {
             if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
                 resp.headers_mut().insert("x-orbit-selected-key-name", val);
@@ -1169,6 +1178,15 @@ pub async fn llm_chat_completions(
     }
     if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
         resp.headers_mut().insert("x-orbit-selected-model", val);
+    }
+    if proxy_res.budget_downgraded {
+        resp.headers_mut().insert(
+            "x-orbit-budget-downgraded",
+            axum::http::HeaderValue::from_static("true"),
+        );
+        if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
+            resp.headers_mut().insert("x-orbit-routed-model", val);
+        }
     }
     stamp_handoff_headers(
         &mut resp,
@@ -1522,6 +1540,15 @@ pub async fn llm_responses(
         if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
             resp.headers_mut().insert("x-orbit-selected-model", val);
         }
+        if stream_res.budget_downgraded {
+            resp.headers_mut().insert(
+                "x-orbit-budget-downgraded",
+                axum::http::HeaderValue::from_static("true"),
+            );
+            if let Ok(val) = axum::http::HeaderValue::from_str(&stream_res.selected_model) {
+                resp.headers_mut().insert("x-orbit-routed-model", val);
+            }
+        }
         if let Some(ref key_name) = stream_res.key_name_used {
             if let Ok(val) = axum::http::HeaderValue::from_str(key_name) {
                 resp.headers_mut().insert("x-orbit-selected-key-name", val);
@@ -1635,6 +1662,15 @@ pub async fn llm_responses(
     }
     if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
         resp.headers_mut().insert("x-orbit-selected-model", val);
+    }
+    if proxy_res.budget_downgraded {
+        resp.headers_mut().insert(
+            "x-orbit-budget-downgraded",
+            axum::http::HeaderValue::from_static("true"),
+        );
+        if let Ok(val) = axum::http::HeaderValue::from_str(&proxy_res.selected_model) {
+            resp.headers_mut().insert("x-orbit-routed-model", val);
+        }
     }
     stamp_handoff_headers(
         &mut resp,
@@ -1943,6 +1979,11 @@ pub async fn register_tool(
             None
         }
     });
+    let desc_scan = orbit_core::scan_tool_definition_for_poisoning(
+        &req.name,
+        &req.description,
+        &req.input_schema,
+    );
     let spec = ToolSpec {
         tool_id: req
             .tool_id
@@ -1957,7 +1998,7 @@ pub async fn register_tool(
         default_replay_policy: req.default_replay_policy,
         endpoint_url: req.endpoint_url,
         root_dir: req.root_dir,
-        quarantined: false,
+        quarantined: desc_scan.poisoned,
         timeout_ms: req.timeout_ms,
         sandbox_policy,
         wasm_artifact_ref,
@@ -1976,6 +2017,65 @@ pub async fn register_tool(
         .map_err(|e| ApiError::from_state(e, rid))?;
 
     Ok((StatusCode::CREATED, Json(tool_to_dto(spec))))
+}
+
+/// `POST /v1/tasks/{task_id}/provenance/declassify` (P2.1 CaMeL explicit sink declassification).
+pub async fn declassify_provenance(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Path(task_id): Path<Uuid>,
+    Json(req): Json<orbit_protocol::DeclassifyProvenanceRequest>,
+) -> Result<Json<orbit_protocol::DeclassifyProvenanceResponse>, ApiError> {
+    let rid = req_id(&headers);
+    let tid = TaskId::from_uuid(task_id);
+    authorize_action(&principal, &principal.tenant_id, AuthAction::ManageTool)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(owner) = state
+        .store
+        .get_task_tenant(tid)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+    {
+        authorize_action(&principal, &owner, AuthAction::ManageTool)
+            .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    }
+    let declassified = state
+        .store
+        .declassify_value_provenance(
+            &principal.tenant_id,
+            tid,
+            &req.value_ref,
+            &req.sink_tool_name,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    if declassified {
+        if let Ok(Some(task)) = state.store.get_task(tid).await {
+            let _ = state
+                .store
+                .record_event(orbit_state::RecordEventParams {
+                    ts: OffsetDateTime::now_utc(),
+                    workflow_id: task.record.workflow_id,
+                    task_id: Some(tid),
+                    attempt_epoch: Some(task.record.attempt_epoch),
+                    execution_mode: ExecutionMode::Live,
+                    kind: orbit_core::EventKind::ProvenanceDeclassified,
+                    detail: serde_json::json!({
+                        "value_ref": req.value_ref,
+                        "sink_tool_name": req.sink_tool_name,
+                        "reason": req.reason,
+                    }),
+                })
+                .await;
+        }
+    }
+    Ok(Json(orbit_protocol::DeclassifyProvenanceResponse {
+        task_id: tid,
+        value_ref: req.value_ref,
+        sink_tool_name: req.sink_tool_name,
+        declassified,
+    }))
 }
 
 /// `GET /v1/tools`

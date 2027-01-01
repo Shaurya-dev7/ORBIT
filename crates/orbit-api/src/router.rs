@@ -92,6 +92,7 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/tools"),
         ("GET", "/v1/tools"),
         ("POST", "/v1/tools/{tool_id}/approve-pin"),
+        ("POST", "/v1/tasks/{task_id}/provenance/declassify"),
         ("POST", "/v1/tools/invoke"),
         ("POST", "/v1/tools/search"),
         ("POST", "/v1/tools/batch"),
@@ -356,6 +357,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/tools/{tool_id}/approve-pin",
             post(handlers::approve_tool_pin),
+        )
+        .route(
+            "/v1/tasks/{task_id}/provenance/declassify",
+            post(handlers::declassify_provenance),
         )
         .route("/v1/tools/invoke", post(handlers::invoke_tool))
         .route("/v1/tools/search", post(handlers::search_tools))

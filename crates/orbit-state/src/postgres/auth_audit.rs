@@ -71,10 +71,10 @@ impl PostgresStore {
         &self,
     ) -> Result<MetricsSnapshot, StateError> {
         let mut tx = self.begin_system_tx().await?;
-        let task_rows = sqlx::query(
-            "SELECT status, priority, queued_at, started_at, completed_at, \
-                    last_recovery_started_at \
-             FROM tasks ORDER BY created_at DESC LIMIT 10000",
+        let task_groups = sqlx::query(
+            "SELECT status, priority, COUNT(*) AS cnt
+             FROM tasks
+             GROUP BY status, priority",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -84,56 +84,92 @@ impl PostgresStore {
         let mut tasks_paused = 0u64;
         let mut queue_depth = 0u64;
         let mut per_priority = PriorityCounts::default();
-        let mut recoveries_total = 0u64;
-        let mut recoveries_succeeded = 0u64;
-        let mut recovery_durations_ms = Vec::new();
-        let mut queue_waits_ms = Vec::new();
-        for r in task_rows {
-            tasks_total += 1;
+
+        for r in task_groups {
             let st: String = r.try_get("status")?;
             let pr: String = r.try_get("priority")?;
+            let cnt = r.try_get::<i64, _>("cnt")?.max(0) as u64;
+            tasks_total = tasks_total.saturating_add(cnt);
             match st.as_str() {
-                "completed" => tasks_completed += 1,
-                "failed" => tasks_failed += 1,
-                "paused" => tasks_paused += 1,
+                "completed" => tasks_completed = tasks_completed.saturating_add(cnt),
+                "failed" => tasks_failed = tasks_failed.saturating_add(cnt),
+                "paused" => tasks_paused = tasks_paused.saturating_add(cnt),
                 "queued" => {
-                    queue_depth += 1;
+                    queue_depth = queue_depth.saturating_add(cnt);
                     match pr.as_str() {
-                        "critical" => per_priority.critical += 1,
-                        "high" => per_priority.high += 1,
-                        "normal" => per_priority.normal += 1,
-                        _ => per_priority.low += 1,
+                        "critical" => {
+                            per_priority.critical = per_priority.critical.saturating_add(cnt)
+                        }
+                        "high" => per_priority.high = per_priority.high.saturating_add(cnt),
+                        "normal" => per_priority.normal = per_priority.normal.saturating_add(cnt),
+                        _ => per_priority.low = per_priority.low.saturating_add(cnt),
                     }
                 }
                 _ => {}
             }
-            let queued_at: Option<String> = r.try_get("queued_at")?;
-            let started_at: Option<String> = r.try_get("started_at")?;
-            if let (Some(q), Some(s)) = (queued_at.as_deref(), started_at.as_deref()) {
-                if let (Ok(qt), Ok(st_ts)) = (parse_ts(q), parse_ts(s)) {
-                    queue_waits_ms.push((st_ts - qt).whole_milliseconds().max(0) as f64);
-                }
-            }
-            let rec_start: Option<String> = r.try_get("last_recovery_started_at")?;
-            let completed_at: Option<String> = r.try_get("completed_at")?;
-            if let Some(rs) = rec_start.as_deref() {
-                recoveries_total += 1;
-                if st == "completed" {
-                    recoveries_succeeded += 1;
-                    if let Some(ca) = completed_at.as_deref() {
-                        if let (Ok(rt), Ok(ct)) = (parse_ts(rs), parse_ts(ca)) {
-                            recovery_durations_ms
-                                .push((ct - rt).whole_milliseconds().max(0) as f64);
-                        }
-                    }
-                }
+        }
+
+        let active_workflows_running = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(DISTINCT workflow_id) FROM tasks WHERE status = 'running'",
+        )
+        .fetch_one(&mut *tx)
+        .await?
+        .max(0) as u64;
+
+        let rec_row = sqlx::query(
+            "SELECT COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS succeeded
+             FROM tasks
+             WHERE last_recovery_started_at IS NOT NULL",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let recoveries_total = rec_row.try_get::<i64, _>("total")?.max(0) as u64;
+        let recoveries_succeeded = rec_row.try_get::<i64, _>("succeeded")?.max(0) as u64;
+
+        let wait_rows = sqlx::query(
+            "SELECT queued_at, started_at FROM tasks
+             WHERE queued_at IS NOT NULL AND started_at IS NOT NULL
+             ORDER BY created_at DESC LIMIT 1000",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut queue_waits_ms = Vec::with_capacity(wait_rows.len());
+        for r in wait_rows {
+            let q: String = r.try_get("queued_at")?;
+            let s: String = r.try_get("started_at")?;
+            if let (Ok(qt), Ok(st_ts)) = (parse_ts(&q), parse_ts(&s)) {
+                queue_waits_ms.push((st_ts - qt).whole_milliseconds().max(0) as f64);
             }
         }
 
-        let usage_rows = sqlx::query(
-            "SELECT operation_kind, target_name, usage_source, input_tokens, output_tokens, \
-                    cost_nano_usd, replayed, upstream_latency_ms, cache_hit, fallback_used \
-             FROM usage_records ORDER BY created_at DESC LIMIT 10000",
+        let rec_lat_rows = sqlx::query(
+            "SELECT last_recovery_started_at, completed_at FROM tasks
+             WHERE last_recovery_started_at IS NOT NULL
+               AND status = 'completed'
+               AND completed_at IS NOT NULL
+             ORDER BY created_at DESC LIMIT 1000",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut recovery_durations_ms = Vec::with_capacity(rec_lat_rows.len());
+        for r in rec_lat_rows {
+            let rs: String = r.try_get("last_recovery_started_at")?;
+            let ca: String = r.try_get("completed_at")?;
+            if let (Ok(rt), Ok(ct)) = (parse_ts(&rs), parse_ts(&ca)) {
+                recovery_durations_ms.push((ct - rt).whole_milliseconds().max(0) as f64);
+            }
+        }
+
+        let usage_groups = sqlx::query(
+            "SELECT operation_kind, target_name, usage_source, replayed, cache_hit, fallback_used,
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(input_tokens), 0)::BIGINT AS sum_in,
+                    COALESCE(SUM(output_tokens), 0)::BIGINT AS sum_out,
+                    COALESCE(SUM(cost_nano_usd), 0)::BIGINT AS sum_cost,
+                    COALESCE(SUM(upstream_latency_ms), 0)::BIGINT AS sum_lat
+             FROM usage_records
+             GROUP BY operation_kind, target_name, usage_source, replayed, cache_hit, fallback_used",
         )
         .fetch_all(&mut *tx)
         .await?;
@@ -153,25 +189,28 @@ impl PostgresStore {
         let mut by_model_map: BTreeMap<String, ModelMetrics> = BTreeMap::new();
         let mut by_tool_map: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
 
-        for r in usage_rows {
+        for r in usage_groups {
             let op: String = r.try_get("operation_kind")?;
             let target: String = r.try_get("target_name")?;
             let src: String = r.try_get("usage_source")?;
-            let in_tok = r.try_get::<i64, _>("input_tokens")? as u64;
-            let out_tok = r.try_get::<i64, _>("output_tokens")? as u64;
-            let cost = r.try_get::<i64, _>("cost_nano_usd")? as u64;
             let replayed = r.try_get::<i32, _>("replayed")? != 0;
-            let lat = r.try_get::<i64, _>("upstream_latency_ms")? as u64;
-            if r.try_get::<i32, _>("cache_hit")? != 0 {
-                cache_hits += 1;
+            let cache_hit = r.try_get::<i32, _>("cache_hit")? != 0;
+            let fallback_used = r.try_get::<i32, _>("fallback_used")? != 0;
+            let cnt = r.try_get::<i64, _>("cnt")?.max(0) as u64;
+            let in_tok = r.try_get::<i64, _>("sum_in")?.max(0) as u64;
+            let out_tok = r.try_get::<i64, _>("sum_out")?.max(0) as u64;
+            let cost = r.try_get::<i64, _>("sum_cost")?.max(0) as u64;
+            let lat = r.try_get::<i64, _>("sum_lat")?.max(0) as u64;
+            if cache_hit {
+                cache_hits = cache_hits.saturating_add(cnt);
             }
-            if r.try_get::<i32, _>("fallback_used")? != 0 {
-                fallbacks += 1;
+            if fallback_used {
+                fallbacks = fallbacks.saturating_add(cnt);
             }
             if op == "llm" {
-                llm_calls_total += 1;
+                llm_calls_total = llm_calls_total.saturating_add(cnt);
                 if replayed {
-                    llm_calls_replayed += 1;
+                    llm_calls_replayed = llm_calls_replayed.saturating_add(cnt);
                     replay_avoided_cost_nano_usd =
                         replay_avoided_cost_nano_usd.saturating_add(cost);
                 }
@@ -186,36 +225,36 @@ impl PostgresStore {
                     estimated_output_tokens: 0,
                     estimated_cost_nano_usd: 0,
                 });
-                m.calls_total += 1;
+                m.calls_total = m.calls_total.saturating_add(cnt);
                 if replayed {
-                    m.calls_replayed += 1;
+                    m.calls_replayed = m.calls_replayed.saturating_add(cnt);
                 }
                 if src == "measured" {
-                    measured_in += in_tok;
-                    measured_out += out_tok;
-                    measured_cost += cost;
-                    m.measured_input_tokens += in_tok;
-                    m.measured_output_tokens += out_tok;
-                    m.measured_cost_nano_usd += cost;
+                    measured_in = measured_in.saturating_add(in_tok);
+                    measured_out = measured_out.saturating_add(out_tok);
+                    measured_cost = measured_cost.saturating_add(cost);
+                    m.measured_input_tokens = m.measured_input_tokens.saturating_add(in_tok);
+                    m.measured_output_tokens = m.measured_output_tokens.saturating_add(out_tok);
+                    m.measured_cost_nano_usd = m.measured_cost_nano_usd.saturating_add(cost);
                 } else {
-                    estimated_in += in_tok;
-                    estimated_out += out_tok;
-                    estimated_cost += cost;
-                    m.estimated_input_tokens += in_tok;
-                    m.estimated_output_tokens += out_tok;
-                    m.estimated_cost_nano_usd += cost;
+                    estimated_in = estimated_in.saturating_add(in_tok);
+                    estimated_out = estimated_out.saturating_add(out_tok);
+                    estimated_cost = estimated_cost.saturating_add(cost);
+                    m.estimated_input_tokens = m.estimated_input_tokens.saturating_add(in_tok);
+                    m.estimated_output_tokens = m.estimated_output_tokens.saturating_add(out_tok);
+                    m.estimated_cost_nano_usd = m.estimated_cost_nano_usd.saturating_add(cost);
                 }
             } else {
-                tool_calls_total += 1;
+                tool_calls_total = tool_calls_total.saturating_add(cnt);
                 if replayed {
-                    tool_calls_replayed += 1;
+                    tool_calls_replayed = tool_calls_replayed.saturating_add(cnt);
                 }
                 let e = by_tool_map.entry(target).or_insert((0, 0, 0));
-                e.0 += 1;
+                e.0 = e.0.saturating_add(cnt);
                 if replayed {
-                    e.1 += 1;
+                    e.1 = e.1.saturating_add(cnt);
                 }
-                e.2 += lat;
+                e.2 = e.2.saturating_add(lat);
             }
         }
 
@@ -307,7 +346,7 @@ impl PostgresStore {
             by_model: by_model_map.into_values().collect(),
             by_tool,
             queue_depth,
-            active_workflows_running: 0,
+            active_workflows_running,
             per_priority_queued: per_priority,
             llm_cache_hits_total: cache_hits,
             cache_avoided_cost_nano_usd: cache_avoided.max(0) as u64,

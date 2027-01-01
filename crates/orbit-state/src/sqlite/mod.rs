@@ -2897,6 +2897,91 @@ impl StateStore for SqliteStore {
             .await
     }
 
+    async fn upsert_value_provenance(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        record: &orbit_core::ValueProvenance,
+    ) -> Result<(), StateError> {
+        let json = serde_json::to_string(record).map_err(StateError::Serialization)?;
+        let now_str = fmt_ts(OffsetDateTime::now_utc())?;
+        sqlx::query(
+            "INSERT INTO value_provenance (tenant_id, task_id, value_ref, provenance_json, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(tenant_id, task_id, value_ref) DO UPDATE SET
+                 provenance_json = excluded.provenance_json",
+        )
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .bind(&record.value_ref)
+        .bind(json)
+        .bind(now_str)
+        .execute(&self.writer_pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn list_value_provenance_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<Vec<orbit_core::ValueProvenance>, StateError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT provenance_json FROM value_provenance WHERE tenant_id = ? AND task_id = ? ORDER BY created_at ASC",
+        )
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .fetch_all(&self.reader_pool)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for raw in rows {
+            out.push(serde_json::from_str(&raw).map_err(StateError::Serialization)?);
+        }
+        Ok(out)
+    }
+
+    async fn declassify_value_provenance(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        value_ref: &str,
+        sink_tool_name: &str,
+    ) -> Result<bool, StateError> {
+        let mut tx = self.writer_pool.begin().await?;
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT provenance_json FROM value_provenance WHERE tenant_id = ? AND task_id = ? AND value_ref = ?",
+        )
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .bind(value_ref)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(raw) = row else {
+            return Ok(false);
+        };
+        let mut prov: orbit_core::ValueProvenance =
+            serde_json::from_str(&raw).map_err(StateError::Serialization)?;
+        if !prov
+            .declassified_for_sinks
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(sink_tool_name))
+        {
+            prov.declassified_for_sinks.push(sink_tool_name.to_string());
+        }
+        let updated = serde_json::to_string(&prov).map_err(StateError::Serialization)?;
+        sqlx::query(
+            "UPDATE value_provenance SET provenance_json = ? WHERE tenant_id = ? AND task_id = ? AND value_ref = ?",
+        )
+        .bind(updated)
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .bind(value_ref)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn list_tenant_provider_keys_encrypted(
         &self,
         tenant_id: &orbit_core::TenantId,

@@ -128,7 +128,10 @@ impl BudgetDimension {
 ///
 /// `None` means no cap on that dimension at this tier; `Some(v)` enforces `<= v`
 /// and is validated `<= i64::MAX`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+///
+/// Optional soft-budget downgrade fields allow routing to a cheaper fallback model
+/// strictly before the hard `100%` cap (`INV-04` always hard-blocks with `402` at `100%`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct BudgetLimits {
     pub cost_nano_usd: Option<NanoUsd>,
     pub input_tokens: Option<u64>,
@@ -136,6 +139,51 @@ pub struct BudgetLimits {
     pub model_calls: Option<u64>,
     pub tool_calls: Option<u64>,
     pub runtime_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_downgrade_ratio: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_downgrade_model_id: Option<String>,
+}
+
+/// Decision returned by [`evaluate_soft_budget_downgrade`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoftBudgetDecision {
+    KeepRequested,
+    DowngradeTo(String),
+    HardLimitExceeded,
+}
+
+/// Evaluates whether a request should stay on the requested model, gracefully downgrade
+/// to a cheaper fallback model, or hard-stop at `100%` (`INV-04`).
+#[must_use]
+pub fn evaluate_soft_budget_downgrade(
+    spent_nano_usd: u64,
+    limit_nano_usd: u64,
+    requested_model_id: &str,
+    soft_downgrade_ratio: Option<f64>,
+    soft_downgrade_model_id: Option<&str>,
+) -> SoftBudgetDecision {
+    if limit_nano_usd > 0 && spent_nano_usd >= limit_nano_usd {
+        return SoftBudgetDecision::HardLimitExceeded;
+    }
+    let Some(ratio) = soft_downgrade_ratio.filter(|r| r.is_finite() && *r > 0.0 && *r < 1.0) else {
+        return SoftBudgetDecision::KeepRequested;
+    };
+    let Some(fallback) = soft_downgrade_model_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return SoftBudgetDecision::KeepRequested;
+    };
+    if limit_nano_usd == 0 || fallback == requested_model_id {
+        return SoftBudgetDecision::KeepRequested;
+    }
+    let spend_ratio = (spent_nano_usd as f64) / (limit_nano_usd as f64);
+    if spend_ratio >= ratio {
+        SoftBudgetDecision::DowngradeTo(fallback.to_string())
+    } else {
+        SoftBudgetDecision::KeepRequested
+    }
 }
 
 impl BudgetLimits {
@@ -160,6 +208,15 @@ impl BudgetLimits {
                         ),
                     });
                 }
+            }
+        }
+        if let Some(ratio) = self.soft_downgrade_ratio {
+            if !ratio.is_finite() || ratio <= 0.0 || ratio >= 1.0 {
+                return Err(CoreError::BudgetOverflow {
+                    reason: format!(
+                        "soft_downgrade_ratio must be finite and in (0.0, 1.0), got {ratio}"
+                    ),
+                });
             }
         }
         Ok(())
@@ -401,7 +458,7 @@ pub struct ThresholdCrossed {
 }
 
 /// Accounting state for a single budget tier (`Fleet`, `Workflow`, or `Task`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetTier {
     pub scope: BudgetScope,
     pub limits: BudgetLimits,
@@ -535,7 +592,7 @@ pub struct SettlementReport {
 }
 
 /// Nested Fleet -> Workflow -> Task budget hierarchy with atomic pre-reservation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetHierarchy {
     pub fleet: BudgetTier,
     pub workflow: BudgetTier,

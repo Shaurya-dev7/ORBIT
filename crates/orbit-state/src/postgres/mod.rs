@@ -2901,6 +2901,95 @@ impl StateStore for PostgresStore {
         self.publish_provider_cooldown_impl(payload_json).await
     }
 
+    async fn upsert_value_provenance(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        record: &orbit_core::ValueProvenance,
+    ) -> Result<(), StateError> {
+        let json = serde_json::to_string(record).map_err(StateError::Serialization)?;
+        let now_str = format_ts(OffsetDateTime::now_utc())?;
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        sqlx::query(
+            "INSERT INTO value_provenance (tenant_id, task_id, value_ref, provenance_json, created_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT(tenant_id, task_id, value_ref) DO UPDATE SET
+                 provenance_json = EXCLUDED.provenance_json",
+        )
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .bind(&record.value_ref)
+        .bind(json)
+        .bind(now_str)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn list_value_provenance_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<Vec<orbit_core::ValueProvenance>, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT provenance_json FROM value_provenance WHERE tenant_id = $1 AND task_id = $2 ORDER BY created_at ASC",
+        )
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for raw in rows {
+            out.push(serde_json::from_str(&raw).map_err(StateError::Serialization)?);
+        }
+        Ok(out)
+    }
+
+    async fn declassify_value_provenance(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        value_ref: &str,
+        sink_tool_name: &str,
+    ) -> Result<bool, StateError> {
+        let mut tx = self.begin_tenant_tx(tenant_id.as_str()).await?;
+        let row: Option<String> = sqlx::query_scalar(
+            "SELECT provenance_json FROM value_provenance WHERE tenant_id = $1 AND task_id = $2 AND value_ref = $3 FOR UPDATE",
+        )
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .bind(value_ref)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(raw) = row else {
+            return Ok(false);
+        };
+        let mut prov: orbit_core::ValueProvenance =
+            serde_json::from_str(&raw).map_err(StateError::Serialization)?;
+        if !prov
+            .declassified_for_sinks
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(sink_tool_name))
+        {
+            prov.declassified_for_sinks.push(sink_tool_name.to_string());
+        }
+        let updated = serde_json::to_string(&prov).map_err(StateError::Serialization)?;
+        sqlx::query(
+            "UPDATE value_provenance SET provenance_json = $1 WHERE tenant_id = $2 AND task_id = $3 AND value_ref = $4",
+        )
+        .bind(updated)
+        .bind(tenant_id.as_str())
+        .bind(task_id.as_uuid().to_string())
+        .bind(value_ref)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError> {
         let mut tx = self.begin_system_tx().await?;
         let wm_unix: Option<i64> = sqlx::query_scalar(

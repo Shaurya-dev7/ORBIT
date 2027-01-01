@@ -90,7 +90,7 @@ pub fn build_oci_run_args(
         ));
     }
 
-    if !policy.quota.allow_network {
+    if !policy.quota.allow_network || policy.gateway_socket_only {
         args.push("--network=none".to_string());
     }
     if policy.block_cloud_imds {
@@ -382,6 +382,7 @@ mod tests {
             strict_kernel_isolation: true,
             block_cloud_imds: true,
             egress_allowlist: vec![],
+            ..SandboxPolicy::default_container()
         };
         let spec = OciContainerSpec {
             image: "alpine:3.20".to_string(),

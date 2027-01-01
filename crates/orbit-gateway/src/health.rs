@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use orbit_core::{
-    CircuitState, CircuitTransition, DispatchPermit, EffectiveCircuitState, ModelCostTier,
-    OrbitClock, ParsedRateLimitHint, ProviderCircuitMode, ProviderCircuitOverride,
-    ProviderCooldownSignal, ProviderHealthConfig, ProviderHealthState, RankedCandidates,
-    UpstreamErrorKind,
+    AimdConfig, AimdLimiterState, CircuitState, CircuitTransition, DispatchPermit,
+    EffectiveCircuitState, ModelCostTier, OrbitClock, ParsedRateLimitHint, ProviderCircuitMode,
+    ProviderCircuitOverride, ProviderCooldownNotification, ProviderCooldownSignal,
+    ProviderHealthConfig, ProviderHealthState, RankedCandidates, UpstreamErrorKind,
 };
 use orbit_state::SystemClock;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub type CooldownPublisher = Arc<dyn Fn(ProviderCooldownSignal) + Send + Sync>;
+pub type CooldownNotificationPublisher = Arc<dyn Fn(ProviderCooldownNotification) + Send + Sync>;
 
 /// Read-only point-in-time health snapshot for a single provider.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,9 +41,12 @@ pub struct ProviderHealthSnapshot {
 pub struct ProviderHealthRegistry {
     instance_id: String,
     cfg: ProviderHealthConfig,
+    aimd_cfg: AimdConfig,
     states: Arc<RwLock<BTreeMap<String, ProviderHealthState>>>,
+    aimd: Arc<RwLock<BTreeMap<String, AimdLimiterState>>>,
     manual_overrides: Arc<RwLock<BTreeMap<String, ProviderCircuitOverride>>>,
     publisher: RwLock<Option<CooldownPublisher>>,
+    notification_publisher: RwLock<Option<CooldownNotificationPublisher>>,
     clock: Arc<dyn OrbitClock>,
 }
 
@@ -63,11 +67,66 @@ impl ProviderHealthRegistry {
         Self {
             instance_id: instance_id.into(),
             cfg,
+            aimd_cfg: AimdConfig::default(),
             states: Arc::new(RwLock::new(BTreeMap::new())),
+            aimd: Arc::new(RwLock::new(BTreeMap::new())),
             manual_overrides: Arc::new(RwLock::new(BTreeMap::new())),
             publisher: RwLock::new(None),
+            notification_publisher: RwLock::new(None),
             clock: Arc::new(SystemClock),
         }
+    }
+
+    #[must_use]
+    pub fn with_aimd_config(mut self, aimd_cfg: AimdConfig) -> Self {
+        self.aimd_cfg = aimd_cfg;
+        self
+    }
+
+    pub fn set_cooldown_notification_publisher(&self, publisher: CooldownNotificationPublisher) {
+        if let Ok(mut guard) = self.notification_publisher.write() {
+            *guard = Some(publisher);
+        }
+    }
+
+    /// Acquires an RAII [`InflightSlotGuard`] gated by the provider's AIMD concurrency limit.
+    pub fn try_acquire_aimd_slot(&self, provider_id: &str) -> Option<InflightSlotGuard> {
+        let mut guard = self.aimd.write().expect("aimd lock poisoned");
+        let entry = guard
+            .entry(provider_id.to_string())
+            .or_insert_with(|| AimdLimiterState::new(self.aimd_cfg));
+        if entry.try_acquire() {
+            Some(InflightSlotGuard {
+                provider_id: provider_id.to_string(),
+                aimd: Arc::clone(&self.aimd),
+                released: false,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Returns the current AIMD concurrency limit for `provider_id`.
+    #[must_use]
+    pub fn aimd_limit(&self, provider_id: &str) -> usize {
+        let guard = self.aimd.read().expect("aimd lock poisoned");
+        guard
+            .get(provider_id)
+            .map(|s| s.current_limit())
+            .unwrap_or(self.aimd_cfg.initial_limit)
+    }
+
+    /// Acquires an RAII [`ProbeLease`] for a provider dispatch (same gating as `try_acquire`).
+    pub fn try_acquire_probe_lease(
+        &self,
+        provider_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<ProbeLease, DispatchPermit> {
+        let guard = self.try_acquire(provider_id, now)?;
+        Ok(ProbeLease {
+            guard: Some(guard),
+            settled: false,
+        })
     }
 
     #[must_use]
@@ -90,6 +149,17 @@ impl ProviderHealthRegistry {
         if let Ok(mut guard) = self.publisher.write() {
             *guard = Some(publisher);
         }
+    }
+
+    /// Applies a remote [`ProviderCooldownNotification`], ignoring self-echoes and never
+    /// shortening an existing longer cooldown.
+    pub fn apply_remote_cooldown_notification(
+        &self,
+        notif: &ProviderCooldownNotification,
+        now: OffsetDateTime,
+    ) -> bool {
+        let sig = notif.to_signal();
+        self.apply_remote_cooldown(&sig, now)
     }
 
     /// Applies a remote [`ProviderCooldownSignal`], ignoring self-echoes and never shortening
@@ -196,13 +266,21 @@ impl ProviderHealthRegistry {
                         .or_insert_with(|| ProviderHealthState::new(provider_id, &self.cfg));
                     entry.in_flight = entry.in_flight.saturating_add(1);
                     let pub_cb = self.publisher.read().ok().and_then(|g| g.clone());
+                    let notif_cb = self
+                        .notification_publisher
+                        .read()
+                        .ok()
+                        .and_then(|g| g.clone());
                     return Ok(DispatchGuard {
                         provider_id: provider_id.to_string(),
                         instance_id: self.instance_id.clone(),
                         probe_token: None,
                         cfg: self.cfg,
+                        aimd_cfg: self.aimd_cfg,
                         states: Arc::clone(&self.states),
+                        aimd: Arc::clone(&self.aimd),
                         publisher: pub_cb,
+                        notification_publisher: notif_cb,
                         finished: false,
                     });
                 }
@@ -216,13 +294,21 @@ impl ProviderHealthRegistry {
         match entry.try_acquire_dispatch_with_token(now) {
             (DispatchPermit::Allowed | DispatchPermit::HalfOpenProbe, probe_token) => {
                 let pub_cb = self.publisher.read().ok().and_then(|g| g.clone());
+                let notif_cb = self
+                    .notification_publisher
+                    .read()
+                    .ok()
+                    .and_then(|g| g.clone());
                 Ok(DispatchGuard {
                     provider_id: provider_id.to_string(),
                     instance_id: self.instance_id.clone(),
                     probe_token,
                     cfg: self.cfg,
+                    aimd_cfg: self.aimd_cfg,
                     states: Arc::clone(&self.states),
+                    aimd: Arc::clone(&self.aimd),
                     publisher: pub_cb,
+                    notification_publisher: notif_cb,
                     finished: false,
                 })
             }
@@ -340,18 +426,114 @@ impl ProviderHealthRegistry {
     }
 }
 
+/// RAII guard for per-provider AIMD in-flight concurrency slots.
+pub struct InflightSlotGuard {
+    provider_id: String,
+    aimd: Arc<RwLock<BTreeMap<String, AimdLimiterState>>>,
+    released: bool,
+}
+
+impl Drop for InflightSlotGuard {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        self.released = true;
+        if let Ok(mut guard) = self.aimd.write() {
+            if let Some(entry) = guard.get_mut(&self.provider_id) {
+                entry.release();
+            }
+        }
+    }
+}
+
+/// RAII `ProbeLease` making `HalfOpen` probe deadlocks unrepresentable.
+///
+/// Dropping a `ProbeLease` without settling (e.g., cancelled future, early `?`, panic)
+/// automatically releases `probe_in_flight` without penalizing provider health.
+pub struct ProbeLease {
+    guard: Option<DispatchGuard>,
+    settled: bool,
+}
+
+impl ProbeLease {
+    pub fn record_success(
+        mut self,
+        latency_ms: f64,
+        headers: &ParsedRateLimitHint,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
+        self.settled = true;
+        self.guard
+            .take()
+            .and_then(|g| g.finish_success(latency_ms, headers, now))
+    }
+
+    pub fn record_failure(
+        mut self,
+        err: UpstreamErrorKind,
+        headers: &ParsedRateLimitHint,
+        now: OffsetDateTime,
+    ) -> Option<CircuitTransition> {
+        self.settled = true;
+        self.guard
+            .take()
+            .and_then(|g| g.finish_failure(err, headers, now))
+    }
+
+    /// Releases the probe slot on a caller fault (`4xx`) without penalizing provider health
+    /// or shrinking AIMD concurrency.
+    pub fn record_caller_fault(mut self) {
+        self.settled = true;
+        if let Some(g) = self.guard.take() {
+            g.release_without_outcome(OffsetDateTime::now_utc());
+        }
+    }
+}
+
+impl Drop for ProbeLease {
+    fn drop(&mut self) {
+        if self.settled {
+            return;
+        }
+        self.settled = true;
+        if let Some(g) = self.guard.take() {
+            g.release_without_outcome(OffsetDateTime::now_utc());
+        }
+    }
+}
+
 /// RAII dispatch guard ensuring `in_flight` and `HalfOpen` probe slots never leak on drop/cancel.
 pub struct DispatchGuard {
     provider_id: String,
     instance_id: String,
     probe_token: Option<u64>,
     cfg: ProviderHealthConfig,
+    aimd_cfg: AimdConfig,
     states: Arc<RwLock<BTreeMap<String, ProviderHealthState>>>,
+    aimd: Arc<RwLock<BTreeMap<String, AimdLimiterState>>>,
     publisher: Option<CooldownPublisher>,
+    notification_publisher: Option<CooldownNotificationPublisher>,
     finished: bool,
 }
 
 impl DispatchGuard {
+    /// Releases the `HalfOpen` probe slot and `in_flight` counter without recording
+    /// a success or failure (used by [`ProbeLease::record_caller_fault`] and drop-on-cancel).
+    pub fn release_without_outcome(mut self, now: OffsetDateTime) {
+        self.finished = true;
+        if let Ok(mut guard) = self.states.write() {
+            if let Some(entry) = guard.get_mut(&self.provider_id) {
+                entry.release_probe_without_outcome(self.probe_token, now);
+            }
+        }
+        if let Ok(mut guard) = self.aimd.write() {
+            if let Some(entry) = guard.get_mut(&self.provider_id) {
+                entry.on_caller_fault();
+            }
+        }
+    }
+
     /// Marks the upstream call as successful and updates EWMA latency + proactive cooldowns.
     pub fn finish_success(
         self,
@@ -399,12 +581,22 @@ impl DispatchGuard {
         now: OffsetDateTime,
     ) -> Option<CircuitTransition> {
         self.finished = true;
+        let rem_u32 = headers
+            .remaining_requests
+            .map(|r| r.min(u64::from(u32::MAX)) as u32);
+        let proactive_cooldown = {
+            let mut aimd_guard = self.aimd.write().expect("aimd lock poisoned");
+            let entry = aimd_guard
+                .entry(self.provider_id.clone())
+                .or_insert_with(|| AimdLimiterState::new(self.aimd_cfg));
+            entry.on_success(rem_u32)
+        };
         let (transition, cooldown_signal) = {
             let mut guard = self.states.write().expect("provider health lock poisoned");
             let entry = guard
                 .entry(self.provider_id.clone())
                 .or_insert_with(|| ProviderHealthState::new(&self.provider_id, &self.cfg));
-            let tr = entry.record_success_with_metrics(
+            let mut tr = entry.record_success_with_metrics(
                 latency_ms,
                 ttft_ms,
                 completion_tokens,
@@ -412,11 +604,36 @@ impl DispatchGuard {
                 &self.cfg,
                 now,
             );
+            // Proactive 200 OK cooldown even if reset header was omitted.
+            if proactive_cooldown && tr.is_none() {
+                let default_secs = headers
+                    .effective_cooldown_secs()
+                    .unwrap_or(self.cfg.base_cooldown_secs.max(1))
+                    .clamp(1, self.cfg.max_cooldown_secs.max(1));
+                let prev_eff = entry.effective_state(now);
+                entry.circuit = CircuitState::Open {
+                    opened_at: now,
+                    cooldown_until: now + time::Duration::seconds(default_secs as i64),
+                    reason: UpstreamErrorKind::RateLimited,
+                };
+                tr = Some(CircuitTransition {
+                    provider_id: self.provider_id.clone(),
+                    from: prev_eff,
+                    to: EffectiveCircuitState::Open,
+                    reason: Some(UpstreamErrorKind::RateLimited),
+                    cooldown_secs: Some(default_secs),
+                });
+            }
             let sig = Self::build_cooldown_signal(&self.instance_id, &self.provider_id, entry, &tr);
             (tr, sig)
         };
-        if let (Some(sig), Some(pub_cb)) = (cooldown_signal, self.publisher.as_ref()) {
-            pub_cb(sig);
+        if let Some(sig) = cooldown_signal {
+            if let Some(notif_cb) = self.notification_publisher.as_ref() {
+                notif_cb(ProviderCooldownNotification::from_signal(&sig));
+            }
+            if let Some(pub_cb) = self.publisher.as_ref() {
+                pub_cb(sig);
+            }
         }
         transition
     }
@@ -429,6 +646,23 @@ impl DispatchGuard {
         now: OffsetDateTime,
     ) -> Option<CircuitTransition> {
         self.finished = true;
+        {
+            let mut aimd_guard = self.aimd.write().expect("aimd lock poisoned");
+            let entry = aimd_guard
+                .entry(self.provider_id.clone())
+                .or_insert_with(|| AimdLimiterState::new(self.aimd_cfg));
+            match err {
+                UpstreamErrorKind::RateLimited | UpstreamErrorKind::QuotaExhausted => {
+                    entry.on_rate_limited();
+                }
+                UpstreamErrorKind::Overloaded | UpstreamErrorKind::ServerTransient => {
+                    entry.on_transient_overload();
+                }
+                UpstreamErrorKind::CallerFault | UpstreamErrorKind::AuthFailed => {
+                    entry.on_caller_fault();
+                }
+            }
+        }
         let (transition, cooldown_signal) = {
             let mut guard = self.states.write().expect("provider health lock poisoned");
             let entry = guard
@@ -438,8 +672,13 @@ impl DispatchGuard {
             let sig = Self::build_cooldown_signal(&self.instance_id, &self.provider_id, entry, &tr);
             (tr, sig)
         };
-        if let (Some(sig), Some(pub_cb)) = (cooldown_signal, self.publisher.as_ref()) {
-            pub_cb(sig);
+        if let Some(sig) = cooldown_signal {
+            if let Some(notif_cb) = self.notification_publisher.as_ref() {
+                notif_cb(ProviderCooldownNotification::from_signal(&sig));
+            }
+            if let Some(pub_cb) = self.publisher.as_ref() {
+                pub_cb(sig);
+            }
         }
         transition
     }

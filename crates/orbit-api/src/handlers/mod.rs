@@ -140,6 +140,34 @@ impl ApiError {
                     request_id,
                 ),
             },
+            GatewayError::ToolDescriptionPoisoned { tool, rules } => ApiError {
+                status: StatusCode::FORBIDDEN,
+                body: ApiErrorResponse::new(
+                    "TOOL_DESCRIPTION_POISONED",
+                    format!(
+                        "Tool '{tool}' quarantined due to poisoned description/schema (rules: {})",
+                        rules.join(", ")
+                    ),
+                    false,
+                    request_id,
+                ),
+            },
+            GatewayError::ProvenancePolicyViolation {
+                tool,
+                json_path,
+                value_ref,
+                violated_policy,
+            } => ApiError {
+                status: StatusCode::FORBIDDEN,
+                body: ApiErrorResponse::new(
+                    "PROVENANCE_POLICY_VIOLATION",
+                    format!(
+                        "CaMeL provenance blocked tool '{tool}' at {json_path} for '{value_ref}': {violated_policy}"
+                    ),
+                    false,
+                    request_id,
+                ),
+            },
             GatewayError::AllProvidersCoolingDown { retry_after_secs } => {
                 Self::providers_cooling_down(retry_after_secs, request_id)
             }

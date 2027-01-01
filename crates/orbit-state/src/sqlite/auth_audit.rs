@@ -93,10 +93,10 @@ impl SqliteStore {
     pub(super) async fn compute_metrics_snapshot_impl(
         &self,
     ) -> Result<MetricsSnapshot, StateError> {
-        let task_rows = sqlx::query(
-            "SELECT status, priority, workflow_id, queued_at, started_at, completed_at,
-                    last_recovery_started_at, last_recovery_completed_at
-             FROM tasks",
+        let task_groups = sqlx::query(
+            "SELECT status, priority, COUNT(*) AS cnt
+             FROM tasks
+             GROUP BY status, priority",
         )
         .fetch_all(&self.reader_pool)
         .await?;
@@ -107,66 +107,101 @@ impl SqliteStore {
         let mut tasks_paused = 0u64;
         let mut queue_depth = 0u64;
         let mut per_priority_queued = PriorityCounts::default();
-        let mut running_wfs = std::collections::HashSet::<String>::new();
-        let mut recoveries_total = 0u64;
-        let mut recoveries_succeeded = 0u64;
-        let mut recovery_durations_ms = Vec::new();
-        let mut queue_waits_ms = Vec::new();
 
-        for row in task_rows {
-            tasks_total += 1;
+        for row in task_groups {
             let status: String = row.try_get("status")?;
             let priority: String = row.try_get("priority")?;
-            let workflow_id: String = row.try_get("workflow_id")?;
+            let cnt = row.try_get::<i64, _>("cnt")?.max(0) as u64;
+            tasks_total = tasks_total.saturating_add(cnt);
             match status.as_str() {
-                "completed" => tasks_completed += 1,
-                "failed" => tasks_failed += 1,
-                "paused" => tasks_paused += 1,
+                "completed" => tasks_completed = tasks_completed.saturating_add(cnt),
+                "failed" => tasks_failed = tasks_failed.saturating_add(cnt),
+                "paused" => tasks_paused = tasks_paused.saturating_add(cnt),
                 "queued" => {
-                    queue_depth += 1;
+                    queue_depth = queue_depth.saturating_add(cnt);
                     match priority.as_str() {
-                        "low" => per_priority_queued.low += 1,
-                        "high" => per_priority_queued.high += 1,
-                        "critical" => per_priority_queued.critical += 1,
-                        _ => per_priority_queued.normal += 1,
-                    }
-                }
-                "running" => {
-                    running_wfs.insert(workflow_id);
-                }
-                _ => {}
-            }
-
-            let queued_at: Option<String> = row.try_get("queued_at")?;
-            let started_at: Option<String> = row.try_get("started_at")?;
-            if let (Some(q), Some(s)) = (queued_at.as_deref(), started_at.as_deref()) {
-                if let (Ok(qt), Ok(st)) = (parse_ts(q), parse_ts(s)) {
-                    let ms = (st - qt).whole_milliseconds().max(0) as f64;
-                    queue_waits_ms.push(ms);
-                }
-            }
-
-            let rec_start: Option<String> = row.try_get("last_recovery_started_at")?;
-            let completed_at: Option<String> = row.try_get("completed_at")?;
-            if let Some(rs) = rec_start.as_deref() {
-                recoveries_total += 1;
-                if status == "completed" {
-                    recoveries_succeeded += 1;
-                    if let Some(ca) = completed_at.as_deref() {
-                        if let (Ok(rt), Ok(ct)) = (parse_ts(rs), parse_ts(ca)) {
-                            recovery_durations_ms
-                                .push((ct - rt).whole_milliseconds().max(0) as f64);
+                        "low" => {
+                            per_priority_queued.low = per_priority_queued.low.saturating_add(cnt)
+                        }
+                        "high" => {
+                            per_priority_queued.high = per_priority_queued.high.saturating_add(cnt)
+                        }
+                        "critical" => {
+                            per_priority_queued.critical =
+                                per_priority_queued.critical.saturating_add(cnt)
+                        }
+                        _ => {
+                            per_priority_queued.normal =
+                                per_priority_queued.normal.saturating_add(cnt)
                         }
                     }
                 }
+                _ => {}
             }
         }
 
-        let usage_rows = sqlx::query(
-            "SELECT operation_kind, target_name, usage_source, input_tokens, output_tokens,
-                    cost_nano_usd, replayed, kernel_overhead_us, upstream_latency_ms,
-                    cache_hit, fallback_used
-             FROM usage_records",
+        let active_workflows_running = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(DISTINCT workflow_id) FROM tasks WHERE status = 'running'",
+        )
+        .fetch_one(&self.reader_pool)
+        .await?
+        .max(0) as u64;
+
+        let rec_row = sqlx::query(
+            "SELECT COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0) AS succeeded
+             FROM tasks
+             WHERE last_recovery_started_at IS NOT NULL",
+        )
+        .fetch_one(&self.reader_pool)
+        .await?;
+        let recoveries_total = rec_row.try_get::<i64, _>("total")?.max(0) as u64;
+        let recoveries_succeeded = rec_row.try_get::<i64, _>("succeeded")?.max(0) as u64;
+
+        // Bounded sample queries for latency means (O(1) memory).
+        let wait_rows = sqlx::query(
+            "SELECT queued_at, started_at FROM tasks
+             WHERE queued_at IS NOT NULL AND started_at IS NOT NULL
+             ORDER BY created_at DESC LIMIT 1000",
+        )
+        .fetch_all(&self.reader_pool)
+        .await?;
+        let mut queue_waits_ms = Vec::with_capacity(wait_rows.len());
+        for row in wait_rows {
+            let queued_at: String = row.try_get("queued_at")?;
+            let started_at: String = row.try_get("started_at")?;
+            if let (Ok(qt), Ok(st)) = (parse_ts(&queued_at), parse_ts(&started_at)) {
+                queue_waits_ms.push((st - qt).whole_milliseconds().max(0) as f64);
+            }
+        }
+
+        let rec_lat_rows = sqlx::query(
+            "SELECT last_recovery_started_at, completed_at FROM tasks
+             WHERE last_recovery_started_at IS NOT NULL
+               AND status = 'completed'
+               AND completed_at IS NOT NULL
+             ORDER BY created_at DESC LIMIT 1000",
+        )
+        .fetch_all(&self.reader_pool)
+        .await?;
+        let mut recovery_durations_ms = Vec::with_capacity(rec_lat_rows.len());
+        for row in rec_lat_rows {
+            let rs: String = row.try_get("last_recovery_started_at")?;
+            let ca: String = row.try_get("completed_at")?;
+            if let (Ok(rt), Ok(ct)) = (parse_ts(&rs), parse_ts(&ca)) {
+                recovery_durations_ms.push((ct - rt).whole_milliseconds().max(0) as f64);
+            }
+        }
+
+        let usage_groups = sqlx::query(
+            "SELECT operation_kind, target_name, usage_source, replayed, cache_hit, fallback_used,
+                    COUNT(*) AS cnt,
+                    COALESCE(SUM(input_tokens), 0) AS sum_in,
+                    COALESCE(SUM(output_tokens), 0) AS sum_out,
+                    COALESCE(SUM(cost_nano_usd), 0) AS sum_cost,
+                    COALESCE(SUM(upstream_latency_ms), 0) AS sum_lat
+             FROM usage_records
+             GROUP BY operation_kind, target_name, usage_source, replayed, cache_hit, fallback_used",
         )
         .fetch_all(&self.reader_pool)
         .await?;
@@ -185,38 +220,35 @@ impl SqliteStore {
         let mut llm_cache_hits_total = 0u64;
         let mut cache_avoided_cost_nano_usd = 0u64;
         let mut model_fallbacks_total = 0u64;
-        let mut overheads_us: Vec<u64> = Vec::new();
 
         let mut model_map: std::collections::BTreeMap<String, ModelMetrics> =
             std::collections::BTreeMap::new();
         let mut tool_acc: std::collections::BTreeMap<String, (u64, u64, u64)> =
             std::collections::BTreeMap::new();
 
-        for row in usage_rows {
+        for row in usage_groups {
             let op_kind: String = row.try_get("operation_kind")?;
             let target_name: String = row.try_get("target_name")?;
             let usage_source: String = row.try_get("usage_source")?;
-            let in_tok = row.try_get::<i64, _>("input_tokens")?.max(0) as u64;
-            let out_tok = row.try_get::<i64, _>("output_tokens")?.max(0) as u64;
-            let cost = row.try_get::<i64, _>("cost_nano_usd")?.max(0) as u64;
             let replayed = row.try_get::<i64, _>("replayed")? != 0;
             let cache_hit = row.try_get::<i64, _>("cache_hit")? != 0;
             let fallback_used = row.try_get::<i64, _>("fallback_used")? != 0;
-            let overhead_us = row.try_get::<i64, _>("kernel_overhead_us")?.max(0) as u64;
-            let latency_ms = row.try_get::<i64, _>("upstream_latency_ms")?.max(0) as u64;
-
-            overheads_us.push(overhead_us);
+            let cnt = row.try_get::<i64, _>("cnt")?.max(0) as u64;
+            let in_tok = row.try_get::<i64, _>("sum_in")?.max(0) as u64;
+            let out_tok = row.try_get::<i64, _>("sum_out")?.max(0) as u64;
+            let cost = row.try_get::<i64, _>("sum_cost")?.max(0) as u64;
+            let latency_ms = row.try_get::<i64, _>("sum_lat")?.max(0) as u64;
 
             if op_kind == "llm" {
-                llm_calls_total += 1;
+                llm_calls_total = llm_calls_total.saturating_add(cnt);
                 if fallback_used {
-                    model_fallbacks_total += 1;
+                    model_fallbacks_total = model_fallbacks_total.saturating_add(cnt);
                 }
                 if cache_hit {
-                    llm_cache_hits_total += 1;
+                    llm_cache_hits_total = llm_cache_hits_total.saturating_add(cnt);
                     cache_avoided_cost_nano_usd = cache_avoided_cost_nano_usd.saturating_add(cost);
                 } else if replayed {
-                    llm_calls_replayed += 1;
+                    llm_calls_replayed = llm_calls_replayed.saturating_add(cnt);
                     replay_avoided_cost_nano_usd =
                         replay_avoided_cost_nano_usd.saturating_add(cost);
                 } else if usage_source == "measured" {
@@ -242,31 +274,40 @@ impl SqliteStore {
                         estimated_output_tokens: 0,
                         estimated_cost_nano_usd: 0,
                     });
-                m.calls_total += 1;
+                m.calls_total = m.calls_total.saturating_add(cnt);
                 if replayed {
-                    m.calls_replayed += 1;
+                    m.calls_replayed = m.calls_replayed.saturating_add(cnt);
                 } else if !cache_hit && usage_source == "measured" {
-                    m.measured_input_tokens += in_tok;
-                    m.measured_output_tokens += out_tok;
-                    m.measured_cost_nano_usd += cost;
+                    m.measured_input_tokens = m.measured_input_tokens.saturating_add(in_tok);
+                    m.measured_output_tokens = m.measured_output_tokens.saturating_add(out_tok);
+                    m.measured_cost_nano_usd = m.measured_cost_nano_usd.saturating_add(cost);
                 } else if !cache_hit {
-                    m.estimated_input_tokens += in_tok;
-                    m.estimated_output_tokens += out_tok;
-                    m.estimated_cost_nano_usd += cost;
+                    m.estimated_input_tokens = m.estimated_input_tokens.saturating_add(in_tok);
+                    m.estimated_output_tokens = m.estimated_output_tokens.saturating_add(out_tok);
+                    m.estimated_cost_nano_usd = m.estimated_cost_nano_usd.saturating_add(cost);
                 }
             } else if op_kind == "tool" {
-                tool_calls_total += 1;
+                tool_calls_total = tool_calls_total.saturating_add(cnt);
                 if replayed {
-                    tool_calls_replayed += 1;
+                    tool_calls_replayed = tool_calls_replayed.saturating_add(cnt);
                 }
                 let entry = tool_acc.entry(target_name).or_insert((0, 0, 0));
-                entry.0 += 1;
+                entry.0 = entry.0.saturating_add(cnt);
                 if replayed {
-                    entry.1 += 1;
+                    entry.1 = entry.1.saturating_add(cnt);
                 }
-                entry.2 += latency_ms;
+                entry.2 = entry.2.saturating_add(latency_ms);
             }
         }
+
+        let mut overheads_us: Vec<u64> = sqlx::query_scalar::<_, i64>(
+            "SELECT kernel_overhead_us FROM usage_records ORDER BY created_at DESC LIMIT 2000",
+        )
+        .fetch_all(&self.reader_pool)
+        .await?
+        .into_iter()
+        .map(|v| v.max(0) as u64)
+        .collect();
 
         overheads_us.sort_unstable();
         let (gateway_overhead_median_ms, gateway_overhead_p95_ms) = if overheads_us.is_empty() {
@@ -376,7 +417,7 @@ impl SqliteStore {
             by_model: model_map.into_values().collect(),
             by_tool,
             queue_depth,
-            active_workflows_running: running_wfs.len() as u64,
+            active_workflows_running,
             per_priority_queued,
             llm_cache_hits_total,
             cache_avoided_cost_nano_usd,

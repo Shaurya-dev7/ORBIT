@@ -544,7 +544,7 @@ pub async fn run_goal_handler(
         })
         .await;
 
-    let wf_limits = req.budget_limits.unwrap_or_default();
+    let wf_limits = req.budget_limits.clone().unwrap_or_default();
     let wf_owner = state
         .store
         .ensure_workflow_for_tenant(workflow_id, &principal.tenant_id, &wf_limits, now)
