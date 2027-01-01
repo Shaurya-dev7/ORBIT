@@ -102,6 +102,11 @@ define_uuid_id!(
 );
 
 define_uuid_id!(
+    /// Identifier of a compiled, content-addressed Worker Card (`F2.1`).
+    WorkerCardId
+);
+
+define_uuid_id!(
     /// Identifier of a one-command Smart Goal Runner execution.
     GoalId
 );

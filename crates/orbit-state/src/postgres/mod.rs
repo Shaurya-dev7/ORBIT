@@ -61,6 +61,7 @@ mod planning;
 mod receipts;
 mod recovery;
 mod tasks;
+mod worker_cards;
 
 pub static MIGRATOR_PG: Migrator = sqlx::migrate!("./migrations_pg");
 
@@ -3200,6 +3201,70 @@ impl StateStore for PostgresStore {
         limit: u32,
     ) -> Result<Vec<crate::store::StoredRecoveryExecution>, StateError> {
         self.list_recovery_executions_impl(tenant_id, workspace_id, limit)
+            .await
+    }
+
+    async fn register_worker_card_atomic(
+        &self,
+        params: crate::store::RegisterWorkerCardParams,
+    ) -> Result<(crate::store::StoredWorkerCard, bool), StateError> {
+        self.register_worker_card_atomic_impl(params).await
+    }
+
+    async fn get_worker_card_by_id(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_id: orbit_core::WorkerCardId,
+    ) -> Result<Option<crate::store::StoredWorkerCard>, StateError> {
+        self.get_worker_card_by_id_impl(tenant_id, card_id).await
+    }
+
+    async fn get_worker_card_by_digest(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &orbit_core::ContentDigest,
+    ) -> Result<Option<crate::store::StoredWorkerCard>, StateError> {
+        self.get_worker_card_by_digest_impl(tenant_id, card_digest)
+            .await
+    }
+
+    async fn get_latest_worker_card_by_slug(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        slug: &str,
+    ) -> Result<Option<crate::store::StoredWorkerCard>, StateError> {
+        self.get_latest_worker_card_by_slug_impl(tenant_id, slug)
+            .await
+    }
+
+    async fn list_worker_cards_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        slug: Option<&str>,
+        status: Option<orbit_core::WorkerCardStatus>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredWorkerCard>, StateError> {
+        self.list_worker_cards_for_tenant_impl(tenant_id, slug, status, limit)
+            .await
+    }
+
+    async fn list_worker_card_trust_states(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &orbit_core::ContentDigest,
+    ) -> Result<BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>, StateError> {
+        self.list_worker_card_trust_states_impl(tenant_id, card_digest)
+            .await
+    }
+
+    async fn revoke_worker_card_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_id: orbit_core::WorkerCardId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredWorkerCard, StateError> {
+        self.revoke_worker_card_atomic_impl(tenant_id, card_id, reason, now)
             .await
     }
 

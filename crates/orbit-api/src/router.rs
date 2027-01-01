@@ -277,6 +277,12 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/tasks/{task_id}/replay/honest"),
         ("POST", "/v1/tools/{tool_id}/compensator"),
         ("GET", "/v1/recovery/executions"),
+        ("POST", "/v1/worker-cards"),
+        ("POST", "/v1/worker-cards/validate"),
+        ("GET", "/v1/worker-cards"),
+        ("GET", "/v1/worker-cards/{card_id}"),
+        ("POST", "/v1/worker-cards/{card_id}/revoke"),
+        ("GET", "/v1/worker-cards/{card_id}/a2a-card"),
     ]
 }
 
@@ -825,6 +831,23 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/recovery/executions",
             get(handlers::list_recovery_executions),
+        )
+        .route(
+            "/v1/worker-cards",
+            get(handlers::list_worker_cards).post(handlers::register_worker_card),
+        )
+        .route(
+            "/v1/worker-cards/validate",
+            post(handlers::validate_worker_card_dry_run),
+        )
+        .route("/v1/worker-cards/{card_id}", get(handlers::get_worker_card))
+        .route(
+            "/v1/worker-cards/{card_id}/revoke",
+            post(handlers::revoke_worker_card),
+        )
+        .route(
+            "/v1/worker-cards/{card_id}/a2a-card",
+            get(handlers::export_worker_card_a2a),
         )
         .fallback(handlers::serve_spa_or_404)
         .layer(DefaultBodyLimit::max(MAX_HTTP_BODY_BYTES))

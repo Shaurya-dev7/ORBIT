@@ -124,6 +124,9 @@ pub enum EventKind {
     WorkspaceRevertBlocked,
     SagaCompensationExecuted,
     WorkspaceHybridForkCreated,
+    WorkerCardRegistered,
+    WorkerCardRevoked,
+    WorkerCardCompiledToTask,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

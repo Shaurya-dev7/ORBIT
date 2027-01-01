@@ -381,6 +381,8 @@ async fn main() {
             required_tags: vec![],
             supervision_policy: None,
             auto_steer_topics: Vec::new(),
+            worker_card_id: None,
+            expected_card_digest: None,
         };
         let created: TaskResponse = http
             .post(format!("{base}/v1/tasks"))
@@ -438,6 +440,8 @@ async fn main() {
             required_tags: vec![],
             supervision_policy: None,
             auto_steer_topics: Vec::new(),
+            worker_card_id: None,
+            expected_card_digest: None,
         };
         let created: TaskResponse = http
             .post(format!("{base}/v1/tasks"))
@@ -581,6 +585,8 @@ async fn main() {
             required_tags: vec![],
             supervision_policy: None,
             auto_steer_topics: Vec::new(),
+            worker_card_id: None,
+            expected_card_digest: None,
         })
         .send()
         .await
@@ -802,6 +808,8 @@ async fn main() {
             required_tags: vec![],
             supervision_policy: None,
             auto_steer_topics: Vec::new(),
+            worker_card_id: None,
+            expected_card_digest: None,
         };
         let created: TaskResponse = http
             .post(format!("{base}/v1/tasks"))

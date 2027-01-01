@@ -254,6 +254,10 @@ pub struct SubmitTaskRequest {
     pub auto_steer_topics: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervision_policy: Option<SupervisionPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_card_id: Option<orbit_core::WorkerCardId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_card_digest: Option<ContentDigest>,
 }
 
 /// `POST /v1/tasks`, `GET /v1/tasks/{task_id}` response.
@@ -4411,4 +4415,82 @@ pub struct RecoveryExecutionDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListRecoveryExecutionsResponse {
     pub executions: Vec<RecoveryExecutionDto>,
+}
+
+// ---------------------------------------------------------------------------
+// Feature 2 Phase F2.1: Compiled, Content-Addressed Worker Cards
+// ---------------------------------------------------------------------------
+
+/// Request body for `POST /v1/worker-cards` (accepts structured JSON `manifest` OR `manifest_yaml`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RegisterWorkerCardRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<orbit_core::WorkerCardManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_yaml: Option<String>,
+}
+
+/// Request body for `POST /v1/worker-cards/validate` (dry-run compiler preview, zero DB writes).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ValidateWorkerCardRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<orbit_core::WorkerCardManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_yaml: Option<String>,
+}
+
+/// Response for `POST /v1/worker-cards/validate`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidateWorkerCardResponse {
+    pub valid: bool,
+    pub card_digest: ContentDigest,
+    pub compiled_capabilities: Vec<Capability>,
+    pub max_budget_nano_usd: orbit_core::NanoUsd,
+    pub max_allowed_trust_tier_by_risk:
+        std::collections::BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>,
+}
+
+/// Response DTO for a registered, compiled Worker Card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerCardResponse {
+    pub card_id: orbit_core::WorkerCardId,
+    pub tenant_id: TenantId,
+    pub slug: String,
+    pub version_seq: u64,
+    pub card_digest: ContentDigest,
+    pub schema_version: String,
+    pub harness_kind: String,
+    pub model_pin: String,
+    pub schedule_eligible: bool,
+    pub status: orbit_core::WorkerCardStatus,
+    pub manifest: orbit_core::WorkerCardManifest,
+    pub compiled_capabilities: Vec<Capability>,
+    pub max_budget_nano_usd: orbit_core::NanoUsd,
+    pub max_allowed_trust_tier_by_risk:
+        std::collections::BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>,
+    pub trust_states_by_risk:
+        std::collections::BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>,
+    pub created_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub revoked_at: Option<OffsetDateTime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_reason: Option<String>,
+}
+
+/// Response for `GET /v1/worker-cards`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListWorkerCardsResponse {
+    pub worker_cards: Vec<WorkerCardResponse>,
+}
+
+/// Request body for `POST /v1/worker-cards/{card_id}/revoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevokeWorkerCardRequest {
+    pub reason: String,
 }

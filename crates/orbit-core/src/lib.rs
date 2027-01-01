@@ -43,6 +43,7 @@ pub mod tool;
 pub mod tool_ops;
 pub mod verification;
 pub mod watchdog;
+pub mod worker_card;
 pub mod workspace_coord;
 
 pub use admin::{
@@ -149,7 +150,7 @@ pub use hybrid_search::{
 pub use ids::{
     AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GoalId,
     GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId, ReservationId, StepKey,
-    TaskId, ToolId, VerificationId, WorkflowId, MAX_KEY_LEN,
+    TaskId, ToolId, VerificationId, WorkerCardId, WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,
@@ -266,6 +267,13 @@ pub use watchdog::{
     trigram_jaccard_similarity, CallFingerprint, LoopIntervention, SelfHealingConfig,
     SpiralPattern, TaskWatchdogState, TrajectoryObservation, UsageSource, WatchdogConfig,
     WatchdogOperationKind, WatchdogVerdict,
+};
+pub use worker_card::{
+    compile_worker_card, compute_worker_card_digest, export_a2a_agent_card,
+    parse_tool_scope_to_capability, validate_worker_card, ActionRiskClass, CompiledWorkerPolicy,
+    MemoryNamespaceMount, MountAccess, PinnedMcpTool, RequiredCheckSpec, TrustTier,
+    WorkerCardManifest, WorkerCardStatus, WorkspaceMountSpec, WORKER_CARD_DIGEST_DOMAIN,
+    WORKER_CARD_SCHEMA_VERSION,
 };
 pub use workspace_coord::{
     check_enforcement_tier, normalize_workspace_rel_path, validate_storm_commit,

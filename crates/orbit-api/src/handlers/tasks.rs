@@ -201,6 +201,95 @@ pub async fn submit_task(
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     }
 
+    let mut effective_budget = req.budget_override.clone().unwrap_or_default();
+    let mut compiled_card_audit: Option<(orbit_core::WorkerCardId, ContentDigest, u64)> = None;
+    if let Some(card_id) = req.worker_card_id {
+        let card = state
+            .store
+            .get_worker_card_by_id(&principal.tenant_id, card_id)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?
+            .ok_or_else(|| {
+                ApiError::from_state(
+                    StateError::Core(CoreError::WorkerCardNotFound {
+                        card_id: card_id.to_string(),
+                    }),
+                    rid,
+                )
+            })?;
+        if card.status == orbit_core::WorkerCardStatus::Revoked {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::WorkerCardRevoked {
+                    card_id: card_id.to_string(),
+                    reason: card
+                        .revocation_reason
+                        .unwrap_or_else(|| "worker card is revoked".to_string()),
+                }),
+                rid,
+            ));
+        }
+        if let Some(expected) = &req.expected_card_digest {
+            if *expected != card.card_digest {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::WorkerCardDigestMismatch {
+                        expected: expected.to_string(),
+                        actual: card.card_digest.to_string(),
+                    }),
+                    rid,
+                ));
+            }
+        }
+        // Single Source of Truth: card budget cap strictly bounds caller budget_override.
+        if let Some(req_cost) = effective_budget.cost_nano_usd {
+            if req_cost.as_u64() > card.compiled_policy.budget_cap_nano_usd.as_u64() {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::WorkerCardPolicyViolation {
+                        reason: format!(
+                            "requested budget {} exceeds card max_budget_nano_usd {}",
+                            req_cost.as_u64(),
+                            card.compiled_policy.budget_cap_nano_usd.as_u64()
+                        ),
+                    }),
+                    rid,
+                ));
+            }
+        } else {
+            effective_budget.cost_nano_usd = Some(card.compiled_policy.budget_cap_nano_usd);
+        }
+        // Single Source of Truth: any caller-requested capabilities must be subsumed by compiled card.
+        let card_cap_set = card
+            .compiled_policy
+            .build_capability_set("task-compile", now + time::Duration::days(1))
+            .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+        for g in &req.requested_capabilities {
+            if matches!(
+                card_cap_set.authorize(&g.capability, now),
+                orbit_core::AuthorizationDecision::Denied { .. }
+            ) {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::WorkerCardPolicyViolation {
+                        reason: format!(
+                            "requested capability '{}' exceeds compiled worker card scope",
+                            g.capability.canonical()
+                        ),
+                    }),
+                    rid,
+                ));
+            }
+        }
+        if req.requested_capabilities.is_empty() {
+            caps = card_cap_set;
+        }
+        compiled_card_audit = Some((card.card_id, card.card_digest, card.version_seq));
+    } else if req.expected_card_digest.is_some() {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::WorkerCardInvalid {
+                reason: "expected_card_digest requires worker_card_id".to_string(),
+            }),
+            rid,
+        ));
+    }
+
     let canonical_req = serde_json::to_vec(&req)
         .map_err(|e| ApiError::from_state(StateError::Serialization(e), rid))?;
     let digest = ContentDigest::new(hex::encode(Sha256::digest(&canonical_req)))
@@ -309,7 +398,7 @@ pub async fn submit_task(
             request_digest: digest,
             input_json: req.input,
             requested_caps: caps,
-            budget_limits: req.budget_override.unwrap_or_default(),
+            budget_limits: effective_budget,
             deadline_at: req.deadline_at,
             required_tags: req.required_tags,
             now,
@@ -319,6 +408,25 @@ pub async fn submit_task(
         Ok(s) => s,
         Err(e) => return Err(refund_submit_credit(e).await),
     };
+
+    if let Some((card_id, card_digest, version_seq)) = compiled_card_audit {
+        let _ = state
+            .store
+            .record_event(RecordEventParams {
+                ts: now,
+                workflow_id: stored.record.workflow_id,
+                task_id: Some(stored.record.id),
+                attempt_epoch: Some(stored.record.attempt_epoch),
+                execution_mode: ExecutionMode::Live,
+                kind: EventKind::WorkerCardCompiledToTask,
+                detail: serde_json::json!({
+                    "card_id": card_id,
+                    "card_digest": card_digest,
+                    "version_seq": version_seq,
+                }),
+            })
+            .await;
+    }
 
     if !auto_steer_topics.is_empty() {
         if let Err(e) = state

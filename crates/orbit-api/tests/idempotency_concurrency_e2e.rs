@@ -104,6 +104,8 @@ async fn concurrent_identical_idempotency_key_creates_strictly_one_task() {
         required_tags: vec![],
         supervision_policy: None,
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let task_body = serde_json::to_string(&sub_req).expect("task json");
 

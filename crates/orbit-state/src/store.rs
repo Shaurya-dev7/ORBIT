@@ -1282,6 +1282,51 @@ pub trait StateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<StoredRecoveryExecution>, StateError>;
 
+    async fn register_worker_card_atomic(
+        &self,
+        params: RegisterWorkerCardParams,
+    ) -> Result<(StoredWorkerCard, bool), StateError>;
+
+    async fn get_worker_card_by_id(
+        &self,
+        tenant_id: &TenantId,
+        card_id: orbit_core::WorkerCardId,
+    ) -> Result<Option<StoredWorkerCard>, StateError>;
+
+    async fn get_worker_card_by_digest(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+    ) -> Result<Option<StoredWorkerCard>, StateError>;
+
+    async fn get_latest_worker_card_by_slug(
+        &self,
+        tenant_id: &TenantId,
+        slug: &str,
+    ) -> Result<Option<StoredWorkerCard>, StateError>;
+
+    async fn list_worker_cards_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        slug: Option<&str>,
+        status: Option<orbit_core::WorkerCardStatus>,
+        limit: u32,
+    ) -> Result<Vec<StoredWorkerCard>, StateError>;
+
+    async fn list_worker_card_trust_states(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+    ) -> Result<BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>, StateError>;
+
+    async fn revoke_worker_card_atomic(
+        &self,
+        tenant_id: &TenantId,
+        card_id: orbit_core::WorkerCardId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredWorkerCard, StateError>;
+
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
 
@@ -3323,4 +3368,37 @@ pub(crate) fn extract_sha256_digests_into(text: &str, out: &mut std::collections
             i += 1;
         }
     }
+}
+
+/// Parameters for atomically registering a compiled, content-addressed Worker Card (`F2.1`).
+#[derive(Debug, Clone)]
+pub struct RegisterWorkerCardParams {
+    pub card_id: orbit_core::WorkerCardId,
+    pub tenant_id: TenantId,
+    pub manifest: orbit_core::WorkerCardManifest,
+    pub compiled_policy: orbit_core::CompiledWorkerPolicy,
+    pub created_by: String,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted compiled Worker Card version (`F2.1`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredWorkerCard {
+    pub card_id: orbit_core::WorkerCardId,
+    pub tenant_id: TenantId,
+    pub slug: String,
+    pub version_seq: u64,
+    pub card_digest: ContentDigest,
+    pub schema_version: String,
+    pub harness_kind: String,
+    pub model_pin: String,
+    pub schedule_eligible: bool,
+    pub status: orbit_core::WorkerCardStatus,
+    pub manifest: orbit_core::WorkerCardManifest,
+    pub compiled_policy: orbit_core::CompiledWorkerPolicy,
+    pub trust_states: BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>,
+    pub created_by: String,
+    pub created_at: OffsetDateTime,
+    pub revoked_at: Option<OffsetDateTime>,
+    pub revocation_reason: Option<String>,
 }

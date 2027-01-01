@@ -815,6 +815,7 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
     test_workspace_storm_occ_leases_and_quarantine(Arc::clone(&store)).await;
     test_receipts_keys_and_action_outcomes(Arc::clone(&store)).await;
     test_scoped_recovery_lineage_and_compensators(Arc::clone(&store)).await;
+    test_worker_cards_conformance(Arc::clone(&store)).await;
 }
 
 async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
@@ -2243,4 +2244,122 @@ async fn test_scoped_recovery_lineage_and_compensators<S: StateStore + 'static>(
             .len(),
         1
     );
+}
+
+async fn test_worker_cards_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant_a = orbit_core::TenantId::new("wc-tenant-a").unwrap();
+    let tenant_b = orbit_core::TenantId::new("wc-tenant-b").unwrap();
+
+    let mut manifest = orbit_core::WorkerCardManifest {
+        schema_version: orbit_core::WORKER_CARD_SCHEMA_VERSION.to_string(),
+        slug: "conformance-fixer".to_string(),
+        display_name: "Conformance Fixer".to_string(),
+        harness_kind: "coding_agent".to_string(),
+        model_pin: "anthropic/claude-sonnet-4".to_string(),
+        max_budget_nano_usd: orbit_core::NanoUsd::new(100_000_000).unwrap(),
+        max_steps: 10,
+        sandbox_enforcement_policy: orbit_core::WorkspaceEnforcementPolicy::AllowDevFallback,
+        workspace_mounts: vec![orbit_core::WorkspaceMountSpec {
+            workspace_id: None,
+            path_globs: vec!["src/*".to_string()],
+            access: orbit_core::MountAccess::ReadWrite,
+        }],
+        memory_mounts: vec![],
+        tool_scopes: vec![],
+        pinned_mcp_tools: vec![],
+        action_risk_map: std::collections::BTreeMap::new(),
+        schedule_eligible: false,
+        required_checks: vec![],
+        verifier_policy_hash: digest("verifier-v1"),
+    };
+    let compiled_v1 = orbit_core::compile_worker_card(&manifest).unwrap();
+    let card_v1_id = orbit_core::WorkerCardId::from_uuid(Uuid::new_v4());
+    let (card_v1, created) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id: card_v1_id,
+            tenant_id: tenant_a.clone(),
+            manifest: manifest.clone(),
+            compiled_policy: compiled_v1.clone(),
+            created_by: "op".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!(card_v1.version_seq, 1);
+    for risk in orbit_core::ActionRiskClass::ALL {
+        assert_eq!(
+            card_v1.trust_states.get(&risk).copied(),
+            Some(orbit_core::TrustTier::Manual)
+        );
+    }
+
+    // Re-registering same digest is idempotent
+    let (dup, created_dup) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id: orbit_core::WorkerCardId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant_a.clone(),
+            manifest: manifest.clone(),
+            compiled_policy: compiled_v1.clone(),
+            created_by: "op".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(!created_dup);
+    assert_eq!(dup.card_id, card_v1.card_id);
+
+    // Tenant B cannot see Tenant A's card
+    assert!(store
+        .get_worker_card_by_id(&tenant_b, card_v1.card_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Mutating model_pin creates version 2 with fresh digest initialized strictly at Manual
+    manifest.model_pin = "openai/gpt-5".to_string();
+    let compiled_v2 = orbit_core::compile_worker_card(&manifest).unwrap();
+    assert_ne!(compiled_v2.card_digest, compiled_v1.card_digest);
+    let (card_v2, created_v2) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id: orbit_core::WorkerCardId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant_a.clone(),
+            manifest: manifest.clone(),
+            compiled_policy: compiled_v2,
+            created_by: "op".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(created_v2);
+    assert_eq!(card_v2.version_seq, 2);
+    assert_eq!(
+        store
+            .get_latest_worker_card_by_slug(&tenant_a, "conformance-fixer")
+            .await
+            .unwrap()
+            .unwrap()
+            .card_id,
+        card_v2.card_id
+    );
+    for risk in orbit_core::ActionRiskClass::ALL {
+        assert_eq!(
+            card_v2.trust_states.get(&risk).copied(),
+            Some(orbit_core::TrustTier::Manual)
+        );
+    }
+
+    // Revoking v1 marks status=revoked and all trust states quarantined
+    let revoked = store
+        .revoke_worker_card_atomic(&tenant_a, card_v1.card_id, "compromised model", now)
+        .await
+        .unwrap();
+    assert_eq!(revoked.status, orbit_core::WorkerCardStatus::Revoked);
+    for risk in orbit_core::ActionRiskClass::ALL {
+        assert_eq!(
+            revoked.trust_states.get(&risk).copied(),
+            Some(orbit_core::TrustTier::Quarantined)
+        );
+    }
 }

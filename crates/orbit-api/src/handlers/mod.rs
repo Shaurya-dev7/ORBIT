@@ -72,6 +72,7 @@ mod ops;
 mod receipts;
 mod recovery;
 mod tasks;
+mod worker_cards;
 mod workspaces;
 
 pub use admin::*;
@@ -84,6 +85,7 @@ pub use ops::*;
 pub use receipts::*;
 pub use recovery::*;
 pub use tasks::*;
+pub use worker_cards::*;
 pub use workspaces::*;
 
 /// Shared application state for `orbit-api`.
@@ -270,11 +272,13 @@ impl ApiError {
                     | CoreError::WorkspaceConflicted { .. }
                     | CoreError::RecoveryIrreversibleBlocked { .. }
                     | CoreError::RecoveryDependencyConflict { .. }
-                    | CoreError::ReplayWorkspaceBaseMismatch { .. } => StatusCode::CONFLICT,
+                    | CoreError::ReplayWorkspaceBaseMismatch { .. }
+                    | CoreError::WorkerCardDigestMismatch { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
                     | CoreError::StateNotFound { .. }
+                    | CoreError::WorkerCardNotFound { .. }
                     | CoreError::LeaseNotFound { .. }
                     | CoreError::MessageNotFound { .. }
                     | CoreError::ModelNotFound { .. }
@@ -287,6 +291,9 @@ impl ApiError {
                     | CoreError::ReceiptNotFound { .. }
                     | CoreError::SigningKeyNotFound { .. }
                     | CoreError::RecoverySnapshotMissing { .. } => StatusCode::NOT_FOUND,
+                    CoreError::WorkerCardInvalid { .. } => StatusCode::BAD_REQUEST,
+                    CoreError::WorkerCardRevoked { .. }
+                    | CoreError::WorkerCardPolicyViolation { .. } => StatusCode::FORBIDDEN,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }

@@ -604,6 +604,26 @@ pub enum CoreError {
     /// Replay workspace base tree SHA does not match the recorded commit/receipt base.
     #[error("replay workspace base mismatch: expected {expected}, actual {actual}")]
     ReplayWorkspaceBaseMismatch { expected: String, actual: String },
+
+    /// Referenced Worker Card does not exist or is outside tenant scope.
+    #[error("worker card '{card_id}' not found")]
+    WorkerCardNotFound { card_id: String },
+
+    /// Worker Card manifest failed schema, slug, mount, wildcard, or policy validation.
+    #[error("worker card invalid: {reason}")]
+    WorkerCardInvalid { reason: String },
+
+    /// Submitted task expected a different content-addressed Worker Card digest.
+    #[error("worker card digest mismatch: expected {expected}, actual {actual}")]
+    WorkerCardDigestMismatch { expected: String, actual: String },
+
+    /// Worker Card has been revoked and cannot be compiled into new tasks.
+    #[error("worker card '{card_id}' is revoked: {reason}")]
+    WorkerCardRevoked { card_id: String, reason: String },
+
+    /// Caller requested capabilities or budget exceeding the compiled Worker Card policy.
+    #[error("worker card policy violation: {reason}")]
+    WorkerCardPolicyViolation { reason: String },
 }
 
 impl CoreError {
@@ -730,6 +750,11 @@ impl CoreError {
             Self::RecoverySnapshotMissing { .. } => "RECOVERY_SNAPSHOT_MISSING",
             Self::SagaCompensatorMissing { .. } => "SAGA_COMPENSATOR_MISSING",
             Self::ReplayWorkspaceBaseMismatch { .. } => "REPLAY_WORKSPACE_BASE_MISMATCH",
+            Self::WorkerCardNotFound { .. } => "WORKER_CARD_NOT_FOUND",
+            Self::WorkerCardInvalid { .. } => "WORKER_CARD_INVALID",
+            Self::WorkerCardDigestMismatch { .. } => "WORKER_CARD_DIGEST_MISMATCH",
+            Self::WorkerCardRevoked { .. } => "WORKER_CARD_REVOKED",
+            Self::WorkerCardPolicyViolation { .. } => "WORKER_CARD_POLICY_VIOLATION",
         }
     }
 

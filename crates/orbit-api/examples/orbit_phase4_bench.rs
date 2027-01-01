@@ -457,6 +457,8 @@ async fn main() {
             required_tags: vec![],
             supervision_policy: None,
             auto_steer_topics: Vec::new(),
+            worker_card_id: None,
+            expected_card_digest: None,
         };
         let sub_resp = http
             .post(format!("{base_url}/v1/tasks"))

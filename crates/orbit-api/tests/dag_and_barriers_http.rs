@@ -296,6 +296,8 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         required_tags: vec![],
         supervision_policy: None,
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, parent_dto): (StatusCode, TaskResponse) = http_json(
         &client,

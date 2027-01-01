@@ -184,6 +184,8 @@ async fn http_e2e_agent_task_idempotency_and_event_timeline() {
         required_tags: vec![],
         supervision_policy: None,
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st1, t1): (StatusCode, TaskResponse) = http_json(
         &client,
