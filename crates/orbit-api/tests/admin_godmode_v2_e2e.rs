@@ -712,6 +712,16 @@ async fn godmode_v2_rate_limit_capture_reset_boost_and_ip_rules() {
     assert_eq!(st, StatusCode::FORBIDDEN, "blk={blk}");
     assert_eq!(blk["code"], "IP_BLOCKED");
 
+    // Spoofed X-Forwarded-For must NOT bypass active IP block when ORBIT_TRUST_PROXY_HEADERS is unset.
+    let spoof_resp = reqwest::Client::new()
+        .get(format!("{}/v1/tenant/feature-flags", h.base_url))
+        .bearer_auth(&h.tenant_a_key)
+        .header("x-forwarded-for", "203.0.113.99")
+        .send()
+        .await
+        .expect("spoof xff request");
+    assert_eq!(spoof_resp.status(), StatusCode::FORBIDDEN);
+
     // Flip to allow rule -> bypasses block AND rate limit immediately!
     let (st, _) = send(
         Method::POST,

@@ -1317,7 +1317,7 @@ async fn auth_and_trace_middleware(
         req.headers()
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.split(',').next_back())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("direct")

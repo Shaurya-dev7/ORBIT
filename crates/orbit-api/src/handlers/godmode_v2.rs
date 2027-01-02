@@ -490,7 +490,12 @@ pub async fn ingest_public_client_error(
     Json(req): Json<PublicClientErrorRequest>,
 ) -> Result<(StatusCode, Json<PublicClientErrorResponse>), ApiError> {
     let rid = req_id(&headers);
-    let raw_len = req.message.len() + req.stack.as_deref().map_or(0, str::len);
+    let ctx_len = req
+        .context
+        .as_ref()
+        .and_then(|v| serde_json::to_vec(v).ok())
+        .map_or(0, |b| b.len());
+    let raw_len = req.message.len() + req.stack.as_deref().map_or(0, str::len) + ctx_len;
     if raw_len > 16_384 {
         return Err(ApiError {
             status: StatusCode::PAYLOAD_TOO_LARGE,
@@ -601,7 +606,14 @@ pub async fn list_tenant_effective_notices(
         .is_some_and(|t| t.status == TenantStatus::Suspended);
     let is_low_balance = state
         .store
-        .get_or_create_credit_account(&principal.tenant_id, false, now)
+        .get_or_create_credit_account(
+            &principal.tenant_id,
+            state
+                .ops
+                .cloud_credits_enabled
+                .load(std::sync::atomic::Ordering::Relaxed),
+            now,
+        )
         .await
         .ok()
         .is_some_and(|acct| {
@@ -757,6 +769,7 @@ pub async fn admin_update_support_ticket(
         })?;
 
     let mut goodwill_credited_nano_usd = None;
+    let mut goodwill_idempotent_replay = false;
     if let Some(amt) = req.goodwill_credit_nano_usd.filter(|&a| a > 0) {
         let Some(ref tid_str) = updated.tenant_id else {
             return Err(ApiError {
@@ -772,7 +785,7 @@ pub async fn admin_update_support_ticket(
         let tid = TenantId::new(tid_str.clone())
             .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
         let ext_ref = format!("goodwill_ticket_{ticket_id}");
-        state
+        let topup = state
             .store
             .credit_tenant_balance_idempotent(
                 &tid,
@@ -785,7 +798,8 @@ pub async fn admin_update_support_ticket(
             )
             .await
             .map_err(|e| ApiError::from_state(e, rid))?;
-        goodwill_credited_nano_usd = Some(amt);
+        goodwill_credited_nano_usd = Some(topup.entry.amount_nano_usd);
+        goodwill_idempotent_replay = topup.idempotent_replay;
     }
 
     audit_admin_action(
@@ -801,6 +815,7 @@ pub async fn admin_update_support_ticket(
             "status": updated.status,
             "severity": updated.severity,
             "goodwill_credited_nano_usd": goodwill_credited_nano_usd,
+            "goodwill_idempotent_replay": goodwill_idempotent_replay,
         })),
         now,
     )
@@ -810,6 +825,7 @@ pub async fn admin_update_support_ticket(
     Ok(Json(AdminUpdateSupportTicketResponse {
         ticket: ticket_to_dto(updated),
         goodwill_credited_nano_usd,
+        goodwill_idempotent_replay,
     }))
 }
 

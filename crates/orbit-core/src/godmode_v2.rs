@@ -578,24 +578,79 @@ fn redact_query_or_kv_secrets(input: &str) -> String {
         "token=",
         "client_secret=",
     ];
+    // Maintain next known match position per key so scanning is strictly linear O(n * k).
+    let mut next_pos: [Option<usize>; 8] = std::array::from_fn(|i| lower.find(keys[i]));
     while cursor < input.len() {
-        let next_match = keys
-            .iter()
-            .filter_map(|k| lower[cursor..].find(k).map(|pos| (cursor + pos, *k)))
-            .min_by_key(|(pos, _)| *pos);
-        let Some((pos, key)) = next_match else {
+        let mut best: Option<(usize, usize)> = None;
+        for i in 0..keys.len() {
+            if let Some(p) = next_pos[i] {
+                if p < cursor {
+                    next_pos[i] = lower[cursor..].find(keys[i]).map(|rel| cursor + rel);
+                }
+            }
+            if let Some(p) = next_pos[i] {
+                if best.is_none_or(|(bp, _)| p < bp) {
+                    best = Some((p, i));
+                }
+            }
+        }
+        let Some((pos, idx)) = best else {
             out.push_str(&input[cursor..]);
             break;
         };
-        let val_start = pos + key.len();
-        out.push_str(&input[cursor..val_start]);
-        let val_len = input[val_start..]
+        let key = keys[idx];
+        let after_eq = pos + key.len();
+        out.push_str(&input[cursor..after_eq]);
+
+        // Advance past optional horizontal whitespace after '='
+        let ws_len = input[after_eq..]
             .chars()
-            .take_while(|&c| !matches!(c, '&' | ' ' | '\n' | '\r' | '\t' | ',' | ';' | '"' | '\''))
+            .take_while(|&c| c == ' ' || c == '\t')
             .map(char::len_utf8)
             .sum::<usize>();
-        out.push_str("[REDACTED]");
-        cursor = val_start + val_len;
+        let val_start = after_eq + ws_len;
+        if ws_len > 0 {
+            out.push_str(&input[after_eq..val_start]);
+        }
+
+        let mut chars = input[val_start..].char_indices();
+        if let Some((_, quote @ ('"' | '\''))) = chars.next() {
+            out.push(quote);
+            let mut end_rel = input[val_start..].len();
+            let mut escaped = false;
+            for (rel, ch) in chars {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if ch == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if ch == quote {
+                    end_rel = rel + ch.len_utf8();
+                    break;
+                }
+            }
+            out.push_str("[REDACTED]");
+            out.push(quote);
+            cursor = val_start + end_rel;
+        } else {
+            let val_len = input[val_start..]
+                .chars()
+                .take_while(|&c| {
+                    !matches!(c, '&' | ' ' | '\n' | '\r' | '\t' | ',' | ';' | '"' | '\'')
+                })
+                .map(char::len_utf8)
+                .sum::<usize>();
+            out.push_str("[REDACTED]");
+            cursor = val_start + val_len;
+        }
+        next_pos[idx] = if cursor < lower.len() {
+            lower[cursor..].find(key).map(|rel| cursor + rel)
+        } else {
+            None
+        };
     }
     out
 }
@@ -1244,5 +1299,21 @@ mod tests {
             csv_escape_cell("hello, \"world\""),
             "\"hello, \"\"world\"\"\""
         );
+    }
+
+    #[test]
+    fn redact_query_or_kv_handles_quoted_values_and_large_input_linearly() {
+        let s = redact_query_or_kv_secrets(
+            r#"password="super-secret-value" token='abc123' api_key= rawval"#,
+        );
+        assert!(!s.contains("super-secret-value"), "got: {s}");
+        assert!(!s.contains("abc123"), "got: {s}");
+        assert!(!s.contains("rawval"), "got: {s}");
+        assert!(s.contains(r#"password="[REDACTED]""#), "got: {s}");
+
+        // Adversarial repeated keys (32 KiB) must finish fast in linear time.
+        let big = "token=a&".repeat(4096);
+        let redacted = redact_query_or_kv_secrets(&big);
+        assert!(!redacted.contains("token=a&"));
     }
 }

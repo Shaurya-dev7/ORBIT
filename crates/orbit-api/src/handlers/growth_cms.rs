@@ -2085,7 +2085,14 @@ pub async fn admin_export_csv(
                         "suspended" => t.status == TenantStatus::Suspended,
                         "low_balance" => state
                             .store
-                            .get_or_create_credit_account(&t.tenant_id, false, now)
+                            .get_or_create_credit_account(
+                                &t.tenant_id,
+                                state
+                                    .ops
+                                    .cloud_credits_enabled
+                                    .load(std::sync::atomic::Ordering::Relaxed),
+                                now,
+                            )
                             .await
                             .map(|a| a.balance_nano_usd <= a.low_balance_threshold_nano_usd)
                             .unwrap_or(false),

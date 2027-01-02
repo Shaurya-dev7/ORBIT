@@ -622,6 +622,10 @@ impl PostgresStore {
         force: bool,
     ) -> Result<Option<(TenantMemberRecord, Role)>, StateError> {
         let mut tx = self.begin_system_tx().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("tenant_members:{}", tenant_id.as_str()))
+            .execute(&mut *tx)
+            .await?;
         let row = sqlx::query(
             "SELECT member_id, tenant_id, email, role, status, invited_by_email, joined_at
              FROM tenant_members
@@ -680,6 +684,10 @@ impl PostgresStore {
         force: bool,
     ) -> Result<Option<TenantMemberRecord>, StateError> {
         let mut tx = self.begin_system_tx().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("tenant_members:{}", tenant_id.as_str()))
+            .execute(&mut *tx)
+            .await?;
         let row = sqlx::query(
             "SELECT member_id, tenant_id, email, role, status, invited_by_email, joined_at
              FROM tenant_members

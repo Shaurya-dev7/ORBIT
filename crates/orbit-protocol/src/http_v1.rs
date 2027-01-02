@@ -5167,6 +5167,8 @@ pub struct AdminUpdateSupportTicketResponse {
     pub ticket: SupportTicketDto,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goodwill_credited_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub goodwill_idempotent_replay: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
