@@ -429,7 +429,7 @@ impl SqliteStore {
         .await?;
 
         let redemption_id = format!("crp_{}", Uuid::new_v4().simple());
-        let ledger_entry_id = format!("cle_{}", Uuid::new_v4().simple());
+        let ledger_entry_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO tenant_credit_ledger (
                 entry_id, tenant_id, kind, amount_nano_usd, balance_after_nano_usd,

@@ -1595,20 +1595,25 @@ pub async fn admin_bulk_cancel_tasks(
                 if task.record.state.is_terminal() {
                     skipped.push(raw_tid.clone());
                 } else {
-                    match state
-                        .store
-                        .transition_task(
-                            tid,
-                            orbit_core::TaskTransitionTrigger::Cancelled {
-                                reason: reason.clone(),
-                            },
-                            Some(task.record.attempt_epoch),
-                            now,
-                        )
-                        .await
-                    {
-                        Ok(_) => cancelled.push(raw_tid.clone()),
-                        Err(_) => skipped.push(raw_tid.clone()),
+                    let cancel_res = state.supervisor.cancel_task(tid, reason.clone()).await;
+                    if cancel_res.is_ok() {
+                        cancelled.push(raw_tid.clone());
+                    } else {
+                        match state
+                            .store
+                            .transition_task(
+                                tid,
+                                orbit_core::TaskTransitionTrigger::Cancelled {
+                                    reason: reason.clone(),
+                                },
+                                Some(task.record.attempt_epoch),
+                                now,
+                            )
+                            .await
+                        {
+                            Ok(_) => cancelled.push(raw_tid.clone()),
+                            Err(_) => skipped.push(raw_tid.clone()),
+                        }
                     }
                 }
             }

@@ -1330,7 +1330,11 @@ async fn auth_and_trace_middleware(
     };
     let now_inst = std::time::Instant::now();
     let now_utc_mw = time::OffsetDateTime::now_utc();
-    if state.ops.rate_limiter.policy_cache_stale(now_inst) {
+    let skip_policy_refresh = matches!(
+        req.uri().path(),
+        "/metrics" | "/v1/health/live" | "/v1/openapi.json"
+    );
+    if !skip_policy_refresh && state.ops.rate_limiter.policy_cache_stale(now_inst) {
         if let (Ok(rules), Ok(overrides)) = tokio::join!(
             state.store.list_ip_access_rules(),
             state

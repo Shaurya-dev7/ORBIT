@@ -150,10 +150,10 @@ export const SupportView: React.FC<Props> = ({
           <select className="input" style={{ width: 140 }} value={statusFilter} onChange={(e) => { setOffset(0); setStatusFilter(e.target.value); }}>
             <option value="">All Statuses</option>
             <option value="open">Open</option>
-            <option value="in_progress">In Progress</option>
-            <option value="waiting_user">Waiting User</option>
+            <option value="investigating">Investigating</option>
+            <option value="waiting_on_user">Waiting on User</option>
             <option value="resolved">Resolved</option>
-            <option value="closed">Closed</option>
+            <option value="wont_fix">Won&apos;t Fix</option>
           </select>
           <select className="input" style={{ width: 150 }} value={categoryFilter} onChange={(e) => { setOffset(0); setCategoryFilter(e.target.value); }}>
             <option value="">All Categories</option>
@@ -168,7 +168,7 @@ export const SupportView: React.FC<Props> = ({
             <option value="low">Low</option>
             <option value="normal">Normal</option>
             <option value="high">High</option>
-            <option value="critical">Critical</option>
+            <option value="urgent">Urgent</option>
           </select>
           <input className="input" style={{ width: 150 }} placeholder="tenant_id…" value={tenantFilter} onChange={(e) => { setOffset(0); setTenantFilter(e.target.value); }} />
           <input className="input" style={{ flex: 1, minWidth: 160 }} placeholder="Search subject or email…" value={search} onChange={(e) => { setOffset(0); setSearch(e.target.value); }} />
@@ -198,7 +198,7 @@ export const SupportView: React.FC<Props> = ({
                   <tr key={t.ticket_id} style={{ cursor: "pointer" }} onClick={() => openTicket(t)}>
                     <td><span className={`badge ${t.status === "resolved" ? "badge-ok" : "badge-warn"}`}>{t.status}</span></td>
                     <td className="mono">{t.category}</td>
-                    <td><span className={`badge ${t.severity === "critical" || t.severity === "high" ? "badge-danger" : ""}`}>{t.severity}</span></td>
+                    <td><span className={`badge ${t.severity === "urgent" || t.severity === "high" ? "badge-danger" : ""}`}>{t.severity}</span></td>
                     <td style={{ maxWidth: 260, overflowWrap: "anywhere" }}>{t.subject}</td>
                     <td className="mono" style={{ fontSize: 11 }}>{t.user_email}{t.tenant_id ? ` · ${t.tenant_id}` : ""}</td>
                     <td className="mono" style={{ fontSize: 11 }}>{t.created_at.slice(0, 19).replace("T", " ")}</td>
@@ -248,16 +248,16 @@ export const SupportView: React.FC<Props> = ({
               <div style={{ display: "flex", gap: 8 }}>
                 <select className="input" value={nextStatus} onChange={(e) => setNextStatus(e.target.value)}>
                   <option value="open">open</option>
-                  <option value="in_progress">in_progress</option>
-                  <option value="waiting_user">waiting_user</option>
+                  <option value="investigating">investigating</option>
+                  <option value="waiting_on_user">waiting_on_user</option>
                   <option value="resolved">resolved</option>
-                  <option value="closed">closed</option>
+                  <option value="wont_fix">wont_fix</option>
                 </select>
                 <select className="input" value={nextSeverity} onChange={(e) => setNextSeverity(e.target.value)}>
                   <option value="low">low</option>
                   <option value="normal">normal</option>
                   <option value="high">high</option>
-                  <option value="critical">critical</option>
+                  <option value="urgent">urgent</option>
                 </select>
               </div>
               <label style={{ display: "grid", gap: 4, fontSize: 12 }}>

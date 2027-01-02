@@ -91,13 +91,30 @@ export const CmsMediaStatusPanel: React.FC<Props> = ({
     if (logoUrl.trim() && !isSafeUrl(logoUrl)) {
       return setErr("Image override URL must start with https:// or /.");
     }
+    const existing = ((cms?.draft?.content_json ?? cms?.published?.content_json ?? {}) as Record<string, unknown>);
+    const existingImgs = ((existing.image_overrides ?? {}) as Record<string, unknown>);
     const content_json: Record<string, unknown> = {
+      ...existing,
       hero_title: heroTitle.trim(),
       hero_subtitle: heroSubtitle.trim(),
       theme_accent_hex: accentHex.trim(),
     };
-    if (ctaUrl.trim()) content_json.cta_url = ctaUrl.trim();
-    if (logoUrl.trim()) content_json.image_overrides = { hero_logo: logoUrl.trim() };
+    if (ctaUrl.trim()) {
+      content_json.cta_url = ctaUrl.trim();
+    } else {
+      delete content_json.cta_url;
+    }
+    if (logoUrl.trim()) {
+      content_json.image_overrides = { ...existingImgs, hero_logo: logoUrl.trim() };
+    } else {
+      const nextImgs = { ...existingImgs };
+      delete nextImgs.hero_logo;
+      if (Object.keys(nextImgs).length > 0) {
+        content_json.image_overrides = nextImgs;
+      } else {
+        delete content_json.image_overrides;
+      }
+    }
 
     onConfirm({
       title: "Save CMS Draft",

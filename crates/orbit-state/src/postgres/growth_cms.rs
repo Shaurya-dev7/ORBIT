@@ -424,7 +424,7 @@ impl PostgresStore {
             "INSERT INTO tenant_credit_accounts (
                 tenant_id, balance_nano_usd, lifetime_credited_nano_usd, lifetime_debited_nano_usd,
                 enforced, updated_at
-            ) VALUES ($1,$2,$3,0,1,$4)
+            ) VALUES ($1,$2,$3,0,FALSE,$4)
             ON CONFLICT(tenant_id) DO UPDATE SET
                 balance_nano_usd = EXCLUDED.balance_nano_usd,
                 lifetime_credited_nano_usd = EXCLUDED.lifetime_credited_nano_usd,
@@ -438,7 +438,7 @@ impl PostgresStore {
         .await?;
 
         let redemption_id = format!("crp_{}", Uuid::new_v4().simple());
-        let ledger_entry_id = format!("cle_{}", Uuid::new_v4().simple());
+        let ledger_entry_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO tenant_credit_ledger (
                 entry_id, tenant_id, kind, amount_nano_usd, balance_after_nano_usd,

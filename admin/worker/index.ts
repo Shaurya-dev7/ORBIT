@@ -576,6 +576,19 @@ export async function handleAdminRequest(
     body,
   });
 
+  const upstreamCt = upstream.headers.get("content-type") ?? "";
+  if (upstreamCt.toLowerCase().includes("text/csv")) {
+    const csvText = await upstream.text();
+    const outHeaders = new Headers({
+      "content-type": "text/csv; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    const disp = upstream.headers.get("content-disposition");
+    if (disp) outHeaders.set("content-disposition", disp);
+    return new Response(csvText, { status: upstream.status, headers: outHeaders });
+  }
+
   const text = await upstream.text();
   if (!text) {
     return adminJsonResponse({}, upstream.status);

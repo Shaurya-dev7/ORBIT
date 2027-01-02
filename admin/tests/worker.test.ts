@@ -1292,5 +1292,30 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
       mockFetch,
     );
     expect(tooBigUpload.status).toBe(413);
+
+    // CSV export passes text/csv through intact with nosniff + no-store
+    const csvFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response("tenant_id,status\nt1,active\n", {
+        status: 200,
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": 'attachment; filename="orbit-tenants.csv"',
+        },
+      });
+    };
+    const csvRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/exports/tenants", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      csvFetch,
+    );
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers.get("content-type")).toContain("text/csv");
+    expect(csvRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await csvRes.text()).toBe("tenant_id,status\nt1,active\n");
   });
 });

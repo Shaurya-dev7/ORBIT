@@ -401,6 +401,17 @@ pub async fn admin_create_tenant(
         quota.max_concurrent_tasks = Some(max_tasks);
     }
 
+    if let Some(cap) = req.daily_spend_cap_nano_usd {
+        if cap < 0 {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: "daily_spend_cap_nano_usd must be non-negative".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
+
     let record = TenantRecord {
         tenant_id: tenant_id.clone(),
         display_name: display_name.clone(),
@@ -415,14 +426,6 @@ pub async fn admin_create_tenant(
         .map_err(|e| ApiError::from_state(e, rid))?;
 
     if let Some(cap) = req.daily_spend_cap_nano_usd {
-        if cap < 0 {
-            return Err(ApiError::from_state(
-                StateError::Core(CoreError::InvalidInput {
-                    reason: "daily_spend_cap_nano_usd must be non-negative".to_string(),
-                }),
-                rid,
-            ));
-        }
         let mut guardrails = TenantGuardrailPolicy::default_for(tenant_id.clone(), now);
         guardrails.daily_spend_cap_nano_usd = Some(cap as u64);
         state
