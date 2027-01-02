@@ -88,6 +88,32 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "GET", pattern: /^\/v1\/admin\/notices$/ },
   { method: "POST", pattern: /^\/v1\/admin\/notices$/ },
   { method: "PATCH", pattern: /^\/v1\/admin\/notices\/[^/]+$/ },
+  // Coupons, Live CMS & Media Library, Status Incidents, Changelog, Credit Packs, Exports
+  { method: "GET", pattern: /^\/v1\/admin\/coupons$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/coupons$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/coupons\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/coupons\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/coupons\/[^/]+\/redemptions$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/cms\/revisions$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/cms\/draft$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/cms\/publish$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/cms\/revisions\/[^/]+\/rollback$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/cms\/media$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/cms\/media\/upload$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/cms\/media\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/status-incidents$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/status-incidents$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/status-incidents\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/status-incidents\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/changelog$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/changelog$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/changelog\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/changelog\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/credit-packs$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/credit-packs$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/credit-packs\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/credit-packs\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/exports\/[^/]+$/ },
   // Providers & Pricing
   { method: "GET", pattern: /^\/v1\/admin\/providers$/ },
   { method: "PUT", pattern: /^\/v1\/admin\/providers\/[^/]+\/circuit$/ },
@@ -468,16 +494,28 @@ export async function handleAdminRequest(
     req.method.toUpperCase() === "POST" &&
     /^\/v1\/admin\/tenants\/[^/]+\/break-glass$/.test(targetPath);
 
+  const isMediaUpload =
+    req.method.toUpperCase() === "POST" && targetPath === "/v1/admin/cms/media/upload";
+  const maxBodyBytes = isMediaUpload ? 3_145_728 : 262_144;
+  const maxBodyLabel = isMediaUpload ? "3 MiB" : "256 KiB";
   const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
   let body: string | undefined;
   if (hasBody) {
     const contentLength = Number(req.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > 262_144) {
-      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+      return adminErrorResponse(
+        "PAYLOAD_TOO_LARGE",
+        `Request body exceeds ${maxBodyLabel} limit`,
+        413,
+      );
     }
     body = await req.text();
-    if (new TextEncoder().encode(body).byteLength > 262_144) {
-      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    if (new TextEncoder().encode(body).byteLength > maxBodyBytes) {
+      return adminErrorResponse(
+        "PAYLOAD_TOO_LARGE",
+        `Request body exceeds ${maxBodyLabel} limit`,
+        413,
+      );
     }
   }
 

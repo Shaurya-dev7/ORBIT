@@ -1201,4 +1201,96 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
       );
     }
   });
+
+  it("31. allows Part 1B routes, blocks mutations in break-glass readonly, and enforces 3 MiB media upload limit", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // Allowlisted GETs succeed
+    for (const path of [
+      "/api/admin/coupons",
+      "/api/admin/cms/revisions",
+      "/api/admin/cms/media",
+      "/api/admin/status-incidents",
+      "/api/admin/changelog",
+      "/api/admin/credit-packs",
+      "/api/admin/exports/tenants",
+    ]) {
+      const res = await handleAdminRequest(
+        new Request(`https://admin.orbit.dev${path}`, {
+          headers: { authorization: `Bearer ${neonJwt}` },
+        }),
+        baseEnv(),
+        mockFetch,
+      );
+      expect(res.status, path).toBe(200);
+    }
+
+    // Break-glass read-only blocks Part 1B mutations
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/coupons", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Blocked in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ code: "TEST", kind: "fixed_credit" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/cms/publish", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Blocked in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/cms/media/upload", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Blocked in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ data_base64: "AAAA" }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(403);
+    }
+
+    // Media upload allows > 256 KiB (e.g. 400 KiB) up to 3 MiB, rejects > 3 MiB
+    const okUpload = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/cms/media/upload", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Large PNG upload",
+        },
+        body: JSON.stringify({ data_base64: "A".repeat(400_000) }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(okUpload.status).toBe(200);
+
+    const tooBigUpload = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/cms/media/upload", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Oversized upload",
+        },
+        body: "x".repeat(3_200_000),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(tooBigUpload.status).toBe(413);
+  });
 });

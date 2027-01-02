@@ -154,14 +154,19 @@ pub use goal::{
     GoalStatus,
 };
 pub use godmode_v2::{
-    compute_error_fingerprint, ip_matches_rule, is_rule_active, normalize_error_title,
-    normalize_route_pattern, redact_telemetry_json, redact_telemetry_text, validate_flag_key,
-    validate_ip_or_cidr, validate_notice_fields, validate_support_ticket_fields, ErrorGroupRecord,
-    ErrorSampleRecord, IpAccessRuleRecord, RateLimitEventRecord, SupportTicketRecord,
-    TenantFeatureFlagRecord, TenantNoticeRecord, TenantRateLimitOverrideRecord,
-    MAX_BULK_CANCEL_TASKS, MAX_ERROR_MESSAGE_BYTES, MAX_ERROR_SAMPLES_PER_GROUP,
-    MAX_ERROR_STACK_BYTES, MAX_NOTICE_MESSAGE_CHARS, MAX_NOTICE_TITLE_CHARS,
-    MAX_TICKET_DESCRIPTION_CHARS, MAX_TICKET_SUBJECT_CHARS,
+    compute_coupon_benefit_nano_usd, compute_error_fingerprint, csv_escape_cell,
+    detect_safe_image_mime, ip_matches_rule, is_rule_active, normalize_coupon_code,
+    normalize_error_title, normalize_route_pattern, redact_telemetry_json, redact_telemetry_text,
+    validate_cms_content, validate_coupon_spec, validate_flag_key, validate_hex_color,
+    validate_ip_or_cidr, validate_notice_fields, validate_safe_cms_url,
+    validate_support_ticket_fields, ChangelogEntryRecord, CouponRecord, CouponRedemptionRecord,
+    CreditPackRecord, ErrorGroupRecord, ErrorSampleRecord, IpAccessRuleRecord,
+    RateLimitEventRecord, SiteCmsRevisionRecord, SiteMediaAssetRecord, StatusIncidentRecord,
+    SupportTicketRecord, TenantFeatureFlagRecord, TenantNoticeRecord,
+    TenantRateLimitOverrideRecord, MAX_BULK_CANCEL_TASKS, MAX_CMS_CONTENT_BYTES,
+    MAX_CMS_EXTRA_COPY_KEYS, MAX_ERROR_MESSAGE_BYTES, MAX_ERROR_SAMPLES_PER_GROUP,
+    MAX_ERROR_STACK_BYTES, MAX_MEDIA_UPLOAD_BYTES, MAX_NOTICE_MESSAGE_CHARS,
+    MAX_NOTICE_TITLE_CHARS, MAX_TICKET_DESCRIPTION_CHARS, MAX_TICKET_SUBJECT_CHARS,
 };
 pub use handoff::{
     build_gateway_handoff_message, inject_handoff_preserving_prefix, parse_context_from_header,

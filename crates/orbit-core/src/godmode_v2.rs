@@ -20,6 +20,454 @@ pub const MAX_ERROR_SAMPLES_PER_GROUP: usize = 25;
 pub const MAX_BULK_CANCEL_TASKS: usize = 50;
 pub const MAX_NOTICE_TITLE_CHARS: usize = 160;
 pub const MAX_NOTICE_MESSAGE_CHARS: usize = 1_000;
+pub const MAX_CMS_CONTENT_BYTES: usize = 32 * 1024;
+pub const MAX_CMS_EXTRA_COPY_KEYS: usize = 40;
+pub const MAX_MEDIA_UPLOAD_BYTES: usize = 2 * 1024 * 1024; // 2 MiB decoded
+
+/// Normalizes and validates a promo/coupon code (`A-Z0-9_-`, 3..=40 chars).
+pub fn normalize_coupon_code(raw: &str) -> Result<String, CoreError> {
+    let code = raw.trim().to_ascii_uppercase();
+    let len = code.len();
+    if !(3..=40).contains(&len) {
+        return Err(CoreError::InvalidInput {
+            reason: "coupon code must be 3..=40 characters".to_string(),
+        });
+    }
+    if !code
+        .chars()
+        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "coupon code may only contain A-Z, 0-9, '_' or '-'".to_string(),
+        });
+    }
+    Ok(code)
+}
+
+/// Validates coupon parameters before persistence.
+#[allow(clippy::too_many_arguments)]
+pub fn validate_coupon_spec(
+    code: &str,
+    kind: &str,
+    credit_amount_nano_usd: i64,
+    bonus_bps: i32,
+    discount_bps: i32,
+    min_topup_nano_usd: i64,
+    max_redemptions: Option<i64>,
+    per_tenant_limit: i64,
+    starts_at: Option<OffsetDateTime>,
+    expires_at: Option<OffsetDateTime>,
+) -> Result<(String, String), CoreError> {
+    let norm_code = normalize_coupon_code(code)?;
+    let norm_kind = kind.trim().to_ascii_lowercase();
+    match norm_kind.as_str() {
+        "fixed_credit" => {
+            if credit_amount_nano_usd <= 0 {
+                return Err(CoreError::InvalidInput {
+                    reason: "fixed_credit coupon requires credit_amount_nano_usd > 0".to_string(),
+                });
+            }
+        }
+        "topup_bonus_bps" => {
+            if !(1..=10_000).contains(&bonus_bps) {
+                return Err(CoreError::InvalidInput {
+                    reason: "topup_bonus_bps coupon requires bonus_bps in 1..=10000".to_string(),
+                });
+            }
+        }
+        "checkout_discount_bps" => {
+            if !(1..=9_000).contains(&discount_bps) {
+                return Err(CoreError::InvalidInput {
+                    reason: "checkout_discount_bps coupon requires discount_bps in 1..=9000"
+                        .to_string(),
+                });
+            }
+        }
+        _ => {
+            return Err(CoreError::InvalidInput {
+                reason:
+                    "coupon kind must be fixed_credit, topup_bonus_bps, or checkout_discount_bps"
+                        .to_string(),
+            });
+        }
+    }
+    if min_topup_nano_usd < 0 {
+        return Err(CoreError::InvalidInput {
+            reason: "min_topup_nano_usd must be non-negative".to_string(),
+        });
+    }
+    if let Some(max_r) = max_redemptions {
+        if max_r < 1 {
+            return Err(CoreError::InvalidInput {
+                reason: "max_redemptions must be >= 1 when specified".to_string(),
+            });
+        }
+    }
+    if per_tenant_limit < 1 {
+        return Err(CoreError::InvalidInput {
+            reason: "per_tenant_limit must be >= 1".to_string(),
+        });
+    }
+    if let (Some(s), Some(e)) = (starts_at, expires_at) {
+        if e <= s {
+            return Err(CoreError::InvalidInput {
+                reason: "expires_at must be strictly after starts_at".to_string(),
+            });
+        }
+    }
+    Ok((norm_code, norm_kind))
+}
+
+/// Computes coupon benefit preview in `NanoUsd` without mutating state.
+#[must_use]
+pub fn compute_coupon_benefit_nano_usd(
+    coupon: &CouponRecord,
+    topup_amount_nano_usd: i64,
+) -> (i64, i64) {
+    match coupon.kind.as_str() {
+        "fixed_credit" => (coupon.credit_amount_nano_usd.max(0), 0),
+        "topup_bonus_bps" => {
+            let bonus = (topup_amount_nano_usd.max(0) as i128 * coupon.bonus_bps.max(0) as i128
+                / 10_000i128) as i64;
+            (bonus, 0)
+        }
+        "checkout_discount_bps" => {
+            let disc = (topup_amount_nano_usd.max(0) as i128 * coupon.discount_bps.max(0) as i128
+                / 10_000i128) as i64;
+            (0, disc)
+        }
+        _ => (0, 0),
+    }
+}
+
+/// Strictly validates CMS URLs: allows `https://...` or single-slash root-relative `/...`
+/// (and `http://127.0.0.1` / `http://localhost` only when `allow_loopback` is true).
+pub fn validate_safe_cms_url(raw: &str, allow_loopback: bool) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 2_048 {
+        return Err(CoreError::InvalidInput {
+            reason: "URL exceeds 2048 characters".to_string(),
+        });
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '\''))
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "URL contains unsafe characters".to_string(),
+        });
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("javascript:")
+        || lower.starts_with("data:")
+        || lower.starts_with("vbscript:")
+        || lower.starts_with("file:")
+        || trimmed.starts_with("//")
+    {
+        return Err(CoreError::InvalidInput {
+            reason: "unsafe URL scheme or protocol-relative URL rejected".to_string(),
+        });
+    }
+    if trimmed.starts_with('/') {
+        return Ok(trimmed.to_string());
+    }
+    if lower.starts_with("https://") {
+        return Ok(trimmed.to_string());
+    }
+    if allow_loopback
+        && (lower.starts_with("http://127.0.0.1") || lower.starts_with("http://localhost"))
+    {
+        return Ok(trimmed.to_string());
+    }
+    Err(CoreError::InvalidInput {
+        reason: "URL must start with https:// or single-slash root-relative /".to_string(),
+    })
+}
+
+/// Strictly validates `#RRGGBB` hex colors.
+pub fn validate_hex_color(raw: &str) -> Result<String, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 7
+        && trimmed.starts_with('#')
+        && trimmed[1..].chars().all(|c| c.is_ascii_hexdigit())
+    {
+        Ok(trimmed.to_ascii_lowercase())
+    } else {
+        Err(CoreError::InvalidInput {
+            reason: "theme_accent_hex must be a strict #RRGGBB hex color".to_string(),
+        })
+    }
+}
+
+/// Validates CMS content JSON: max 32 KiB, safe hex accent, safe URLs on all `*_url` and
+/// `image_overrides` entries, and max 40 `extra_copy` keys.
+pub fn validate_cms_content(
+    content: &serde_json::Value,
+    allow_loopback: bool,
+) -> Result<(), CoreError> {
+    let Some(obj) = content.as_object() else {
+        return Err(CoreError::InvalidInput {
+            reason: "CMS content must be a JSON object".to_string(),
+        });
+    };
+    let encoded = serde_json::to_vec(content).map_err(|e| CoreError::InvalidInput {
+        reason: format!("invalid CMS JSON: {e}"),
+    })?;
+    if encoded.len() > MAX_CMS_CONTENT_BYTES {
+        return Err(CoreError::InvalidInput {
+            reason: format!("CMS content exceeds {MAX_CMS_CONTENT_BYTES} bytes"),
+        });
+    }
+    if let Some(hex_val) = obj.get("theme_accent_hex") {
+        if let Some(s) = hex_val.as_str() {
+            if !s.trim().is_empty() {
+                validate_hex_color(s)?;
+            }
+        } else {
+            return Err(CoreError::InvalidInput {
+                reason: "theme_accent_hex must be a string".to_string(),
+            });
+        }
+    }
+    for (k, v) in obj {
+        if k.ends_with("_url") {
+            if let Some(s) = v.as_str() {
+                validate_safe_cms_url(s, allow_loopback)?;
+            }
+        }
+    }
+    if let Some(img_val) = obj.get("image_overrides") {
+        let Some(img_map) = img_val.as_object() else {
+            return Err(CoreError::InvalidInput {
+                reason: "image_overrides must be an object".to_string(),
+            });
+        };
+        if img_map.len() > MAX_CMS_EXTRA_COPY_KEYS {
+            return Err(CoreError::InvalidInput {
+                reason: "too many image_overrides entries".to_string(),
+            });
+        }
+        for (_, v) in img_map {
+            let Some(s) = v.as_str() else {
+                return Err(CoreError::InvalidInput {
+                    reason: "image_overrides values must be strings".to_string(),
+                });
+            };
+            validate_safe_cms_url(s, allow_loopback)?;
+        }
+    }
+    if let Some(extra_val) = obj.get("extra_copy") {
+        let Some(extra_map) = extra_val.as_object() else {
+            return Err(CoreError::InvalidInput {
+                reason: "extra_copy must be an object".to_string(),
+            });
+        };
+        if extra_map.len() > MAX_CMS_EXTRA_COPY_KEYS {
+            return Err(CoreError::InvalidInput {
+                reason: format!("extra_copy exceeds {MAX_CMS_EXTRA_COPY_KEYS} keys"),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Detects safe raster image MIME type strictly from real file magic bytes.
+/// Rejects SVG, HTML, executables, and arbitrary content to prevent stored XSS.
+#[must_use]
+pub fn detect_safe_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF] {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+/// RFC-4180 CSV cell escaping with spreadsheet formula-injection neutralization.
+#[must_use]
+pub fn csv_escape_cell(raw: &str) -> String {
+    let mut s = raw.to_string();
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        s.insert(0, '\'');
+    }
+    if s.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouponRecord {
+    pub coupon_id: String,
+    pub code: String,
+    pub description: String,
+    pub kind: String,
+    pub credit_amount_nano_usd: i64,
+    pub bonus_bps: i32,
+    pub discount_bps: i32,
+    pub min_topup_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_redemptions: Option<i64>,
+    pub redeemed_count: i64,
+    pub per_tenant_limit: i64,
+    pub first_time_only: bool,
+    pub allowed_tenant_ids: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub starts_at: Option<OffsetDateTime>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub expires_at: Option<OffsetDateTime>,
+    pub active: bool,
+    pub created_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouponRedemptionRecord {
+    pub redemption_id: String,
+    pub coupon_id: String,
+    pub code: String,
+    pub tenant_id: String,
+    pub kind: String,
+    pub credited_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_to_order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_entry_id: Option<String>,
+    pub redeemed_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub redeemed_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteCmsRevisionRecord {
+    pub revision_id: String,
+    pub version_seq: i64,
+    pub status: String,
+    pub content_json: serde_json::Value,
+    pub change_note: String,
+    pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_by: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub published_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteMediaAssetRecord {
+    pub media_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_key: Option<String>,
+    pub alt_text: String,
+    pub content_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
+    pub storage_key: String,
+    pub uploaded_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusIncidentRecord {
+    pub incident_id: String,
+    pub title: String,
+    pub message: String,
+    pub severity: String,
+    pub status: String,
+    pub is_maintenance: bool,
+    pub affected_components: Vec<String>,
+    pub updates: Vec<serde_json::Value>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub scheduled_start_at: Option<OffsetDateTime>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub scheduled_end_at: Option<OffsetDateTime>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub resolved_at: Option<OffsetDateTime>,
+    pub created_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangelogEntryRecord {
+    pub entry_id: String,
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_tag: Option<String>,
+    pub title: String,
+    pub category: String,
+    pub summary_md: String,
+    pub published: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
+    pub published_at: Option<OffsetDateTime>,
+    pub created_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditPackRecord {
+    pub pack_id: String,
+    pub currency: String,
+    pub label: String,
+    pub amount_minor: i64,
+    pub credit_value_nano_usd: i64,
+    pub bonus_bps: i32,
+    pub badge_text: String,
+    pub sort_order: i32,
+    pub active: bool,
+    pub updated_by: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
+}
 
 /// Scrubs secret tokens, Bearer headers, API keys, and sensitive values from telemetry text.
 /// Preserves safe debugging structure while guaranteeing raw credentials never persist.
@@ -719,5 +1167,82 @@ mod tests {
             "task 11111111-2222-3333-4444-555555555555 failed after 9 tries",
         );
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn coupon_validation_and_normalization() {
+        assert_eq!(
+            normalize_coupon_code("  pilot_2027-a ").unwrap(),
+            "PILOT_2027-A"
+        );
+        assert!(normalize_coupon_code("ab").is_err());
+        assert!(normalize_coupon_code("bad code!").is_err());
+        assert!(validate_coupon_spec(
+            "WELCOME5",
+            "fixed_credit",
+            5_000_000_000,
+            0,
+            0,
+            0,
+            Some(10),
+            1,
+            None,
+            None
+        )
+        .is_ok());
+        assert!(validate_coupon_spec(
+            "BADBONUS",
+            "topup_bonus_bps",
+            0,
+            15_000,
+            0,
+            0,
+            None,
+            1,
+            None,
+            None
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cms_url_and_hex_color_validation_blocks_xss() {
+        assert!(validate_safe_cms_url("https://orbitkernel.dev/hero.png", false).is_ok());
+        assert!(validate_safe_cms_url("/api/public/media/med_123", false).is_ok());
+        assert!(validate_safe_cms_url("javascript:alert(1)", false).is_err());
+        assert!(validate_safe_cms_url("data:image/svg+xml,<svg>", false).is_err());
+        assert!(validate_safe_cms_url("//evil.example/x.png", false).is_err());
+        assert!(validate_safe_cms_url("http://127.0.0.1:8080/x.png", false).is_err());
+        assert!(validate_safe_cms_url("http://127.0.0.1:8080/x.png", true).is_ok());
+        assert_eq!(validate_hex_color("#0A84FF").unwrap(), "#0a84ff");
+        assert!(validate_hex_color("red").is_err());
+    }
+
+    #[test]
+    fn image_magic_bytes_accepts_raster_and_rejects_svg() {
+        assert_eq!(
+            detect_safe_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0]),
+            Some("image/png")
+        );
+        assert_eq!(
+            detect_safe_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            detect_safe_image_mime(b"RIFF1234WEBP...."),
+            Some("image/webp")
+        );
+        assert_eq!(detect_safe_image_mime(b"GIF89a\x01\x00"), Some("image/gif"));
+        assert_eq!(detect_safe_image_mime(b"<svg onload=alert(1)>"), None);
+    }
+
+    #[test]
+    fn csv_escape_neutralizes_formula_injection() {
+        assert_eq!(csv_escape_cell("=SUM(A1)"), "'=SUM(A1)");
+        assert_eq!(csv_escape_cell("+cmd"), "'+cmd");
+        assert_eq!(
+            csv_escape_cell("hello, \"world\""),
+            "\"hello, \"\"world\"\"\""
+        );
     }
 }

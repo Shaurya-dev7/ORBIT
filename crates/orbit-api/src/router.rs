@@ -200,9 +200,16 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("DELETE", "/v1/tenant/team/members/{member_id}"),
         ("GET", "/v1/public/site-config"),
         ("GET", "/v1/public/status"),
+        ("GET", "/v1/public/cms"),
+        ("GET", "/v1/public/media/{media_id}"),
+        ("GET", "/v1/public/status-incidents"),
+        ("GET", "/v1/public/changelog"),
+        ("GET", "/v1/public/credit-packs"),
         ("POST", "/v1/public/enterprise-leads"),
         ("POST", "/v1/public/support-tickets"),
         ("POST", "/v1/public/client-errors"),
+        ("GET", "/v1/tenant/coupons/validate"),
+        ("POST", "/v1/tenant/coupons/redeem"),
         ("POST", "/v1/tenant/support-tickets"),
         ("GET", "/v1/tenant/support-tickets"),
         ("GET", "/v1/tenant/notices"),
@@ -276,6 +283,31 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/admin/notices"),
         ("PATCH", "/v1/admin/notices/{notice_id}"),
         ("POST", "/v1/admin/fleet/tasks/bulk-cancel"),
+        ("GET", "/v1/admin/coupons"),
+        ("POST", "/v1/admin/coupons"),
+        ("PATCH", "/v1/admin/coupons/{coupon_id}"),
+        ("DELETE", "/v1/admin/coupons/{coupon_id}"),
+        ("GET", "/v1/admin/coupons/{coupon_id}/redemptions"),
+        ("GET", "/v1/admin/cms/revisions"),
+        ("PUT", "/v1/admin/cms/draft"),
+        ("POST", "/v1/admin/cms/publish"),
+        ("POST", "/v1/admin/cms/revisions/{revision_id}/rollback"),
+        ("GET", "/v1/admin/cms/media"),
+        ("POST", "/v1/admin/cms/media/upload"),
+        ("DELETE", "/v1/admin/cms/media/{media_id}"),
+        ("GET", "/v1/admin/status-incidents"),
+        ("POST", "/v1/admin/status-incidents"),
+        ("PATCH", "/v1/admin/status-incidents/{incident_id}"),
+        ("DELETE", "/v1/admin/status-incidents/{incident_id}"),
+        ("GET", "/v1/admin/changelog"),
+        ("POST", "/v1/admin/changelog"),
+        ("PATCH", "/v1/admin/changelog/{entry_id}"),
+        ("DELETE", "/v1/admin/changelog/{entry_id}"),
+        ("GET", "/v1/admin/credit-packs"),
+        ("POST", "/v1/admin/credit-packs"),
+        ("PATCH", "/v1/admin/credit-packs/{pack_id}"),
+        ("DELETE", "/v1/admin/credit-packs/{pack_id}"),
+        ("GET", "/v1/admin/exports/{dataset}"),
         ("POST", "/v1/admin/webhooks/deliveries"),
         ("GET", "/v1/admin/webhooks/deliveries"),
         ("POST", "/v1/admin/webhooks/deliveries/{delivery_id}/replay"),
@@ -670,6 +702,28 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/public/site-config", get(handlers::public_site_config))
         .route("/v1/public/status", get(handlers::public_status))
+        .route("/v1/public/cms", get(handlers::public_get_cms))
+        .route(
+            "/v1/public/media/{media_id}",
+            get(handlers::public_get_media),
+        )
+        .route(
+            "/v1/public/status-incidents",
+            get(handlers::public_list_status_incidents),
+        )
+        .route("/v1/public/changelog", get(handlers::public_list_changelog))
+        .route(
+            "/v1/public/credit-packs",
+            get(handlers::public_list_credit_packs),
+        )
+        .route(
+            "/v1/tenant/coupons/validate",
+            get(handlers::tenant_validate_coupon),
+        )
+        .route(
+            "/v1/tenant/coupons/redeem",
+            post(handlers::tenant_redeem_coupon),
+        )
         .route(
             "/v1/public/enterprise-leads",
             post(handlers::public_submit_enterprise_lead),
@@ -867,6 +921,69 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/admin/fleet/tasks/bulk-cancel",
             post(handlers::admin_bulk_cancel_tasks),
+        )
+        .route(
+            "/v1/admin/coupons",
+            get(handlers::admin_list_coupons).post(handlers::admin_create_coupon),
+        )
+        .route(
+            "/v1/admin/coupons/{coupon_id}",
+            patch(handlers::admin_update_coupon).delete(handlers::admin_delete_coupon),
+        )
+        .route(
+            "/v1/admin/coupons/{coupon_id}/redemptions",
+            get(handlers::admin_list_coupon_redemptions),
+        )
+        .route(
+            "/v1/admin/cms/revisions",
+            get(handlers::admin_list_cms_revisions),
+        )
+        .route(
+            "/v1/admin/cms/draft",
+            axum::routing::put(handlers::admin_save_cms_draft),
+        )
+        .route("/v1/admin/cms/publish", post(handlers::admin_publish_cms))
+        .route(
+            "/v1/admin/cms/revisions/{revision_id}/rollback",
+            post(handlers::admin_rollback_cms),
+        )
+        .route("/v1/admin/cms/media", get(handlers::admin_list_media))
+        .route(
+            "/v1/admin/cms/media/upload",
+            post(handlers::admin_upload_media),
+        )
+        .route(
+            "/v1/admin/cms/media/{media_id}",
+            delete(handlers::admin_delete_media),
+        )
+        .route(
+            "/v1/admin/status-incidents",
+            get(handlers::admin_list_status_incidents).post(handlers::admin_create_status_incident),
+        )
+        .route(
+            "/v1/admin/status-incidents/{incident_id}",
+            patch(handlers::admin_update_status_incident)
+                .delete(handlers::admin_delete_status_incident),
+        )
+        .route(
+            "/v1/admin/changelog",
+            get(handlers::admin_list_changelog).post(handlers::admin_create_changelog),
+        )
+        .route(
+            "/v1/admin/changelog/{entry_id}",
+            patch(handlers::admin_update_changelog).delete(handlers::admin_delete_changelog),
+        )
+        .route(
+            "/v1/admin/credit-packs",
+            get(handlers::admin_list_credit_packs).post(handlers::admin_create_credit_pack),
+        )
+        .route(
+            "/v1/admin/credit-packs/{pack_id}",
+            patch(handlers::admin_update_credit_pack).delete(handlers::admin_delete_credit_pack),
+        )
+        .route(
+            "/v1/admin/exports/{dataset}",
+            get(handlers::admin_export_csv),
         )
         .route(
             "/v1/admin/webhooks/deliveries",
@@ -1177,6 +1294,11 @@ async fn auth_and_trace_middleware(
         || req.uri().path() == "/v1/openapi.json"
         || req.uri().path() == "/v1/public/site-config"
         || req.uri().path() == "/v1/public/status"
+        || req.uri().path() == "/v1/public/cms"
+        || req.uri().path().starts_with("/v1/public/media/")
+        || req.uri().path() == "/v1/public/status-incidents"
+        || req.uri().path() == "/v1/public/changelog"
+        || req.uri().path() == "/v1/public/credit-packs"
         || req.uri().path() == "/v1/public/enterprise-leads"
         || req.uri().path() == "/v1/public/support-tickets"
         || req.uri().path() == "/v1/public/client-errors"

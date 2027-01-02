@@ -60,6 +60,7 @@ mod coord;
 mod gatekeeper;
 mod goals;
 mod godmode_v2;
+mod growth_cms;
 mod planning;
 mod receipts;
 mod recovery;
@@ -4471,6 +4472,265 @@ impl StateStore for PostgresStore {
         now: OffsetDateTime,
     ) -> Result<crate::store::AdminAnomaliesSnapshot, StateError> {
         self.get_admin_anomalies_impl(window_hours, now).await
+    }
+
+    async fn list_coupons(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<orbit_core::CouponRecord>, u64), StateError> {
+        self.list_coupons_impl(limit, offset).await
+    }
+
+    async fn get_coupon_by_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
+        self.get_coupon_by_code_impl(code).await
+    }
+
+    async fn create_coupon(
+        &self,
+        coupon: &orbit_core::CouponRecord,
+    ) -> Result<orbit_core::CouponRecord, StateError> {
+        self.create_coupon_impl(coupon).await
+    }
+
+    async fn update_coupon(
+        &self,
+        coupon_id: &str,
+        description: Option<&str>,
+        active: Option<bool>,
+        max_redemptions: Option<i64>,
+        expires_at: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
+        self.update_coupon_impl(coupon_id, description, active, max_redemptions, expires_at, now)
+            .await
+    }
+
+    async fn delete_coupon(
+        &self,
+        coupon_id: &str,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
+        self.delete_coupon_impl(coupon_id).await
+    }
+
+    async fn list_coupon_redemptions(
+        &self,
+        coupon_id: Option<&str>,
+        tenant_id: Option<&str>,
+    ) -> Result<Vec<orbit_core::CouponRedemptionRecord>, StateError> {
+        self.list_coupon_redemptions_impl(coupon_id, tenant_id)
+            .await
+    }
+
+    async fn count_tenant_coupon_redemptions(
+        &self,
+        coupon_id: &str,
+        tenant_id: &str,
+    ) -> Result<i64, StateError> {
+        self.count_tenant_coupon_redemptions_impl(coupon_id, tenant_id)
+            .await
+    }
+
+    async fn redeem_fixed_credit_coupon_atomic(
+        &self,
+        code: &str,
+        tenant_id: &orbit_core::TenantId,
+        redeemed_by: &str,
+        now: OffsetDateTime,
+    ) -> Result<(orbit_core::CouponRedemptionRecord, i64), StateError> {
+        self.redeem_fixed_credit_coupon_atomic_impl(code, tenant_id, redeemed_by, now)
+            .await
+    }
+
+    async fn list_cms_revisions(
+        &self,
+    ) -> Result<Vec<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.list_cms_revisions_impl().await
+    }
+
+    async fn upsert_cms_draft(
+        &self,
+        content_json: &serde_json::Value,
+        change_note: &str,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::SiteCmsRevisionRecord, StateError> {
+        self.upsert_cms_draft_impl(content_json, change_note, actor, now)
+            .await
+    }
+
+    async fn publish_cms_draft(
+        &self,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.publish_cms_draft_impl(actor, now).await
+    }
+
+    async fn rollback_cms_revision(
+        &self,
+        revision_id: &str,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.rollback_cms_revision_impl(revision_id, actor, now)
+            .await
+    }
+
+    async fn get_published_cms(
+        &self,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.get_published_cms_impl().await
+    }
+
+    async fn create_media_asset(
+        &self,
+        asset: &orbit_core::SiteMediaAssetRecord,
+    ) -> Result<orbit_core::SiteMediaAssetRecord, StateError> {
+        self.create_media_asset_impl(asset).await
+    }
+
+    async fn list_media_assets(&self) -> Result<Vec<orbit_core::SiteMediaAssetRecord>, StateError> {
+        self.list_media_assets_impl().await
+    }
+
+    async fn get_media_asset(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<orbit_core::SiteMediaAssetRecord>, StateError> {
+        self.get_media_asset_impl(media_id).await
+    }
+
+    async fn delete_media_asset(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<orbit_core::SiteMediaAssetRecord>, StateError> {
+        self.delete_media_asset_impl(media_id).await
+    }
+
+    async fn list_status_incidents(
+        &self,
+        public_only: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::StatusIncidentRecord>, StateError> {
+        self.list_status_incidents_impl(public_only, now).await
+    }
+
+    async fn create_status_incident(
+        &self,
+        inc: &orbit_core::StatusIncidentRecord,
+    ) -> Result<orbit_core::StatusIncidentRecord, StateError> {
+        self.create_status_incident_impl(inc).await
+    }
+
+    async fn update_status_incident(
+        &self,
+        incident_id: &str,
+        status: Option<&str>,
+        severity: Option<&str>,
+        update_message: Option<&str>,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::StatusIncidentRecord>, StateError> {
+        self.update_status_incident_impl(incident_id, status, severity, update_message, actor, now)
+            .await
+    }
+
+    async fn delete_status_incident(
+        &self,
+        incident_id: &str,
+    ) -> Result<Option<orbit_core::StatusIncidentRecord>, StateError> {
+        self.delete_status_incident_impl(incident_id).await
+    }
+
+    async fn list_changelog_entries(
+        &self,
+        published_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<orbit_core::ChangelogEntryRecord>, u64), StateError> {
+        self.list_changelog_entries_impl(published_only, limit, offset)
+            .await
+    }
+
+    async fn create_changelog_entry(
+        &self,
+        entry: &orbit_core::ChangelogEntryRecord,
+    ) -> Result<orbit_core::ChangelogEntryRecord, StateError> {
+        self.create_changelog_entry_impl(entry).await
+    }
+
+    async fn update_changelog_entry(
+        &self,
+        entry_id: &str,
+        title: Option<&str>,
+        summary_md: Option<&str>,
+        category: Option<&str>,
+        published: Option<bool>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ChangelogEntryRecord>, StateError> {
+        self.update_changelog_entry_impl(entry_id, title, summary_md, category, published, now)
+            .await
+    }
+
+    async fn delete_changelog_entry(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<orbit_core::ChangelogEntryRecord>, StateError> {
+        self.delete_changelog_entry_impl(entry_id).await
+    }
+
+    async fn list_credit_packs(
+        &self,
+        active_only: bool,
+    ) -> Result<Vec<orbit_core::CreditPackRecord>, StateError> {
+        self.list_credit_packs_impl(active_only).await
+    }
+
+    async fn create_credit_pack(
+        &self,
+        pack: &orbit_core::CreditPackRecord,
+    ) -> Result<orbit_core::CreditPackRecord, StateError> {
+        self.create_credit_pack_impl(pack).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update_credit_pack(
+        &self,
+        pack_id: &str,
+        label: Option<&str>,
+        amount_minor: Option<i64>,
+        credit_value_nano_usd: Option<i64>,
+        bonus_bps: Option<i32>,
+        badge_text: Option<&str>,
+        sort_order: Option<i32>,
+        active: Option<bool>,
+        updated_by: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::CreditPackRecord>, StateError> {
+        self.update_credit_pack_impl(
+            pack_id,
+            label,
+            amount_minor,
+            credit_value_nano_usd,
+            bonus_bps,
+            badge_text,
+            sort_order,
+            active,
+            updated_by,
+            now,
+        )
+        .await
+    }
+
+    async fn delete_credit_pack(
+        &self,
+        pack_id: &str,
+    ) -> Result<Option<orbit_core::CreditPackRecord>, StateError> {
+        self.delete_credit_pack_impl(pack_id).await
     }
 }
 

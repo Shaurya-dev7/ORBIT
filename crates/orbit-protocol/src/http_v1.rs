@@ -5545,3 +5545,421 @@ pub struct AdminBulkCancelTasksResponse {
     pub skipped: Vec<String>,
     pub not_found: Vec<String>,
 }
+
+// ---------------------------------------------------------------------------
+// God-Mode v2 Part 1B DTOs (Coupons, Live CMS, Media, Status Incidents,
+// Changelog, Credit Packs)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouponDto {
+    pub coupon_id: String,
+    pub code: String,
+    pub description: String,
+    pub kind: String,
+    pub credit_amount_nano_usd: i64,
+    pub bonus_bps: i32,
+    pub discount_bps: i32,
+    pub min_topup_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_redemptions: Option<i64>,
+    pub redeemed_count: i64,
+    pub per_tenant_limit: i64,
+    pub first_time_only: bool,
+    #[serde(default)]
+    pub allowed_tenant_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    pub active: bool,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouponRedemptionDto {
+    pub redemption_id: String,
+    pub coupon_id: String,
+    pub code: String,
+    pub tenant_id: String,
+    pub kind: String,
+    pub credited_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_to_order_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger_entry_id: Option<String>,
+    pub redeemed_by: String,
+    pub redeemed_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminCouponsQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCouponsListResponse {
+    pub coupons: Vec<CouponDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCouponRequest {
+    pub code: String,
+    #[serde(default)]
+    pub description: String,
+    pub kind: String,
+    #[serde(default)]
+    pub credit_amount_nano_usd: i64,
+    #[serde(default)]
+    pub bonus_bps: i32,
+    #[serde(default)]
+    pub discount_bps: i32,
+    #[serde(default)]
+    pub min_topup_nano_usd: i64,
+    #[serde(default)]
+    pub max_redemptions: Option<i64>,
+    #[serde(default = "default_per_tenant_limit")]
+    pub per_tenant_limit: i64,
+    #[serde(default)]
+    pub first_time_only: bool,
+    #[serde(default)]
+    pub allowed_tenant_ids: Vec<String>,
+    #[serde(default)]
+    pub starts_at: Option<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    #[serde(default = "default_true_flag")]
+    pub active: bool,
+}
+
+const fn default_per_tenant_limit() -> i64 {
+    1
+}
+const fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateCouponRequest {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub active: Option<bool>,
+    #[serde(default)]
+    pub max_redemptions: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CouponRedemptionsListResponse {
+    pub redemptions: Vec<CouponRedemptionDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ValidateCouponQuery {
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub amount_nano_usd: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidateCouponResponse {
+    pub valid: bool,
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub bonus_credit_nano_usd: i64,
+    #[serde(default)]
+    pub discount_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RedeemCouponRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedeemCouponResponse {
+    pub redeemed: bool,
+    pub redemption: CouponRedemptionDto,
+    pub new_balance_nano_usd: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteCmsRevisionDto {
+    pub revision_id: String,
+    pub version_seq: i64,
+    pub status: String,
+    #[serde(default)]
+    pub content_json: serde_json::Value,
+    pub change_note: String,
+    pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_by: Option<String>,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCmsRevisionsResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<SiteCmsRevisionDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<SiteCmsRevisionDto>,
+    pub history: Vec<SiteCmsRevisionDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveCmsDraftRequest {
+    pub content_json: serde_json::Value,
+    #[serde(default)]
+    pub change_note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicCmsResponse {
+    pub version_seq: i64,
+    #[serde(default)]
+    pub content_json: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiteMediaAssetDto {
+    pub media_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot_key: Option<String>,
+    pub alt_text: String,
+    pub content_type: String,
+    pub byte_size: i64,
+    pub sha256: String,
+    pub url: String,
+    pub uploaded_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSiteMediaAssetsResponse {
+    pub assets: Vec<SiteMediaAssetDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadSiteMediaRequest {
+    #[serde(default)]
+    pub filename_hint: Option<String>,
+    #[serde(default)]
+    pub slot_key: Option<String>,
+    #[serde(default)]
+    pub alt_text: String,
+    pub data_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteSiteMediaResponse {
+    pub media_id: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusIncidentDto {
+    pub incident_id: String,
+    pub title: String,
+    pub message: String,
+    pub severity: String,
+    pub status: String,
+    pub is_maintenance: bool,
+    #[serde(default)]
+    pub affected_components: Vec<String>,
+    #[serde(default)]
+    pub updates: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_start_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_end_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListStatusIncidentsResponse {
+    pub incidents: Vec<StatusIncidentDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateStatusIncidentRequest {
+    pub title: String,
+    pub message: String,
+    #[serde(default = "default_incident_severity")]
+    pub severity: String,
+    #[serde(default = "default_incident_status")]
+    pub status: String,
+    #[serde(default)]
+    pub is_maintenance: bool,
+    #[serde(default)]
+    pub affected_components: Vec<String>,
+    #[serde(default)]
+    pub scheduled_start_at: Option<String>,
+    #[serde(default)]
+    pub scheduled_end_at: Option<String>,
+}
+
+fn default_incident_severity() -> String {
+    "minor".to_string()
+}
+fn default_incident_status() -> String {
+    "investigating".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateStatusIncidentRequest {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub update_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangelogEntryDto {
+    pub entry_id: String,
+    pub slug: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_tag: Option<String>,
+    pub title: String,
+    pub category: String,
+    pub summary_md: String,
+    pub published: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListChangelogResponse {
+    pub entries: Vec<ChangelogEntryDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PublicChangelogQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateChangelogEntryRequest {
+    pub slug: String,
+    #[serde(default)]
+    pub version_tag: Option<String>,
+    pub title: String,
+    #[serde(default = "default_changelog_cat")]
+    pub category: String,
+    pub summary_md: String,
+    #[serde(default)]
+    pub published: bool,
+}
+
+fn default_changelog_cat() -> String {
+    "feature".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateChangelogEntryRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary_md: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub published: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditPackDto {
+    pub pack_id: String,
+    pub currency: String,
+    pub label: String,
+    pub amount_minor: i64,
+    pub credit_value_nano_usd: i64,
+    pub bonus_bps: i32,
+    pub badge_text: String,
+    pub sort_order: i32,
+    pub active: bool,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListCreditPacksResponse {
+    pub packs: Vec<CreditPackDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCreditPackRequest {
+    pub currency: String,
+    pub label: String,
+    pub amount_minor: i64,
+    pub credit_value_nano_usd: i64,
+    #[serde(default)]
+    pub bonus_bps: i32,
+    #[serde(default)]
+    pub badge_text: String,
+    #[serde(default)]
+    pub sort_order: i32,
+    #[serde(default = "default_true_flag")]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateCreditPackRequest {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub amount_minor: Option<i64>,
+    #[serde(default)]
+    pub credit_value_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub bonus_bps: Option<i32>,
+    #[serde(default)]
+    pub badge_text: Option<String>,
+    #[serde(default)]
+    pub sort_order: Option<i32>,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminExportQuery {
+    #[serde(default)]
+    pub cohort: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}

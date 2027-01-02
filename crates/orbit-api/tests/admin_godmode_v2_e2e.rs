@@ -743,3 +743,383 @@ async fn godmode_v2_rate_limit_capture_reset_boost_and_ip_rules() {
     .await;
     assert_eq!(st, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn godmode_v2_part1b_coupons_cms_media_status_changelog_packs_and_csv() {
+    let h = setup(ApiRateLimitConfig {
+        requests_per_sec: 50,
+        burst: 100,
+        auth_fail_max_per_min: 30,
+    })
+    .await;
+
+    // 1. Coupons: fixed_credit CRUD, validate, atomic redeem, per-tenant limit, topup_bonus_bps
+    let (st, cpn) = send(
+        Method::POST,
+        &format!("{}/v1/admin/coupons", h.base_url),
+        Some(&h.admin_key),
+        Some("Launch promo coupon"),
+        Some(json!({
+            "code": "launch50",
+            "description": "$5 launch credit",
+            "kind": "fixed_credit",
+            "credit_amount_nano_usd": 5_000_000_000i64,
+            "max_redemptions": 1,
+            "per_tenant_limit": 1,
+            "active": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "cpn={cpn}");
+    assert_eq!(cpn["code"], "LAUNCH50");
+    let cpn_id = cpn["coupon_id"].as_str().expect("coupon_id").to_string();
+
+    let (st, val_ok) = send(
+        Method::GET,
+        &format!("{}/v1/tenant/coupons/validate?code=launch50", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "val_ok={val_ok}");
+    assert_eq!(val_ok["valid"], true);
+    assert_eq!(
+        val_ok["bonus_credit_nano_usd"].as_i64(),
+        Some(5_000_000_000)
+    );
+
+    let (st, red) = send(
+        Method::POST,
+        &format!("{}/v1/tenant/coupons/redeem", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        Some(json!({ "code": "LAUNCH50" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "red={red}");
+    assert_eq!(red["redeemed"], true);
+    assert_eq!(red["new_balance_nano_usd"].as_i64(), Some(5_000_000_000));
+
+    // Second redemption by same tenant fails (per_tenant_limit / max_redemptions)
+    let (st, red2) = send(
+        Method::POST,
+        &format!("{}/v1/tenant/coupons/redeem", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        Some(json!({ "code": "LAUNCH50" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "red2={red2}");
+
+    let (st, reds) = send(
+        Method::GET,
+        &format!("{}/v1/admin/coupons/{cpn_id}/redemptions", h.base_url),
+        Some(&h.admin_key),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(reds["redemptions"].as_array().map(|a| a.len()), Some(1));
+
+    // topup_bonus_bps validation
+    let (st, bonus_cpn) = send(
+        Method::POST,
+        &format!("{}/v1/admin/coupons", h.base_url),
+        Some(&h.admin_key),
+        Some("Bonus topup coupon"),
+        Some(json!({
+            "code": "BONUS20",
+            "kind": "topup_bonus_bps",
+            "bonus_bps": 2000,
+            "min_topup_nano_usd": 1_000_000_000i64
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "bonus_cpn={bonus_cpn}");
+    let (st, bv) = send(
+        Method::GET,
+        &format!(
+            "{}/v1/tenant/coupons/validate?code=BONUS20&amount_nano_usd=10000000000",
+            h.base_url
+        ),
+        Some(&h.tenant_a_key),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bv={bv}");
+    assert_eq!(bv["valid"], true);
+    assert_eq!(bv["bonus_credit_nano_usd"].as_i64(), Some(2_000_000_000));
+
+    // 2. Live CMS: XSS javascript: rejection, draft -> publish -> v2 -> rollback to v1
+    let (st, bad_cms) = send(
+        Method::PUT,
+        &format!("{}/v1/admin/cms/draft", h.base_url),
+        Some(&h.admin_key),
+        Some("Bad XSS URL"),
+        Some(json!({
+            "content_json": { "cta_url": "javascript:alert(1)" },
+            "change_note": "xss test"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "bad_cms={bad_cms}");
+
+    let (st, d1) = send(
+        Method::PUT,
+        &format!("{}/v1/admin/cms/draft", h.base_url),
+        Some(&h.admin_key),
+        Some("Initial hero copy"),
+        Some(json!({
+            "content_json": {
+                "hero_title": "ORBIT v1",
+                "theme_accent_hex": "#7C5CFF",
+                "cta_url": "https://orbitkernel.dev/docs"
+            },
+            "change_note": "v1 hero"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "d1={d1}");
+
+    let (st, p1) = send(
+        Method::POST,
+        &format!("{}/v1/admin/cms/publish", h.base_url),
+        Some(&h.admin_key),
+        Some("Publish v1"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "p1={p1}");
+    let p1_rev = p1["revision_id"].as_str().expect("p1_rev").to_string();
+
+    let (st, _) = send(
+        Method::PUT,
+        &format!("{}/v1/admin/cms/draft", h.base_url),
+        Some(&h.admin_key),
+        Some("Update hero to v2"),
+        Some(json!({
+            "content_json": { "hero_title": "ORBIT v2" },
+            "change_note": "v2 hero"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, p2) = send(
+        Method::POST,
+        &format!("{}/v1/admin/cms/publish", h.base_url),
+        Some(&h.admin_key),
+        Some("Publish v2"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(p2["content_json"]["hero_title"], "ORBIT v2");
+
+    // Rollback to v1 (append-only new version_seq!)
+    let (st, rb) = send(
+        Method::POST,
+        &format!("{}/v1/admin/cms/revisions/{p1_rev}/rollback", h.base_url),
+        Some(&h.admin_key),
+        Some("Rollback to v1"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rb={rb}");
+    assert_eq!(rb["content_json"]["hero_title"], "ORBIT v1");
+    assert!(rb["version_seq"].as_i64().unwrap_or(0) > p2["version_seq"].as_i64().unwrap_or(0));
+
+    let (st, pub_cms) = send(
+        Method::GET,
+        &format!("{}/v1/public/cms", h.base_url),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pub_cms["content_json"]["hero_title"], "ORBIT v1");
+
+    // 3. Media Upload: real 1x1 PNG accepted & served with nosniff; fake SVG rejected
+    let svg_b64 = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        b"<svg onload=alert(1)></svg>",
+    );
+    let (st, bad_med) = send(
+        Method::POST,
+        &format!("{}/v1/admin/cms/media/upload", h.base_url),
+        Some(&h.admin_key),
+        Some("Reject SVG"),
+        Some(json!({ "filename_hint": "evil.png", "data_base64": svg_b64 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "bad_med={bad_med}");
+
+    let png_bytes: [u8; 24] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+    ];
+    let png_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, png_bytes);
+    let (st, med) = send(
+        Method::POST,
+        &format!("{}/v1/admin/cms/media/upload", h.base_url),
+        Some(&h.admin_key),
+        Some("Upload 1x1 PNG"),
+        Some(json!({
+            "slot_key": "hero_logo",
+            "alt_text": "ORBIT Logo",
+            "data_base64": png_b64
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "med={med}");
+    let media_id = med["media_id"].as_str().expect("media_id").to_string();
+
+    let raw_client = reqwest::Client::new();
+    let media_resp = raw_client
+        .get(format!("{}/v1/public/media/{media_id}", h.base_url))
+        .send()
+        .await
+        .expect("get media");
+    assert_eq!(media_resp.status(), StatusCode::OK);
+    assert_eq!(
+        media_resp
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        media_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(
+        media_resp.bytes().await.expect("bytes").as_ref(),
+        &png_bytes[..]
+    );
+
+    // 4. Status Incidents, Changelog & Credit Packs
+    let (st, inc) = send(
+        Method::POST,
+        &format!("{}/v1/admin/status-incidents", h.base_url),
+        Some(&h.admin_key),
+        Some("Post maintenance notice"),
+        Some(json!({
+            "title": "Planned DB Upgrade",
+            "message": "Short maintenance window",
+            "severity": "info",
+            "status": "scheduled",
+            "is_maintenance": true,
+            "affected_components": ["api"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "inc={inc}");
+    let (st, pub_inc) = send(
+        Method::GET,
+        &format!("{}/v1/public/status-incidents", h.base_url),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pub_inc["incidents"].as_array().map(|a| a.len()), Some(1));
+
+    let (st, _) = send(
+        Method::POST,
+        &format!("{}/v1/admin/changelog", h.base_url),
+        Some(&h.admin_key),
+        Some("Publish v1.2 note"),
+        Some(json!({
+            "slug": "v1-2-launch",
+            "version_tag": "v1.2.0",
+            "title": "Live CMS & Coupons",
+            "category": "feature",
+            "summary_md": "Shipped live CMS and promo coupons.",
+            "published": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, pub_chg) = send(
+        Method::GET,
+        &format!("{}/v1/public/changelog", h.base_url),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pub_chg["entries"].as_array().map(|a| a.len()), Some(1));
+
+    let (st, _) = send(
+        Method::POST,
+        &format!("{}/v1/admin/credit-packs", h.base_url),
+        Some(&h.admin_key),
+        Some("Create starter USD pack"),
+        Some(json!({
+            "currency": "USD",
+            "label": "$25 Starter",
+            "amount_minor": 2500,
+            "credit_value_nano_usd": 25_000_000_000i64,
+            "bonus_bps": 1000,
+            "badge_text": "+10% bonus",
+            "sort_order": 1,
+            "active": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, pub_packs) = send(
+        Method::GET,
+        &format!("{}/v1/public/credit-packs", h.base_url),
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pub_packs["packs"].as_array().map(|a| a.len()), Some(1));
+
+    // 5. CSV Export with formula-injection neutralization
+    let (st, _) = send(
+        Method::POST,
+        &format!("{}/v1/public/support-tickets", h.base_url),
+        None,
+        None,
+        Some(json!({
+            "user_email": "csv@example.com",
+            "category": "bug",
+            "severity": "normal",
+            "subject": "=HYPERLINK(\"http://evil\",\"click\")",
+            "description": "formula injection test"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let csv_resp = raw_client
+        .get(format!("{}/v1/admin/exports/support_tickets", h.base_url))
+        .bearer_auth(&h.admin_key)
+        .send()
+        .await
+        .expect("csv export");
+    assert_eq!(csv_resp.status(), StatusCode::OK);
+    assert_eq!(
+        csv_resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/csv; charset=utf-8")
+    );
+    let csv_text = csv_resp.text().await.expect("csv text");
+    assert!(
+        csv_text.contains("'=HYPERLINK"),
+        "CSV formula must be neutralized: {csv_text}"
+    );
+}
