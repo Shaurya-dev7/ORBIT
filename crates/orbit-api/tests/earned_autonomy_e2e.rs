@@ -505,9 +505,17 @@ async fn test_4_policy_guarded_schedule_and_audit_probe() {
             .as_str()
             .expect("HIGH-5: schedule must return real task_id");
         let tid = TaskId::from_uuid(Uuid::parse_str(tid_str).unwrap());
-        assert!(
-            h.store.get_task(tid).await.unwrap().is_some(),
-            "HIGH-5: dispatched task {tid} must exist in store"
+        let stored_task = h
+            .store
+            .get_task(tid)
+            .await
+            .unwrap()
+            .expect("HIGH-5: dispatched task must exist in store");
+        // CodeRabbit #29: scheduled task MUST be admitted to Queued (not stuck in Created)
+        assert_eq!(stored_task.record.state, orbit_core::TaskState::Queued);
+        assert_eq!(
+            h.store.get_task_tenant(tid).await.unwrap().as_ref(),
+            Some(&h.tenant)
         );
         if tr["audit_probe"] == true {
             probes += 1;
@@ -561,4 +569,82 @@ async fn test_4_policy_guarded_schedule_and_audit_probe() {
     assert_eq!(st_blk, StatusCode::FORBIDDEN);
     assert_eq!(blk["dispatched"], false);
     assert_eq!(blk["blocked_code"], "WORKER_CARD_REVOKED");
+}
+
+#[tokio::test]
+async fn test_5_stale_promotion_blocked_cross_risk_isolation_and_quarantine_preserved() {
+    let h = setup().await;
+    let (card_id, _card_digest, task_id, wf_id) =
+        register_card_and_task(&h, "ea-audit-guards").await;
+    let auth = format!("Bearer {}", h.key_op);
+
+    // CodeRabbit #15: open a pending promotion, then quarantine card -> approving stale request MUST fail
+    let (st_req, req_body) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/worker-cards/{card_id}/promotions"),
+        &[("authorization", &auth)],
+        Some(json!({ "action_risk_class": "reversible_narrow", "target_tier": "assisted" })),
+    )
+    .await;
+    assert_eq!(st_req, StatusCode::CREATED);
+    let req_id = req_body["request_id"].as_str().unwrap();
+
+    let (st_q, q_body) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/worker-cards/{card_id}/evaluate-drift"),
+        &[("authorization", &auth)],
+        Some(json!({
+            "action_risk_class": "reversible_narrow",
+            "inject_security_fault_reason": "tamper event"
+        })),
+    )
+    .await;
+    assert_eq!(st_q, StatusCode::OK);
+    assert_eq!(q_body["new_trust_tier"], "quarantined");
+
+    let (st_stale, _) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/autonomy/promotions/{req_id}/decide"),
+        &[("authorization", &auth)],
+        Some(json!({ "approve": true, "note": "stale approve" })),
+    )
+    .await;
+    assert_eq!(
+        st_stale,
+        StatusCode::FORBIDDEN,
+        "stale promotion after quarantine MUST fail"
+    );
+
+    // CodeRabbit #26: subsequent drift evaluation with ordinary failure MUST preserve Quarantined
+    let (st_q2, q2_body) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/worker-cards/{card_id}/evaluate-drift"),
+        &[("authorization", &auth)],
+        Some(json!({ "action_risk_class": "reversible_narrow" })),
+    )
+    .await;
+    assert_eq!(st_q2, StatusCode::OK);
+    assert_eq!(q2_body["new_trust_tier"], "quarantined");
+
+    // CodeRabbit #25: 30 LocalWorkspace/ReversibleNarrow outcomes MUST NOT qualify IrreversibleNarrow
+    mint_clean_receipts(&h, task_id, wf_id, 30).await;
+    let (st_xr, err_xr) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/worker-cards/{card_id}/promotions"),
+        &[("authorization", &auth)],
+        Some(json!({
+            "action_risk_class": "irreversible_narrow",
+            "target_tier": "assisted",
+            "statistical_governance_enabled": true,
+            "min_baseline_evidence_count": 30
+        })),
+    )
+    .await;
+    assert_eq!(st_xr, StatusCode::CONFLICT, "expected 409: {err_xr}");
+    assert_eq!(err_xr["code"], "AUTONOMY_BASELINE_INSUFFICIENT");
 }

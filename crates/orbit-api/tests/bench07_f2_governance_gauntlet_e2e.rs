@@ -275,7 +275,7 @@ async fn sign_and_save_receipt(
             project_id: None,
             workflow_id: Some(WorkflowId::from_uuid(wf_id)),
             task_id,
-            attempt_epoch: AttemptEpoch::new(0),
+            attempt_epoch: AttemptEpoch::new(1),
             worker_id: "worker-bench07".to_string(),
             worker_pool_id: None,
             worker_attestation_sha256: ContentDigest::new(sha256_hex(b"bench07-att")).unwrap(),
@@ -518,7 +518,7 @@ async fn bench07_f2_governance_gauntlet_all_four_scenarios() {
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "openai/gpt-5",
             "verdict": "pass"

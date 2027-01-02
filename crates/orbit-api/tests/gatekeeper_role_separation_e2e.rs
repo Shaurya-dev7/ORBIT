@@ -304,7 +304,7 @@ async fn create_card_and_task(
             project_id: None,
             workflow_id: Some(WorkflowId::from_uuid(wf_id)),
             task_id,
-            attempt_epoch: AttemptEpoch::new(0),
+            attempt_epoch: AttemptEpoch::new(1),
             worker_id: "worker-1".to_string(),
             worker_pool_id: Some("pool-1".to_string()),
             worker_attestation_sha256: ContentDigest::new(sha256_hex(b"att")).unwrap(),
@@ -354,7 +354,7 @@ async fn test_1_anti_self_attestation_and_cross_family_enforcement() {
             ("x-orbit-task-token", "orb_wt_fakeworker123456"),
         ],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "openai",
             "verdict": "pass"
@@ -371,7 +371,7 @@ async fn test_1_anti_self_attestation_and_cross_family_enforcement() {
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "claude-opus-4",
             "verdict": "pass"
@@ -388,7 +388,7 @@ async fn test_1_anti_self_attestation_and_cross_family_enforcement() {
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "openai/gpt-5",
             "verdict": "pass"
@@ -446,7 +446,7 @@ async fn test_2_and_3_zero_llm_gatekeeper_and_one_shot_scope_bound_token() {
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "openai/gpt-5",
             "verdict": "pass"
@@ -574,7 +574,7 @@ async fn test_4_irreversible_wide_requires_non_worker_human_approval() {
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "deterministic_only",
             "verdict": "pass",
@@ -656,7 +656,7 @@ async fn test_5_audit_hardening_deterministic_only_cross_task_receipt_and_revoke
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "bedrock/anthropic.claude-3",
             "verdict": "pass"
@@ -673,7 +673,7 @@ async fn test_5_audit_hardening_deterministic_only_cross_task_receipt_and_revoke
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "deterministic_only",
             "verdict": "pass",
@@ -690,7 +690,7 @@ async fn test_5_audit_hardening_deterministic_only_cross_task_receipt_and_revoke
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
         &[("authorization", &auth)],
         Some(json!({
-            "attempt_epoch": 0,
+            "attempt_epoch": 1,
             "receipt_id": receipt_id,
             "verifier_model_family": "openai/gpt-5",
             "verdict": "pass"

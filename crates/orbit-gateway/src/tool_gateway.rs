@@ -637,6 +637,30 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                                         | orbit_core::ActionRiskClass::IrreversibleWide
                                 )
                             ) {
+                                // CodeRabbit #43: Reject revoked or quarantined cards BEFORE redeeming a pre-issued token.
+                                if card.status != orbit_core::WorkerCardStatus::Active {
+                                    return Err(GatewayError::Core(CoreError::WorkerCardRevoked {
+                                        card_id: card.card_id.to_string(),
+                                        reason: card.revocation_reason.unwrap_or_else(|| {
+                                            "worker card is revoked".to_string()
+                                        }),
+                                    }));
+                                }
+                                let risk_val = risk.expect("matched irreversible risk");
+                                let trust_tier = card
+                                    .trust_states
+                                    .get(&risk_val)
+                                    .copied()
+                                    .unwrap_or(orbit_core::TrustTier::Manual);
+                                if trust_tier == orbit_core::TrustTier::Quarantined {
+                                    return Err(GatewayError::Core(CoreError::GatekeeperDenied {
+                                        reason: format!(
+                                            "worker card '{}' risk '{}' is quarantined",
+                                            card.slug,
+                                            risk_val.as_str()
+                                        ),
+                                    }));
+                                }
                                 let raw_tok = input
                                     .req
                                     .release_token

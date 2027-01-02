@@ -194,3 +194,20 @@ fn a2a_agent_card_exports_digest_without_secrets() {
     assert!(!serialized.contains("api_key"));
     assert!(!serialized.contains("secret"));
 }
+
+#[test]
+fn action_risk_map_cannot_downgrade_pinned_tool_risk() {
+    let mut m = sample_manifest();
+    m.pinned_mcp_tools.push(orbit_core::PinnedMcpTool {
+        tool_id: "deploy.prod".to_string(),
+        schema_sha256: ContentDigest::new("d".repeat(64)).unwrap(),
+        action_risk_class: ActionRiskClass::IrreversibleWide,
+    });
+    m.action_risk_map
+        .insert("deploy.prod".to_string(), ActionRiskClass::ReadOnly);
+    let compiled = compile_worker_card(&m).unwrap();
+    assert_eq!(
+        compiled.action_risk_classes.get("deploy.prod"),
+        Some(&ActionRiskClass::IrreversibleWide)
+    );
+}

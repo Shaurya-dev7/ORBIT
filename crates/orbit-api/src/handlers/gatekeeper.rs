@@ -131,6 +131,8 @@ pub async fn record_verifier_attestation(
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let task_id = parse_task_id_param(&raw_task_id, rid)?;
+    // CodeRabbit #32: Enforce BOTH tenant and project scope via shared require_task_access.
+    require_task_access(&state, &principal, task_id, AuthAction::SubmitTask, rid).await?;
 
     let task = state
         .store
@@ -140,18 +142,12 @@ pub async fn record_verifier_attestation(
         .ok_or_else(|| {
             ApiError::from_state(StateError::NotFound(format!("task {task_id}")), rid)
         })?;
-    let task_tenant = state
-        .store
-        .get_task_tenant(task_id)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
-    if task_tenant.as_ref() != Some(&principal.tenant_id) {
+    // CodeRabbit #31 (INV-02): Fence attestation writes against stale task epoch.
+    if req.attempt_epoch < task.record.attempt_epoch {
         return Err(ApiError::from_state(
-            StateError::Core(CoreError::TenantAccessDenied {
-                principal_tenant: principal.tenant_id.to_string(),
-                target_tenant: task_tenant
-                    .map(|t| t.to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
+            StateError::Core(CoreError::StaleEpoch {
+                expected: task.record.attempt_epoch,
+                presented: req.attempt_epoch,
             }),
             rid,
         ));
@@ -224,7 +220,26 @@ pub async fn record_verifier_attestation(
     }
 
     let fallback_digest = ContentDigest::new(sha256_hex(b"empty")).expect("sha256");
-    let decoded_payload = decode_receipt_payload_unverified(&receipt.envelope).ok();
+    let decoded_payload = decode_receipt_payload_unverified(&receipt.envelope).map_err(|e| {
+        ApiError::from_state(
+            StateError::Core(CoreError::ReceiptVerificationFailed {
+                reason: format!("failed to decode verified receipt payload: {e}"),
+            }),
+            rid,
+        )
+    })?;
+    // CodeRabbit #30: Bind receipt tenant, task, and attempt epoch strictly to the attestation path.
+    if decoded_payload.worker.tenant_id != principal.tenant_id
+        || decoded_payload.worker.task_id != task_id
+        || decoded_payload.worker.attempt_epoch != req.attempt_epoch
+    {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::ReceiptVerificationFailed {
+                reason: "receipt tenant/task/epoch does not match attestation target".to_string(),
+            }),
+            rid,
+        ));
+    }
     let evidence = VerifierEvidenceInput {
         receipt_id: req.receipt_id,
         card_digest: card.card_digest.clone(),
@@ -233,9 +248,7 @@ pub async fn record_verifier_attestation(
             .clone()
             .unwrap_or_else(|| fallback_digest.clone()),
         diff_sha256: req.diff_sha256.clone(),
-        tool_calls_merkle_root: decoded_payload
-            .map(|p| p.tool_calls_merkle_root)
-            .unwrap_or(fallback_digest),
+        tool_calls_merkle_root: decoded_payload.tool_calls_merkle_root,
         deterministic_checks: req.deterministic_checks.clone(),
         taint_state: task.taint_state,
     };
@@ -283,6 +296,8 @@ pub async fn list_verifier_attestations(
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
     let task_id = parse_task_id_param(&raw_task_id, rid)?;
+    // CodeRabbit #32: Enforce project scope on attestation reads.
+    require_task_access(&state, &principal, task_id, AuthAction::ReadState, rid).await?;
     let list = state
         .store
         .list_verifier_attestations_for_task(&principal.tenant_id, task_id, 50)
@@ -334,6 +349,15 @@ pub async fn evaluate_gatekeeper(
             )
         })?;
 
+    // CodeRabbit #32: Enforce BOTH tenant and project scope.
+    require_task_access(
+        &state,
+        &principal,
+        req.task_id,
+        caller_action(&principal, AuthAction::SubmitTask),
+        rid,
+    )
+    .await?;
     let task = state
         .store
         .get_task(req.task_id)
@@ -342,18 +366,12 @@ pub async fn evaluate_gatekeeper(
         .ok_or_else(|| {
             ApiError::from_state(StateError::NotFound(format!("task {}", req.task_id)), rid)
         })?;
-    let task_tenant = state
-        .store
-        .get_task_tenant(req.task_id)
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
-    if task_tenant.as_ref() != Some(&principal.tenant_id) {
+    // CodeRabbit #31 (INV-02): Fence release-token issuance against stale task epoch.
+    if req.attempt_epoch < task.record.attempt_epoch {
         return Err(ApiError::from_state(
-            StateError::Core(CoreError::TenantAccessDenied {
-                principal_tenant: principal.tenant_id.to_string(),
-                target_tenant: task_tenant
-                    .map(|t| t.to_string())
-                    .unwrap_or_else(|| "unknown".to_string()),
+            StateError::Core(CoreError::StaleEpoch {
+                expected: task.record.attempt_epoch,
+                presented: req.attempt_epoch,
             }),
             rid,
         ));
@@ -369,7 +387,10 @@ pub async fn evaluate_gatekeeper(
         });
     let is_audit_probe = binding.as_ref().is_some_and(|(_, _, probe)| *probe);
 
+    // CodeRabbit #33: Gate human approval on AuthAction::ApproveEffect (Developer cannot self-approve).
     let human_approved_by = if req.approve_as_human && !caller_is_worker {
+        authorize_action(&principal, &principal.tenant_id, AuthAction::ApproveEffect)
+            .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
         Some(principal.subject.clone())
     } else {
         None
@@ -386,9 +407,17 @@ pub async fn evaluate_gatekeeper(
     }
 
     let now = OffsetDateTime::now_utc();
+    // CodeRabbit #35: Derive authoritative risk class from card's compiled policy (caller cannot downgrade).
+    let effective_risk = card
+        .compiled_policy
+        .action_risk_classes
+        .get(&req.tool_id)
+        .copied()
+        .map(|card_risk| card_risk.max(req.action_risk_class))
+        .unwrap_or(req.action_risk_class);
     let trust_tier = card
         .trust_states
-        .get(&req.action_risk_class)
+        .get(&effective_risk)
         .copied()
         .unwrap_or(TrustTier::Manual);
 
@@ -425,11 +454,30 @@ pub async fn evaluate_gatekeeper(
             (None, false, task_taint_clean, None)
         };
 
-    let latest_att = state
+    // CodeRabbit #34: Match the verifier attestation strictly to the receipt being evaluated.
+    let task_attestations = state
         .store
-        .get_latest_verifier_attestation_for_task(&principal.tenant_id, req.task_id)
+        .list_verifier_attestations_for_task(&principal.tenant_id, req.task_id, 50)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
+    let latest_att = match resolved_receipt_id {
+        Some(rcpt_id) => task_attestations
+            .into_iter()
+            .find(|a| a.attestation.receipt_id == rcpt_id),
+        None => task_attestations.into_iter().next(),
+    };
+
+    // CodeRabbit #36: Do not trust deterministic_checks supplied by a Worker-role or orb_wt_ caller.
+    let is_worker_role_only = caller_is_worker
+        || principal
+            .roles
+            .iter()
+            .all(|r| *r == orbit_core::Role::Worker);
+    let trusted_checks = if is_worker_role_only {
+        Vec::new()
+    } else {
+        req.deterministic_checks
+    };
 
     let input = GatekeeperPolicyInput {
         card_status: card.status.as_str().to_string(),
@@ -441,13 +489,13 @@ pub async fn evaluate_gatekeeper(
             tool_id: req.tool_id.clone(),
             action_class: req.action_class.clone(),
             target_digest: req.target_digest.clone(),
-            action_risk_class: req.action_risk_class,
+            action_risk_class: effective_risk,
         },
         receipt_verification,
         receipt_card_digest_match,
         receipt_taint_clean,
         verifier_attestation: latest_att.as_ref().map(|a| a.attestation.clone()),
-        deterministic_checks: req.deterministic_checks,
+        deterministic_checks: trusted_checks,
         human_approved_by: human_approved_by.clone(),
         now,
     };
@@ -500,7 +548,7 @@ pub async fn evaluate_gatekeeper(
                     tool_id: req.tool_id,
                     action_class: req.action_class,
                     target_digest: req.target_digest,
-                    action_risk_class: req.action_risk_class,
+                    action_risk_class: effective_risk,
                     token_hmac_sha256: token_hash,
                     approved_via,
                     approved_by: human_approved_by,

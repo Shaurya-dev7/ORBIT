@@ -737,8 +737,10 @@ pub fn compile_worker_card(
                 }
             })?,
         );
+        // CodeRabbit #13: Never allow action_risk_map to downgrade a pinned tool's declared risk.
         action_risk_classes
             .entry(tool.tool_id.clone())
+            .and_modify(|existing| *existing = (*existing).max(tool.action_risk_class))
             .or_insert(tool.action_risk_class);
     }
 

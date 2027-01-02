@@ -255,6 +255,19 @@ fn router_prefixed_same_family_models_are_rejected() {
     assert!(
         validate_verifier_separation("google/gemini-2.5-pro", "vertex/gemini-2.5", false).is_err()
     );
+    // CodeRabbit #9: bare alias & regional Bedrock prefix MUST resolve to underlying family
+    assert_eq!(extract_model_family("claude"), "anthropic");
+    assert_eq!(
+        extract_model_family("bedrock/us.anthropic.claude-3-5-sonnet"),
+        "anthropic"
+    );
+    assert!(validate_verifier_separation("anthropic/claude-sonnet-4", "claude", false).is_err());
+    assert!(validate_verifier_separation(
+        "anthropic/claude-sonnet-4",
+        "bedrock/us.anthropic.claude-3-5-sonnet",
+        false
+    )
+    .is_err());
 
     // Genuine cross-family through routers MUST pass
     assert!(

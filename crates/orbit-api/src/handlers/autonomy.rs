@@ -65,8 +65,35 @@ fn parse_schedule_id(raw: &str, rid: Option<Uuid>) -> Result<ScheduleId, ApiErro
     Ok(ScheduleId::from_uuid(u))
 }
 
-fn evidence_to_samples(rows: &[StoredActionOutcomeEvidence]) -> Vec<EvidenceOutcomeSample> {
+fn resolve_outcome_risk_class(
+    row: &StoredActionOutcomeEvidence,
+    action_risk_map: &std::collections::BTreeMap<String, ActionRiskClass>,
+) -> ActionRiskClass {
+    if let Some(mapped) = action_risk_map.get(&row.action_class) {
+        return *mapped;
+    }
+    let ac = row.action_class.to_ascii_lowercase();
+    if ac.contains("read") || ac == "list" || ac == "search" {
+        return ActionRiskClass::ReadOnly;
+    }
+    match row.reversibility_class {
+        orbit_core::EffectReversibilityClass::LocalWorkspace => ActionRiskClass::ReversibleNarrow,
+        orbit_core::EffectReversibilityClass::CompensatableSaga => ActionRiskClass::ReversibleWide,
+        orbit_core::EffectReversibilityClass::IrreversibleExternal => {
+            ActionRiskClass::IrreversibleNarrow
+        }
+    }
+}
+
+/// CodeRabbit #25: Filter outcomes to the requested `action_risk_class` so high-volume
+/// ReadOnly passes never inflate Wilson LCB / eligibility for higher-risk actions.
+fn evidence_to_samples_for_risk(
+    rows: &[StoredActionOutcomeEvidence],
+    action_risk_map: &std::collections::BTreeMap<String, ActionRiskClass>,
+    target_risk: ActionRiskClass,
+) -> Vec<EvidenceOutcomeSample> {
     rows.iter()
+        .filter(|r| resolve_outcome_risk_class(r, action_risk_map) == target_risk)
         .map(|r| {
             let v = r.verification_status.to_ascii_lowercase();
             let c = r.conflict_status.to_ascii_lowercase();
@@ -192,7 +219,11 @@ pub async fn get_card_autonomy(
             .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
             .await
             .map_err(|e| ApiError::from_state(e, rid))?;
-        let samples = evidence_to_samples(&outcomes);
+        let samples = evidence_to_samples_for_risk(
+            &outcomes,
+            &card.compiled_policy.action_risk_classes,
+            risk,
+        );
         let sample_count = samples.len() as u64;
         let success_count = samples
             .iter()
@@ -283,7 +314,11 @@ pub async fn create_promotion_request(
         .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-    let samples = evidence_to_samples(&outcomes);
+    let samples = evidence_to_samples_for_risk(
+        &outcomes,
+        &card.compiled_policy.action_risk_classes,
+        req.action_risk_class,
+    );
 
     let cfg = AutonomyGovernanceConfig {
         statistical_governance_enabled: req.statistical_governance_enabled,
@@ -452,7 +487,8 @@ pub async fn evaluate_card_drift(
         .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-    let mut samples = evidence_to_samples(&outcomes);
+    let mut samples =
+        evidence_to_samples_for_risk(&outcomes, &card.compiled_policy.action_risk_classes, risk);
     let now = OffsetDateTime::now_utc();
     if let Some(ref reason) = req.inject_security_fault_reason {
         if !reason.trim().is_empty() {
@@ -468,7 +504,8 @@ pub async fn evaluate_card_drift(
     let drift = evaluate_drift(&samples, &cfg);
 
     if drift.drifted {
-        let target_tier = if drift.zero_tolerance_fault {
+        // CodeRabbit #26: Never downgrade an already-Quarantined card back to Manual on ordinary drift.
+        let target_tier = if drift.zero_tolerance_fault || current_tier == TrustTier::Quarantined {
             TrustTier::Quarantined
         } else {
             TrustTier::Manual
@@ -778,6 +815,62 @@ pub async fn trigger_card_schedule(
         ));
     }
 
+    // CodeRabbit #27: Enforce zero-tolerance fault auto-demotion before honoring Scheduled trust.
+    let reset_at = state
+        .store
+        .get_worker_card_trust_window_reset(
+            &principal.tenant_id,
+            &card.card_digest,
+            sched.action_risk_class,
+        )
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let recent_outcomes = state
+        .store
+        .list_card_action_outcomes_since(&principal.tenant_id, &card.card_digest, reset_at, 500)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let recent_samples = evidence_to_samples_for_risk(
+        &recent_outcomes,
+        &card.compiled_policy.action_risk_classes,
+        sched.action_risk_class,
+    );
+    let recent_drift = evaluate_drift(&recent_samples, &AutonomyGovernanceConfig::default());
+    if recent_drift.zero_tolerance_fault {
+        state
+            .store
+            .apply_trust_demotion_atomic(ApplyTrustDemotionParams {
+                tenant_id: principal.tenant_id.clone(),
+                card_digest: card.card_digest.clone(),
+                action_risk_class: sched.action_risk_class,
+                from_tier: current_tier,
+                to_tier: TrustTier::Quarantined,
+                trigger_kind: "zero_tolerance_fault".to_string(),
+                actor: "orbit-scheduler-guard".to_string(),
+                reason: recent_drift
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| "zero-tolerance fault detected before dispatch".to_string()),
+                now,
+            })
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        return Ok((
+            StatusCode::FORBIDDEN,
+            Json(TriggerCardScheduleResponse {
+                schedule_id,
+                dispatched: false,
+                audit_probe: false,
+                run_seq: sched.run_seq,
+                task_id: None,
+                blocked_code: Some("SCHEDULE_TRUST_TIER_INSUFFICIENT".to_string()),
+                blocked_reason: Some(
+                    "zero-tolerance security fault auto-demoted card to quarantined".to_string(),
+                ),
+            }),
+        ));
+    }
+
     // MED-3: Atomically commit run_seq BEFORE evaluating deterministic audit probe so
     // concurrent triggers never share the same run_seq bucket.
     let adv = state
@@ -823,7 +916,7 @@ pub async fn trigger_card_schedule(
         .map_err(|e| ApiError::from_state(e, rid))?
         .is_none()
     {
-        let _ = state
+        if let Err(e) = state
             .store
             .register_agent(&AgentSpec {
                 agent_id: sched_agent_id,
@@ -837,14 +930,26 @@ pub async fn trigger_card_schedule(
                 status: AgentStatus::Active,
                 created_at: now,
             })
-            .await;
-        let _ = state
+            .await
+        {
+            if state
+                .store
+                .get_agent(sched_agent_id, "1.0.0")
+                .await
+                .map_err(|se| ApiError::from_state(se, rid))?
+                .is_none()
+            {
+                return Err(ApiError::from_state(e, rid));
+            }
+        }
+        state
             .store
             .set_agent_tenant(sched_agent_id, "1.0.0", &principal.tenant_id)
-            .await;
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
     }
     let wf_id = WorkflowId::from_uuid(schedule_id.as_uuid());
-    let _ = state
+    state
         .store
         .ensure_workflow_for_tenant(wf_id, &principal.tenant_id, &sched_budget, now)
         .await
@@ -874,11 +979,14 @@ pub async fn trigger_card_schedule(
         })
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-    let _ = state
+    // CodeRabbit #28 + #29: NEVER swallow ownership or card-binding errors, and admit Created -> Queued
+    // strictly AFTER the binding event succeeds and BEFORE notify_work().
+    state
         .store
         .set_task_tenant(task_id, &principal.tenant_id)
-        .await;
-    let _ = state
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
         .store
         .record_event(RecordEventParams {
             ts: now,
@@ -892,13 +1000,20 @@ pub async fn trigger_card_schedule(
                 "card_digest": card.card_digest,
                 "version_seq": card.version_seq,
                 "max_steps": card.compiled_policy.max_steps,
+                "sandbox_enforcement_policy": card.compiled_policy.sandbox_policy,
                 "schedule_id": schedule_id,
                 "run_seq": adv.run_seq,
                 "audit_probe": audit_probe,
             }),
         })
-        .await;
-    let _ = state
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
+        .store
+        .transition_task(task_id, TaskTransitionTrigger::Admitted, None, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    state
         .store
         .record_event(RecordEventParams {
             ts: now,
@@ -918,7 +1033,8 @@ pub async fn trigger_card_schedule(
                 "audit_probe": audit_probe,
             }),
         })
-        .await;
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
     state.supervisor.notify_work();
 
     Ok((

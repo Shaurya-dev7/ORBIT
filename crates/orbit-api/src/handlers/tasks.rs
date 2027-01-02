@@ -202,7 +202,13 @@ pub async fn submit_task(
     }
 
     let mut effective_budget = req.budget_override.clone().unwrap_or_default();
-    let mut compiled_card_audit: Option<(orbit_core::WorkerCardId, ContentDigest, u64, u32)> = None;
+    let mut compiled_card_audit: Option<(
+        orbit_core::WorkerCardId,
+        ContentDigest,
+        u64,
+        u32,
+        orbit_core::WorkspaceEnforcementPolicy,
+    )> = None;
     if let Some(card_id) = req.worker_card_id {
         let card = state
             .store
@@ -315,6 +321,7 @@ pub async fn submit_task(
             card.card_digest,
             card.version_seq,
             card.compiled_policy.max_steps,
+            card.compiled_policy.sandbox_policy,
         ));
     } else if req.expected_card_digest.is_some() {
         return Err(ApiError::from_state(
@@ -444,8 +451,11 @@ pub async fn submit_task(
         Err(e) => return Err(refund_submit_credit(e).await),
     };
 
-    if let Some((card_id, card_digest, version_seq, max_steps)) = compiled_card_audit {
-        let _ = state
+    // CodeRabbit #2 + #42: Persist card binding with `?` strictly BEFORE admitting Created -> Queued.
+    if let Some((card_id, card_digest, version_seq, max_steps, sandbox_policy)) =
+        compiled_card_audit
+    {
+        if let Err(e) = state
             .store
             .record_event(RecordEventParams {
                 ts: now,
@@ -459,10 +469,14 @@ pub async fn submit_task(
                     "card_digest": card_digest,
                     "version_seq": version_seq,
                     "max_steps": max_steps,
+                    "sandbox_enforcement_policy": sandbox_policy,
                     "audit_probe": false,
                 }),
             })
-            .await;
+            .await
+        {
+            return Err(refund_submit_credit(e).await);
+        }
     }
 
     if !auto_steer_topics.is_empty() {

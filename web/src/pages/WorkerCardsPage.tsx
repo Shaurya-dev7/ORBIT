@@ -457,11 +457,15 @@ export default function WorkerCardsPage() {
                     </div>
                     <button
                       type="button"
+                      disabled={triggerMutation.isPending}
                       onClick={() => triggerMutation.mutate(sid)}
-                      className="inline-flex items-center gap-1 rounded bg-[#3B82F6] px-3 py-1 font-semibold text-white hover:bg-[#2563EB]"
+                      className="inline-flex items-center gap-1 rounded bg-[#3B82F6] px-3 py-1 font-semibold text-white hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Play className="h-3 w-3" />
-                      Trigger Now
+                      {triggerMutation.isPending &&
+                      triggerMutation.variables === sid
+                        ? "Triggering..."
+                        : "Trigger Now"}
                     </button>
                   </div>
                 );

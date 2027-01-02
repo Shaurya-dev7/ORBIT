@@ -99,7 +99,7 @@ impl PostgresStore {
                WHERE tenant_id = $1
                  AND card_digest = $2
                  AND ($3::text IS NULL OR recorded_at > $3)
-               ORDER BY recorded_at ASC
+               ORDER BY recorded_at DESC
                LIMIT $4"#,
         )
         .bind(tenant_id.as_str())
@@ -132,6 +132,8 @@ impl PostgresStore {
             });
         }
         tx.commit().await?;
+        // Reverse newest-N rows back into chronological order for CUSUM / dual-window drift.
+        out.reverse();
         Ok(out)
     }
 
@@ -298,6 +300,46 @@ impl PostgresStore {
         .await?;
 
         if approve {
+            // CodeRabbit #15: Lock and revalidate card status + current trust tier before approving
+            // so a stale pending request cannot bypass a subsequent quarantine or revocation.
+            let card_status: Option<String> = sqlx::query_scalar(
+                r#"SELECT status FROM worker_cards
+                   WHERE tenant_id = $1 AND card_id = $2
+                   FOR UPDATE"#,
+            )
+            .bind(tenant_id.as_str())
+            .bind(req.card_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+            if card_status.as_deref() != Some("active") {
+                return Err(StateError::Core(CoreError::WorkerCardRevoked {
+                    card_id: req.card_id.to_string(),
+                    reason: format!(
+                        "worker card status is '{}', cannot approve promotion",
+                        card_status.as_deref().unwrap_or("missing")
+                    ),
+                }));
+            }
+            let current_tier_raw: Option<String> = sqlx::query_scalar(
+                r#"SELECT trust_tier FROM worker_card_trust_states
+                   WHERE tenant_id = $1 AND card_digest = $2 AND action_risk_class = $3
+                   FOR UPDATE"#,
+            )
+            .bind(tenant_id.as_str())
+            .bind(req.card_digest.as_str())
+            .bind(req.action_risk_class.as_str())
+            .fetch_optional(&mut *tx)
+            .await?;
+            let current_tier_str = current_tier_raw.as_deref().unwrap_or("manual");
+            if current_tier_str != req.from_tier.as_str() {
+                return Err(StateError::Core(CoreError::AutonomyPromotionIneligible {
+                    reason: format!(
+                        "stale promotion request: current tier is '{current_tier_str}', expected '{}'",
+                        req.from_tier.as_str()
+                    ),
+                }));
+            }
+
             sqlx::query(
                 r#"UPDATE worker_card_trust_states
                    SET trust_tier = $1, updated_by = $2, updated_at = $3

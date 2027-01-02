@@ -145,6 +145,11 @@ const ROUTER_PREFIXES: &[&str] = &[
     "litellm/",
     "cloudflare/",
     "deepinfra/",
+    "us.",
+    "eu.",
+    "ap.",
+    "apac.",
+    "global.",
 ];
 
 /// Extracts the canonical model family identifier from a model pin or family string,
@@ -183,6 +188,7 @@ pub fn extract_model_family(model_pin: &str) -> String {
         || s.starts_with("o3")
         || s.starts_with("o4")
         || s == "openai"
+        || s == "gpt"
     {
         return "openai".to_string();
     }
@@ -191,6 +197,7 @@ pub fn extract_model_family(model_pin: &str) -> String {
         || s.starts_with("claude-")
         || s.starts_with("claude.")
         || s == "anthropic"
+        || s == "claude"
     {
         return "anthropic".to_string();
     }
@@ -199,6 +206,7 @@ pub fn extract_model_family(model_pin: &str) -> String {
         || s.starts_with("gemini-")
         || s.starts_with("gemini.")
         || s == "google"
+        || s == "gemini"
     {
         return "google".to_string();
     }
@@ -209,6 +217,7 @@ pub fn extract_model_family(model_pin: &str) -> String {
         || s.contains("/meta-llama/")
         || s.contains("/llama-")
         || s == "meta"
+        || s == "llama"
     {
         return "meta".to_string();
     }
