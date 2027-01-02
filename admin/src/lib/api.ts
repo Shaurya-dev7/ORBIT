@@ -1,6 +1,8 @@
 export interface AdminCredentials {
   jwtToken?: string;
   devEmail?: string;
+  breakGlassReadonly?: boolean;
+  onUnauthorizedRefresh?: () => Promise<string | null>;
 }
 
 export function formatUsd(nanoUsd: number | undefined | null): string {
@@ -41,12 +43,16 @@ export class AdminApiClient {
     this.creds = creds;
   }
 
-  private headers(reason?: string): Record<string, string> {
+  private headers(reason?: string, tokenOverride?: string): Record<string, string> {
     const h: Record<string, string> = { "content-type": "application/json" };
-    if (this.creds.jwtToken) {
-      h["authorization"] = `Bearer ${this.creds.jwtToken}`;
+    const effectiveToken = tokenOverride ?? this.creds.jwtToken;
+    if (effectiveToken) {
+      h["authorization"] = `Bearer ${effectiveToken}`;
     } else if (this.creds.devEmail) {
       h["x-orbit-admin-dev-user"] = this.creds.devEmail;
+    }
+    if (this.creds.breakGlassReadonly) {
+      h["x-orbit-break-glass-readonly"] = "1";
     }
     if (reason) {
       h["x-admin-reason"] = reason;
@@ -58,13 +64,26 @@ export class AdminApiClient {
     method: string,
     path: string,
     opts?: { body?: unknown; reason?: string },
+    allowRefreshRetry = true,
+    tokenOverride?: string,
   ): Promise<T> {
     const res = await fetch(path, {
       method,
-      headers: this.headers(opts?.reason),
+      headers: this.headers(opts?.reason, tokenOverride),
       body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
       signal: AbortSignal.timeout(15_000),
     });
+    if (
+      res.status === 401 &&
+      allowRefreshRetry &&
+      this.creds.onUnauthorizedRefresh
+    ) {
+      const freshToken = await this.creds.onUnauthorizedRefresh();
+      if (freshToken) {
+        this.creds.jwtToken = freshToken;
+        return this.request<T>(method, path, opts, false, freshToken);
+      }
+    }
     const text = await res.text();
     let data: { message?: string; code?: string } = {};
     if (text) {

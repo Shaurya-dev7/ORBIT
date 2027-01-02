@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Zap,
 } from "lucide-react";
-import { orbitApi } from "../api/client";
+import { ApiError, orbitApi } from "../api/client";
 import type { StreamState } from "../hooks/useOrbitStream";
 import { MetricCard } from "../components/MetricCard";
 import { ProgressEtaBar } from "../components/ProgressEtaBar";
@@ -22,25 +22,41 @@ import {
 } from "../lib/format";
 
 export default function OverviewPage() {
+  const stream = useOutletContext<StreamState | undefined>();
+  const isUnauthorized = stream?.status === "unauthorized";
+  const shouldRetry = (failureCount: number, err: unknown) =>
+    !(err instanceof ApiError && err.status === 401) && failureCount < 2;
+
   const summaryQuery = useQuery({
     queryKey: ["dashboardSummary"],
     queryFn: orbitApi.dashboardSummary,
-    refetchInterval: 4000,
+    retry: shouldRetry,
+    refetchInterval: (q) =>
+      isUnauthorized || (q.state.error instanceof ApiError && q.state.error.status === 401)
+        ? false
+        : 4000,
   });
 
   const workflowsQuery = useQuery({
     queryKey: ["workflows", 6],
     queryFn: () => orbitApi.listWorkflows(6),
-    refetchInterval: 3000,
+    retry: shouldRetry,
+    refetchInterval: (q) =>
+      isUnauthorized || (q.state.error instanceof ApiError && q.state.error.status === 401)
+        ? false
+        : 3000,
   });
 
   const analyticsQuery = useQuery({
     queryKey: ["analytics", "24h"],
     queryFn: () => orbitApi.getAnalyticsTimeseries("24h"),
-    refetchInterval: 6000,
+    retry: shouldRetry,
+    refetchInterval: (q) =>
+      isUnauthorized || (q.state.error instanceof ApiError && q.state.error.status === 401)
+        ? false
+        : 6000,
   });
 
-  const stream = useOutletContext<StreamState | undefined>();
   const summary = summaryQuery.data;
   const workflows = workflowsQuery.data?.workflows ?? [];
   const analytics = analyticsQuery.data;

@@ -19,7 +19,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { orbitApi } from "../api/client";
+import { ApiError, orbitApi } from "../api/client";
 import { useOrbitStream } from "../hooks/useOrbitStream";
 import { CommandPalette } from "./CommandPalette";
 
@@ -46,7 +46,13 @@ export function AppShell() {
   const summaryQuery = useQuery({
     queryKey: ["dashboardSummary"],
     queryFn: orbitApi.dashboardSummary,
-    refetchInterval: 4000,
+    retry: (failureCount, err) =>
+      !(err instanceof ApiError && err.status === 401) && failureCount < 2,
+    refetchInterval: (q) =>
+      stream.status === "unauthorized" ||
+      (q.state.error instanceof ApiError && q.state.error.status === 401)
+        ? false
+        : 4000,
   });
 
   const simulateMutation = useMutation({

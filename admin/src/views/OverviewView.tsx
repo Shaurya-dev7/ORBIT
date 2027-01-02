@@ -311,6 +311,56 @@ export const OverviewView: React.FC<Props> = ({
               </div>
             </div>
           </div>
+
+          <div
+            style={{
+              borderTop: "1px solid var(--border-hairline)",
+              paddingTop: 10,
+              display: "grid",
+              gap: 8,
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+              <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                Receipt Signer (orbit-signer)
+              </span>
+              <span
+                className={`badge mono ${
+                  vitals?.signer_status === "healthy"
+                    ? "badge-ok"
+                    : vitals?.signer_status === "local_dev" ||
+                        vitals?.signer_status === "unconfigured"
+                      ? "badge-warn"
+                      : vitals?.signer_status
+                        ? "badge-danger"
+                        : ""
+                }`}
+              >
+                {vitals?.signer_status ?? "loading"}
+                {vitals?.signer_trust_tier ? ` · ${vitals.signer_trust_tier}` : ""}
+                {vitals?.signer_active_kid ? ` · ${vitals.signer_active_kid}` : ""}
+              </span>
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <span
+                className={`badge mono ${
+                  (vitals?.quarantined_tasks_count ?? 0) > 0 ? "badge-danger" : ""
+                }`}
+              >
+                quarantined tasks: {vitals ? vitals.quarantined_tasks_count ?? 0 : "—"}
+              </span>
+              <span
+                className={`badge mono ${
+                  (vitals?.conflicted_tasks_count ?? 0) > 0 ? "badge-warn" : ""
+                }`}
+              >
+                conflicted tasks: {vitals ? vitals.conflicted_tasks_count ?? 0 : "—"}
+              </span>
+              <span className="badge mono">
+                scheduled cards: {vitals ? vitals.scheduled_worker_cards_count ?? 0 : "—"}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
     </div>

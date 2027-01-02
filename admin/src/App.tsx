@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Building2,
@@ -12,8 +12,10 @@ import {
   Users,
 } from "lucide-react";
 import { AdminApiClient } from "./lib/api";
+import { isLoopbackHostname } from "./lib/format";
 import type {
   AdminAuditVerifyResponse,
+  AdminBreakGlassResponse,
   AdminSession,
   PlatformKillSwitchesDto,
   ViewId,
@@ -41,15 +43,18 @@ const NAV_ITEMS: Array<{ id: ViewId; label: string; icon: React.ReactNode }> = [
 
 export default function App() {
   const neonAuthUrl = import.meta.env.VITE_NEON_AUTH_URL as string | undefined;
-  const [jwtToken, setJwtToken] = useState<string>(
-    () => localStorage.getItem("orbit_admin_jwt") ?? "",
-  );
-  const [devEmail, setDevEmail] = useState<string>(
-    () => localStorage.getItem("orbit_admin_dev_email") ?? "",
+  const allowDevLoopbackForm =
+    typeof window !== "undefined" && isLoopbackHostname(window.location.hostname);
+  // Keep bearer JWT strictly in memory (never persist in localStorage).
+  const [jwtToken, setJwtToken] = useState<string>("");
+  const jwtRef = useRef<string>("");
+  const [devEmail, setDevEmail] = useState<string>(() =>
+    allowDevLoopbackForm ? (localStorage.getItem("orbit_admin_dev_email") ?? "") : "",
   );
   const [devInput, setDevInput] = useState("");
   const [session, setSession] = useState<AdminSession | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(!neonAuthUrl);
 
   const [view, setView] = useState<ViewId>("overview");
   const [lookupTenantId, setLookupTenantId] = useState<string | null>(null);
@@ -59,13 +64,64 @@ export default function App() {
   const [auditVerify, setAuditVerify] = useState<AdminAuditVerifyResponse | null>(null);
   const [killSwitches, setKillSwitches] = useState<PlatformKillSwitchesDto | null>(null);
 
-  // Break-Glass 15m read-only timer
+  // Break-Glass 15m audited read-only timer
   const [breakGlassTenantId, setBreakGlassTenantId] = useState<string | null>(null);
   const [breakGlassSecondsLeft, setBreakGlassSecondsLeft] = useState(0);
 
+  const refreshNeonJwt = useCallback(async (): Promise<string | null> => {
+    if (!neonAuthUrl) return null;
+    const base = neonAuthUrl.replace(/\/+$/, "");
+    const params = new URLSearchParams(window.location.search);
+    const verifier = params.get("neon_auth_session_verifier");
+    const sessionUrl = verifier
+      ? `${base}/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`
+      : `${base}/get-session`;
+    try {
+      const res = await fetch(sessionUrl, { credentials: "include" });
+      if (!res.ok) return null;
+      let tok = res.headers.get("set-auth-jwt") ?? "";
+      if (!tok) {
+        const tokRes = await fetch(`${base}/token`, { credentials: "include" });
+        if (tokRes.ok) {
+          const d = (await tokRes.json().catch(() => ({}))) as {
+            token?: string;
+            jwt?: string;
+          };
+          tok = d.token ?? d.jwt ?? "";
+        }
+      }
+      if (tok) {
+        jwtRef.current = tok;
+        setJwtToken(tok);
+        if (verifier) {
+          params.delete("neon_auth_session_verifier");
+          const qs = params.toString();
+          window.history.replaceState(
+            null,
+            "",
+            `${window.location.pathname}${qs ? `?${qs}` : ""}`,
+          );
+        }
+        return tok;
+      }
+    } catch {
+      // Ignore silent probe failures when signed out
+    }
+    jwtRef.current = "";
+    setJwtToken("");
+    setSession(null);
+    return null;
+  }, [neonAuthUrl]);
+
   const api = useMemo(
-    () => new AdminApiClient({ jwtToken: jwtToken || undefined, devEmail: devEmail || undefined }),
-    [jwtToken, devEmail],
+    () =>
+      new AdminApiClient({
+        jwtToken: jwtToken || undefined,
+        devEmail: devEmail || undefined,
+        breakGlassReadonly: breakGlassTenantId !== null,
+        onUnauthorizedRefresh: neonAuthUrl ? refreshNeonJwt : undefined,
+      }),
+    [jwtToken, devEmail, breakGlassTenantId, neonAuthUrl, refreshNeonJwt],
   );
 
   const loadSession = useCallback(async () => {
@@ -92,47 +148,63 @@ export default function App() {
   }, [api, jwtToken, devEmail]);
 
   useEffect(() => {
-    if (!neonAuthUrl || jwtToken) return;
-    const base = neonAuthUrl.replace(/\/+$/, "");
-    const params = new URLSearchParams(window.location.search);
-    const verifier = params.get("neon_auth_session_verifier");
-    const sessionUrl = verifier
-      ? `${base}/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`
-      : `${base}/get-session`;
+    if (!neonAuthUrl) return;
+    // Purge any legacy localStorage JWT persisted by pre-Pass-2 builds.
+    try {
+      localStorage.removeItem("orbit_admin_jwt");
+    } catch {
+      // Ignore storage access restrictions
+    }
     let cancelled = false;
-    void (async () => {
-      try {
-        const res = await fetch(sessionUrl, { credentials: "include" });
-        if (!res.ok) return;
-        let tok = res.headers.get("set-auth-jwt") ?? "";
-        if (!tok) {
-          const tokRes = await fetch(`${base}/token`, { credentials: "include" });
-          if (tokRes.ok) {
-            const d = (await tokRes.json().catch(() => ({}))) as { token?: string; jwt?: string };
-            tok = d.token ?? d.jwt ?? "";
-          }
-        }
-        if (tok && !cancelled) {
-          localStorage.setItem("orbit_admin_jwt", tok);
-          setJwtToken(tok);
-          if (verifier) {
-            params.delete("neon_auth_session_verifier");
-            const qs = params.toString();
-            window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-          }
-        }
-      } catch {
-        // Ignore silent Neon Auth session probe failures when signed out
-      }
-    })();
+    void refreshNeonJwt().finally(() => {
+      if (!cancelled) setAuthChecked(true);
+    });
     return () => {
       cancelled = true;
     };
-  }, [neonAuthUrl, jwtToken]);
+  }, [neonAuthUrl, refreshNeonJwt]);
 
   useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  const exitBreakGlass = useCallback(
+    async (tid: string) => {
+      setBreakGlassTenantId(null);
+      setBreakGlassSecondsLeft(0);
+      try {
+        await api.post<AdminBreakGlassResponse>(
+          `/api/admin/tenants/${encodeURIComponent(tid)}/break-glass`,
+          { action: "end" },
+          "Break-glass session ended",
+        );
+      } catch {
+        // Non-blocking on expiry/unmount; session state is already cleared locally
+      }
+    },
+    [api],
+  );
+
+  const requestStartBreakGlass = useCallback(
+    (tid: string) => {
+      setConfirmAction({
+        title: `Start Read-Only Break-Glass (${tid})`,
+        description:
+          "Enters a 15-minute audited read-only impersonation session. All mutating admin calls will be blocked server-side by the Worker BFF until exited.",
+        submitLabel: "Start 15m Read-Only Session",
+        onConfirm: async (reason) => {
+          await api.post<AdminBreakGlassResponse>(
+            `/api/admin/tenants/${encodeURIComponent(tid)}/break-glass`,
+            { action: "start", ttl_minutes: 15 },
+            reason,
+          );
+          setBreakGlassTenantId(tid);
+          setBreakGlassSecondsLeft(15 * 60);
+        },
+      });
+    },
+    [api],
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -147,20 +219,22 @@ export default function App() {
 
   useEffect(() => {
     if (!breakGlassTenantId) return;
+    const activeTid = breakGlassTenantId;
     const id = window.setInterval(() => {
       setBreakGlassSecondsLeft((prev) => {
         if (prev <= 1) {
-          setBreakGlassTenantId(null);
+          void exitBreakGlass(activeTid);
           return 0;
         }
         return prev - 1;
       });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [breakGlassTenantId]);
+  }, [breakGlassTenantId, exitBreakGlass]);
 
   const handleDevSignIn = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!allowDevLoopbackForm) return;
     const cleaned = devInput.trim().toLowerCase();
     if (!cleaned) return;
     localStorage.setItem("orbit_admin_dev_email", cleaned);
@@ -168,12 +242,25 @@ export default function App() {
   };
 
   const handleSignOut = () => {
-    localStorage.removeItem("orbit_admin_dev_email");
-    localStorage.removeItem("orbit_admin_jwt");
+    try {
+      localStorage.removeItem("orbit_admin_dev_email");
+      localStorage.removeItem("orbit_admin_jwt");
+    } catch {
+      // Ignore storage access restrictions
+    }
+    jwtRef.current = "";
     setDevEmail("");
     setJwtToken("");
     setSession(null);
+    setBreakGlassTenantId(null);
+    setBreakGlassSecondsLeft(0);
   };
+
+  const signInHref = neonAuthUrl
+    ? `${neonAuthUrl.replace(/\/+$/, "")}/sign-in?callbackURL=${encodeURIComponent(
+        typeof window !== "undefined" ? window.location.href : "",
+      )}`
+    : null;
 
   if (!session) {
     return (
@@ -193,30 +280,41 @@ export default function App() {
               {authError}
             </div>
           ) : null}
-          {neonAuthUrl ? (
+          {!authChecked ? (
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Checking Neon Auth session…
+            </div>
+          ) : null}
+          {signInHref ? (
             <a
-              href={neonAuthUrl}
+              href={signInHref}
               className="btn btn-primary"
               style={{ justifyContent: "center", textDecoration: "none" }}
             >
               Sign In with Neon Managed Auth
             </a>
           ) : null}
-          <form onSubmit={handleDevSignIn} style={{ display: "grid", gap: 8 }}>
-            <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-              Local Loopback Dev Sign-In (requires ADMIN_DEV_AUTH_BYPASS=1)
-            </label>
-            <input
-              className="input"
-              type="email"
-              placeholder="founder@orbit.local"
-              value={devInput}
-              onChange={(e) => setDevInput(e.target.value)}
-            />
-            <button className="btn" type="submit" style={{ justifyContent: "center" }}>
-              Enter Mission Control
-            </button>
-          </form>
+          {allowDevLoopbackForm ? (
+            <form onSubmit={handleDevSignIn} style={{ display: "grid", gap: 8 }}>
+              <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                Local Loopback Dev Sign-In (requires ADMIN_DEV_AUTH_BYPASS=1)
+              </label>
+              <input
+                className="input"
+                type="email"
+                placeholder="founder@orbit.local"
+                value={devInput}
+                onChange={(e) => setDevInput(e.target.value)}
+              />
+              <button className="btn" type="submit" style={{ justifyContent: "center" }}>
+                Enter Mission Control
+              </button>
+            </form>
+          ) : !signInHref ? (
+            <div className="badge badge-warn" style={{ borderRadius: 6, padding: 8 }}>
+              Neon Auth URL is not configured for this origin.
+            </div>
+          ) : null}
         </div>
       </div>
     );
@@ -343,10 +441,7 @@ export default function App() {
             <button
               className="btn"
               style={{ padding: "3px 8px" }}
-              onClick={() => {
-                setBreakGlassTenantId(null);
-                setBreakGlassSecondsLeft(0);
-              }}
+              onClick={() => void exitBreakGlass(breakGlassTenantId)}
             >
               Exit
             </button>
@@ -366,15 +461,11 @@ export default function App() {
               api={api}
               initialTenantId={lookupTenantId}
               onConfirm={setConfirmAction}
-              onEnterBreakGlass={(tid) => {
-                setBreakGlassTenantId(tid);
-                setBreakGlassSecondsLeft(15 * 60);
-              }}
+              onEnterBreakGlass={requestStartBreakGlass}
               breakGlassTenantId={breakGlassTenantId}
               breakGlassSecondsLeft={breakGlassSecondsLeft}
               onExitBreakGlass={() => {
-                setBreakGlassTenantId(null);
-                setBreakGlassSecondsLeft(0);
+                if (breakGlassTenantId) void exitBreakGlass(breakGlassTenantId);
               }}
             />
           ) : null}

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Send, XOctagon } from "lucide-react";
+import { RefreshCw, Send, ShieldOff, XOctagon } from "lucide-react";
 import { AdminApiClient } from "../lib/api";
+import { parseStrictNumber } from "../lib/format";
 import type {
   AdminLiveTaskDto,
   AdminPricingResponse,
   AdminProviderStatusDto,
+  AdminWorkerCardSummaryDto,
 } from "../lib/types";
 import type { PendingConfirmAction } from "../components/ConfirmActionModal";
 
@@ -15,29 +17,38 @@ interface Props {
 
 export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
   const [tasks, setTasks] = useState<AdminLiveTaskDto[]>([]);
+  const [workerCards, setWorkerCards] = useState<AdminWorkerCardSummaryDto[]>([]);
   const [providers, setProviders] = useState<AdminProviderStatusDto[]>([]);
   const [pricing, setPricing] = useState<AdminPricingResponse | null>(null);
   const [tenantFilter, setTenantFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [cardTierFilter, setCardTierFilter] = useState("");
   const [steerMsg, setSteerMsg] = useState("Prioritize concise verified output.");
   const [gatewayCallNano, setGatewayCallNano] = useState("");
   const [durableStepNano, setDurableStepNano] = useState("");
   const [securityCheckNano, setSecurityCheckNano] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setErr(null);
     try {
       const qs = new URLSearchParams({ limit: "60" });
       if (tenantFilter.trim()) qs.set("tenant_id", tenantFilter.trim());
       if (statusFilter) qs.set("status", statusFilter);
+      const cardQs = new URLSearchParams({ limit: "60" });
+      if (tenantFilter.trim()) cardQs.set("tenant_id", tenantFilter.trim());
+      if (cardTierFilter) cardQs.set("trust_tier", cardTierFilter);
 
-      const [tResp, pResp, prResp] = await Promise.all([
+      const [tResp, wcResp, pResp, prResp] = await Promise.all([
         api.get<{ tasks: AdminLiveTaskDto[] }>(`/api/admin/fleet/tasks?${qs.toString()}`),
+        api.get<{ worker_cards: AdminWorkerCardSummaryDto[] }>(`/api/admin/worker-cards?${cardQs.toString()}`),
         api.get<{ providers: AdminProviderStatusDto[] }>("/api/admin/providers"),
         api.get<AdminPricingResponse>("/api/admin/pricing"),
       ]);
       setTasks(tResp.tasks);
+      setWorkerCards(wcResp.worker_cards ?? []);
       setProviders(pResp.providers);
       setPricing(prResp);
       setGatewayCallNano(String(prResp.credit_schedule.gateway_call_nano_usd));
@@ -45,8 +56,10 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
       setSecurityCheckNano(String(prResp.credit_schedule.security_check_nano_usd));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load fleet/providers");
+    } finally {
+      setLoading(false);
     }
-  }, [api, tenantFilter, statusFilter]);
+  }, [api, tenantFilter, statusFilter, cardTierFilter]);
 
   useEffect(() => {
     void load();
@@ -63,7 +76,7 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
             Cross-tenant task steering/cancellation, 24-provider circuit overrides, and live credit pricing.
           </p>
         </div>
-        <button className="btn" onClick={() => void load()}>
+        <button className="btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={13} /> Refresh
         </button>
       </div>
@@ -91,6 +104,8 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
               <option value="queued">queued</option>
               <option value="running">running</option>
               <option value="paused">paused</option>
+              <option value="conflicted">conflicted</option>
+              <option value="quarantined">quarantined</option>
               <option value="failed">failed</option>
               <option value="completed">completed</option>
             </select>
@@ -169,6 +184,107 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
                   </td>
                 </tr>
               ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="card" style={{ display: "grid", gap: 10 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+          <strong style={{ fontSize: 14 }}>
+            Scheduled &amp; Active Worker Cards — Cross-Tenant ({workerCards.length})
+          </strong>
+          <select
+            className="select"
+            aria-label="Filter worker cards by trust tier"
+            style={{ width: 160 }}
+            value={cardTierFilter}
+            onChange={(e) => setCardTierFilter(e.target.value)}
+          >
+            <option value="">All Trust Tiers</option>
+            <option value="scheduled">scheduled</option>
+            <option value="assisted">assisted</option>
+            <option value="manual">manual</option>
+            <option value="quarantined">quarantined</option>
+          </select>
+        </div>
+        <div style={{ overflowX: "auto" }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Tenant</th>
+                <th>Card</th>
+                <th>Digest</th>
+                <th>Model Pin</th>
+                <th>Status</th>
+                <th>Highest Tier</th>
+                <th>Control</th>
+              </tr>
+            </thead>
+            <tbody>
+              {workerCards.map((c) => (
+                <tr key={c.card_id}>
+                  <td className="mono">{c.tenant_id}</td>
+                  <td>
+                    <span style={{ fontWeight: 500 }}>{c.slug}</span>{" "}
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      v{c.version_seq}
+                    </span>
+                  </td>
+                  <td className="mono">{c.card_digest.slice(0, 12)}…</td>
+                  <td className="mono" style={{ fontSize: 11 }}>{c.model_pin}</td>
+                  <td>
+                    <span className={`badge ${c.status === "active" ? "badge-ok" : "badge-danger"}`}>
+                      {c.status}
+                    </span>
+                  </td>
+                  <td>
+                    <span
+                      className={`badge mono ${
+                        c.highest_trust_tier === "quarantined"
+                          ? "badge-danger"
+                          : c.highest_trust_tier === "scheduled"
+                            ? "badge-warn"
+                            : ""
+                      }`}
+                    >
+                      {c.highest_trust_tier}
+                    </span>
+                  </td>
+                  <td>
+                    <button
+                      className="btn btn-danger"
+                      disabled={c.highest_trust_tier === "quarantined"}
+                      onClick={() =>
+                        onConfirm({
+                          title: `Force-Quarantine Worker Card ${c.slug}`,
+                          description: `Quarantines ALL trust tiers for tenant ${c.tenant_id} (${c.card_digest.slice(0, 16)}…) and resets its evidence window.`,
+                          danger: true,
+                          confirmPhrase: c.slug,
+                          submitLabel: "Force-Quarantine",
+                          onConfirm: async (reason) => {
+                            await api.post(
+                              `/api/admin/worker-cards/${encodeURIComponent(c.card_id)}/quarantine`,
+                              {},
+                              reason,
+                            );
+                            await load();
+                          },
+                        })
+                      }
+                    >
+                      <ShieldOff size={12} /> Force-Quarantine
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {workerCards.length === 0 ? (
+                <tr>
+                  <td colSpan={7} style={{ color: "var(--text-muted)", fontSize: 12 }}>
+                    No worker cards match the current filter.
+                  </td>
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
@@ -286,36 +402,33 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
           <div>
             <button
               className="btn btn-primary"
-              onClick={() =>
+              onClick={() => {
+                const gRes = parseStrictNumber(gatewayCallNano, { min: 0, integer: true, label: "gateway_call_nano_usd" });
+                if (!gRes.ok) { setErr(gRes.error); return; }
+                const dRes = parseStrictNumber(durableStepNano, { min: 0, integer: true, label: "durable_step_nano_usd" });
+                if (!dRes.ok) { setErr(dRes.error); return; }
+                const sRes = parseStrictNumber(securityCheckNano, { min: 0, integer: true, label: "security_check_nano_usd" });
+                if (!sRes.ok) { setErr(sRes.error); return; }
+                setErr(null);
                 onConfirm({
                   title: "Update Live Credit Pricing Schedule",
                   description: "Updates metered NanoUsd pricing immediately across orbitd.",
                   onConfirm: async (reason) => {
-                    const gNano = Number(gatewayCallNano);
-                    const dNano = Number(durableStepNano);
-                    const sNano = Number(securityCheckNano);
-                    if (
-                      !Number.isFinite(gNano) || gNano < 0 ||
-                      !Number.isFinite(dNano) || dNano < 0 ||
-                      !Number.isFinite(sNano) || sNano < 0
-                    ) {
-                      throw new Error("Pricing values must be valid non-negative integers.");
-                    }
                     await api.put(
                       "/api/admin/pricing",
                       {
                         credit_schedule: {
-                          gateway_call_nano_usd: Math.round(gNano),
-                          durable_step_nano_usd: Math.round(dNano),
-                          security_check_nano_usd: Math.round(sNano),
+                          gateway_call_nano_usd: gRes.value,
+                          durable_step_nano_usd: dRes.value,
+                          security_check_nano_usd: sRes.value,
                         },
                       },
                       reason,
                     );
                     await load();
                   },
-                })
-              }
+                });
+              }}
             >
               Save Live Pricing
             </button>

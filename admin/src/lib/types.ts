@@ -59,6 +59,38 @@ export interface AdminSystemVitalsResponse {
   active_workers: number;
   orbitd_version: string;
   oracle_watchdog_status: "healthy" | "at_risk_idle" | "resource_pressure" | string;
+  signer_status?: "healthy" | "degraded" | "local_dev" | "unconfigured" | string;
+  signer_active_kid?: string | null;
+  signer_trust_tier?: string | null;
+  quarantined_tasks_count?: number;
+  conflicted_tasks_count?: number;
+  scheduled_worker_cards_count?: number;
+}
+
+export interface AdminBreakGlassResponse {
+  tenant_id: string;
+  action: "start" | "end" | string;
+  actor: string;
+  expires_at?: string | null;
+}
+
+export interface AdminWorkerCardSummaryDto {
+  card_id: string;
+  tenant_id: string;
+  slug: string;
+  version_seq: number;
+  card_digest: string;
+  model_pin: string;
+  status: string;
+  schedule_eligible: boolean;
+  highest_trust_tier: string;
+  trust_tiers: Record<string, string>;
+  created_at: string;
+}
+
+export interface AdminQuarantineWorkerCardResponse {
+  card: AdminWorkerCardSummaryDto;
+  quarantined_risk_classes: number;
 }
 
 export interface AdminTenantSummaryDto {

@@ -116,14 +116,48 @@ export function ReceiptInspectorDrawer({
     };
   }, [open, onClose]);
 
+  const receiptId = receipt?.receipt_id ?? "";
+  const activeVerification =
+    verification ?? receipt?.verification ?? initialVerification;
+
+  // Auto-verify receipt signature on drawer open when no verification status is attached yet.
+  useEffect(() => {
+    if (!open || !receiptId || activeVerification) {
+      return;
+    }
+    let cancelled = false;
+    setVerifying(true);
+    setVerifyError(null);
+    void orbitApi
+      .verifyReceipt(receiptId)
+      .then((resp) => {
+        if (!cancelled) setVerification(resp.result);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setVerifyError(
+            err instanceof Error ? err.message : "Failed to verify receipt signature",
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setVerifying(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, receiptId, activeVerification]);
+
   if (!open || !receipt) return null;
 
   const env = receipt.envelope;
   const payload = receipt.payload ?? env.payload ?? {};
+  const workerObj =
+    payload.worker && typeof payload.worker === "object"
+      ? (payload.worker as Record<string, unknown>)
+      : undefined;
   const signerKid = receipt.signer_kid ?? env.signer_kid ?? env.kid ?? "unknown";
   const signerSeq = receipt.signer_seq ?? env.signer_seq ?? 0;
-  const activeVerification =
-    verification ?? receipt.verification ?? initialVerification;
   const badge = verificationBadgeStyle(
     activeVerification?.status ?? "unverified",
   );
@@ -136,9 +170,18 @@ export function ReceiptInspectorDrawer({
   const sandboxTier = String(
     payload.sandbox_enforcement_tier ?? "unenforced_dev",
   );
-  const workerId = typeof payload.worker_id === "string" ? payload.worker_id : "—";
+  const workerId =
+    typeof workerObj?.worker_id === "string"
+      ? workerObj.worker_id
+      : typeof payload.worker_id === "string"
+        ? payload.worker_id
+        : "—";
   const attemptEpoch =
-    payload.attempt_epoch !== undefined ? String(payload.attempt_epoch) : "—";
+    workerObj?.attempt_epoch !== undefined
+      ? String(workerObj.attempt_epoch)
+      : payload.attempt_epoch !== undefined
+        ? String(payload.attempt_epoch)
+        : "—";
   const baseTree =
     typeof payload.base_tree_sha === "string" ? payload.base_tree_sha : null;
   const postTree =
@@ -160,10 +203,6 @@ export function ReceiptInspectorDrawer({
     typeof payload.tool_calls_merkle_root === "string"
       ? payload.tool_calls_merkle_root
       : null;
-
-  const receiptId =
-    receipt.receipt_id ??
-    (typeof payload.receipt_id === "string" ? payload.receipt_id : "");
 
   async function copyText(key: string, value: string) {
     try {
@@ -581,19 +620,27 @@ export function ReceiptInspectorDrawer({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1F2633]">
-                    {outcomes.map((o, i) => (
-                      <tr key={o.outcome_id ?? i}>
-                        <td className="px-3 py-2 text-white">
-                          {o.action_kind ?? "—"}
-                        </td>
-                        <td className="px-3 py-2 text-[#CBD5E1]">
-                          {o.reversibility_class ?? "—"}
-                        </td>
-                        <td className="px-3 py-2 text-[#CBD5E1]">
-                          {o.status ?? "—"}
-                        </td>
-                      </tr>
-                    ))}
+                    {outcomes.map((o, i) => {
+                      const raw = o as Record<string, unknown>;
+                      const kind = String(
+                        raw.action_class ?? raw.action_kind ?? "—",
+                      );
+                      const status = String(
+                        raw.verification_status ??
+                          raw.outcome_status ??
+                          raw.status ??
+                          "—",
+                      );
+                      return (
+                        <tr key={o.outcome_id ?? i}>
+                          <td className="px-3 py-2 text-white">{kind}</td>
+                          <td className="px-3 py-2 text-[#CBD5E1]">
+                            {o.reversibility_class ?? "—"}
+                          </td>
+                          <td className="px-3 py-2 text-[#CBD5E1]">{status}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -196,4 +196,98 @@ describe("F1 Web Ops Console components", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("maps nested worker metadata, action outcomes, auto-verifies receipt, and auto-previews recovery without trailing empty brackets", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/verify")) {
+        return new Response(
+          JSON.stringify({
+            result: { valid: true, status: "verified", detail: "sig ok" },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/recover/preview")) {
+        return new Response(
+          JSON.stringify({
+            preview: {
+              target_task_id: "task-auto",
+              workspace_id: "ws-auto",
+              scope: "local_workspace_only",
+              status: "blocked_irreversible",
+              file_actions: [],
+              saga_compensations: [],
+              irreversible_effects: [
+                {
+                  effect_id: "eff-auto-1",
+                  capability: "net.egress:localhost",
+                  status: "",
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <ReceiptInspectorDrawer
+        open
+        onClose={() => undefined}
+        receipt={{
+          receipt_id: "rcpt-auto",
+          task_id: "task-auto",
+          envelope: {
+            schema_version: "orbit.receipt.v1",
+            signer_kid: "kid-auto",
+            signer_seq: 9,
+            signature_hex: "bb".repeat(64),
+            payload: {
+              worker: { worker_id: "wrk-nested-7", attempt_epoch: 3 },
+            },
+          },
+        }}
+        outcomes={[
+          {
+            outcome_id: "out-1",
+            reversibility_class: "local_workspace",
+            ...({
+              action_class: "fs.write",
+              verification_status: "verified_pass",
+            } as Record<string, unknown>),
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByText("wrk-nested-7")).toBeInTheDocument();
+    expect(screen.getByText("3")).toBeInTheDocument();
+    expect(screen.getByText("fs.write")).toBeInTheDocument();
+    expect(screen.getByText("verified_pass")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText("VERIFIED")).toBeInTheDocument();
+    });
+
+    render(
+      <MemoryRouter>
+        <RecoveryReplayDrawer
+          open
+          onClose={() => undefined}
+          taskId="task-auto"
+          workspaceId="ws-auto"
+        />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("net.egress:localhost")).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/net\.egress:localhost \[\]/)).not.toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
 });

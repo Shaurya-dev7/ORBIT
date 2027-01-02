@@ -97,6 +97,40 @@ export function RecoveryReplayDrawer({
     };
   }, [open, onClose]);
 
+  // Auto-load recovery preview on drawer open when no initialPreview is passed.
+  useEffect(() => {
+    if (!open || !workspaceId || !taskId || initialPreview || preview) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingPreview(true);
+    setError(null);
+    void orbitApi
+      .previewRecovery(workspaceId, {
+        target_task_id: taskId,
+        scope,
+        acknowledge_irreversible_effects: ackIrreversible,
+      })
+      .then((resp) => {
+        if (cancelled) return;
+        setPreview(resp.preview);
+        if (resp.preview.irreversible_effects.length > 0) {
+          setScope("local_workspace_only");
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Failed to load preview");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPreview(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, workspaceId, taskId, initialPreview]);
+
   if (!open) return null;
 
   const hasIrreversible = (preview?.irreversible_effects.length ?? 0) > 0;
@@ -385,7 +419,10 @@ export function RecoveryReplayDrawer({
                         <ul className="list-disc space-y-1 pl-6 font-mono text-[11px]">
                           {preview.irreversible_effects.map((e) => (
                             <li key={e.effect_id}>
-                              {e.capability} [{e.status}]
+                              {e.capability}
+                              {e.status && String(e.status).trim().length > 0
+                                ? ` [${e.status}]`
+                                : ""}
                             </li>
                           ))}
                         </ul>
