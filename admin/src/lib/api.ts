@@ -125,4 +125,31 @@ export class AdminApiClient {
   patch<T>(path: string, body: unknown, reason: string): Promise<T> {
     return this.request<T>("PATCH", path, { body, reason });
   }
+
+  delete<T>(path: string, reason: string, body?: unknown): Promise<T> {
+    return this.request<T>("DELETE", path, { body, reason });
+  }
+
+  async downloadText(path: string, filename: string): Promise<void> {
+    const h = this.headers();
+    delete h["content-type"];
+    const res = await fetch(path, {
+      method: "GET",
+      headers: h,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => "");
+      throw new Error(txt || `Download failed (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  }
 }

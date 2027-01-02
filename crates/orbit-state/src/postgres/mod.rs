@@ -59,6 +59,8 @@ mod cloud;
 mod coord;
 mod gatekeeper;
 mod goals;
+mod godmode_v2;
+mod growth_cms;
 mod planning;
 mod receipts;
 mod recovery;
@@ -3980,6 +3982,13 @@ impl StateStore for PostgresStore {
         self.list_admin_audit_entries_impl(filter).await
     }
 
+    async fn count_admin_audit_entries(
+        &self,
+        filter: &crate::store::AdminAuditFilter,
+    ) -> Result<u64, StateError> {
+        self.count_admin_audit_entries_impl(filter).await
+    }
+
     async fn verify_admin_audit_log(
         &self,
     ) -> Result<crate::store::AdminAuditVerifyReport, StateError> {
@@ -4011,8 +4020,55 @@ impl StateStore for PostgresStore {
         status_filter: Option<orbit_core::TenantStatus>,
         search: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<crate::store::AdminTenantSummary>, StateError> {
-        self.list_admin_tenant_summaries_impl(status_filter, search, limit)
+        self.list_admin_tenant_summaries_impl(status_filter, search, limit, offset)
+            .await
+    }
+
+    async fn count_admin_tenant_summaries(
+        &self,
+        status_filter: Option<orbit_core::TenantStatus>,
+        search: Option<&str>,
+    ) -> Result<u64, StateError> {
+        self.count_admin_tenant_summaries_impl(status_filter, search)
+            .await
+    }
+
+    async fn list_admin_members_paged(
+        &self,
+        filter: &crate::store::AdminMembersFilter,
+    ) -> Result<crate::store::AdminMembersPage, StateError> {
+        self.list_admin_members_paged_impl(filter).await
+    }
+
+    async fn update_admin_tenant_member_role(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        member_id: &str,
+        new_role: orbit_core::Role,
+        force: bool,
+    ) -> Result<Option<(orbit_core::TenantMemberRecord, orbit_core::Role)>, StateError> {
+        self.update_admin_tenant_member_role_impl(tenant_id, member_id, new_role, force)
+            .await
+    }
+
+    async fn remove_admin_tenant_member(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        member_id: &str,
+        force: bool,
+    ) -> Result<Option<orbit_core::TenantMemberRecord>, StateError> {
+        self.remove_admin_tenant_member_impl(tenant_id, member_id, force)
+            .await
+    }
+
+    async fn revoke_admin_tenant_invite(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        invite_id: &str,
+    ) -> Result<Option<orbit_core::TenantInviteRecord>, StateError> {
+        self.revoke_admin_tenant_invite_impl(tenant_id, invite_id)
             .await
     }
 
@@ -4067,6 +4123,13 @@ impl StateStore for PostgresStore {
         filter: &crate::store::AdminLiveTasksFilter,
     ) -> Result<Vec<crate::store::AdminLiveTaskSummary>, StateError> {
         self.list_admin_live_tasks_impl(filter).await
+    }
+
+    async fn count_admin_live_tasks(
+        &self,
+        filter: &crate::store::AdminLiveTasksFilter,
+    ) -> Result<u64, StateError> {
+        self.count_admin_live_tasks_impl(filter).await
     }
 
     async fn get_admin_f1_f2_vitals_counts(
@@ -4129,6 +4192,13 @@ impl StateStore for PostgresStore {
         filter: &crate::store::AdminWebhookFilter,
     ) -> Result<Vec<orbit_core::PaymentWebhookDelivery>, StateError> {
         self.list_payment_webhook_deliveries_impl(filter).await
+    }
+
+    async fn count_payment_webhook_deliveries(
+        &self,
+        filter: &crate::store::AdminWebhookFilter,
+    ) -> Result<u64, StateError> {
+        self.count_payment_webhook_deliveries_impl(filter).await
     }
 
     async fn update_payment_webhook_replay_result(
@@ -4204,6 +4274,470 @@ impl StateStore for PostgresStore {
     ) -> Result<orbit_core::EnterpriseLicenseRecord, StateError> {
         self.update_enterprise_license_record_impl(registry_id, patch)
             .await
+    }
+
+    async fn create_support_ticket(
+        &self,
+        ticket: &orbit_core::SupportTicketRecord,
+    ) -> Result<orbit_core::SupportTicketRecord, StateError> {
+        self.create_support_ticket_impl(ticket).await
+    }
+
+    async fn get_support_ticket(
+        &self,
+        ticket_id: &str,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError> {
+        self.get_support_ticket_impl(ticket_id).await
+    }
+
+    async fn list_support_tickets(
+        &self,
+        filter: &crate::store::SupportTicketFilter,
+    ) -> Result<(Vec<orbit_core::SupportTicketRecord>, u64), StateError> {
+        self.list_support_tickets_impl(filter).await
+    }
+
+    async fn update_support_ticket(
+        &self,
+        ticket_id: &str,
+        patch: &crate::store::UpdateSupportTicketParams,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError> {
+        self.update_support_ticket_impl(ticket_id, patch).await
+    }
+
+    async fn record_error_occurrence(
+        &self,
+        params: &crate::store::RecordErrorOccurrenceParams,
+    ) -> Result<orbit_core::ErrorGroupRecord, StateError> {
+        self.record_error_occurrence_impl(params).await
+    }
+
+    async fn list_error_groups(
+        &self,
+        filter: &crate::store::ErrorGroupFilter,
+    ) -> Result<(Vec<orbit_core::ErrorGroupRecord>, u64), StateError> {
+        self.list_error_groups_impl(filter).await
+    }
+
+    async fn get_error_group_with_samples(
+        &self,
+        fingerprint: &str,
+        sample_limit: usize,
+    ) -> Result<
+        Option<(
+            orbit_core::ErrorGroupRecord,
+            Vec<orbit_core::ErrorSampleRecord>,
+        )>,
+        StateError,
+    > {
+        self.get_error_group_with_samples_impl(fingerprint, sample_limit)
+            .await
+    }
+
+    async fn list_error_samples_for_tenant(
+        &self,
+        tenant_id: &str,
+        limit: usize,
+    ) -> Result<Vec<orbit_core::ErrorSampleRecord>, StateError> {
+        self.list_error_samples_for_tenant_impl(tenant_id, limit)
+            .await
+    }
+
+    async fn update_error_group(
+        &self,
+        fingerprint: &str,
+        status: Option<&str>,
+        admin_notes: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ErrorGroupRecord>, StateError> {
+        self.update_error_group_impl(fingerprint, status, admin_notes, now)
+            .await
+    }
+
+    async fn record_rate_limit_event(
+        &self,
+        event: &orbit_core::RateLimitEventRecord,
+    ) -> Result<(), StateError> {
+        self.record_rate_limit_event_impl(event).await
+    }
+
+    async fn list_rate_limit_events(
+        &self,
+        filter: &crate::store::RateLimitEventFilter,
+    ) -> Result<(Vec<orbit_core::RateLimitEventRecord>, u64), StateError> {
+        self.list_rate_limit_events_impl(filter).await
+    }
+
+    async fn get_tenant_rate_limit_override(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Option<orbit_core::TenantRateLimitOverrideRecord>, StateError> {
+        self.get_tenant_rate_limit_override_impl(tenant_id).await
+    }
+
+    async fn list_active_tenant_rate_limit_overrides(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantRateLimitOverrideRecord>, StateError> {
+        self.list_active_tenant_rate_limit_overrides_impl(now).await
+    }
+
+    async fn upsert_tenant_rate_limit_override(
+        &self,
+        record: &orbit_core::TenantRateLimitOverrideRecord,
+    ) -> Result<orbit_core::TenantRateLimitOverrideRecord, StateError> {
+        self.upsert_tenant_rate_limit_override_impl(record).await
+    }
+
+    async fn list_ip_access_rules(
+        &self,
+    ) -> Result<Vec<orbit_core::IpAccessRuleRecord>, StateError> {
+        self.list_ip_access_rules_impl().await
+    }
+
+    async fn create_ip_access_rule(
+        &self,
+        rule: &orbit_core::IpAccessRuleRecord,
+    ) -> Result<orbit_core::IpAccessRuleRecord, StateError> {
+        self.create_ip_access_rule_impl(rule).await
+    }
+
+    async fn delete_ip_access_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<Option<orbit_core::IpAccessRuleRecord>, StateError> {
+        self.delete_ip_access_rule_impl(rule_id).await
+    }
+
+    async fn list_tenant_feature_flags(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<orbit_core::TenantFeatureFlagRecord>, StateError> {
+        self.list_tenant_feature_flags_impl(tenant_id).await
+    }
+
+    async fn upsert_tenant_feature_flag(
+        &self,
+        flag: &orbit_core::TenantFeatureFlagRecord,
+    ) -> Result<orbit_core::TenantFeatureFlagRecord, StateError> {
+        self.upsert_tenant_feature_flag_impl(flag).await
+    }
+
+    async fn create_tenant_notice(
+        &self,
+        notice: &orbit_core::TenantNoticeRecord,
+    ) -> Result<orbit_core::TenantNoticeRecord, StateError> {
+        self.create_tenant_notice_impl(notice).await
+    }
+
+    async fn list_all_tenant_notices(
+        &self,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError> {
+        self.list_all_tenant_notices_impl().await
+    }
+
+    async fn update_tenant_notice_active(
+        &self,
+        notice_id: &str,
+        active: bool,
+    ) -> Result<Option<orbit_core::TenantNoticeRecord>, StateError> {
+        self.update_tenant_notice_active_impl(notice_id, active)
+            .await
+    }
+
+    async fn list_effective_notices_for_tenant(
+        &self,
+        tenant_id: &str,
+        is_suspended: bool,
+        is_low_balance: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError> {
+        self.list_effective_notices_for_tenant_impl(tenant_id, is_suspended, is_low_balance, now)
+            .await
+    }
+
+    async fn dismiss_tenant_notice(
+        &self,
+        notice_id: &str,
+        tenant_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<bool, StateError> {
+        self.dismiss_tenant_notice_impl(notice_id, tenant_id, now)
+            .await
+    }
+
+    async fn get_admin_anomalies(
+        &self,
+        window_hours: u64,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::AdminAnomaliesSnapshot, StateError> {
+        self.get_admin_anomalies_impl(window_hours, now).await
+    }
+
+    async fn list_coupons(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<orbit_core::CouponRecord>, u64), StateError> {
+        self.list_coupons_impl(limit, offset).await
+    }
+
+    async fn get_coupon_by_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
+        self.get_coupon_by_code_impl(code).await
+    }
+
+    async fn create_coupon(
+        &self,
+        coupon: &orbit_core::CouponRecord,
+    ) -> Result<orbit_core::CouponRecord, StateError> {
+        self.create_coupon_impl(coupon).await
+    }
+
+    async fn update_coupon(
+        &self,
+        coupon_id: &str,
+        description: Option<&str>,
+        active: Option<bool>,
+        max_redemptions: Option<i64>,
+        expires_at: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
+        self.update_coupon_impl(
+            coupon_id,
+            description,
+            active,
+            max_redemptions,
+            expires_at,
+            now,
+        )
+        .await
+    }
+
+    async fn delete_coupon(
+        &self,
+        coupon_id: &str,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
+        self.delete_coupon_impl(coupon_id).await
+    }
+
+    async fn list_coupon_redemptions(
+        &self,
+        coupon_id: Option<&str>,
+        tenant_id: Option<&str>,
+    ) -> Result<Vec<orbit_core::CouponRedemptionRecord>, StateError> {
+        self.list_coupon_redemptions_impl(coupon_id, tenant_id)
+            .await
+    }
+
+    async fn count_tenant_coupon_redemptions(
+        &self,
+        coupon_id: &str,
+        tenant_id: &str,
+    ) -> Result<i64, StateError> {
+        self.count_tenant_coupon_redemptions_impl(coupon_id, tenant_id)
+            .await
+    }
+
+    async fn redeem_fixed_credit_coupon_atomic(
+        &self,
+        code: &str,
+        tenant_id: &orbit_core::TenantId,
+        redeemed_by: &str,
+        now: OffsetDateTime,
+    ) -> Result<(orbit_core::CouponRedemptionRecord, i64), StateError> {
+        self.redeem_fixed_credit_coupon_atomic_impl(code, tenant_id, redeemed_by, now)
+            .await
+    }
+
+    async fn list_cms_revisions(
+        &self,
+    ) -> Result<Vec<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.list_cms_revisions_impl().await
+    }
+
+    async fn upsert_cms_draft(
+        &self,
+        content_json: &serde_json::Value,
+        change_note: &str,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::SiteCmsRevisionRecord, StateError> {
+        self.upsert_cms_draft_impl(content_json, change_note, actor, now)
+            .await
+    }
+
+    async fn publish_cms_draft(
+        &self,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.publish_cms_draft_impl(actor, now).await
+    }
+
+    async fn rollback_cms_revision(
+        &self,
+        revision_id: &str,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.rollback_cms_revision_impl(revision_id, actor, now)
+            .await
+    }
+
+    async fn get_published_cms(
+        &self,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError> {
+        self.get_published_cms_impl().await
+    }
+
+    async fn create_media_asset(
+        &self,
+        asset: &orbit_core::SiteMediaAssetRecord,
+    ) -> Result<orbit_core::SiteMediaAssetRecord, StateError> {
+        self.create_media_asset_impl(asset).await
+    }
+
+    async fn list_media_assets(&self) -> Result<Vec<orbit_core::SiteMediaAssetRecord>, StateError> {
+        self.list_media_assets_impl().await
+    }
+
+    async fn get_media_asset(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<orbit_core::SiteMediaAssetRecord>, StateError> {
+        self.get_media_asset_impl(media_id).await
+    }
+
+    async fn delete_media_asset(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<orbit_core::SiteMediaAssetRecord>, StateError> {
+        self.delete_media_asset_impl(media_id).await
+    }
+
+    async fn list_status_incidents(
+        &self,
+        public_only: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::StatusIncidentRecord>, StateError> {
+        self.list_status_incidents_impl(public_only, now).await
+    }
+
+    async fn create_status_incident(
+        &self,
+        inc: &orbit_core::StatusIncidentRecord,
+    ) -> Result<orbit_core::StatusIncidentRecord, StateError> {
+        self.create_status_incident_impl(inc).await
+    }
+
+    async fn update_status_incident(
+        &self,
+        incident_id: &str,
+        status: Option<&str>,
+        severity: Option<&str>,
+        update_message: Option<&str>,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::StatusIncidentRecord>, StateError> {
+        self.update_status_incident_impl(incident_id, status, severity, update_message, actor, now)
+            .await
+    }
+
+    async fn delete_status_incident(
+        &self,
+        incident_id: &str,
+    ) -> Result<Option<orbit_core::StatusIncidentRecord>, StateError> {
+        self.delete_status_incident_impl(incident_id).await
+    }
+
+    async fn list_changelog_entries(
+        &self,
+        published_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<orbit_core::ChangelogEntryRecord>, u64), StateError> {
+        self.list_changelog_entries_impl(published_only, limit, offset)
+            .await
+    }
+
+    async fn create_changelog_entry(
+        &self,
+        entry: &orbit_core::ChangelogEntryRecord,
+    ) -> Result<orbit_core::ChangelogEntryRecord, StateError> {
+        self.create_changelog_entry_impl(entry).await
+    }
+
+    async fn update_changelog_entry(
+        &self,
+        entry_id: &str,
+        title: Option<&str>,
+        summary_md: Option<&str>,
+        category: Option<&str>,
+        published: Option<bool>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ChangelogEntryRecord>, StateError> {
+        self.update_changelog_entry_impl(entry_id, title, summary_md, category, published, now)
+            .await
+    }
+
+    async fn delete_changelog_entry(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<orbit_core::ChangelogEntryRecord>, StateError> {
+        self.delete_changelog_entry_impl(entry_id).await
+    }
+
+    async fn list_credit_packs(
+        &self,
+        active_only: bool,
+    ) -> Result<Vec<orbit_core::CreditPackRecord>, StateError> {
+        self.list_credit_packs_impl(active_only).await
+    }
+
+    async fn create_credit_pack(
+        &self,
+        pack: &orbit_core::CreditPackRecord,
+    ) -> Result<orbit_core::CreditPackRecord, StateError> {
+        self.create_credit_pack_impl(pack).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update_credit_pack(
+        &self,
+        pack_id: &str,
+        label: Option<&str>,
+        amount_minor: Option<i64>,
+        credit_value_nano_usd: Option<i64>,
+        bonus_bps: Option<i32>,
+        badge_text: Option<&str>,
+        sort_order: Option<i32>,
+        active: Option<bool>,
+        updated_by: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::CreditPackRecord>, StateError> {
+        self.update_credit_pack_impl(
+            pack_id,
+            label,
+            amount_minor,
+            credit_value_nano_usd,
+            bonus_bps,
+            badge_text,
+            sort_order,
+            active,
+            updated_by,
+            now,
+        )
+        .await
+    }
+
+    async fn delete_credit_pack(
+        &self,
+        pack_id: &str,
+    ) -> Result<Option<orbit_core::CreditPackRecord>, StateError> {
+        self.delete_credit_pack_impl(pack_id).await
     }
 }
 

@@ -119,6 +119,96 @@ export function buildInvoicesCsv(invoices: BillingInvoiceDto[]): string {
   return lines.join("\r\n");
 }
 
+export const ALLOWED_MEDIA_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+export const MAX_MEDIA_BYTES = 2 * 1024 * 1024;
+export const MAX_BULK_CANCEL_COUNT = 50;
+
+/**
+ * Validates that a dynamic href/src URL is strictly `https://` or single-slash
+ * root-relative `/...` (rejecting `javascript:`, `data:`, `vbscript:`, `//`).
+ */
+export function isSafeUrl(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return false;
+  if (/[\u0000-\u001f<>"']/.test(trimmed)) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("javascript:") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("vbscript:") ||
+    lower.startsWith("file:") ||
+    trimmed.startsWith("//")
+  ) {
+    return false;
+  }
+  return (
+    trimmed.startsWith("/") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("http://127.0.0.1") ||
+    lower.startsWith("http://localhost")
+  );
+}
+
+/**
+ * Validates a strict `#RRGGBB` hex color string.
+ */
+export function isValidHexColor(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return /^#[0-9a-fA-F]{6}$/.test(raw.trim());
+}
+
+/**
+ * Client-side pre-check for CMS raster image uploads (`<= 2 MiB`, PNG/JPEG/WebP/GIF).
+ * Server always re-verifies real magic bytes.
+ */
+export function validateMediaFileMeta(file: {
+  type: string;
+  size: number;
+  name?: string;
+}): { ok: true } | { ok: false; error: string } {
+  if (!ALLOWED_MEDIA_MIMES.has(file.type.toLowerCase())) {
+    return {
+      ok: false,
+      error: "Only PNG, JPEG, WebP, or GIF raster images are allowed (SVG is rejected).",
+    };
+  }
+  if (file.size <= 0 || file.size > MAX_MEDIA_BYTES) {
+    return {
+      ok: false,
+      error: "Image size must be between 1 byte and 2 MiB.",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Formats basis points (e.g. `1500` -> `+15%` or `1250` -> `+12.5%`).
+ */
+export function formatBps(bps: number): string {
+  const pct = bps / 100;
+  return `${Number.isInteger(pct) ? pct.toFixed(0) : pct.toFixed(2)}%`;
+}
+
+/**
+ * Builds an authenticated CSV download endpoint URL for the Worker BFF.
+ */
+export function buildAdminExportPath(
+  dataset: string,
+  opts?: { cohort?: string; limit?: number },
+): string {
+  const params = new URLSearchParams();
+  if (opts?.cohort) params.set("cohort", opts.cohort);
+  if (opts?.limit) params.set("limit", String(opts.limit));
+  const qs = params.toString();
+  return `/api/admin/exports/${encodeURIComponent(dataset)}${qs ? `?${qs}` : ""}`;
+}
+
 /**
  * Returns true only when a Worker Card has at least one tracked risk class
  * and every tracked risk class is already quarantined.
@@ -134,3 +224,38 @@ export function isCardFullyQuarantined(
  * Canonical PATCH body for recording license EULA acceptance (`AdminUpdateEnterpriseLicenseRequest`).
  */
 export const EULA_ACCEPTANCE_PAYLOAD = { eula_accepted: true } as const;
+
+export interface ServerEnvBadge {
+  label: string;
+  tone: "ok" | "warn" | "neutral";
+  title: string;
+}
+
+/**
+ * Classifies the connected `orbitd` storage backend into an explicit environment safety badge
+ * so operators never confuse a local SQLite daemon with production PostgreSQL.
+ */
+export function formatServerEnvBadge(
+  storageBackend: string | undefined | null,
+): ServerEnvBadge {
+  const norm = (storageBackend ?? "").trim().toLowerCase();
+  if (norm.includes("postgres")) {
+    return {
+      label: "PROD · POSTGRES",
+      tone: "ok",
+      title: `Connected to PostgreSQL backend (${storageBackend})`,
+    };
+  }
+  if (norm.includes("sqlite")) {
+    return {
+      label: "LOCAL · SQLITE",
+      tone: "warn",
+      title: `Connected to local SQLite backend (${storageBackend})`,
+    };
+  }
+  return {
+    label: norm ? norm.toUpperCase() : "CONNECTING",
+    tone: "neutral",
+    title: storageBackend ? `Storage backend: ${storageBackend}` : "Waiting for system vitals",
+  };
+}

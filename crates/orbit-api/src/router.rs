@@ -200,10 +200,25 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("DELETE", "/v1/tenant/team/members/{member_id}"),
         ("GET", "/v1/public/site-config"),
         ("GET", "/v1/public/status"),
+        ("GET", "/v1/public/cms"),
+        ("GET", "/v1/public/media/{media_id}"),
+        ("GET", "/v1/public/status-incidents"),
+        ("GET", "/v1/public/changelog"),
+        ("GET", "/v1/public/credit-packs"),
         ("POST", "/v1/public/enterprise-leads"),
+        ("POST", "/v1/public/support-tickets"),
+        ("POST", "/v1/public/client-errors"),
+        ("GET", "/v1/tenant/coupons/validate"),
+        ("POST", "/v1/tenant/coupons/redeem"),
+        ("POST", "/v1/tenant/support-tickets"),
+        ("GET", "/v1/tenant/support-tickets"),
+        ("GET", "/v1/tenant/notices"),
+        ("POST", "/v1/tenant/notices/{notice_id}/dismiss"),
+        ("GET", "/v1/tenant/feature-flags"),
         ("POST", "/v1/mcp"),
         ("GET", "/v1/admin/overview"),
         ("GET", "/v1/admin/tenants"),
+        ("POST", "/v1/admin/tenants"),
         ("GET", "/v1/admin/tenants/{tenant_id}"),
         ("POST", "/v1/admin/tenants/{tenant_id}/status"),
         ("PUT", "/v1/admin/tenants/{tenant_id}/quotas"),
@@ -213,6 +228,19 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
             "/v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke",
         ),
         ("POST", "/v1/admin/tenants/{tenant_id}/credits/adjust"),
+        ("GET", "/v1/admin/members"),
+        ("PATCH", "/v1/admin/tenants/{tenant_id}/members/{member_id}"),
+        (
+            "DELETE",
+            "/v1/admin/tenants/{tenant_id}/members/{member_id}",
+        ),
+        (
+            "DELETE",
+            "/v1/admin/tenants/{tenant_id}/invites/{invite_id}",
+        ),
+        ("GET", "/v1/admin/signer/keys"),
+        ("POST", "/v1/admin/signer/keys/rotate"),
+        ("POST", "/v1/admin/signer/keys/{kid}/revoke"),
         ("GET", "/v1/admin/audit-log"),
         ("GET", "/v1/admin/audit-log/verify"),
         ("GET", "/v1/admin/platform-settings"),
@@ -232,6 +260,54 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("PUT", "/v1/admin/pricing"),
         ("GET", "/v1/admin/security/shield"),
         ("GET", "/v1/admin/system/vitals"),
+        ("GET", "/v1/admin/support-tickets"),
+        ("PATCH", "/v1/admin/support-tickets/{ticket_id}"),
+        ("GET", "/v1/admin/errors"),
+        ("GET", "/v1/admin/errors/{fingerprint}"),
+        ("PATCH", "/v1/admin/errors/{fingerprint}"),
+        ("GET", "/v1/admin/rate-limits/events"),
+        ("POST", "/v1/admin/rate-limits/reset"),
+        ("GET", "/v1/admin/tenants/{tenant_id}/rate-limit-override"),
+        ("PUT", "/v1/admin/tenants/{tenant_id}/rate-limit-override"),
+        ("GET", "/v1/admin/ip-rules"),
+        ("POST", "/v1/admin/ip-rules"),
+        ("DELETE", "/v1/admin/ip-rules/{rule_id}"),
+        ("GET", "/v1/admin/anomalies"),
+        ("GET", "/v1/admin/tenants/{tenant_id}/diagnostic-bundle"),
+        ("GET", "/v1/admin/tenants/{tenant_id}/feature-flags"),
+        (
+            "PUT",
+            "/v1/admin/tenants/{tenant_id}/feature-flags/{flag_key}",
+        ),
+        ("GET", "/v1/admin/notices"),
+        ("POST", "/v1/admin/notices"),
+        ("PATCH", "/v1/admin/notices/{notice_id}"),
+        ("POST", "/v1/admin/fleet/tasks/bulk-cancel"),
+        ("GET", "/v1/admin/coupons"),
+        ("POST", "/v1/admin/coupons"),
+        ("PATCH", "/v1/admin/coupons/{coupon_id}"),
+        ("DELETE", "/v1/admin/coupons/{coupon_id}"),
+        ("GET", "/v1/admin/coupons/{coupon_id}/redemptions"),
+        ("GET", "/v1/admin/cms/revisions"),
+        ("PUT", "/v1/admin/cms/draft"),
+        ("POST", "/v1/admin/cms/publish"),
+        ("POST", "/v1/admin/cms/revisions/{revision_id}/rollback"),
+        ("GET", "/v1/admin/cms/media"),
+        ("POST", "/v1/admin/cms/media/upload"),
+        ("DELETE", "/v1/admin/cms/media/{media_id}"),
+        ("GET", "/v1/admin/status-incidents"),
+        ("POST", "/v1/admin/status-incidents"),
+        ("PATCH", "/v1/admin/status-incidents/{incident_id}"),
+        ("DELETE", "/v1/admin/status-incidents/{incident_id}"),
+        ("GET", "/v1/admin/changelog"),
+        ("POST", "/v1/admin/changelog"),
+        ("PATCH", "/v1/admin/changelog/{entry_id}"),
+        ("DELETE", "/v1/admin/changelog/{entry_id}"),
+        ("GET", "/v1/admin/credit-packs"),
+        ("POST", "/v1/admin/credit-packs"),
+        ("PATCH", "/v1/admin/credit-packs/{pack_id}"),
+        ("DELETE", "/v1/admin/credit-packs/{pack_id}"),
+        ("GET", "/v1/admin/exports/{dataset}"),
         ("POST", "/v1/admin/webhooks/deliveries"),
         ("GET", "/v1/admin/webhooks/deliveries"),
         ("POST", "/v1/admin/webhooks/deliveries/{delivery_id}/replay"),
@@ -626,13 +702,62 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/public/site-config", get(handlers::public_site_config))
         .route("/v1/public/status", get(handlers::public_status))
+        .route("/v1/public/cms", get(handlers::public_get_cms))
+        .route(
+            "/v1/public/media/{media_id}",
+            get(handlers::public_get_media),
+        )
+        .route(
+            "/v1/public/status-incidents",
+            get(handlers::public_list_status_incidents),
+        )
+        .route("/v1/public/changelog", get(handlers::public_list_changelog))
+        .route(
+            "/v1/public/credit-packs",
+            get(handlers::public_list_credit_packs),
+        )
+        .route(
+            "/v1/tenant/coupons/validate",
+            get(handlers::tenant_validate_coupon),
+        )
+        .route(
+            "/v1/tenant/coupons/redeem",
+            post(handlers::tenant_redeem_coupon),
+        )
         .route(
             "/v1/public/enterprise-leads",
             post(handlers::public_submit_enterprise_lead),
         )
+        .route(
+            "/v1/public/support-tickets",
+            post(handlers::create_public_support_ticket),
+        )
+        .route(
+            "/v1/public/client-errors",
+            post(handlers::ingest_public_client_error),
+        )
+        .route(
+            "/v1/tenant/support-tickets",
+            post(handlers::create_tenant_support_ticket).get(handlers::list_tenant_support_tickets),
+        )
+        .route(
+            "/v1/tenant/notices",
+            get(handlers::list_tenant_effective_notices),
+        )
+        .route(
+            "/v1/tenant/notices/{notice_id}/dismiss",
+            post(handlers::dismiss_tenant_notice_handler),
+        )
+        .route(
+            "/v1/tenant/feature-flags",
+            get(handlers::list_self_tenant_feature_flags),
+        )
         .route("/v1/mcp", post(handlers::mcp_rpc))
         .route("/v1/admin/overview", get(handlers::admin_overview))
-        .route("/v1/admin/tenants", get(handlers::admin_list_tenants))
+        .route(
+            "/v1/admin/tenants",
+            get(handlers::admin_list_tenants).post(handlers::admin_create_tenant),
+        )
         .route(
             "/v1/admin/tenants/{tenant_id}",
             get(handlers::admin_get_tenant),
@@ -656,6 +781,28 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/admin/tenants/{tenant_id}/credits/adjust",
             post(handlers::admin_adjust_tenant_credits),
+        )
+        .route("/v1/admin/members", get(handlers::admin_list_members))
+        .route(
+            "/v1/admin/tenants/{tenant_id}/members/{member_id}",
+            patch(handlers::admin_update_tenant_member_role)
+                .delete(handlers::admin_delete_tenant_member),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/invites/{invite_id}",
+            delete(handlers::admin_delete_tenant_invite),
+        )
+        .route(
+            "/v1/admin/signer/keys",
+            get(handlers::admin_list_signer_keys),
+        )
+        .route(
+            "/v1/admin/signer/keys/rotate",
+            post(handlers::admin_rotate_signer_key),
+        )
+        .route(
+            "/v1/admin/signer/keys/{kid}/revoke",
+            post(handlers::admin_revoke_signer_key),
         )
         .route("/v1/admin/audit-log", get(handlers::admin_list_audit_log))
         .route(
@@ -715,6 +862,128 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/admin/system/vitals",
             get(handlers::admin_system_vitals),
+        )
+        .route(
+            "/v1/admin/support-tickets",
+            get(handlers::admin_list_support_tickets),
+        )
+        .route(
+            "/v1/admin/support-tickets/{ticket_id}",
+            patch(handlers::admin_update_support_ticket),
+        )
+        .route("/v1/admin/errors", get(handlers::admin_list_errors))
+        .route(
+            "/v1/admin/errors/{fingerprint}",
+            get(handlers::admin_get_error_detail).patch(handlers::admin_update_error_group),
+        )
+        .route(
+            "/v1/admin/rate-limits/events",
+            get(handlers::admin_list_rate_limit_events),
+        )
+        .route(
+            "/v1/admin/rate-limits/reset",
+            post(handlers::admin_reset_rate_limits),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/rate-limit-override",
+            get(handlers::admin_get_tenant_rate_limit_override)
+                .put(handlers::admin_upsert_tenant_rate_limit_override),
+        )
+        .route(
+            "/v1/admin/ip-rules",
+            get(handlers::admin_list_ip_rules).post(handlers::admin_create_ip_rule),
+        )
+        .route(
+            "/v1/admin/ip-rules/{rule_id}",
+            delete(handlers::admin_delete_ip_rule),
+        )
+        .route("/v1/admin/anomalies", get(handlers::admin_get_anomalies))
+        .route(
+            "/v1/admin/tenants/{tenant_id}/diagnostic-bundle",
+            get(handlers::admin_get_diagnostic_bundle),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/feature-flags",
+            get(handlers::admin_list_tenant_feature_flags),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/feature-flags/{flag_key}",
+            axum::routing::put(handlers::admin_upsert_tenant_feature_flag),
+        )
+        .route(
+            "/v1/admin/notices",
+            get(handlers::admin_list_notices).post(handlers::admin_create_notice),
+        )
+        .route(
+            "/v1/admin/notices/{notice_id}",
+            patch(handlers::admin_update_notice),
+        )
+        .route(
+            "/v1/admin/fleet/tasks/bulk-cancel",
+            post(handlers::admin_bulk_cancel_tasks),
+        )
+        .route(
+            "/v1/admin/coupons",
+            get(handlers::admin_list_coupons).post(handlers::admin_create_coupon),
+        )
+        .route(
+            "/v1/admin/coupons/{coupon_id}",
+            patch(handlers::admin_update_coupon).delete(handlers::admin_delete_coupon),
+        )
+        .route(
+            "/v1/admin/coupons/{coupon_id}/redemptions",
+            get(handlers::admin_list_coupon_redemptions),
+        )
+        .route(
+            "/v1/admin/cms/revisions",
+            get(handlers::admin_list_cms_revisions),
+        )
+        .route(
+            "/v1/admin/cms/draft",
+            axum::routing::put(handlers::admin_save_cms_draft),
+        )
+        .route("/v1/admin/cms/publish", post(handlers::admin_publish_cms))
+        .route(
+            "/v1/admin/cms/revisions/{revision_id}/rollback",
+            post(handlers::admin_rollback_cms),
+        )
+        .route("/v1/admin/cms/media", get(handlers::admin_list_media))
+        .route(
+            "/v1/admin/cms/media/upload",
+            post(handlers::admin_upload_media),
+        )
+        .route(
+            "/v1/admin/cms/media/{media_id}",
+            delete(handlers::admin_delete_media),
+        )
+        .route(
+            "/v1/admin/status-incidents",
+            get(handlers::admin_list_status_incidents).post(handlers::admin_create_status_incident),
+        )
+        .route(
+            "/v1/admin/status-incidents/{incident_id}",
+            patch(handlers::admin_update_status_incident)
+                .delete(handlers::admin_delete_status_incident),
+        )
+        .route(
+            "/v1/admin/changelog",
+            get(handlers::admin_list_changelog).post(handlers::admin_create_changelog),
+        )
+        .route(
+            "/v1/admin/changelog/{entry_id}",
+            patch(handlers::admin_update_changelog).delete(handlers::admin_delete_changelog),
+        )
+        .route(
+            "/v1/admin/credit-packs",
+            get(handlers::admin_list_credit_packs).post(handlers::admin_create_credit_pack),
+        )
+        .route(
+            "/v1/admin/credit-packs/{pack_id}",
+            patch(handlers::admin_update_credit_pack).delete(handlers::admin_delete_credit_pack),
+        )
+        .route(
+            "/v1/admin/exports/{dataset}",
+            get(handlers::admin_export_csv),
         )
         .route(
             "/v1/admin/webhooks/deliveries",
@@ -1025,12 +1294,19 @@ async fn auth_and_trace_middleware(
         || req.uri().path() == "/v1/openapi.json"
         || req.uri().path() == "/v1/public/site-config"
         || req.uri().path() == "/v1/public/status"
+        || req.uri().path() == "/v1/public/cms"
+        || req.uri().path().starts_with("/v1/public/media/")
+        || req.uri().path() == "/v1/public/status-incidents"
+        || req.uri().path() == "/v1/public/changelog"
+        || req.uri().path() == "/v1/public/credit-packs"
         || req.uri().path() == "/v1/public/enterprise-leads"
+        || req.uri().path() == "/v1/public/support-tickets"
+        || req.uri().path() == "/v1/public/client-errors"
         || (state.ui_dir.is_some() && !req.uri().path().starts_with("/v1"));
     let is_rate_exempt = matches!(
         req.uri().path(),
         "/metrics" | "/v1/health" | "/v1/health/live" | "/v1/health/ready"
-    );
+    ) || req.uri().path().starts_with("/v1/admin/");
     static TRUST_PROXY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let trust_proxy = *TRUST_PROXY.get_or_init(|| {
         std::env::var("ORBIT_TRUST_PROXY_HEADERS")
@@ -1041,7 +1317,7 @@ async fn auth_and_trace_middleware(
         req.headers()
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.split(',').next())
+            .and_then(|s| s.split(',').next_back())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("direct")
@@ -1053,6 +1329,67 @@ async fn auth_and_trace_middleware(
             .unwrap_or_else(|| "direct".to_string())
     };
     let now_inst = std::time::Instant::now();
+    let now_utc_mw = time::OffsetDateTime::now_utc();
+    let skip_policy_refresh = matches!(
+        req.uri().path(),
+        "/metrics" | "/v1/health/live" | "/v1/openapi.json"
+    );
+    if !skip_policy_refresh && state.ops.rate_limiter.policy_cache_stale(now_inst) {
+        if let (Ok(rules), Ok(overrides)) = tokio::join!(
+            state.store.list_ip_access_rules(),
+            state
+                .store
+                .list_active_tenant_rate_limit_overrides(now_utc_mw)
+        ) {
+            state
+                .ops
+                .rate_limiter
+                .replace_policies(rules, overrides, now_inst);
+        }
+    }
+    let ip_verdict = if is_rate_exempt || req.uri().path().starts_with("/v1/admin/") {
+        crate::rate_limit::IpRuleVerdict::None
+    } else {
+        state.ops.rate_limiter.check_ip_rule(&client_ip, now_utc_mw)
+    };
+    if ip_verdict == crate::rate_limit::IpRuleVerdict::Block {
+        let store = std::sync::Arc::clone(&state.store);
+        let permits = std::sync::Arc::clone(&state.ops.telemetry_permits);
+        let ip_copy = client_ip.clone();
+        let route_copy = orbit_core::normalize_route_pattern(req.uri().path());
+        if let Ok(permit) = permits.try_acquire_owned() {
+            tokio::spawn(async move {
+                let _permit = permit;
+                let _ = store
+                    .record_rate_limit_event(&orbit_core::RateLimitEventRecord {
+                        event_id: format!("rle_{}", Uuid::new_v4().simple()),
+                        tenant_id: None,
+                        api_key_prefix: None,
+                        client_ip: Some(ip_copy),
+                        route: Some(route_copy),
+                        limit_kind: "ip_blocked".to_string(),
+                        observed_value: None,
+                        limit_value: None,
+                        retry_after_secs: None,
+                        http_status: 403,
+                        occurred_at: now_utc_mw,
+                    })
+                    .await;
+            });
+        }
+        return (
+            StatusCode::FORBIDDEN,
+            Json(ApiErrorResponse::new(
+                "IP_BLOCKED",
+                "client IP is blocked by platform access rule",
+                false,
+                Some(request_id),
+            )),
+        )
+            .into_response();
+    }
+    let ip_allowlisted = ip_verdict == crate::rate_limit::IpRuleVerdict::Allow;
+
     if !skip_auth {
         let now = time::OffsetDateTime::now_utc();
         let auth_res = crate::auth::authenticate_request(
@@ -1137,15 +1474,47 @@ async fn auth_and_trace_middleware(
 
         match auth_res {
             Ok(principal) => {
-                if !is_rate_exempt {
+                if !is_rate_exempt && !ip_allowlisted {
                     let rate_key = if principal.auth_method == orbit_core::AuthMethod::Local {
                         client_ip.as_str()
                     } else {
                         principal.tenant_id.as_str()
                     };
-                    if let Err(retry_after) =
-                        state.ops.rate_limiter.check_request(rate_key, now_inst)
+                    let tenant_opt = if principal.auth_method == orbit_core::AuthMethod::Local {
+                        None
+                    } else {
+                        Some(principal.tenant_id.as_str())
+                    };
+                    if let Err((retry_after, observed, limit_val)) = state
+                        .ops
+                        .rate_limiter
+                        .check_request_with_override(rate_key, tenant_opt, now_inst, now_utc_mw)
                     {
+                        let store = std::sync::Arc::clone(&state.store);
+                        let permits = std::sync::Arc::clone(&state.ops.telemetry_permits);
+                        let tid_copy = tenant_opt.map(ToString::to_string);
+                        let ip_copy = client_ip.clone();
+                        let route_copy = orbit_core::normalize_route_pattern(req.uri().path());
+                        if let Ok(permit) = permits.try_acquire_owned() {
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let _ = store
+                                    .record_rate_limit_event(&orbit_core::RateLimitEventRecord {
+                                        event_id: format!("rle_{}", Uuid::new_v4().simple()),
+                                        tenant_id: tid_copy,
+                                        api_key_prefix: None,
+                                        client_ip: Some(ip_copy),
+                                        route: Some(route_copy),
+                                        limit_kind: "api_rpm".to_string(),
+                                        observed_value: Some(observed),
+                                        limit_value: Some(limit_val),
+                                        retry_after_secs: Some(retry_after as i64),
+                                        http_status: 429,
+                                        occurred_at: now_utc_mw,
+                                    })
+                                    .await;
+                            });
+                        }
                         let mut resp = (
                             StatusCode::TOO_MANY_REQUESTS,
                             Json(ApiErrorResponse::new(
@@ -1239,8 +1608,36 @@ async fn auth_and_trace_middleware(
             }
         }
     } else {
-        if !is_rate_exempt {
-            if let Err(retry_after) = state.ops.rate_limiter.check_request(&client_ip, now_inst) {
+        if !is_rate_exempt && !ip_allowlisted {
+            if let Err((retry_after, observed, limit_val)) = state
+                .ops
+                .rate_limiter
+                .check_request_with_override(&client_ip, None, now_inst, now_utc_mw)
+            {
+                let store = std::sync::Arc::clone(&state.store);
+                let permits = std::sync::Arc::clone(&state.ops.telemetry_permits);
+                let ip_copy = client_ip.clone();
+                let route_copy = orbit_core::normalize_route_pattern(req.uri().path());
+                if let Ok(permit) = permits.try_acquire_owned() {
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let _ = store
+                            .record_rate_limit_event(&orbit_core::RateLimitEventRecord {
+                                event_id: format!("rle_{}", Uuid::new_v4().simple()),
+                                tenant_id: None,
+                                api_key_prefix: None,
+                                client_ip: Some(ip_copy),
+                                route: Some(route_copy),
+                                limit_kind: "api_rpm".to_string(),
+                                observed_value: Some(observed),
+                                limit_value: Some(limit_val),
+                                retry_after_secs: Some(retry_after as i64),
+                                http_status: 429,
+                                occurred_at: now_utc_mw,
+                            })
+                            .await;
+                    });
+                }
                 let mut resp = (
                     StatusCode::TOO_MANY_REQUESTS,
                     Json(ApiErrorResponse::new(
@@ -1261,6 +1658,10 @@ async fn auth_and_trace_middleware(
             .insert(orbit_core::AuthPrincipal::local_admin());
     }
 
+    let req_tenant_id = req
+        .extensions()
+        .get::<orbit_core::AuthPrincipal>()
+        .map(|p| p.tenant_id.to_string());
     let method = req.method().clone();
     let uri = req.uri().path().to_string();
     let incoming_tp = req
@@ -1299,8 +1700,75 @@ async fn auth_and_trace_middleware(
     };
 
     if !is_sse {
+        let code = res.status().as_u16();
         if let Ok(mut tracker) = state.ops.http_latency.lock() {
-            tracker.record(req_started.elapsed().as_secs_f64(), res.status().as_u16());
+            tracker.record(req_started.elapsed().as_secs_f64(), code);
+        }
+        let skip_telemetry = uri.starts_with("/v1/admin/errors")
+            || uri.starts_with("/v1/admin/rate-limits")
+            || uri == "/v1/public/client-errors";
+        if !skip_telemetry && (code >= 500 || code == 429 || code == 402) {
+            if let Ok(permit) = state.ops.telemetry_permits.clone().try_acquire_owned() {
+                let store = std::sync::Arc::clone(&state.store);
+                let norm_route = orbit_core::normalize_route_pattern(&uri);
+                let tid_copy = req_tenant_id.clone();
+                let ip_copy = client_ip.clone();
+                let req_id_str = request_id.to_string();
+                let method_copy = method.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let now_ts = time::OffsetDateTime::now_utc();
+                    if code >= 500 {
+                        let title = format!("HTTP {code} on {method_copy} {norm_route}");
+                        let err_code = format!("HTTP_{code}");
+                        let fp = orbit_core::compute_error_fingerprint(
+                            "orbitd_api",
+                            &err_code,
+                            Some(&norm_route),
+                            &title,
+                        );
+                        let _ = store
+                            .record_error_occurrence(&orbit_state::RecordErrorOccurrenceParams {
+                                sample_id: format!("err_{}", Uuid::new_v4().simple()),
+                                fingerprint: fp,
+                                source: "orbitd_api".to_string(),
+                                error_code: err_code,
+                                http_status: Some(i32::from(code)),
+                                route: Some(norm_route),
+                                title,
+                                message: format!("Server returned HTTP {code}"),
+                                redacted_stack: None,
+                                tenant_id: tid_copy,
+                                request_id: Some(req_id_str),
+                                task_id: None,
+                                context_json: serde_json::json!({}),
+                                occurred_at: now_ts,
+                            })
+                            .await;
+                    } else {
+                        let kind = if code == 402 {
+                            "credit_exhausted"
+                        } else {
+                            "api_rpm"
+                        };
+                        let _ = store
+                            .record_rate_limit_event(&orbit_core::RateLimitEventRecord {
+                                event_id: format!("rle_{}", Uuid::new_v4().simple()),
+                                tenant_id: tid_copy,
+                                api_key_prefix: None,
+                                client_ip: Some(ip_copy),
+                                route: Some(norm_route),
+                                limit_kind: kind.to_string(),
+                                observed_value: None,
+                                limit_value: None,
+                                retry_after_secs: None,
+                                http_status: i32::from(code),
+                                occurred_at: now_ts,
+                            })
+                            .await;
+                    }
+                });
+            }
         }
     }
 

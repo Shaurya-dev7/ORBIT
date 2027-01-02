@@ -744,12 +744,102 @@ async function handleCloudRequestInner(
   if (
     (path === "/api/public/site-config" ||
       path === "/api/public/status" ||
-      path === "/api/public/enterprise-leads") &&
+      path === "/api/public/cms" ||
+      path === "/api/public/status-incidents" ||
+      path === "/api/public/changelog" ||
+      path === "/api/public/credit-packs" ||
+      path.startsWith("/api/public/media/") ||
+      path === "/api/public/enterprise-leads" ||
+      path === "/api/public/support-tickets" ||
+      path === "/api/public/client-errors") &&
     req.method === "OPTIONS"
   ) {
     return new Response(null, {
       status: 204,
       headers: withPublicCorsHeaders({}, req, env),
+    });
+  }
+  if (path === "/api/public/cms" && req.method === "GET") {
+    const r = await orbitAdminFetch(env, "/v1/public/cms", { method: "GET" }, fetchFn);
+    const body = await r.json().catch(() => ({ version_seq: 0, content_json: {} }));
+    return new Response(JSON.stringify(body), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=30, s-maxage=60, stale-while-revalidate=120",
+        },
+        req,
+        env,
+      ),
+    });
+  }
+  const publicMediaMatch = path.match(/^\/api\/public\/media\/([^/]+)$/);
+  if (publicMediaMatch && req.method === "GET") {
+    const mediaId = encodeURIComponent(decodeURIComponent(publicMediaMatch[1]));
+    const r = await orbitAdminFetch(env, `/v1/public/media/${mediaId}`, { method: "GET" }, fetchFn);
+    const bytes = await r.arrayBuffer();
+    return new Response(bytes, {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        {
+          "content-type": r.headers.get("content-type") || "application/octet-stream",
+          "x-content-type-options": "nosniff",
+          "cache-control": "public, max-age=31536000, immutable",
+        },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/status-incidents" && req.method === "GET") {
+    const r = await orbitAdminFetch(env, "/v1/public/status-incidents", { method: "GET" }, fetchFn);
+    const body = await r.json().catch(() => ({ incidents: [] }));
+    return new Response(JSON.stringify(body), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=15, s-maxage=30",
+        },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/changelog" && req.method === "GET") {
+    const r = await orbitAdminFetch(
+      env,
+      `/v1/public/changelog${url.search}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    const body = await r.json().catch(() => ({ entries: [], total: 0, has_more: false }));
+    return new Response(JSON.stringify(body), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=60, s-maxage=120",
+        },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/credit-packs" && req.method === "GET") {
+    const r = await orbitAdminFetch(env, "/v1/public/credit-packs", { method: "GET" }, fetchFn);
+    const body = await r.json().catch(() => ({ packs: [] }));
+    return new Response(JSON.stringify(body), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        {
+          "content-type": "application/json; charset=utf-8",
+          "cache-control": "public, max-age=60, s-maxage=120",
+        },
+        req,
+        env,
+      ),
     });
   }
   if (path === "/api/public/status" && req.method === "GET") {
@@ -830,6 +920,52 @@ async function handleCloudRequestInner(
         // Non-blocking
       }
     }
+    return new Response(JSON.stringify(respBody), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        { "content-type": "application/json; charset=utf-8" },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/support-tickets" && req.method === "POST") {
+    const ticketLimit = checkRateLimit(`public-ticket:${getClientIp(req)}`, 8, 60_000);
+    if (!ticketLimit.allowed) {
+      return rateLimitedResponse(ticketLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 32_768);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitAdminFetch(
+      env,
+      "/v1/public/support-tickets",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    const respBody = await r.json().catch(() => ({}));
+    return new Response(JSON.stringify(respBody), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        { "content-type": "application/json; charset=utf-8" },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/client-errors" && req.method === "POST") {
+    const errLimit = checkRateLimit(`public-client-err:${getClientIp(req)}`, 20, 60_000);
+    if (!errLimit.allowed) {
+      return rateLimitedResponse(errLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 16_384);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitAdminFetch(
+      env,
+      "/v1/public/client-errors",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    const respBody = await r.json().catch(() => ({}));
     return new Response(JSON.stringify(respBody), {
       status: r.status,
       headers: withPublicCorsHeaders(
@@ -1739,6 +1875,71 @@ async function handleCloudRequestInner(
       fetchFn,
     );
     return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/support-tickets" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/support-tickets", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({ tickets: [], total: 0, has_more: false })), r.status);
+  }
+
+  if (path === "/api/cloud/support-tickets" && req.method === "POST") {
+    const bodyOrErr = await readBodyWithLimit(req, 32_768);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      "/v1/tenant/support-tickets",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/notices" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/notices", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({ notices: [] })), r.status);
+  }
+
+  if (path === "/api/cloud/coupons/validate" && req.method === "GET") {
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenant/coupons/validate${url.search}`,
+      { method: "GET" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({ valid: false })), r.status);
+  }
+
+  if (path === "/api/cloud/coupons/redeem" && req.method === "POST") {
+    const bodyOrErr = await readBodyWithLimit(req, 8_192);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      "/v1/tenant/coupons/redeem",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  const noticeDismissMatch = path.match(/^\/api\/cloud\/notices\/([^/]+)\/dismiss$/);
+  if (noticeDismissMatch && req.method === "POST") {
+    const noticeId = decodeURIComponent(noticeDismissMatch[1]);
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenant/notices/${encodeURIComponent(noticeId)}/dismiss`,
+      { method: "POST" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/feature-flags" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/feature-flags", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({ flags: [] })), r.status);
   }
 
   if (path === "/api/cloud/team/invites/accept" && req.method === "POST") {

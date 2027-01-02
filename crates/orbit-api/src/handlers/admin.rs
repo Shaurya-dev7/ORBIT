@@ -14,26 +14,29 @@ use orbit_protocol::{
     AdminApiKeyMetaDto, AdminAuditEntryDto, AdminAuditLogQuery, AdminAuditLogResponse,
     AdminAuditVerifyResponse, AdminBreakGlassRequest, AdminBreakGlassResponse,
     AdminCancelTaskResponse, AdminCreateEnterpriseLicenseRequest,
-    AdminCreateEnterpriseLicenseResponse, AdminEnterpriseLeadsQuery, AdminEnterpriseLeadsResponse,
-    AdminEnterpriseLicensesQuery, AdminEnterpriseLicensesResponse, AdminFleetTasksQuery,
-    AdminFleetTasksResponse, AdminLicenseCommandPreviewRequest, AdminLiveTaskDto,
-    AdminOverviewResponse, AdminPricingResponse, AdminProviderStatusDto, AdminProvidersResponse,
-    AdminQuarantineWorkerCardResponse, AdminRevokeApiKeyResponse, AdminSecurityShieldEventDto,
-    AdminSecurityShieldKindCountDto, AdminSecurityShieldQuery, AdminSecurityShieldResponse,
-    AdminSetProviderCircuitRequest, AdminSystemVitalsResponse, AdminTenantDetailResponse,
-    AdminTenantKillAllRequest, AdminTenantKillAllResponse, AdminTenantSummaryDto,
-    AdminTenantsQuery, AdminTenantsResponse, AdminUpdateEnterpriseLeadRequest,
-    AdminUpdateEnterpriseLicenseRequest, AdminUpdateTenantQuotasRequest,
-    AdminUpdateTenantStatusRequest, AdminWebhookDeliveriesQuery, AdminWebhookDeliveriesResponse,
-    AdminWebhookReplayResponse, AdminWorkerCardSummaryDto, AdminWorkerCardsQuery,
-    AdminWorkerCardsResponse, CheckoutOrderDto, ClaimLowBalanceAlertsRequest,
-    ClaimLowBalanceAlertsResponse, CreateCheckoutOrderRequest, CreditLedgerEntryDto,
-    CreditMeteringScheduleDto, EnterpriseLeadDto, EnterpriseLicenseRecordDto,
+    AdminCreateEnterpriseLicenseResponse, AdminCreateTenantRequest, AdminCreateTenantResponse,
+    AdminDeleteInviteResponse, AdminDeleteMemberResponse, AdminEnterpriseLeadsQuery,
+    AdminEnterpriseLeadsResponse, AdminEnterpriseLicensesQuery, AdminEnterpriseLicensesResponse,
+    AdminFleetTasksQuery, AdminFleetTasksResponse, AdminInviteDto,
+    AdminLicenseCommandPreviewRequest, AdminLiveTaskDto, AdminMemberDto, AdminMembersQuery,
+    AdminMembersResponse, AdminOverviewResponse, AdminPricingResponse, AdminProviderStatusDto,
+    AdminProvidersResponse, AdminQuarantineWorkerCardResponse, AdminRevokeApiKeyResponse,
+    AdminSecurityShieldEventDto, AdminSecurityShieldKindCountDto, AdminSecurityShieldQuery,
+    AdminSecurityShieldResponse, AdminSetProviderCircuitRequest, AdminSystemVitalsResponse,
+    AdminTenantDetailResponse, AdminTenantKillAllRequest, AdminTenantKillAllResponse,
+    AdminTenantSummaryDto, AdminTenantsQuery, AdminTenantsResponse,
+    AdminUpdateEnterpriseLeadRequest, AdminUpdateEnterpriseLicenseRequest,
+    AdminUpdateMemberRoleRequest, AdminUpdateTenantQuotasRequest, AdminUpdateTenantStatusRequest,
+    AdminWebhookDeliveriesQuery, AdminWebhookDeliveriesResponse, AdminWebhookReplayResponse,
+    AdminWorkerCardSummaryDto, AdminWorkerCardsQuery, AdminWorkerCardsResponse, CheckoutOrderDto,
+    ClaimLowBalanceAlertsRequest, ClaimLowBalanceAlertsResponse, CreateCheckoutOrderRequest,
+    CreditLedgerEntryDto, CreditMeteringScheduleDto, EnterpriseLeadDto, EnterpriseLicenseRecordDto,
     IssueBillingInvoiceRequest, IssueBillingInvoiceResponse, ListBillingInvoicesResponse,
     ListUserMembershipsResponse, LowBalanceAlertCandidateDto, ModelPricingOverrideDto,
     OfflineKeygenCommandsDto, PaymentWebhookDeliveryDto, PlatformKillSwitchesDto,
     PlatformSettingsDto, PublicEnterpriseLeadRequest, PublicEnterpriseLeadResponse,
-    PublicSiteConfigDto, PublicStatusResponse, RecordWebhookDeliveryRequest,
+    PublicSiteConfigDto, PublicStatusResponse, ReceiptKeyringResponse,
+    RecordWebhookDeliveryRequest, RevokeSigningKeyRequest, RotateSigningKeyResponse,
     SiteAnnouncementBannerDto, SteerTaskRequest, SteeringDirectiveDto, SupplierTaxConfigDto,
     TenantCreditsResponse, TenantGuardrailsResponse, TenantProviderKeyMetaDto, TenantResponse,
     TopupTenantCreditsResponse, UpdateAdminPricingRequest, UpdateCheckoutOrderRequest,
@@ -42,9 +45,9 @@ use orbit_protocol::{
 };
 use orbit_state::{
     AdminAuditFilter, AdminLeadFilter, AdminLicenseFilter, AdminLiveTasksFilter,
-    AdminSecurityShieldFilter, AdminWebhookFilter, AdminWorkerCardSummary, AdminWorkerCardsFilter,
-    AppendAdminAuditParams, CreateSteeringDirectiveParams, StateError, UpdateEnterpriseLeadParams,
-    UpdateEnterpriseLicenseParams,
+    AdminMembersFilter, AdminSecurityShieldFilter, AdminWebhookFilter, AdminWorkerCardSummary,
+    AdminWorkerCardsFilter, AppendAdminAuditParams, CreateSteeringDirectiveParams, StateError,
+    UpdateEnterpriseLeadParams, UpdateEnterpriseLicenseParams,
 };
 use serde::Deserialize;
 use time::Duration;
@@ -164,6 +167,7 @@ fn supplier_tax_to_dto(s: orbit_core::SupplierTaxConfig) -> SupplierTaxConfigDto
 }
 
 fn settings_to_dto(s: PlatformSettings) -> PlatformSettingsDto {
+    let updated_at = fmt_ts(s.updated_at);
     PlatformSettingsDto {
         signup_mode: s.signup_mode.as_str().to_string(),
         starter_grant_nano_usd: s.starter_grant_nano_usd,
@@ -173,8 +177,13 @@ fn settings_to_dto(s: PlatformSettings) -> PlatformSettingsDto {
         razorpay_enabled: s.razorpay_enabled,
         dodo_enabled: s.dodo_enabled,
         announcement_banner: s.announcement_banner.map(banner_to_dto),
+        maintenance_mode: s.maintenance_mode,
+        maintenance_message: s.maintenance_message,
+        status_override: s.status_override,
+        promo_badge_text: s.promo_badge_text,
+        site_updated_at: updated_at.clone(),
         supplier_tax: Some(supplier_tax_to_dto(s.supplier_tax)),
-        updated_at: fmt_ts(s.updated_at),
+        updated_at,
     }
 }
 
@@ -255,15 +264,21 @@ pub async fn admin_list_tenants(
         None => None,
     };
 
-    let rows = state
-        .store
-        .list_admin_tenant_summaries(
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0);
+    let (rows, total) = tokio::try_join!(
+        state.store.list_admin_tenant_summaries(
             status_filter,
             query.search.as_deref(),
-            query.limit.unwrap_or(100),
-        )
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+            limit,
+            offset
+        ),
+        state
+            .store
+            .count_admin_tenant_summaries(status_filter, query.search.as_deref()),
+    )
+    .map_err(|e| ApiError::from_state(e, rid))?;
+    let has_more = (offset as u64).saturating_add(rows.len() as u64) < total;
 
     Ok(Json(AdminTenantsResponse {
         tenants: rows
@@ -289,7 +304,675 @@ pub async fn admin_list_tenants(
                 scheduled_purge_at: t.scheduled_purge_at.map(fmt_ts),
             })
             .collect(),
+        total,
+        has_more,
     }))
+}
+
+/// `POST /v1/admin/tenants` — 1-click pilot tenant provisioning with optional starter credit and 1-time API key.
+pub async fn admin_create_tenant(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+    Json(req): Json<AdminCreateTenantRequest>,
+) -> Result<(StatusCode, Json<AdminCreateTenantResponse>), ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let now = state.ops.clock.now();
+
+    let display_name = req.display_name.trim().to_string();
+    if display_name.is_empty() || display_name.chars().count() > 120 {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: "display_name must be 1..=120 characters".to_string(),
+            }),
+            rid,
+        ));
+    }
+
+    let raw_tid = match req
+        .tenant_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(explicit) => explicit.to_string(),
+        None => {
+            let slug: String = display_name
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect::<String>()
+                .trim_matches('_')
+                .chars()
+                .take(24)
+                .collect();
+            let prefix = if slug.is_empty() { "pilot" } else { &slug };
+            format!(
+                "pilot_{}_{}",
+                prefix,
+                &Uuid::new_v4().simple().to_string()[..6]
+            )
+        }
+    };
+    let tenant_id =
+        TenantId::new(raw_tid).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    if state
+        .store
+        .get_tenant(&tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .is_some()
+    {
+        return Err(ApiError {
+            status: StatusCode::CONFLICT,
+            body: ApiErrorResponse::new(
+                "TENANT_ALREADY_EXISTS",
+                format!("tenant '{tenant_id}' already exists"),
+                false,
+                rid,
+            ),
+        });
+    }
+
+    if let Some(amt) = req.initial_credit_nano_usd {
+        if amt < 0 {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: "initial_credit_nano_usd must be non-negative".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
+
+    let mut quota = TenantQuota::default();
+    if let Some(max_tasks) = req.max_concurrent_tasks {
+        if max_tasks == 0 {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: "max_concurrent_tasks must be >= 1".to_string(),
+                }),
+                rid,
+            ));
+        }
+        quota.max_concurrent_tasks = Some(max_tasks);
+    }
+
+    if let Some(cap) = req.daily_spend_cap_nano_usd {
+        if cap < 0 {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: "daily_spend_cap_nano_usd must be non-negative".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
+
+    let record = TenantRecord {
+        tenant_id: tenant_id.clone(),
+        display_name: display_name.clone(),
+        status: TenantStatus::Active,
+        quota,
+        created_at: now,
+    };
+    let created = state
+        .store
+        .create_tenant(&record)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    if let Some(cap) = req.daily_spend_cap_nano_usd {
+        let mut guardrails = TenantGuardrailPolicy::default_for(tenant_id.clone(), now);
+        guardrails.daily_spend_cap_nano_usd = Some(cap as u64);
+        state
+            .store
+            .upsert_tenant_guardrails(&guardrails)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+    }
+
+    if let Some(owner_email) = req
+        .owner_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let normalized_email = owner_email.to_ascii_lowercase();
+        if !normalized_email.contains('@') || normalized_email.chars().any(char::is_whitespace) {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: "invalid owner_email".to_string(),
+                }),
+                rid,
+            ));
+        }
+        let member = orbit_core::TenantMemberRecord {
+            member_id: format!("mem_{}", Uuid::new_v4().simple()),
+            tenant_id: tenant_id.clone(),
+            email: normalized_email,
+            role: Role::Admin,
+            status: "active".to_string(),
+            invited_by_email: Some(resolve_admin_actor(&headers, &principal)),
+            joined_at: now,
+        };
+        state
+            .store
+            .upsert_tenant_member(&member)
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+    }
+
+    let mut initial_balance_nano_usd = 0i64;
+    if let Some(amt) = req.initial_credit_nano_usd.filter(|&a| a > 0) {
+        let ext_ref = req
+            .initial_credit_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("pilot_grant_{tenant_id}"));
+        let credit_res = state
+            .store
+            .credit_tenant_balance_idempotent(
+                &tenant_id,
+                CreditLedgerKind::StarterGrant,
+                amt,
+                Some(&ext_ref),
+                &format!("Pilot provisioning grant for {display_name}"),
+                Some(true),
+                now,
+            )
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        initial_balance_nano_usd = credit_res.account.balance_nano_usd;
+    }
+
+    let mut initial_api_key = None;
+    let mut initial_api_key_prefix = None;
+    let mut initial_api_key_id = None;
+    if req.mint_initial_api_key {
+        let raw_label = req
+            .key_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("pilot-initial-key");
+        let clean_name = orbit_core::validate_key_display_name(raw_label)
+            .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+        let (plaintext_key, key_prefix, key_suffix, key_hash_sha256) =
+            crate::auth::generate_scoped_orbit_api_key(false);
+        let key_id = Uuid::new_v4();
+        let encrypted_secret_blob = state.ops.vault_master_key().and_then(|master_key| {
+            let mut nonce = [0u8; 12];
+            nonce.copy_from_slice(&Uuid::new_v4().as_bytes()[..12]);
+            orbit_core::encrypt_tenant_secret_v2(
+                &master_key,
+                &nonce,
+                &tenant_id,
+                &key_id.to_string(),
+                "orbit_api_key",
+                &plaintext_key,
+            )
+            .ok()
+            .map(|ct| {
+                let mut blob = Vec::with_capacity(12 + ct.len());
+                blob.extend_from_slice(&nonce);
+                blob.extend_from_slice(&ct);
+                blob
+            })
+        });
+        state
+            .store
+            .create_api_key(orbit_state::CreateApiKeyParams {
+                key_id,
+                tenant_id: tenant_id.clone(),
+                name: clean_name,
+                project_id: None,
+                key_prefix: key_prefix.clone(),
+                key_suffix: Some(key_suffix),
+                key_hash_sha256,
+                encrypted_secret_blob,
+                roles: vec![Role::Admin, Role::Developer, Role::Operator],
+                expires_at: None,
+                created_at: now,
+            })
+            .await
+            .map_err(|e| ApiError::from_state(e, rid))?;
+        initial_api_key_id = Some(key_id.to_string());
+        initial_api_key_prefix = Some(key_prefix);
+        initial_api_key = Some(plaintext_key);
+    }
+
+    // Never store plaintext initial_api_key inside admin_audit_log.
+    state
+        .store
+        .append_admin_audit_entry(AppendAdminAuditParams {
+            entry_id: Uuid::new_v4().to_string(),
+            actor: resolve_admin_actor(&headers, &principal),
+            actor_ip: extract_actor_ip(&headers),
+            action: "tenant.provision".to_string(),
+            target_tenant_id: Some(tenant_id.to_string()),
+            target_resource: Some("tenant".to_string()),
+            reason,
+            before_json: None,
+            after_json: Some(serde_json::json!({
+                "tenant_id": tenant_id.to_string(),
+                "display_name": display_name,
+                "initial_balance_nano_usd": initial_balance_nano_usd,
+                "api_key_minted": initial_api_key_id.is_some(),
+                "api_key_prefix": initial_api_key_prefix,
+            })),
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(AdminCreateTenantResponse {
+            tenant: tenant_to_dto(created),
+            initial_balance_nano_usd,
+            initial_api_key,
+            initial_api_key_prefix,
+            initial_api_key_id,
+        }),
+    ))
+}
+
+fn parse_admin_member_role_param(raw: &str, rid: Option<Uuid>) -> Result<Role, ApiError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "admin" | "owner" => Ok(Role::Admin),
+        "operator" => Ok(Role::Operator),
+        "developer" | "member" => Ok(Role::Developer),
+        "viewer" => Ok(Role::Viewer),
+        other => Err(ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: format!(
+                    "invalid role '{other}' (expected admin|operator|developer|viewer)"
+                ),
+            }),
+            rid,
+        )),
+    }
+}
+
+/// `GET /v1/admin/members` — cross-tenant directory of active members and pending invites.
+pub async fn admin_list_members(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Query(query): Query<AdminMembersQuery>,
+    headers: HeaderMap,
+) -> Result<Json<AdminMembersResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+
+    let role_filter = query
+        .role
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| parse_admin_member_role_param(raw, rid).map(|r| role_str(&r).to_string()))
+        .transpose()?;
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 200);
+    let offset = query.offset.unwrap_or(0);
+    let page = state
+        .store
+        .list_admin_members_paged(&AdminMembersFilter {
+            tenant_id: query.tenant_id.filter(|s| !s.trim().is_empty()),
+            search: query.search.filter(|s| !s.trim().is_empty()),
+            role: role_filter,
+            limit,
+            offset,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+
+    let members_has_more =
+        (offset as u64).saturating_add(page.members.len() as u64) < page.members_total;
+    let invites_has_more =
+        (offset as u64).saturating_add(page.invites.len() as u64) < page.invites_total;
+
+    Ok(Json(AdminMembersResponse {
+        members: page
+            .members
+            .into_iter()
+            .map(|m| AdminMemberDto {
+                member_id: m.member_id,
+                tenant_id: m.tenant_id.to_string(),
+                email: m.email,
+                name: None,
+                role: role_str(&m.role).to_string(),
+                status: m.status,
+                invited_by_email: m.invited_by_email,
+                joined_at: fmt_ts(m.joined_at),
+            })
+            .collect(),
+        invites: page
+            .invites
+            .into_iter()
+            .map(|i| AdminInviteDto {
+                invite_id: i.invite_id,
+                tenant_id: i.tenant_id.to_string(),
+                email: i.email,
+                role: role_str(&i.role).to_string(),
+                status: i.status.as_str().to_string(),
+                invited_by_email: i.invited_by_email,
+                expires_at: fmt_ts(i.expires_at),
+                accepted_at: i.accepted_at.map(fmt_ts),
+                created_at: fmt_ts(i.created_at),
+            })
+            .collect(),
+        members_total: page.members_total,
+        members_has_more,
+        invites_total: page.invites_total,
+        invites_has_more,
+    }))
+}
+
+fn map_member_mutation_error(e: StateError, rid: Option<Uuid>) -> ApiError {
+    if let StateError::Core(CoreError::InvalidInput { ref reason }) = e {
+        if reason.contains("LAST_ADMIN_PROTECTED") {
+            return ApiError {
+                status: StatusCode::CONFLICT,
+                body: ApiErrorResponse::new(
+                    "LAST_ADMIN_PROTECTED",
+                    "Cannot demote or remove the last active admin of this tenant without force=true",
+                    false,
+                    rid,
+                ),
+            };
+        }
+    }
+    ApiError::from_state(e, rid)
+}
+
+/// `PATCH /v1/admin/tenants/{tenant_id}/members/{member_id}` — update member role.
+pub async fn admin_update_tenant_member_role(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id_raw, member_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUpdateMemberRoleRequest>,
+) -> Result<Json<AdminMemberDto>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let tenant_id =
+        TenantId::new(tenant_id_raw).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let new_role = parse_admin_member_role_param(&req.role, rid)?;
+    let now = state.ops.clock.now();
+
+    let (updated, prev_role) = state
+        .store
+        .update_admin_tenant_member_role(&tenant_id, &member_id, new_role, req.force)
+        .await
+        .map_err(|e| map_member_mutation_error(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("member '{member_id}' in tenant '{tenant_id}'")),
+                rid,
+            )
+        })?;
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        "tenant.member.role_update",
+        Some(tenant_id.as_str()),
+        Some(&format!("member:{member_id}")),
+        &reason,
+        Some(serde_json::json!({ "role": role_str(&prev_role), "email": updated.email })),
+        Some(serde_json::json!({ "role": role_str(&updated.role), "force": req.force })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(AdminMemberDto {
+        member_id: updated.member_id,
+        tenant_id: updated.tenant_id.to_string(),
+        email: updated.email,
+        name: None,
+        role: role_str(&updated.role).to_string(),
+        status: updated.status,
+        invited_by_email: updated.invited_by_email,
+        joined_at: fmt_ts(updated.joined_at),
+    }))
+}
+
+/// `DELETE /v1/admin/tenants/{tenant_id}/members/{member_id}` — remove a member from a tenant.
+pub async fn admin_delete_tenant_member(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id_raw, member_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<AdminDeleteMemberResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let tenant_id =
+        TenantId::new(tenant_id_raw).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let now = state.ops.clock.now();
+
+    let removed = state
+        .store
+        .remove_admin_tenant_member(&tenant_id, &member_id, false)
+        .await
+        .map_err(|e| map_member_mutation_error(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!("member '{member_id}' in tenant '{tenant_id}'")),
+                rid,
+            )
+        })?;
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        "tenant.member.remove",
+        Some(tenant_id.as_str()),
+        Some(&format!("member:{member_id}")),
+        &reason,
+        Some(serde_json::json!({ "email": removed.email, "role": role_str(&removed.role), "status": "active" })),
+        Some(serde_json::json!({ "status": "removed" })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(AdminDeleteMemberResponse {
+        tenant_id: tenant_id.to_string(),
+        member_id,
+        removed: true,
+    }))
+}
+
+/// `DELETE /v1/admin/tenants/{tenant_id}/invites/{invite_id}` — revoke a pending team invite.
+pub async fn admin_delete_tenant_invite(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path((tenant_id_raw, invite_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Json<AdminDeleteInviteResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let tenant_id =
+        TenantId::new(tenant_id_raw).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let now = state.ops.clock.now();
+
+    let revoked = state
+        .store
+        .revoke_admin_tenant_invite(&tenant_id, &invite_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(
+                StateError::NotFound(format!(
+                    "pending invite '{invite_id}' in tenant '{tenant_id}'"
+                )),
+                rid,
+            )
+        })?;
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        "tenant.invite.revoke",
+        Some(tenant_id.as_str()),
+        Some(&format!("invite:{invite_id}")),
+        &reason,
+        Some(serde_json::json!({ "email": revoked.email, "role": role_str(&revoked.role), "status": "pending" })),
+        Some(serde_json::json!({ "status": "revoked" })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(AdminDeleteInviteResponse {
+        tenant_id: tenant_id.to_string(),
+        invite_id,
+        revoked: true,
+    }))
+}
+
+fn require_attached_signer(
+    state: &AppState,
+    rid: Option<Uuid>,
+) -> Result<std::sync::Arc<dyn orbit_signer::ReceiptSigner>, ApiError> {
+    state
+        .ops
+        .receipt_signer
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+        .ok_or_else(|| ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorResponse::new(
+                "SIGNER_UNCONFIGURED",
+                "orbit-signer is not attached on this orbitd instance",
+                false,
+                rid,
+            ),
+        })
+}
+
+/// `GET /v1/admin/signer/keys` — lists public verifying keys from the attached `orbit-signer`.
+pub async fn admin_list_signer_keys(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<Json<ReceiptKeyringResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let signer = require_attached_signer(&state, rid)?;
+    let keys = signer
+        .list_public_keys()
+        .await
+        .map_err(|e| ApiError::from_state(StateError::Core(e.into_core()), rid))?;
+    Ok(Json(ReceiptKeyringResponse {
+        schema_version: orbit_core::RECEIPT_SCHEMA_VERSION.to_string(),
+        keys,
+    }))
+}
+
+/// `POST /v1/admin/signer/keys/rotate` — rotates the active receipt signing key with audit entry.
+pub async fn admin_rotate_signer_key(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    headers: HeaderMap,
+) -> Result<Json<RotateSigningKeyResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let signer = require_attached_signer(&state, rid)?;
+    let now = state.ops.clock.now();
+    let active_key = signer
+        .rotate_key()
+        .await
+        .map_err(|e| ApiError::from_state(StateError::Core(e.into_core()), rid))?;
+
+    let all_keys = signer.list_public_keys().await.unwrap_or_default();
+    for k in &all_keys {
+        let _ = state
+            .store
+            .upsert_receipt_signing_key(&principal.tenant_id, k)
+            .await;
+    }
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        "signer.key.rotate",
+        None,
+        Some(&format!("signer_kid:{}", active_key.kid)),
+        &reason,
+        None,
+        Some(serde_json::json!({
+            "kid": active_key.kid,
+            "trust_tier": active_key.signer_trust_tier.as_str(),
+            "status": "active",
+        })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(RotateSigningKeyResponse { active_key }))
+}
+
+/// `POST /v1/admin/signer/keys/{kid}/revoke` — revokes a receipt signing key with audit entry.
+pub async fn admin_revoke_signer_key(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(kid): Path<String>,
+    headers: HeaderMap,
+    body: Option<Json<RevokeSigningKeyRequest>>,
+) -> Result<Json<orbit_core::SigningKeyRecord>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let signer = require_attached_signer(&state, rid)?;
+    let now = state.ops.clock.now();
+    let revoke_reason = body
+        .map(|b| b.0.reason)
+        .filter(|r| !r.trim().is_empty())
+        .unwrap_or_else(|| reason.clone());
+
+    let revoked = signer
+        .revoke_key(&kid, &revoke_reason)
+        .await
+        .map_err(|e| ApiError::from_state(StateError::Core(e.into_core()), rid))?;
+    let _ = state
+        .store
+        .upsert_receipt_signing_key(&principal.tenant_id, &revoked)
+        .await;
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        "signer.key.revoke",
+        None,
+        Some(&format!("signer_kid:{kid}")),
+        &reason,
+        Some(serde_json::json!({ "kid": kid, "status": "active" })),
+        Some(serde_json::json!({ "kid": revoked.kid, "status": "revoked" })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(revoked))
 }
 
 /// `GET /v1/admin/tenants/{tenant_id}`
@@ -806,19 +1489,24 @@ pub async fn admin_list_audit_log(
 ) -> Result<Json<AdminAuditLogResponse>, ApiError> {
     let rid = req_id(&headers);
     require_global_admin(&principal, rid)?;
-    let entries = state
-        .store
-        .list_admin_audit_entries(&AdminAuditFilter {
-            limit: query.limit.unwrap_or(100),
-            action: query.action,
-            target_tenant_id: query.tenant_id,
-            ascending: false,
-        })
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+    let filter = AdminAuditFilter {
+        limit: query.limit.unwrap_or(100).clamp(1, 1000),
+        offset: query.offset.unwrap_or(0),
+        action: query.action,
+        target_tenant_id: query.tenant_id,
+        ascending: false,
+    };
+    let (entries, total) = tokio::try_join!(
+        state.store.list_admin_audit_entries(&filter),
+        state.store.count_admin_audit_entries(&filter),
+    )
+    .map_err(|e| ApiError::from_state(e, rid))?;
+    let has_more = (filter.offset as u64).saturating_add(entries.len() as u64) < total;
 
     Ok(Json(AdminAuditLogResponse {
         entries: entries.into_iter().map(audit_to_dto).collect(),
+        total,
+        has_more,
     }))
 }
 
@@ -943,6 +1631,19 @@ pub async fn admin_update_platform_settings(
         razorpay_enabled: req.razorpay_enabled.unwrap_or(before.razorpay_enabled),
         dodo_enabled: req.dodo_enabled.unwrap_or(before.dodo_enabled),
         announcement_banner,
+        maintenance_mode: req.maintenance_mode.unwrap_or(before.maintenance_mode),
+        maintenance_message: req
+            .maintenance_message
+            .map(|m| m.trim().to_string())
+            .unwrap_or_else(|| before.maintenance_message.clone()),
+        status_override: req
+            .status_override
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_else(|| before.status_override.clone()),
+        promo_badge_text: req
+            .promo_badge_text
+            .map(|p| p.trim().to_string())
+            .unwrap_or_else(|| before.promo_badge_text.clone()),
         supplier_tax,
         updated_at: now,
     };
@@ -977,7 +1678,7 @@ pub async fn admin_update_platform_settings(
 pub async fn public_site_config(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<PublicSiteConfigDto>, ApiError> {
+) -> Result<impl axum::response::IntoResponse, ApiError> {
     let rid = req_id(&headers);
     let settings = state
         .store
@@ -985,14 +1686,23 @@ pub async fn public_site_config(
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
     let public_cfg = PublicSiteConfig::from(&settings);
-    Ok(Json(PublicSiteConfigDto {
-        signup_mode: public_cfg.signup_mode.as_str().to_string(),
-        razorpay_enabled: public_cfg.razorpay_enabled,
-        dodo_enabled: public_cfg.dodo_enabled,
-        min_topup_usd_cents: public_cfg.min_topup_usd_cents,
-        min_topup_inr_paise: public_cfg.min_topup_inr_paise,
-        announcement_banner: public_cfg.announcement_banner.map(banner_to_dto),
-    }))
+    let site_updated_at = fmt_ts(public_cfg.updated_at);
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "public, max-age=30")],
+        Json(PublicSiteConfigDto {
+            signup_mode: public_cfg.signup_mode.as_str().to_string(),
+            razorpay_enabled: public_cfg.razorpay_enabled,
+            dodo_enabled: public_cfg.dodo_enabled,
+            min_topup_usd_cents: public_cfg.min_topup_usd_cents,
+            min_topup_inr_paise: public_cfg.min_topup_inr_paise,
+            announcement_banner: public_cfg.announcement_banner.map(banner_to_dto),
+            maintenance_mode: public_cfg.maintenance_mode,
+            maintenance_message: public_cfg.maintenance_message,
+            status_override: public_cfg.status_override,
+            promo_badge_text: public_cfg.promo_badge_text,
+            site_updated_at,
+        }),
+    ))
 }
 
 fn kill_switches_to_dto(ks: PlatformKillSwitches) -> PlatformKillSwitchesDto {
@@ -1098,15 +1808,18 @@ pub async fn admin_list_fleet_tasks(
 ) -> Result<Json<AdminFleetTasksResponse>, ApiError> {
     let rid = req_id(&headers);
     require_global_admin(&principal, rid)?;
-    let rows = state
-        .store
-        .list_admin_live_tasks(&AdminLiveTasksFilter {
-            tenant_id: query.tenant_id,
-            status: query.status,
-            limit: query.limit.unwrap_or(100),
-        })
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+    let filter = AdminLiveTasksFilter {
+        tenant_id: query.tenant_id,
+        status: query.status,
+        limit: query.limit.unwrap_or(100).clamp(1, 200),
+        offset: query.offset.unwrap_or(0),
+    };
+    let (rows, total) = tokio::try_join!(
+        state.store.list_admin_live_tasks(&filter),
+        state.store.count_admin_live_tasks(&filter),
+    )
+    .map_err(|e| ApiError::from_state(e, rid))?;
+    let has_more = (filter.offset as u64).saturating_add(rows.len() as u64) < total;
 
     Ok(Json(AdminFleetTasksResponse {
         tasks: rows
@@ -1124,6 +1837,8 @@ pub async fn admin_list_fleet_tasks(
                 updated_at: fmt_ts(t.updated_at),
             })
             .collect(),
+        total,
+        has_more,
     }))
 }
 
@@ -2071,19 +2786,24 @@ pub async fn admin_list_webhook_deliveries(
     let rid = req_id(&headers);
     require_global_admin(&principal, rid)?;
 
-    let deliveries = state
-        .store
-        .list_payment_webhook_deliveries(&AdminWebhookFilter {
-            provider: query.provider,
-            status: query.status,
-            tenant_id: query.tenant_id,
-            limit: query.limit.unwrap_or(50).clamp(1, 200),
-        })
-        .await
-        .map_err(|e| ApiError::from_state(e, rid))?;
+    let filter = AdminWebhookFilter {
+        provider: query.provider,
+        status: query.status,
+        tenant_id: query.tenant_id,
+        limit: query.limit.unwrap_or(50).clamp(1, 200),
+        offset: query.offset.unwrap_or(0),
+    };
+    let (deliveries, total) = tokio::try_join!(
+        state.store.list_payment_webhook_deliveries(&filter),
+        state.store.count_payment_webhook_deliveries(&filter),
+    )
+    .map_err(|e| ApiError::from_state(e, rid))?;
+    let has_more = (filter.offset as u64).saturating_add(deliveries.len() as u64) < total;
 
     Ok(Json(AdminWebhookDeliveriesResponse {
         deliveries: deliveries.iter().map(webhook_delivery_to_dto).collect(),
+        total,
+        has_more,
     }))
 }
 

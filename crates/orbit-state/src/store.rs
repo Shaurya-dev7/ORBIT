@@ -1825,6 +1825,9 @@ pub trait StateStore: Send + Sync {
         filter: &AdminAuditFilter,
     ) -> Result<Vec<AdminAuditEntry>, StateError>;
 
+    async fn count_admin_audit_entries(&self, filter: &AdminAuditFilter)
+        -> Result<u64, StateError>;
+
     async fn verify_admin_audit_log(&self) -> Result<AdminAuditVerifyReport, StateError>;
 
     async fn get_platform_settings(
@@ -1844,7 +1847,40 @@ pub trait StateStore: Send + Sync {
         status_filter: Option<TenantStatus>,
         search: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<AdminTenantSummary>, StateError>;
+
+    async fn count_admin_tenant_summaries(
+        &self,
+        status_filter: Option<TenantStatus>,
+        search: Option<&str>,
+    ) -> Result<u64, StateError>;
+
+    async fn list_admin_members_paged(
+        &self,
+        filter: &AdminMembersFilter,
+    ) -> Result<AdminMembersPage, StateError>;
+
+    async fn update_admin_tenant_member_role(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+        new_role: Role,
+        force: bool,
+    ) -> Result<Option<(TenantMemberRecord, Role)>, StateError>;
+
+    async fn remove_admin_tenant_member(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+        force: bool,
+    ) -> Result<Option<TenantMemberRecord>, StateError>;
+
+    async fn revoke_admin_tenant_invite(
+        &self,
+        tenant_id: &TenantId,
+        invite_id: &str,
+    ) -> Result<Option<TenantInviteRecord>, StateError>;
 
     async fn update_tenant_status_and_quotas(
         &self,
@@ -1883,6 +1919,11 @@ pub trait StateStore: Send + Sync {
         &self,
         filter: &AdminLiveTasksFilter,
     ) -> Result<Vec<AdminLiveTaskSummary>, StateError>;
+
+    async fn count_admin_live_tasks(
+        &self,
+        filter: &AdminLiveTasksFilter,
+    ) -> Result<u64, StateError>;
 
     async fn get_admin_f1_f2_vitals_counts(&self) -> Result<AdminF1F2VitalsCounts, StateError>;
 
@@ -1925,6 +1966,11 @@ pub trait StateStore: Send + Sync {
         &self,
         filter: &AdminWebhookFilter,
     ) -> Result<Vec<PaymentWebhookDelivery>, StateError>;
+
+    async fn count_payment_webhook_deliveries(
+        &self,
+        filter: &AdminWebhookFilter,
+    ) -> Result<u64, StateError>;
 
     async fn update_payment_webhook_replay_result(
         &self,
@@ -1975,6 +2021,331 @@ pub trait StateStore: Send + Sync {
         registry_id: &str,
         patch: &UpdateEnterpriseLicenseParams,
     ) -> Result<EnterpriseLicenseRecord, StateError>;
+
+    // -- God-Mode v2: Support Tickets, Errors, Rate-Limits, Overrides, IP Rules,
+    // -- Feature Flags, Targeted Notices, and Anomaly Radar
+    async fn create_support_ticket(
+        &self,
+        ticket: &orbit_core::SupportTicketRecord,
+    ) -> Result<orbit_core::SupportTicketRecord, StateError>;
+
+    async fn get_support_ticket(
+        &self,
+        ticket_id: &str,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError>;
+
+    async fn list_support_tickets(
+        &self,
+        filter: &SupportTicketFilter,
+    ) -> Result<(Vec<orbit_core::SupportTicketRecord>, u64), StateError>;
+
+    async fn update_support_ticket(
+        &self,
+        ticket_id: &str,
+        patch: &UpdateSupportTicketParams,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError>;
+
+    async fn record_error_occurrence(
+        &self,
+        params: &RecordErrorOccurrenceParams,
+    ) -> Result<orbit_core::ErrorGroupRecord, StateError>;
+
+    async fn list_error_groups(
+        &self,
+        filter: &ErrorGroupFilter,
+    ) -> Result<(Vec<orbit_core::ErrorGroupRecord>, u64), StateError>;
+
+    async fn get_error_group_with_samples(
+        &self,
+        fingerprint: &str,
+        sample_limit: usize,
+    ) -> Result<
+        Option<(
+            orbit_core::ErrorGroupRecord,
+            Vec<orbit_core::ErrorSampleRecord>,
+        )>,
+        StateError,
+    >;
+
+    async fn list_error_samples_for_tenant(
+        &self,
+        tenant_id: &str,
+        limit: usize,
+    ) -> Result<Vec<orbit_core::ErrorSampleRecord>, StateError>;
+
+    async fn update_error_group(
+        &self,
+        fingerprint: &str,
+        status: Option<&str>,
+        admin_notes: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ErrorGroupRecord>, StateError>;
+
+    async fn record_rate_limit_event(
+        &self,
+        event: &orbit_core::RateLimitEventRecord,
+    ) -> Result<(), StateError>;
+
+    async fn list_rate_limit_events(
+        &self,
+        filter: &RateLimitEventFilter,
+    ) -> Result<(Vec<orbit_core::RateLimitEventRecord>, u64), StateError>;
+
+    async fn get_tenant_rate_limit_override(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Option<orbit_core::TenantRateLimitOverrideRecord>, StateError>;
+
+    async fn list_active_tenant_rate_limit_overrides(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantRateLimitOverrideRecord>, StateError>;
+
+    async fn upsert_tenant_rate_limit_override(
+        &self,
+        record: &orbit_core::TenantRateLimitOverrideRecord,
+    ) -> Result<orbit_core::TenantRateLimitOverrideRecord, StateError>;
+
+    async fn list_ip_access_rules(&self)
+        -> Result<Vec<orbit_core::IpAccessRuleRecord>, StateError>;
+
+    async fn create_ip_access_rule(
+        &self,
+        rule: &orbit_core::IpAccessRuleRecord,
+    ) -> Result<orbit_core::IpAccessRuleRecord, StateError>;
+
+    async fn delete_ip_access_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<Option<orbit_core::IpAccessRuleRecord>, StateError>;
+
+    async fn list_tenant_feature_flags(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<orbit_core::TenantFeatureFlagRecord>, StateError>;
+
+    async fn upsert_tenant_feature_flag(
+        &self,
+        flag: &orbit_core::TenantFeatureFlagRecord,
+    ) -> Result<orbit_core::TenantFeatureFlagRecord, StateError>;
+
+    async fn create_tenant_notice(
+        &self,
+        notice: &orbit_core::TenantNoticeRecord,
+    ) -> Result<orbit_core::TenantNoticeRecord, StateError>;
+
+    async fn list_all_tenant_notices(
+        &self,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError>;
+
+    async fn update_tenant_notice_active(
+        &self,
+        notice_id: &str,
+        active: bool,
+    ) -> Result<Option<orbit_core::TenantNoticeRecord>, StateError>;
+
+    async fn list_effective_notices_for_tenant(
+        &self,
+        tenant_id: &str,
+        is_suspended: bool,
+        is_low_balance: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError>;
+
+    async fn dismiss_tenant_notice(
+        &self,
+        notice_id: &str,
+        tenant_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<bool, StateError>;
+
+    async fn get_admin_anomalies(
+        &self,
+        window_hours: u64,
+        now: OffsetDateTime,
+    ) -> Result<AdminAnomaliesSnapshot, StateError>;
+
+    // -- God-Mode v2 Part 1B: Coupons, Live CMS, Media, Status Incidents,
+    // -- Changelog, and Server-Authoritative Credit Packs
+    async fn list_coupons(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<orbit_core::CouponRecord>, u64), StateError>;
+
+    async fn get_coupon_by_code(
+        &self,
+        code: &str,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError>;
+
+    async fn create_coupon(
+        &self,
+        coupon: &orbit_core::CouponRecord,
+    ) -> Result<orbit_core::CouponRecord, StateError>;
+
+    async fn update_coupon(
+        &self,
+        coupon_id: &str,
+        description: Option<&str>,
+        active: Option<bool>,
+        max_redemptions: Option<i64>,
+        expires_at: Option<OffsetDateTime>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError>;
+
+    async fn delete_coupon(
+        &self,
+        coupon_id: &str,
+    ) -> Result<Option<orbit_core::CouponRecord>, StateError>;
+
+    async fn list_coupon_redemptions(
+        &self,
+        coupon_id: Option<&str>,
+        tenant_id: Option<&str>,
+    ) -> Result<Vec<orbit_core::CouponRedemptionRecord>, StateError>;
+
+    async fn count_tenant_coupon_redemptions(
+        &self,
+        coupon_id: &str,
+        tenant_id: &str,
+    ) -> Result<i64, StateError>;
+
+    async fn redeem_fixed_credit_coupon_atomic(
+        &self,
+        code: &str,
+        tenant_id: &TenantId,
+        redeemed_by: &str,
+        now: OffsetDateTime,
+    ) -> Result<(orbit_core::CouponRedemptionRecord, i64), StateError>;
+
+    async fn list_cms_revisions(
+        &self,
+    ) -> Result<Vec<orbit_core::SiteCmsRevisionRecord>, StateError>;
+
+    async fn upsert_cms_draft(
+        &self,
+        content_json: &serde_json::Value,
+        change_note: &str,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<orbit_core::SiteCmsRevisionRecord, StateError>;
+
+    async fn publish_cms_draft(
+        &self,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError>;
+
+    async fn rollback_cms_revision(
+        &self,
+        revision_id: &str,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError>;
+
+    async fn get_published_cms(
+        &self,
+    ) -> Result<Option<orbit_core::SiteCmsRevisionRecord>, StateError>;
+
+    async fn create_media_asset(
+        &self,
+        asset: &orbit_core::SiteMediaAssetRecord,
+    ) -> Result<orbit_core::SiteMediaAssetRecord, StateError>;
+
+    async fn list_media_assets(&self) -> Result<Vec<orbit_core::SiteMediaAssetRecord>, StateError>;
+
+    async fn get_media_asset(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<orbit_core::SiteMediaAssetRecord>, StateError>;
+
+    async fn delete_media_asset(
+        &self,
+        media_id: &str,
+    ) -> Result<Option<orbit_core::SiteMediaAssetRecord>, StateError>;
+
+    async fn list_status_incidents(
+        &self,
+        public_only: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::StatusIncidentRecord>, StateError>;
+
+    async fn create_status_incident(
+        &self,
+        inc: &orbit_core::StatusIncidentRecord,
+    ) -> Result<orbit_core::StatusIncidentRecord, StateError>;
+
+    async fn update_status_incident(
+        &self,
+        incident_id: &str,
+        status: Option<&str>,
+        severity: Option<&str>,
+        update_message: Option<&str>,
+        actor: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::StatusIncidentRecord>, StateError>;
+
+    async fn delete_status_incident(
+        &self,
+        incident_id: &str,
+    ) -> Result<Option<orbit_core::StatusIncidentRecord>, StateError>;
+
+    async fn list_changelog_entries(
+        &self,
+        published_only: bool,
+        limit: usize,
+        offset: usize,
+    ) -> Result<(Vec<orbit_core::ChangelogEntryRecord>, u64), StateError>;
+
+    async fn create_changelog_entry(
+        &self,
+        entry: &orbit_core::ChangelogEntryRecord,
+    ) -> Result<orbit_core::ChangelogEntryRecord, StateError>;
+
+    async fn update_changelog_entry(
+        &self,
+        entry_id: &str,
+        title: Option<&str>,
+        summary_md: Option<&str>,
+        category: Option<&str>,
+        published: Option<bool>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ChangelogEntryRecord>, StateError>;
+
+    async fn delete_changelog_entry(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<orbit_core::ChangelogEntryRecord>, StateError>;
+
+    async fn list_credit_packs(
+        &self,
+        active_only: bool,
+    ) -> Result<Vec<orbit_core::CreditPackRecord>, StateError>;
+
+    async fn create_credit_pack(
+        &self,
+        pack: &orbit_core::CreditPackRecord,
+    ) -> Result<orbit_core::CreditPackRecord, StateError>;
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update_credit_pack(
+        &self,
+        pack_id: &str,
+        label: Option<&str>,
+        amount_minor: Option<i64>,
+        credit_value_nano_usd: Option<i64>,
+        bonus_bps: Option<i32>,
+        badge_text: Option<&str>,
+        sort_order: Option<i32>,
+        active: Option<bool>,
+        updated_by: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::CreditPackRecord>, StateError>;
+
+    async fn delete_credit_pack(
+        &self,
+        pack_id: &str,
+    ) -> Result<Option<orbit_core::CreditPackRecord>, StateError>;
 }
 
 /// Parameters to append an immutable hash-chained entry to `admin_audit_log`.
@@ -1996,9 +2367,29 @@ pub struct AppendAdminAuditParams {
 #[derive(Debug, Clone, Default)]
 pub struct AdminAuditFilter {
     pub limit: usize,
+    pub offset: usize,
     pub action: Option<String>,
     pub target_tenant_id: Option<String>,
     pub ascending: bool,
+}
+
+/// Filter parameters for cross-tenant members & pending invites (`GET /v1/admin/members`).
+#[derive(Debug, Clone, Default)]
+pub struct AdminMembersFilter {
+    pub tenant_id: Option<String>,
+    pub search: Option<String>,
+    pub role: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+/// Paginated cross-tenant members & pending invites result.
+#[derive(Debug, Clone, Default)]
+pub struct AdminMembersPage {
+    pub members: Vec<TenantMemberRecord>,
+    pub invites: Vec<TenantInviteRecord>,
+    pub members_total: u64,
+    pub invites_total: u64,
 }
 
 /// Verification report for `admin_audit_log` SHA-256 chain integrity.
@@ -2066,6 +2457,7 @@ pub struct AdminLiveTasksFilter {
     pub tenant_id: Option<String>,
     pub status: Option<String>,
     pub limit: usize,
+    pub offset: usize,
 }
 
 /// Cross-tenant F1/F2 health counters included in `/v1/admin/system/vitals`.
@@ -2137,6 +2529,7 @@ pub struct AdminWebhookFilter {
     pub status: Option<String>,
     pub tenant_id: Option<String>,
     pub limit: usize,
+    pub offset: usize,
 }
 
 /// Filter for listing enterprise CRM leads.
@@ -3736,4 +4129,74 @@ pub struct StoredWorkerCardSchedule {
     pub next_run_at: OffsetDateTime,
     pub created_by: String,
     pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SupportTicketFilter {
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub severity: Option<String>,
+    pub tenant_id: Option<String>,
+    pub search: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateSupportTicketParams {
+    pub status: Option<String>,
+    pub severity: Option<String>,
+    pub admin_notes: Option<String>,
+    pub resolution_note: Option<String>,
+    pub resolved_by: Option<String>,
+    pub now: OffsetDateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordErrorOccurrenceParams {
+    pub sample_id: String,
+    pub fingerprint: String,
+    pub source: String,
+    pub error_code: String,
+    pub http_status: Option<i32>,
+    pub route: Option<String>,
+    pub title: String,
+    pub message: String,
+    pub redacted_stack: Option<String>,
+    pub tenant_id: Option<String>,
+    pub request_id: Option<String>,
+    pub task_id: Option<String>,
+    pub context_json: serde_json::Value,
+    pub occurred_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ErrorGroupFilter {
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub tenant_id: Option<String>,
+    pub search: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RateLimitEventFilter {
+    pub tenant_id: Option<String>,
+    pub limit_kind: Option<String>,
+    pub client_ip: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AdminAnomaliesSnapshot {
+    pub top_spending_tenants: Vec<(String, i64)>,
+    pub top_erroring_tenants: Vec<(String, i64)>,
+    pub top_rate_limited_tenants: Vec<(String, i64)>,
+    pub stuck_tasks_count: u64,
+    pub conflicted_tasks_count: u64,
+    pub quarantined_tasks_count: u64,
+    pub open_regression_errors_count: u64,
+    pub open_support_tickets_count: u64,
 }

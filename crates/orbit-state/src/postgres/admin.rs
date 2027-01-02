@@ -1,7 +1,8 @@
 use orbit_core::{
     compute_admin_audit_hash, find_first_broken_audit_seq_id, AdminAuditEntry, AgentId,
-    AttemptEpoch, PlatformKillSwitches, PlatformRateOverrides, PlatformSettings, TaskId, TenantId,
-    TenantQuota, TenantRecord, TenantStatus, WorkflowId, ADMIN_AUDIT_GENESIS_HASH,
+    AttemptEpoch, CoreError, PlatformKillSwitches, PlatformRateOverrides, PlatformSettings, Role,
+    TaskId, TenantId, TenantInviteRecord, TenantInviteStatus, TenantMemberRecord, TenantQuota,
+    TenantRecord, TenantStatus, WorkflowId, ADMIN_AUDIT_GENESIS_HASH,
 };
 use sqlx::Row;
 use time::OffsetDateTime;
@@ -10,10 +11,33 @@ use super::{format_ts, parse_ts, parse_uuid_str, PostgresStore};
 use crate::error::StateError;
 use crate::store::{
     AdminAuditFilter, AdminAuditVerifyReport, AdminLiveTaskSummary, AdminLiveTasksFilter,
-    AdminOverviewStats, AdminSecurityShieldEvent, AdminSecurityShieldFilter,
-    AdminSecurityShieldKindCount, AdminSecurityShieldReport, AdminTenantSummary,
-    AppendAdminAuditParams, StoredApiKey, TenantKillAllResult,
+    AdminMembersFilter, AdminMembersPage, AdminOverviewStats, AdminSecurityShieldEvent,
+    AdminSecurityShieldFilter, AdminSecurityShieldKindCount, AdminSecurityShieldReport,
+    AdminTenantSummary, AppendAdminAuditParams, StoredApiKey, TenantKillAllResult,
 };
+
+fn parse_pg_admin_member_role(s: &str) -> Result<Role, StateError> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "admin" => Ok(Role::Admin),
+        "operator" => Ok(Role::Operator),
+        "developer" => Ok(Role::Developer),
+        "viewer" => Ok(Role::Viewer),
+        "worker" => Ok(Role::Worker),
+        other => Err(StateError::Core(CoreError::InvalidInput {
+            reason: format!("invalid role '{other}'"),
+        })),
+    }
+}
+
+fn pg_admin_member_role_str(r: Role) -> &'static str {
+    match r {
+        Role::Admin => "admin",
+        Role::Operator => "operator",
+        Role::Developer => "developer",
+        Role::Viewer => "viewer",
+        Role::Worker => "worker",
+    }
+}
 
 fn tenant_status_str(s: TenantStatus) -> &'static str {
     match s {
@@ -149,31 +173,51 @@ impl PostgresStore {
         filter: &AdminAuditFilter,
     ) -> Result<Vec<AdminAuditEntry>, StateError> {
         let limit = filter.limit.clamp(1, 1000) as i64;
+        let offset = filter.offset as i64;
         let sql = if filter.ascending {
             "SELECT seq_id, entry_id, actor, actor_ip, action, target_tenant_id, target_resource, reason, before_json, after_json, prev_hash, entry_hash, created_at
              FROM admin_audit_log
              WHERE ($1::text IS NULL OR action = $1)
                AND ($2::text IS NULL OR target_tenant_id = $2)
              ORDER BY seq_id ASC
-             LIMIT $3"
+             LIMIT $3 OFFSET $4"
         } else {
             "SELECT seq_id, entry_id, actor, actor_ip, action, target_tenant_id, target_resource, reason, before_json, after_json, prev_hash, entry_hash, created_at
              FROM admin_audit_log
              WHERE ($1::text IS NULL OR action = $1)
                AND ($2::text IS NULL OR target_tenant_id = $2)
              ORDER BY seq_id DESC
-             LIMIT $3"
+             LIMIT $3 OFFSET $4"
         };
         let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(sql)
             .bind(&filter.action)
             .bind(&filter.target_tenant_id)
             .bind(limit)
+            .bind(offset)
             .fetch_all(&mut *tx)
             .await?;
         tx.commit().await?;
 
         rows.iter().map(row_to_pg_admin_audit).collect()
+    }
+
+    pub(super) async fn count_admin_audit_entries_impl(
+        &self,
+        filter: &AdminAuditFilter,
+    ) -> Result<u64, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM admin_audit_log
+             WHERE ($1::text IS NULL OR action = $1)
+               AND ($2::text IS NULL OR target_tenant_id = $2)",
+        )
+        .bind(&filter.action)
+        .bind(&filter.target_tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(count.max(0) as u64)
     }
 
     pub(super) async fn verify_admin_audit_log_impl(
@@ -237,13 +281,26 @@ impl PostgresStore {
         let updated_str = format_ts(settings.updated_at)?;
         let mut tx = self.begin_system_tx().await?;
         sqlx::query(
-            "INSERT INTO platform_settings (singleton_id, settings_json, updated_at)
-             VALUES (1, $1, $2)
+            "INSERT INTO platform_settings (
+                singleton_id, settings_json, updated_at,
+                maintenance_mode, maintenance_message, status_override, promo_badge_text, site_updated_at
+             )
+             VALUES (1, $1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT(singleton_id) DO UPDATE SET
                  settings_json = EXCLUDED.settings_json,
-                 updated_at = EXCLUDED.updated_at",
+                 updated_at = EXCLUDED.updated_at,
+                 maintenance_mode = EXCLUDED.maintenance_mode,
+                 maintenance_message = EXCLUDED.maintenance_message,
+                 status_override = EXCLUDED.status_override,
+                 promo_badge_text = EXCLUDED.promo_badge_text,
+                 site_updated_at = EXCLUDED.site_updated_at",
         )
         .bind(&json_str)
+        .bind(&updated_str)
+        .bind(settings.maintenance_mode)
+        .bind(&settings.maintenance_message)
+        .bind(&settings.status_override)
+        .bind(&settings.promo_badge_text)
         .bind(&updated_str)
         .execute(&mut *tx)
         .await?;
@@ -315,6 +372,7 @@ impl PostgresStore {
         status_filter: Option<TenantStatus>,
         search: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<AdminTenantSummary>, StateError> {
         let status_str = status_filter.map(|s| tenant_status_str(s).to_string());
         let search_like = search
@@ -322,6 +380,7 @@ impl PostgresStore {
             .filter(|s| !s.is_empty())
             .map(|s| format!("%{}%", s.to_ascii_lowercase()));
         let limit = limit.clamp(1, 500) as i64;
+        let offset = offset as i64;
 
         let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
@@ -346,11 +405,12 @@ impl PostgresStore {
              WHERE ($1::text IS NULL OR t.status = $1)
                AND ($2::text IS NULL OR LOWER(t.tenant_id) LIKE $2 OR LOWER(t.display_name) LIKE $2)
              ORDER BY t.created_at DESC
-             LIMIT $3",
+             LIMIT $3 OFFSET $4",
         )
         .bind(&status_str)
         .bind(&search_like)
         .bind(limit)
+        .bind(offset)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -400,6 +460,324 @@ impl PostgresStore {
                 })
             })
             .collect()
+    }
+
+    pub(super) async fn count_admin_tenant_summaries_impl(
+        &self,
+        status_filter: Option<TenantStatus>,
+        search: Option<&str>,
+    ) -> Result<u64, StateError> {
+        let status_str = status_filter.map(|s| tenant_status_str(s).to_string());
+        let search_like = search
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s.to_ascii_lowercase()));
+        let mut tx = self.begin_system_tx().await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM tenants t
+             WHERE ($1::text IS NULL OR t.status = $1)
+               AND ($2::text IS NULL OR LOWER(t.tenant_id) LIKE $2 OR LOWER(t.display_name) LIKE $2)",
+        )
+        .bind(&status_str)
+        .bind(&search_like)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(count.max(0) as u64)
+    }
+
+    pub(super) async fn list_admin_members_paged_impl(
+        &self,
+        filter: &AdminMembersFilter,
+    ) -> Result<AdminMembersPage, StateError> {
+        let limit = filter.limit.clamp(1, 200) as i64;
+        let offset = filter.offset as i64;
+        let tenant_id = filter
+            .tenant_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let role = filter
+            .role
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase);
+        let search_like = filter
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("%{}%", s.to_ascii_lowercase()));
+
+        let mut tx = self.begin_system_tx().await?;
+        let member_rows = sqlx::query(
+            "SELECT member_id, tenant_id, email, role, status, invited_by_email, joined_at
+             FROM tenant_members
+             WHERE status = 'active'
+               AND ($1::text IS NULL OR tenant_id = $1)
+               AND ($2::text IS NULL OR LOWER(role) = $2)
+               AND ($3::text IS NULL OR LOWER(email) LIKE $3 OR LOWER(tenant_id) LIKE $3)
+             ORDER BY joined_at DESC
+             LIMIT $4 OFFSET $5",
+        )
+        .bind(&tenant_id)
+        .bind(&role)
+        .bind(&search_like)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let members_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM tenant_members
+             WHERE status = 'active'
+               AND ($1::text IS NULL OR tenant_id = $1)
+               AND ($2::text IS NULL OR LOWER(role) = $2)
+               AND ($3::text IS NULL OR LOWER(email) LIKE $3 OR LOWER(tenant_id) LIKE $3)",
+        )
+        .bind(&tenant_id)
+        .bind(&role)
+        .bind(&search_like)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let invite_rows = sqlx::query(
+            "SELECT invite_id, tenant_id, email, role, status,
+                    invited_by_email, expires_at, accepted_at, created_at
+             FROM tenant_invites
+             WHERE status = 'pending'
+               AND ($1::text IS NULL OR tenant_id = $1)
+               AND ($2::text IS NULL OR LOWER(role) = $2)
+               AND ($3::text IS NULL OR LOWER(email) LIKE $3 OR LOWER(tenant_id) LIKE $3)
+             ORDER BY created_at DESC
+             LIMIT $4 OFFSET $5",
+        )
+        .bind(&tenant_id)
+        .bind(&role)
+        .bind(&search_like)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let invites_total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM tenant_invites
+             WHERE status = 'pending'
+               AND ($1::text IS NULL OR tenant_id = $1)
+               AND ($2::text IS NULL OR LOWER(role) = $2)
+               AND ($3::text IS NULL OR LOWER(email) LIKE $3 OR LOWER(tenant_id) LIKE $3)",
+        )
+        .bind(&tenant_id)
+        .bind(&role)
+        .bind(&search_like)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        let mut members = Vec::with_capacity(member_rows.len());
+        for row in member_rows {
+            members.push(TenantMemberRecord {
+                member_id: row.try_get("member_id")?,
+                tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+                email: row.try_get("email")?,
+                role: parse_pg_admin_member_role(&row.try_get::<String, _>("role")?)?,
+                status: row.try_get("status")?,
+                invited_by_email: row.try_get("invited_by_email")?,
+                joined_at: parse_ts(&row.try_get::<String, _>("joined_at")?)?,
+            });
+        }
+
+        let mut invites = Vec::with_capacity(invite_rows.len());
+        for row in invite_rows {
+            let acc_raw: Option<String> = row.try_get("accepted_at")?;
+            invites.push(TenantInviteRecord {
+                invite_id: row.try_get("invite_id")?,
+                tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+                email: row.try_get("email")?,
+                role: parse_pg_admin_member_role(&row.try_get::<String, _>("role")?)?,
+                token_sha256: String::new(),
+                status: TenantInviteStatus::parse(&row.try_get::<String, _>("status")?)?,
+                invited_by_email: row.try_get("invited_by_email")?,
+                expires_at: parse_ts(&row.try_get::<String, _>("expires_at")?)?,
+                accepted_at: acc_raw.as_deref().map(parse_ts).transpose()?,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+            });
+        }
+
+        Ok(AdminMembersPage {
+            members,
+            invites,
+            members_total: members_total.max(0) as u64,
+            invites_total: invites_total.max(0) as u64,
+        })
+    }
+
+    pub(super) async fn update_admin_tenant_member_role_impl(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+        new_role: Role,
+        force: bool,
+    ) -> Result<Option<(TenantMemberRecord, Role)>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("tenant_members:{}", tenant_id.as_str()))
+            .execute(&mut *tx)
+            .await?;
+        let row = sqlx::query(
+            "SELECT member_id, tenant_id, email, role, status, invited_by_email, joined_at
+             FROM tenant_members
+             WHERE tenant_id = $1 AND member_id = $2 AND status = 'active'
+             FOR UPDATE",
+        )
+        .bind(tenant_id.as_str())
+        .bind(member_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let old_role = parse_pg_admin_member_role(&row.try_get::<String, _>("role")?)?;
+        if old_role == Role::Admin && new_role != Role::Admin && !force {
+            let cnt: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::BIGINT FROM tenant_members
+                 WHERE tenant_id = $1 AND role = 'admin' AND status = 'active'",
+            )
+            .bind(tenant_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if cnt <= 1 {
+                return Err(StateError::Core(CoreError::InvalidInput {
+                    reason: "LAST_ADMIN_PROTECTED".to_string(),
+                }));
+            }
+        }
+        sqlx::query("UPDATE tenant_members SET role = $1 WHERE tenant_id = $2 AND member_id = $3")
+            .bind(pg_admin_member_role_str(new_role))
+            .bind(tenant_id.as_str())
+            .bind(member_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        Ok(Some((
+            TenantMemberRecord {
+                member_id: row.try_get("member_id")?,
+                tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+                email: row.try_get("email")?,
+                role: new_role,
+                status: row.try_get("status")?,
+                invited_by_email: row.try_get("invited_by_email")?,
+                joined_at: parse_ts(&row.try_get::<String, _>("joined_at")?)?,
+            },
+            old_role,
+        )))
+    }
+
+    pub(super) async fn remove_admin_tenant_member_impl(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+        force: bool,
+    ) -> Result<Option<TenantMemberRecord>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("tenant_members:{}", tenant_id.as_str()))
+            .execute(&mut *tx)
+            .await?;
+        let row = sqlx::query(
+            "SELECT member_id, tenant_id, email, role, status, invited_by_email, joined_at
+             FROM tenant_members
+             WHERE tenant_id = $1 AND member_id = $2 AND status = 'active'
+             FOR UPDATE",
+        )
+        .bind(tenant_id.as_str())
+        .bind(member_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let role = parse_pg_admin_member_role(&row.try_get::<String, _>("role")?)?;
+        if role == Role::Admin && !force {
+            let cnt: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::BIGINT FROM tenant_members
+                 WHERE tenant_id = $1 AND role = 'admin' AND status = 'active'",
+            )
+            .bind(tenant_id.as_str())
+            .fetch_one(&mut *tx)
+            .await?;
+            if cnt <= 1 {
+                return Err(StateError::Core(CoreError::InvalidInput {
+                    reason: "LAST_ADMIN_PROTECTED".to_string(),
+                }));
+            }
+        }
+        sqlx::query(
+            "UPDATE tenant_members SET status = 'removed' WHERE tenant_id = $1 AND member_id = $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(member_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+
+        Ok(Some(TenantMemberRecord {
+            member_id: row.try_get("member_id")?,
+            tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+            email: row.try_get("email")?,
+            role,
+            status: "removed".to_string(),
+            invited_by_email: row.try_get("invited_by_email")?,
+            joined_at: parse_ts(&row.try_get::<String, _>("joined_at")?)?,
+        }))
+    }
+
+    pub(super) async fn revoke_admin_tenant_invite_impl(
+        &self,
+        tenant_id: &TenantId,
+        invite_id: &str,
+    ) -> Result<Option<TenantInviteRecord>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let row = sqlx::query(
+            "SELECT invite_id, tenant_id, email, role, status, invited_by_email, expires_at, accepted_at, created_at
+             FROM tenant_invites
+             WHERE tenant_id = $1 AND invite_id = $2 AND status = 'pending'
+             FOR UPDATE",
+        )
+        .bind(tenant_id.as_str())
+        .bind(invite_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        sqlx::query(
+            "UPDATE tenant_invites SET status = 'revoked' WHERE tenant_id = $1 AND invite_id = $2",
+        )
+        .bind(tenant_id.as_str())
+        .bind(invite_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let acc_raw: Option<String> = row.try_get("accepted_at")?;
+        Ok(Some(TenantInviteRecord {
+            invite_id: row.try_get("invite_id")?,
+            tenant_id: TenantId::new(row.try_get::<String, _>("tenant_id")?)?,
+            email: row.try_get("email")?,
+            role: parse_pg_admin_member_role(&row.try_get::<String, _>("role")?)?,
+            token_sha256: String::new(),
+            status: TenantInviteStatus::Revoked,
+            invited_by_email: row.try_get("invited_by_email")?,
+            expires_at: parse_ts(&row.try_get::<String, _>("expires_at")?)?,
+            accepted_at: acc_raw.as_deref().map(parse_ts).transpose()?,
+            created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+        }))
     }
 
     pub(super) async fn update_tenant_status_and_quotas_impl(
@@ -579,17 +957,19 @@ impl PostgresStore {
     ) -> Result<Vec<AdminLiveTaskSummary>, StateError> {
         let mut tx = self.begin_system_tx().await?;
         let limit = filter.limit.clamp(1, 200) as i64;
+        let offset = filter.offset as i64;
         let rows = sqlx::query(
             "SELECT task_id, tenant_id, workflow_id, agent_id, status, attempt_epoch, priority, created_at, updated_at
              FROM tasks
              WHERE ($1::text IS NULL OR tenant_id = $1)
                AND ($2::text IS NULL OR status = $2)
              ORDER BY updated_at DESC
-             LIMIT $3",
+             LIMIT $3 OFFSET $4",
         )
         .bind(&filter.tenant_id)
         .bind(&filter.status)
         .bind(limit)
+        .bind(offset)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -615,6 +995,24 @@ impl PostgresStore {
                 })
             })
             .collect()
+    }
+
+    pub(super) async fn count_admin_live_tasks_impl(
+        &self,
+        filter: &AdminLiveTasksFilter,
+    ) -> Result<u64, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM tasks
+             WHERE ($1::text IS NULL OR tenant_id = $1)
+               AND ($2::text IS NULL OR status = $2)",
+        )
+        .bind(&filter.tenant_id)
+        .bind(&filter.status)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(count.max(0) as u64)
     }
 
     pub(super) async fn cancel_all_active_tasks_for_tenant_impl(
@@ -833,6 +1231,7 @@ impl PostgresStore {
         filter: &crate::store::AdminWebhookFilter,
     ) -> Result<Vec<orbit_core::PaymentWebhookDelivery>, StateError> {
         let limit = filter.limit.clamp(1, 200) as i64;
+        let offset = filter.offset as i64;
         let mut tx = self.begin_system_tx().await?;
         let rows = sqlx::query(
             "SELECT delivery_id, provider, event_type, external_payment_id, external_ref,
@@ -843,16 +1242,37 @@ impl PostgresStore {
                AND ($2::text IS NULL OR status = $2)
                AND ($3::text IS NULL OR tenant_id = $3)
              ORDER BY created_at DESC
-             LIMIT $4",
+             LIMIT $4 OFFSET $5",
         )
         .bind(&filter.provider)
         .bind(&filter.status)
         .bind(&filter.tenant_id)
         .bind(limit)
+        .bind(offset)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         rows.iter().map(row_to_webhook_delivery_pg).collect()
+    }
+
+    pub(super) async fn count_payment_webhook_deliveries_impl(
+        &self,
+        filter: &crate::store::AdminWebhookFilter,
+    ) -> Result<u64, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM payment_webhook_deliveries
+             WHERE ($1::text IS NULL OR provider = $1)
+               AND ($2::text IS NULL OR status = $2)
+               AND ($3::text IS NULL OR tenant_id = $3)",
+        )
+        .bind(&filter.provider)
+        .bind(&filter.status)
+        .bind(&filter.tenant_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(count.max(0) as u64)
     }
 
     pub(super) async fn update_payment_webhook_replay_result_impl(

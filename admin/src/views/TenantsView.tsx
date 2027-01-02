@@ -1,13 +1,22 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Eye, KeyRound, Lock, RefreshCw, Search, ShieldOff } from "lucide-react";
+import { Check, Copy, Eye, KeyRound, Lock, Plus, RefreshCw, Search, ShieldOff, Trash2, Users, X } from "lucide-react";
 import { AdminApiClient, formatUsd } from "../lib/api";
 import { parseStrictNumber } from "../lib/format";
 import type {
+  AdminCreateTenantResponse,
+  AdminInviteDto,
   AdminLiveTaskDto,
+  AdminMemberDto,
+  AdminMembersResponse,
   AdminTenantDetailResponse,
   AdminTenantSummaryDto,
 } from "../lib/types";
 import type { PendingConfirmAction } from "../components/ConfirmActionModal";
+import { PaginationBar } from "../components/PaginationBar";
+import { TenantV2DrawerExtras } from "../components/TenantV2DrawerExtras";
+
+const TENANT_PAGE_SIZE = 25;
+const MEMBER_ROLES = ["admin", "operator", "developer", "viewer", "worker"] as const;
 
 interface Props {
   api: AdminApiClient;
@@ -29,14 +38,35 @@ export const TenantsView: React.FC<Props> = ({
   onExitBreakGlass,
 }) => {
   const [tenants, setTenants] = useState<AdminTenantSummaryDto[]>([]);
+  const [tenantsOffset, setTenantsOffset] = useState(0);
+  const [tenantsTotal, setTenantsTotal] = useState(0);
+  const [tenantsHasMore, setTenantsHasMore] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(initialTenantId ?? null);
   const [detail, setDetail] = useState<AdminTenantDetailResponse | null>(null);
   const [tenantTasks, setTenantTasks] = useState<AdminLiveTaskDto[]>([]);
+  const [tenantMembers, setTenantMembers] = useState<AdminMemberDto[]>([]);
+  const [tenantInvites, setTenantInvites] = useState<AdminInviteDto[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const detailSeqRef = useRef(0);
+
+  // Pilot provisioning modal
+  const [provisionOpen, setProvisionOpen] = useState(false);
+  const [pilotSlug, setPilotSlug] = useState("");
+  const [pilotName, setPilotName] = useState("");
+  const [pilotOwnerEmail, setPilotOwnerEmail] = useState("");
+  const [pilotCreditUsd, setPilotCreditUsd] = useState("25");
+  const [pilotMaxTasks, setPilotMaxTasks] = useState("20");
+  const [pilotDailyCapUsd, setPilotDailyCapUsd] = useState("50");
+  const [pilotMintKey, setPilotMintKey] = useState(true);
+  const [pilotKeyLabel, setPilotKeyLabel] = useState("pilot-initial-key");
+  const [pilotReason, setPilotReason] = useState("Pilot onboarding");
+  const [pilotSubmitting, setPilotSubmitting] = useState(false);
+  const [pilotErr, setPilotErr] = useState<string | null>(null);
+  const [mintedResult, setMintedResult] = useState<AdminCreateTenantResponse | null>(null);
+  const [copiedKey, setCopiedKey] = useState(false);
 
   // Editors
   const [maxTasks, setMaxTasks] = useState("");
@@ -57,36 +87,50 @@ export const TenantsView: React.FC<Props> = ({
     setLoading(true);
     setErr(null);
     try {
-      const qs = new URLSearchParams({ limit: "100" });
+      const qs = new URLSearchParams({
+        limit: String(TENANT_PAGE_SIZE),
+        offset: String(tenantsOffset),
+      });
       if (statusFilter) qs.set("status", statusFilter);
       if (search.trim()) qs.set("search", search.trim());
-      const res = await api.get<{ tenants: AdminTenantSummaryDto[] }>(
-        `/api/admin/tenants?${qs.toString()}`,
-      );
+      const res = await api.get<{
+        tenants: AdminTenantSummaryDto[];
+        total?: number;
+        has_more?: boolean;
+      }>(`/api/admin/tenants?${qs.toString()}`);
       setTenants(res.tenants);
+      setTenantsTotal(res.total ?? res.tenants.length);
+      setTenantsHasMore(Boolean(res.has_more));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load tenants");
     } finally {
       setLoading(false);
     }
-  }, [api, search, statusFilter]);
+  }, [api, search, statusFilter, tenantsOffset]);
 
   const loadDetail = useCallback(
     async (tid: string) => {
       const seq = ++detailSeqRef.current;
       setErr(null);
       try {
-        const [d, fleet] = await Promise.all([
+        const [d, fleet, mem] = await Promise.all([
           api.get<AdminTenantDetailResponse>(
             `/api/admin/tenants/${encodeURIComponent(tid)}`,
           ),
           api.get<{ tasks: AdminLiveTaskDto[] }>(
             `/api/admin/fleet/tasks?tenant_id=${encodeURIComponent(tid)}&limit=25`,
           ),
+          api
+            .get<AdminMembersResponse>(
+              `/api/admin/members?tenant_id=${encodeURIComponent(tid)}&limit=50`,
+            )
+            .catch(() => null),
         ]);
         if (detailSeqRef.current !== seq) return;
         setDetail(d);
         setTenantTasks(fleet.tasks);
+        setTenantMembers(mem?.members ?? []);
+        setTenantInvites(mem?.invites ?? []);
         setMaxTasks(String(d.tenant.tenant.quota.max_concurrent_tasks));
         setMaxAgents(String(d.tenant.tenant.quota.max_agents));
         setMaxKeys(String(d.tenant.tenant.quota.max_api_keys));
@@ -114,9 +158,88 @@ export const TenantsView: React.FC<Props> = ({
     if (selectedId) {
       setDetail(null);
       setTenantTasks([]);
+      setTenantMembers([]);
+      setTenantInvites([]);
       void loadDetail(selectedId);
     }
   }, [selectedId, loadDetail]);
+
+  const handleProvisionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPilotErr(null);
+    const tid = pilotSlug.trim();
+    const dname = pilotName.trim();
+    const reason = pilotReason.trim();
+    if (!tid || !dname) {
+      setPilotErr("Tenant slug and display name are required.");
+      return;
+    }
+    if (reason.length < 3) {
+      setPilotErr("Audit reason must be at least 3 characters.");
+      return;
+    }
+    const creditRes = pilotCreditUsd.trim()
+      ? parseStrictNumber(pilotCreditUsd, { min: 0, label: "Starter credit (USD)" })
+      : null;
+    if (creditRes && !creditRes.ok) {
+      setPilotErr(creditRes.error);
+      return;
+    }
+    const tasksRes = pilotMaxTasks.trim()
+      ? parseStrictNumber(pilotMaxTasks, { min: 1, integer: true, label: "Max concurrent tasks" })
+      : null;
+    if (tasksRes && !tasksRes.ok) {
+      setPilotErr(tasksRes.error);
+      return;
+    }
+    const capRes = pilotDailyCapUsd.trim()
+      ? parseStrictNumber(pilotDailyCapUsd, { min: 0, label: "Daily spend cap (USD)" })
+      : null;
+    if (capRes && !capRes.ok) {
+      setPilotErr(capRes.error);
+      return;
+    }
+
+    setPilotSubmitting(true);
+    try {
+      const created = await api.post<AdminCreateTenantResponse>(
+        "/api/admin/tenants",
+        {
+          tenant_id: tid,
+          display_name: dname,
+          owner_email: pilotOwnerEmail.trim() || undefined,
+          initial_credit_nano_usd: creditRes
+            ? Math.round(creditRes.value * 1_000_000_000)
+            : undefined,
+          max_concurrent_tasks: tasksRes ? tasksRes.value : undefined,
+          daily_spend_cap_nano_usd: capRes
+            ? Math.round(capRes.value * 1_000_000_000)
+            : undefined,
+          mint_initial_api_key: pilotMintKey,
+          key_label: pilotKeyLabel.trim() || undefined,
+        },
+        reason,
+      );
+      setProvisionOpen(false);
+      setMintedResult(created);
+      setCopiedKey(false);
+      setPilotSlug("");
+      setPilotName("");
+      setPilotOwnerEmail("");
+      setSelectedId(created.tenant.tenant.tenant_id);
+      await loadList();
+    } catch (e2) {
+      setPilotErr(e2 instanceof Error ? e2.message : "Failed to provision tenant");
+    } finally {
+      setPilotSubmitting(false);
+    }
+  };
+
+  const closeMintedBanner = () => {
+    // Drop plaintext 1-time API key from React state immediately.
+    setMintedResult(null);
+    setCopiedKey(false);
+  };
 
   const isBreakGlassActive =
     breakGlassTenantId !== null && breakGlassTenantId === selectedId;
@@ -138,7 +261,7 @@ export const TenantsView: React.FC<Props> = ({
             Zero-Knowledge tenant governance, quotas, credits, and 15-minute read-only impersonation.
           </p>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <div style={{ position: "relative", width: 220 }}>
             <Search
               size={13}
@@ -149,24 +272,102 @@ export const TenantsView: React.FC<Props> = ({
               style={{ paddingLeft: 28 }}
               placeholder="Search tenant ID or name..."
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setTenantsOffset(0);
+              }}
             />
           </div>
           <select
             className="select"
             style={{ width: 130 }}
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setTenantsOffset(0);
+            }}
           >
             <option value="">All Statuses</option>
             <option value="active">Active</option>
             <option value="suspended">Suspended</option>
           </select>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={breakGlassTenantId !== null}
+            onClick={() => {
+              setPilotErr(null);
+              setProvisionOpen(true);
+            }}
+          >
+            <Plus size={13} /> Provision Pilot Tenant
+          </button>
           <button className="btn" onClick={() => void loadList()} disabled={loading}>
             <RefreshCw size={13} />
           </button>
         </div>
       </div>
+
+      {mintedResult ? (
+        <div
+          className="card"
+          role="alert"
+          style={{
+            borderColor: "color-mix(in srgb, var(--up) 55%, transparent)",
+            background: "var(--up-soft)",
+            display: "grid",
+            gap: 8,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+            <strong style={{ fontSize: 13 }}>
+              Pilot Tenant Provisioned: <span className="mono">{mintedResult.tenant.tenant.tenant_id}</span>
+            </strong>
+            <button type="button" className="btn" style={{ padding: "3px 8px" }} onClick={closeMintedBanner}>
+              <X size={13} /> Dismiss &amp; Clear
+            </button>
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+            Starter balance: <span className="mono">{formatUsd(mintedResult.initial_balance_nano_usd)}</span>
+          </div>
+          {mintedResult.initial_api_key ? (
+            <div style={{ display: "grid", gap: 6 }}>
+              <div style={{ fontSize: 11.5, color: "var(--warn)" }}>
+                One-time secret reveal — copy now. ORBIT never stores this plaintext key in the audit log or displays it again.
+              </div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <code
+                  className="mono"
+                  style={{
+                    padding: "6px 10px",
+                    borderRadius: 8,
+                    background: "var(--bg-input)",
+                    border: "1px solid var(--border-strong)",
+                    fontSize: 12,
+                  }}
+                >
+                  {mintedResult.initial_api_key}
+                </code>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const key = mintedResult.initial_api_key;
+                    if (!key) return;
+                    void navigator.clipboard?.writeText(key).then(() => {
+                      setCopiedKey(true);
+                      setTimeout(() => setCopiedKey(false), 1800);
+                    });
+                  }}
+                >
+                  {copiedKey ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedKey ? "Copied" : "Copy Key"}
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {err ? <div className="badge badge-danger">{err}</div> : null}
 
@@ -225,6 +426,15 @@ export const TenantsView: React.FC<Props> = ({
             ))}
           </tbody>
         </table>
+        <PaginationBar
+          offset={tenantsOffset}
+          limit={TENANT_PAGE_SIZE}
+          count={tenants.length}
+          total={tenantsTotal}
+          hasMore={tenantsHasMore}
+          loading={loading}
+          onChangeOffset={setTenantsOffset}
+        />
       </div>
 
       {detail ? (
@@ -690,6 +900,140 @@ export const TenantsView: React.FC<Props> = ({
             </div>
           ) : null}
 
+          <div className="card" style={{ background: "var(--fill)", display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <Users size={13} color="var(--accent)" />
+              <strong style={{ fontSize: 12 }}>
+                Team Members ({tenantMembers.length}) &amp; Pending Invites ({tenantInvites.length})
+              </strong>
+            </div>
+            {tenantMembers.length === 0 && tenantInvites.length === 0 ? (
+              <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                No team members or pending invites recorded for this tenant.
+              </div>
+            ) : (
+              <div style={{ display: "grid", gap: 6 }}>
+                {tenantMembers.map((m) => (
+                  <div
+                    key={m.member_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      fontSize: 12,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="mono">{m.email}</span>
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      {isBreakGlassActive ? (
+                        <span className="badge mono">{m.role}</span>
+                      ) : (
+                        <>
+                          <select
+                            className="select mono"
+                            aria-label={`Role for ${m.email}`}
+                            style={{ width: 112, padding: "3px 6px", fontSize: 11 }}
+                            value={m.role}
+                            onChange={(e) => {
+                              const nextRole = e.target.value;
+                              if (nextRole === m.role) return;
+                              const tid = detail.tenant.tenant.tenant_id;
+                              onConfirm({
+                                title: `Change Role for ${m.email}`,
+                                description: `Updates ${m.email} in ${tid} from ${m.role} to ${nextRole}.`,
+                                onConfirm: async (reason) => {
+                                  await api.patch(
+                                    `/api/admin/tenants/${encodeURIComponent(tid)}/members/${encodeURIComponent(m.member_id)}`,
+                                    { role: nextRole },
+                                    reason,
+                                  );
+                                  await loadDetail(tid);
+                                },
+                              });
+                            }}
+                          >
+                            {MEMBER_ROLES.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            style={{ padding: "3px 8px", fontSize: 11 }}
+                            onClick={() => {
+                              const tid = detail.tenant.tenant.tenant_id;
+                              onConfirm({
+                                title: `Remove ${m.email} from ${tid}`,
+                                description: "Revokes membership immediately (last admin is protected).",
+                                danger: true,
+                                confirmPhrase: tid,
+                                onConfirm: async (reason) => {
+                                  await api.delete(
+                                    `/api/admin/tenants/${encodeURIComponent(tid)}/members/${encodeURIComponent(m.member_id)}`,
+                                    reason,
+                                  );
+                                  await loadDetail(tid);
+                                },
+                              });
+                            }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {tenantInvites.map((inv) => (
+                  <div
+                    key={inv.invite_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: 8,
+                      fontSize: 12,
+                      opacity: 0.9,
+                    }}
+                  >
+                    <span>
+                      <span className="mono">{inv.email}</span>{" "}
+                      <span className="badge badge-warn">invite · {inv.role}</span>
+                    </span>
+                    {!isBreakGlassActive && inv.status === "pending" ? (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        style={{ padding: "3px 8px", fontSize: 11 }}
+                        onClick={() => {
+                          const tid = detail.tenant.tenant.tenant_id;
+                          onConfirm({
+                            title: `Cancel Invite for ${inv.email}`,
+                            description: `Cancels pending ${inv.role} invite in ${tid}.`,
+                            danger: true,
+                            onConfirm: async (reason) => {
+                              await api.delete(
+                                `/api/admin/tenants/${encodeURIComponent(tid)}/invites/${encodeURIComponent(inv.invite_id)}`,
+                                reason,
+                              );
+                              await loadDetail(tid);
+                            },
+                          });
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <div>
             <strong style={{ fontSize: 12 }}>Recent Ledger &amp; Live Tasks</strong>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 8 }}>
@@ -710,6 +1054,143 @@ export const TenantsView: React.FC<Props> = ({
                 ))}
               </div>
             </div>
+            <TenantV2DrawerExtras
+              api={api}
+              tenantId={detail.tenant.tenant.tenant_id}
+              onConfirm={onConfirm}
+            />
+          </div>
+        </div>
+      ) : null}
+
+      {provisionOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 65,
+            background: "rgba(5, 7, 11, 0.72)",
+            backdropFilter: "blur(6px)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+          }}
+        >
+          <div className="card" style={{ width: "100%", maxWidth: 500, display: "grid", gap: 12 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
+                Provision Pilot Tenant
+              </h3>
+              <button
+                type="button"
+                className="btn"
+                aria-label="Close provisioning modal"
+                onClick={() => setProvisionOpen(false)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleProvisionSubmit(e)} style={{ display: "grid", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Tenant Slug</label>
+                  <input
+                    className="input mono"
+                    required
+                    placeholder="pilot_acme"
+                    value={pilotSlug}
+                    onChange={(e) => setPilotSlug(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Display Name</label>
+                  <input
+                    className="input"
+                    required
+                    placeholder="Acme AI Labs"
+                    value={pilotName}
+                    onChange={(e) => setPilotName(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Owner Email (optional)</label>
+                <input
+                  className="input mono"
+                  type="email"
+                  placeholder="founder@acme.dev"
+                  value={pilotOwnerEmail}
+                  onChange={(e) => setPilotOwnerEmail(e.target.value)}
+                />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Starter Grant ($)</label>
+                  <input
+                    className="input mono"
+                    value={pilotCreditUsd}
+                    onChange={(e) => setPilotCreditUsd(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Max Tasks</label>
+                  <input
+                    className="input mono"
+                    value={pilotMaxTasks}
+                    onChange={(e) => setPilotMaxTasks(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>Daily Cap ($)</label>
+                  <input
+                    className="input mono"
+                    value={pilotDailyCapUsd}
+                    onChange={(e) => setPilotDailyCapUsd(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                <label style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={pilotMintKey}
+                    onChange={(e) => setPilotMintKey(e.target.checked)}
+                  />
+                  Mint 1-time initial orb_... API key
+                </label>
+                {pilotMintKey ? (
+                  <input
+                    className="input mono"
+                    style={{ width: 190 }}
+                    value={pilotKeyLabel}
+                    onChange={(e) => setPilotKeyLabel(e.target.value)}
+                    placeholder="Key label"
+                  />
+                ) : null}
+              </div>
+              <div>
+                <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>
+                  Audit Reason (3–500 chars → X-Admin-Reason)
+                </label>
+                <input
+                  className="input"
+                  required
+                  value={pilotReason}
+                  onChange={(e) => setPilotReason(e.target.value)}
+                />
+              </div>
+              {pilotErr ? <div className="badge badge-danger">{pilotErr}</div> : null}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                <button type="button" className="btn" onClick={() => setProvisionOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={pilotSubmitting}>
+                  {pilotSubmitting ? "Provisioning..." : "Create Pilot Tenant"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       ) : null}

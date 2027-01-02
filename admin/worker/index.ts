@@ -1,4 +1,4 @@
-import { authenticateAdminRequest } from "./auth";
+import { authenticateAdminRequest, parseAdminAllowlist } from "./auth";
 import { AdminEnv, adminErrorResponse, adminJsonResponse } from "./types";
 
 const adminRateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -39,6 +39,7 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "GET", pattern: /^\/v1\/admin\/system\/vitals$/ },
   // Tenants
   { method: "GET", pattern: /^\/v1\/admin\/tenants$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants$/ },
   { method: "GET", pattern: /^\/v1\/admin\/tenants\/[^/]+$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/status$/ },
   { method: "PUT", pattern: /^\/v1\/admin\/tenants\/[^/]+\/quotas$/ },
@@ -47,6 +48,15 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/credits\/adjust$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/kill-all$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/break-glass$/ },
+  // Cross-tenant members & invites
+  { method: "GET", pattern: /^\/v1\/admin\/members$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/tenants\/[^/]+\/members\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/tenants\/[^/]+\/members\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/tenants\/[^/]+\/invites\/[^/]+$/ },
+  // Receipt signer keys
+  { method: "GET", pattern: /^\/v1\/admin\/signer\/keys$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/signer\/keys\/rotate$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/signer\/keys\/[^/]+\/revoke$/ },
   // Worker Cards (F2 emergency controls)
   { method: "GET", pattern: /^\/v1\/admin\/worker-cards$/ },
   { method: "POST", pattern: /^\/v1\/admin\/worker-cards\/[^/]+\/quarantine$/ },
@@ -54,8 +64,56 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "GET", pattern: /^\/v1\/admin\/kill-switches$/ },
   { method: "PUT", pattern: /^\/v1\/admin\/kill-switches$/ },
   { method: "GET", pattern: /^\/v1\/admin\/fleet\/tasks$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/fleet\/tasks\/bulk-cancel$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tasks\/[^/]+\/steer$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tasks\/[^/]+\/cancel$/ },
+  // Support Inbox, Errors & Crash Explorer, Rate-Limit Radar, Overrides, IP Rules,
+  // Anomalies, Diagnostic Bundle, Feature Flags & Notices
+  { method: "GET", pattern: /^\/v1\/admin\/support-tickets$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/support-tickets\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/errors$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/errors\/[^/]+$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/errors\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/rate-limits\/events$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/rate-limits\/reset$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/tenants\/[^/]+\/rate-limit-override$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/tenants\/[^/]+\/rate-limit-override$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/ip-rules$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/ip-rules$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/ip-rules\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/anomalies$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/tenants\/[^/]+\/diagnostic-bundle$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/tenants\/[^/]+\/feature-flags$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/tenants\/[^/]+\/feature-flags\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/notices$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/notices$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/notices\/[^/]+$/ },
+  // Coupons, Live CMS & Media Library, Status Incidents, Changelog, Credit Packs, Exports
+  { method: "GET", pattern: /^\/v1\/admin\/coupons$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/coupons$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/coupons\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/coupons\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/coupons\/[^/]+\/redemptions$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/cms\/revisions$/ },
+  { method: "PUT", pattern: /^\/v1\/admin\/cms\/draft$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/cms\/publish$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/cms\/revisions\/[^/]+\/rollback$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/cms\/media$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/cms\/media\/upload$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/cms\/media\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/status-incidents$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/status-incidents$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/status-incidents\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/status-incidents\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/changelog$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/changelog$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/changelog\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/changelog\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/credit-packs$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/credit-packs$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/credit-packs\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/credit-packs\/[^/]+$/ },
+  { method: "GET", pattern: /^\/v1\/admin\/exports\/[^/]+$/ },
   // Providers & Pricing
   { method: "GET", pattern: /^\/v1\/admin\/providers$/ },
   { method: "PUT", pattern: /^\/v1\/admin\/providers\/[^/]+\/circuit$/ },
@@ -319,12 +377,104 @@ export async function handleAdminRequest(
   }
 
   if (path === "/api/admin/session" && req.method === "GET") {
+    const allowlist = Array.from(parseAdminAllowlist(env.ADMIN_EMAILS)).sort();
     return adminJsonResponse({
       actor_email: principal.email,
       cf_access_verified: principal.cfAccessVerified,
       auth_mode: principal.authMode,
       orbit_api_configured: Boolean(env.ORBIT_API_BASE_URL && env.ORBIT_ADMIN_API_KEY),
+      admin_allowlist_count: allowlist.length,
+      admin_allowlist_emails: allowlist,
     });
+  }
+
+  if (path === "/api/admin/site/deploy/status" && req.method === "GET") {
+    return adminJsonResponse({
+      site_hook_configured: Boolean(env.SITE_DEPLOY_HOOK_URL?.trim()),
+      cloud_hook_configured: Boolean(env.CLOUD_DEPLOY_HOOK_URL?.trim()),
+    });
+  }
+
+  if (path === "/api/admin/site/deploy" && req.method === "POST") {
+    if (req.headers.get("x-orbit-break-glass-readonly") === "1") {
+      return adminErrorResponse(
+        "BREAK_GLASS_READONLY_ACTIVE",
+        "Mutating admin requests are blocked while break-glass read-only mode is active.",
+        403,
+      );
+    }
+    const reason = req.headers.get("x-admin-reason")?.trim() ?? "";
+    if (reason.length < 3 || reason.length > 500) {
+      return adminErrorResponse(
+        "ADMIN_REASON_REQUIRED",
+        "X-Admin-Reason header (3..=500 chars) is required for admin mutations",
+        400,
+      );
+    }
+    let target = "";
+    try {
+      const parsed = (await req.json()) as { target?: unknown };
+      target = typeof parsed?.target === "string" ? parsed.target.trim().toLowerCase() : "";
+    } catch {
+      return adminErrorResponse("INVALID_INPUT", "Invalid JSON body", 400);
+    }
+    if (!["site", "cloud", "both"].includes(target)) {
+      return adminErrorResponse(
+        "INVALID_INPUT",
+        "target must be 'site', 'cloud', or 'both'",
+        400,
+      );
+    }
+    const hooks: Array<{ name: "site" | "cloud"; url: string }> = [];
+    if (target === "site" || target === "both") {
+      const u = env.SITE_DEPLOY_HOOK_URL?.trim();
+      if (!u) {
+        return adminErrorResponse(
+          "DEPLOY_HOOK_NOT_CONFIGURED",
+          "Configure SITE_DEPLOY_HOOK_URL / CLOUD_DEPLOY_HOOK_URL in Cloudflare Worker secrets to trigger remote redeploys.",
+          503,
+        );
+      }
+      hooks.push({ name: "site", url: u });
+    }
+    if (target === "cloud" || target === "both") {
+      const u = env.CLOUD_DEPLOY_HOOK_URL?.trim();
+      if (!u) {
+        return adminErrorResponse(
+          "DEPLOY_HOOK_NOT_CONFIGURED",
+          "Configure SITE_DEPLOY_HOOK_URL / CLOUD_DEPLOY_HOOK_URL in Cloudflare Worker secrets to trigger remote redeploys.",
+          503,
+        );
+      }
+      hooks.push({ name: "cloud", url: u });
+    }
+
+    const results: Array<{ target: string; ok: boolean; status: number }> = [];
+    for (const h of hooks) {
+      try {
+        const res = await fetchFn(h.url, {
+          method: "POST",
+          signal:
+            typeof AbortSignal.timeout === "function"
+              ? AbortSignal.timeout(10_000)
+              : undefined,
+        });
+        results.push({ target: h.name, ok: res.ok, status: res.status });
+      } catch {
+        // Never leak the secret deploy hook URL in error messages.
+        results.push({ target: h.name, ok: false, status: 502 });
+      }
+    }
+    const allOk = results.every((r) => r.ok);
+    return adminJsonResponse(
+      {
+        target,
+        triggered_at: new Date().toISOString(),
+        actor: principal.email,
+        results,
+      },
+      allOk ? 202 : 502,
+    );
   }
 
   const suffix = path.slice("/api/admin".length);
@@ -344,16 +494,28 @@ export async function handleAdminRequest(
     req.method.toUpperCase() === "POST" &&
     /^\/v1\/admin\/tenants\/[^/]+\/break-glass$/.test(targetPath);
 
+  const isMediaUpload =
+    req.method.toUpperCase() === "POST" && targetPath === "/v1/admin/cms/media/upload";
+  const maxBodyBytes = isMediaUpload ? 3_145_728 : 262_144;
+  const maxBodyLabel = isMediaUpload ? "3 MiB" : "256 KiB";
   const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
   let body: string | undefined;
   if (hasBody) {
     const contentLength = Number(req.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > 262_144) {
-      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    if (Number.isFinite(contentLength) && contentLength > maxBodyBytes) {
+      return adminErrorResponse(
+        "PAYLOAD_TOO_LARGE",
+        `Request body exceeds ${maxBodyLabel} limit`,
+        413,
+      );
     }
     body = await req.text();
-    if (new TextEncoder().encode(body).byteLength > 262_144) {
-      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    if (new TextEncoder().encode(body).byteLength > maxBodyBytes) {
+      return adminErrorResponse(
+        "PAYLOAD_TOO_LARGE",
+        `Request body exceeds ${maxBodyLabel} limit`,
+        413,
+      );
     }
   }
 
@@ -413,6 +575,19 @@ export async function handleAdminRequest(
     headers,
     body,
   });
+
+  const upstreamCt = upstream.headers.get("content-type") ?? "";
+  if (upstreamCt.toLowerCase().includes("text/csv")) {
+    const csvText = await upstream.text();
+    const outHeaders = new Headers({
+      "content-type": "text/csv; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    });
+    const disp = upstream.headers.get("content-disposition");
+    if (disp) outHeaders.set("content-disposition", disp);
+    return new Response(csvText, { status: upstream.status, headers: outHeaders });
+  }
 
   const text = await upstream.text();
   if (!text) {

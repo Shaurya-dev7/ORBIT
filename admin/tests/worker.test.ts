@@ -830,4 +830,492 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     );
     expect(wrongPathRes.status).toBe(401);
   });
+
+  it("18. allowlists new 8-tab God Mode routes and blocks mutations during break-glass readonly", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = async (url, init) => {
+      const s = String(url);
+      if (s === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      calls.push(`${init?.method ?? "GET"} ${s}`);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const sessionRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(sessionRes.status).toBe(200);
+    const sessionJson = (await sessionRes.json()) as {
+      admin_allowlist_count: number;
+      admin_allowlist_emails: string[];
+    };
+    expect(sessionJson.admin_allowlist_count).toBe(2);
+    expect(sessionJson.admin_allowlist_emails).toEqual(["founder@orbit.dev", "ops@orbit.dev"]);
+
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/members?limit=25&offset=0", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Pilot onboarding",
+        },
+        body: JSON.stringify({ tenant_id: "pilot_1", display_name: "Pilot 1" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/members/m1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Promote member",
+        },
+        body: JSON.stringify({ role: "admin" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/members/m1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Offboard member",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/invites/inv1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Cancel invite",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/signer/keys", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/signer/keys/rotate", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Scheduled key rotation",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/signer/keys/kid_1/revoke", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Revoke retired key",
+        },
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(200);
+    }
+
+    // Break-glass readonly blocks member DELETE and deploy trigger
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/members/m1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should be blocked",
+          "x-orbit-break-glass-readonly": "1",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/site/deploy", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should be blocked",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ target: "site" }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "BREAK_GLASS_READONLY_ACTIVE",
+      );
+    }
+  });
+
+  it("19. /api/admin/site/deploy returns 503 when unset and triggers hook without leaking URL when set", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const secretSiteHook = "https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/SECRET_SITE_TOKEN";
+    const secretCloudHook = "https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/SECRET_CLOUD_TOKEN";
+    const jwksFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      if (String(url) === secretSiteHook || String(url) === secretCloudHook) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const statusUnset = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy/status", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      jwksFetch,
+    );
+    expect(statusUnset.status).toBe(200);
+    expect(await statusUnset.json()).toEqual({
+      site_hook_configured: false,
+      cloud_hook_configured: false,
+    });
+
+    const deployUnset = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Try deploy without hook",
+        },
+        body: JSON.stringify({ target: "site" }),
+      }),
+      baseEnv(),
+      jwksFetch,
+    );
+    expect(deployUnset.status).toBe(503);
+    expect(((await deployUnset.json()) as { error: string }).error).toBe(
+      "DEPLOY_HOOK_NOT_CONFIGURED",
+    );
+
+    const envSet = baseEnv({
+      SITE_DEPLOY_HOOK_URL: secretSiteHook,
+      CLOUD_DEPLOY_HOOK_URL: secretCloudHook,
+    });
+    const statusSet = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy/status", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      envSet,
+      jwksFetch,
+    );
+    const statusSetText = await statusSet.text();
+    expect(statusSet.status).toBe(200);
+    expect(statusSetText).not.toContain("SECRET_SITE_TOKEN");
+    expect(statusSetText).not.toContain("SECRET_CLOUD_TOKEN");
+    expect(JSON.parse(statusSetText)).toEqual({
+      site_hook_configured: true,
+      cloud_hook_configured: true,
+    });
+
+    const deployOk = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Publish banner update",
+        },
+        body: JSON.stringify({ target: "both" }),
+      }),
+      envSet,
+      jwksFetch,
+    );
+    const deployOkText = await deployOk.text();
+    expect(deployOk.status).toBe(202);
+    expect(deployOkText).not.toContain("SECRET_SITE_TOKEN");
+    expect(deployOkText).not.toContain("SECRET_CLOUD_TOKEN");
+    const deployJson = JSON.parse(deployOkText) as {
+      target: string;
+      results: Array<{ target: string; ok: boolean; status: number }>;
+    };
+    expect(deployJson.target).toBe("both");
+    expect(deployJson.results).toHaveLength(2);
+    expect(deployJson.results.every((r) => r.ok)).toBe(true);
+  });
+
+  it("20. allowlists all God-Mode v2 routes and blocks mutations during break-glass readonly", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/support-tickets?status=open&limit=25&offset=0", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/support-tickets/tkt_1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Resolved ticket with goodwill credit",
+        },
+        body: JSON.stringify({ status: "resolved", goodwill_credit_nano_usd: 5_000_000_000 }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/errors?status=regression", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/errors/abc123", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/errors/abc123", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Mark error resolved after hotfix",
+        },
+        body: JSON.stringify({ status: "resolved" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/rate-limits/events?limit=25&offset=0", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/rate-limits/reset", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Clear burst throttle for pilot demo",
+        },
+        body: JSON.stringify({ tenant_id: "t1" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/rate-limit-override", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/rate-limit-override", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "2-hour surge boost",
+        },
+        body: JSON.stringify({ rpm_limit: 600, ttl_minutes: 120 }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/ip-rules", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/ip-rules", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Block abusive scanner IP",
+        },
+        body: JSON.stringify({ ip_or_cidr: "203.0.113.5", action: "block" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/ip-rules/ipr_1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Remove expired block rule",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/anomalies?window_hours=24", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/diagnostic-bundle", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/feature-flags", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/feature-flags/beta_rag", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Enable beta RAG for pilot",
+        },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/notices", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/notices", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Send maintenance notice",
+        },
+        body: JSON.stringify({ target_scope: "all", level: "info", title: "Hi", message: "Msg" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/notices/ntc_1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Deactivate notice",
+        },
+        body: JSON.stringify({ active: false }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/fleet/tasks/bulk-cancel", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Cancel runaway batch",
+        },
+        body: JSON.stringify({ task_ids: ["00000000-0000-0000-0000-000000000001"] }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(200);
+    }
+
+    // Break-glass readonly blocks mutations across ip-rules, bulk-cancel, feature-flags, tickets
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/ip-rules", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ ip_or_cidr: "198.51.100.1", action: "block" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/fleet/tasks/bulk-cancel", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ task_ids: ["t1"] }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/feature-flags/beta_x", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/support-tickets/tkt_1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ status: "resolved" }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "BREAK_GLASS_READONLY_ACTIVE",
+      );
+    }
+  });
+
+  it("31. allows Part 1B routes, blocks mutations in break-glass readonly, and enforces 3 MiB media upload limit", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    // Allowlisted GETs succeed
+    for (const path of [
+      "/api/admin/coupons",
+      "/api/admin/cms/revisions",
+      "/api/admin/cms/media",
+      "/api/admin/status-incidents",
+      "/api/admin/changelog",
+      "/api/admin/credit-packs",
+      "/api/admin/exports/tenants",
+    ]) {
+      const res = await handleAdminRequest(
+        new Request(`https://admin.orbit.dev${path}`, {
+          headers: { authorization: `Bearer ${neonJwt}` },
+        }),
+        baseEnv(),
+        mockFetch,
+      );
+      expect(res.status, path).toBe(200);
+    }
+
+    // Break-glass read-only blocks Part 1B mutations
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/coupons", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Blocked in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ code: "TEST", kind: "fixed_credit" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/cms/publish", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Blocked in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/cms/media/upload", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Blocked in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ data_base64: "AAAA" }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(403);
+    }
+
+    // Media upload allows > 256 KiB (e.g. 400 KiB) up to 3 MiB, rejects > 3 MiB
+    const okUpload = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/cms/media/upload", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Large PNG upload",
+        },
+        body: JSON.stringify({ data_base64: "A".repeat(400_000) }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(okUpload.status).toBe(200);
+
+    const tooBigUpload = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/cms/media/upload", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Oversized upload",
+        },
+        body: "x".repeat(3_200_000),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(tooBigUpload.status).toBe(413);
+
+    // CSV export passes text/csv through intact with nosniff + no-store
+    const csvFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response("tenant_id,status\nt1,active\n", {
+        status: 200,
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": 'attachment; filename="orbit-tenants.csv"',
+        },
+      });
+    };
+    const csvRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/exports/tenants", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      csvFetch,
+    );
+    expect(csvRes.status).toBe(200);
+    expect(csvRes.headers.get("content-type")).toContain("text/csv");
+    expect(csvRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await csvRes.text()).toBe("tenant_id,status\nt1,active\n");
+  });
 });

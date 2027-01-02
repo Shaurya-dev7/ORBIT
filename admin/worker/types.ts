@@ -4,6 +4,8 @@ export interface AdminEnv {
   NEON_AUTH_BASE_URL?: string;
   NEON_AUTH_JWKS_URL?: string;
   ADMIN_EMAILS?: string;
+  SITE_DEPLOY_HOOK_URL?: string;
+  CLOUD_DEPLOY_HOOK_URL?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;
   CF_ACCESS_AUD?: string;
   REQUIRE_CF_ACCESS?: string;

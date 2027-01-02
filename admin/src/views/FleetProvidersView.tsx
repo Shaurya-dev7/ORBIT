@@ -9,19 +9,30 @@ import type {
   AdminWorkerCardSummaryDto,
 } from "../lib/types";
 import type { PendingConfirmAction } from "../components/ConfirmActionModal";
+import { PaginationBar } from "../components/PaginationBar";
+
+const TASK_PAGE_SIZE = 25;
 
 interface Props {
   api: AdminApiClient;
+  initialStatusFilter?: string;
   onConfirm: (action: PendingConfirmAction) => void;
 }
 
-export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
+export const FleetProvidersView: React.FC<Props> = ({
+  api,
+  initialStatusFilter = "",
+  onConfirm,
+}) => {
   const [tasks, setTasks] = useState<AdminLiveTaskDto[]>([]);
+  const [tasksOffset, setTasksOffset] = useState(0);
+  const [tasksTotal, setTasksTotal] = useState(0);
+  const [tasksHasMore, setTasksHasMore] = useState(false);
   const [workerCards, setWorkerCards] = useState<AdminWorkerCardSummaryDto[]>([]);
   const [providers, setProviders] = useState<AdminProviderStatusDto[]>([]);
   const [pricing, setPricing] = useState<AdminPricingResponse | null>(null);
   const [tenantFilter, setTenantFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter);
   const [cardTierFilter, setCardTierFilter] = useState("");
   const [steerMsg, setSteerMsg] = useState("Prioritize concise verified output.");
   const [gatewayCallNano, setGatewayCallNano] = useState("");
@@ -30,11 +41,21 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
+  useEffect(() => {
+    if (initialStatusFilter !== undefined) {
+      setStatusFilter(initialStatusFilter);
+      setTasksOffset(0);
+    }
+  }, [initialStatusFilter]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
     try {
-      const qs = new URLSearchParams({ limit: "60" });
+      const qs = new URLSearchParams({
+        limit: String(TASK_PAGE_SIZE),
+        offset: String(tasksOffset),
+      });
       if (tenantFilter.trim()) qs.set("tenant_id", tenantFilter.trim());
       if (statusFilter) qs.set("status", statusFilter);
       const cardQs = new URLSearchParams({ limit: "60" });
@@ -42,7 +63,9 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
       if (cardTierFilter) cardQs.set("trust_tier", cardTierFilter);
 
       const [tRes, wcRes, pRes, prRes] = await Promise.allSettled([
-        api.get<{ tasks: AdminLiveTaskDto[] }>(`/api/admin/fleet/tasks?${qs.toString()}`),
+        api.get<{ tasks: AdminLiveTaskDto[]; total?: number; has_more?: boolean }>(
+          `/api/admin/fleet/tasks?${qs.toString()}`,
+        ),
         api.get<{ worker_cards: AdminWorkerCardSummaryDto[] }>(`/api/admin/worker-cards?${cardQs.toString()}`),
         api.get<{ providers: AdminProviderStatusDto[] }>("/api/admin/providers"),
         api.get<AdminPricingResponse>("/api/admin/pricing"),
@@ -51,6 +74,8 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
       const errors: string[] = [];
       if (tRes.status === "fulfilled") {
         setTasks(tRes.value.tasks);
+        setTasksTotal(tRes.value.total ?? tRes.value.tasks.length);
+        setTasksHasMore(Boolean(tRes.value.has_more));
       } else {
         errors.push(`tasks: ${tRes.reason instanceof Error ? tRes.reason.message : "failed"}`);
       }
@@ -80,15 +105,15 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
     } finally {
       setLoading(false);
     }
-  }, [api, tenantFilter, statusFilter, cardTierFilter]);
+  }, [api, tenantFilter, statusFilter, cardTierFilter, tasksOffset]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+    <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
             Live Fleet Radar &amp; AI Gateway Ops
@@ -107,19 +132,25 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
       <div className="card" style={{ display: "grid", gap: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <strong style={{ fontSize: 14 }}>Cross-Tenant Live Swarm Radar</strong>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
             <input
               className="input"
               style={{ width: 160 }}
               placeholder="Filter tenant_id..."
               value={tenantFilter}
-              onChange={(e) => setTenantFilter(e.target.value)}
+              onChange={(e) => {
+                setTenantFilter(e.target.value);
+                setTasksOffset(0);
+              }}
             />
             <select
               className="select"
               style={{ width: 140 }}
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setTasksOffset(0);
+              }}
             >
               <option value="">All States</option>
               <option value="queued">queued</option>
@@ -207,6 +238,15 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
               ))}
             </tbody>
           </table>
+          <PaginationBar
+            offset={tasksOffset}
+            limit={TASK_PAGE_SIZE}
+            count={tasks.length}
+            total={tasksTotal}
+            hasMore={tasksHasMore}
+            loading={loading}
+            onChangeOffset={setTasksOffset}
+          />
         </div>
       </div>
 
