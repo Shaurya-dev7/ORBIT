@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Building2,
   Command,
   Contrast,
@@ -11,6 +12,8 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Menu,
+  MessageSquareWarning,
   Moon,
   Palette,
   PanelLeftClose,
@@ -19,8 +22,10 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sun,
+  TicketPercent,
   UserCheck,
   Users,
+  X,
 } from "lucide-react";
 import { AdminApiClient } from "./lib/api";
 import { formatServerEnvBadge, isLoopbackHostname } from "./lib/format";
@@ -50,20 +55,51 @@ import { TenantsView } from "./views/TenantsView";
 import { MembersView } from "./views/MembersView";
 import { WebsiteView } from "./views/WebsiteView";
 import { FleetProvidersView } from "./views/FleetProvidersView";
+import { TelemetryView } from "./views/TelemetryView";
+import { SupportView } from "./views/SupportView";
+import { CouponsView } from "./views/CouponsView";
 import { BillingView } from "./views/BillingView";
 import { EnterpriseView } from "./views/EnterpriseView";
 import { SecurityAuditView } from "./views/SecurityAuditView";
 
-const NAV_ITEMS: Array<{ id: ViewId; label: string; icon: React.ReactNode }> = [
-  { id: "overview", label: "Overview & Vitals", icon: <LayoutDashboard size={15} /> },
-  { id: "tenants", label: "Tenants & Break-Glass", icon: <Users size={15} /> },
-  { id: "members", label: "Members & Users", icon: <UserCheck size={15} /> },
-  { id: "website", label: "Website & Growth", icon: <Globe size={15} /> },
-  { id: "fleet", label: "Fleet & Providers", icon: <Activity size={15} /> },
-  { id: "billing", label: "Treasury & Replay", icon: <CreditCard size={15} /> },
-  { id: "enterprise", label: "Enterprise & Licenses", icon: <Building2 size={15} /> },
-  { id: "security", label: "Security & Audit", icon: <ShieldCheck size={15} /> },
+const NAV_GROUPS: Array<{
+  group: string;
+  items: Array<{ id: ViewId; label: string; icon: React.ReactNode }>;
+}> = [
+  {
+    group: "Operate",
+    items: [
+      { id: "overview", label: "Overview & Vitals", icon: <LayoutDashboard size={15} /> },
+      { id: "fleet", label: "Fleet & Providers", icon: <Activity size={15} /> },
+      { id: "telemetry", label: "Errors & Rate Limits", icon: <AlertTriangle size={15} /> },
+    ],
+  },
+  {
+    group: "Customers & Growth",
+    items: [
+      { id: "support", label: "Support & Feedback", icon: <MessageSquareWarning size={15} /> },
+      { id: "tenants", label: "Tenants & Break-Glass", icon: <Users size={15} /> },
+      { id: "members", label: "Members & Users", icon: <UserCheck size={15} /> },
+      { id: "coupons", label: "Coupons & Growth", icon: <TicketPercent size={15} /> },
+    ],
+  },
+  {
+    group: "Website & Content",
+    items: [
+      { id: "website", label: "Website & Live CMS", icon: <Globe size={15} /> },
+    ],
+  },
+  {
+    group: "Platform & Security",
+    items: [
+      { id: "billing", label: "Treasury & Replay", icon: <CreditCard size={15} /> },
+      { id: "enterprise", label: "Enterprise & Licenses", icon: <Building2 size={15} /> },
+      { id: "security", label: "Security, IP & Audit", icon: <ShieldCheck size={15} /> },
+    ],
+  },
 ];
+
+const NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
 function formatLoginError(raw: string): {
   message: string;
@@ -149,6 +185,7 @@ export default function App() {
   const [confirmAction, setConfirmAction] = useState<PendingConfirmAction | null>(null);
   const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Glass Control Room presentation preferences (non-secret UI state)
   const [theme, setTheme] = useState<"dark" | "light">(() => {
@@ -211,6 +248,7 @@ export default function App() {
       setFleetStatusFilter(opts.fleetStatus);
     }
     setView(nextView);
+    setMobileNavOpen(false);
   }, []);
 
   // Break-Glass 15m audited read-only timer
@@ -715,32 +753,48 @@ export default function App() {
   return (
     <div className="crg-root" data-theme={theme} data-tint={tint}>
       <div className="admin-shell" data-folded={folded ? "1" : "0"}>
-        <aside className="admin-sidebar">
+        <aside className="admin-sidebar" data-mobile-open={mobileNavOpen ? "1" : "0"}>
           <div style={{ display: "grid", gap: 10 }}>
-            <div className="crg-brand">
-              <div className="crg-brand__mark">
-                <Lock size={14} />
+            <div className="crg-brand" style={{ justifyContent: "space-between" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div className="crg-brand__mark">
+                  <Lock size={14} />
+                </div>
+                <strong className="crg-hide-folded" style={{ fontSize: 13.5, letterSpacing: "-0.01em" }}>
+                  ORBIT
+                </strong>
+                <span className="crg-brand__tag crg-hide-folded">God Mode</span>
               </div>
-              <strong className="crg-hide-folded" style={{ fontSize: 13.5, letterSpacing: "-0.01em" }}>
-                ORBIT
-              </strong>
-              <span className="crg-brand__tag crg-hide-folded">God Mode</span>
+              <button
+                type="button"
+                className="crg-icon-btn mobile-menu-btn"
+                aria-label="Close navigation menu"
+                onClick={() => setMobileNavOpen(false)}
+              >
+                <X size={14} />
+              </button>
             </div>
 
-            <div className="crg-rail-label crg-hide-folded">Control Plane</div>
-            <nav className="crg-nav" aria-label="Mission Control navigation">
-              {NAV_ITEMS.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="crg-nav-btn"
-                  aria-current={view === item.id ? "page" : undefined}
-                  title={item.label}
-                  onClick={() => navigate(item.id)}
-                >
-                  {item.icon}
-                  <span className="crg-hide-folded">{item.label}</span>
-                </button>
+            <nav className="crg-nav" aria-label="Mission Control navigation" style={{ display: "grid", gap: 10 }}>
+              {NAV_GROUPS.map((grp) => (
+                <div key={grp.group} style={{ display: "grid", gap: 2 }}>
+                  <div className="crg-rail-label crg-hide-folded" style={{ marginTop: 2 }}>
+                    {grp.group}
+                  </div>
+                  {grp.items.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="crg-nav-btn"
+                      aria-current={view === item.id ? "page" : undefined}
+                      title={item.label}
+                      onClick={() => navigate(item.id)}
+                    >
+                      {item.icon}
+                      <span className="crg-hide-folded">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
               ))}
             </nav>
           </div>
@@ -799,6 +853,14 @@ export default function App() {
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
           <header className="crg-topbar">
             <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="crg-icon-btn mobile-menu-btn"
+                aria-label="Open navigation menu"
+                onClick={() => setMobileNavOpen(true)}
+              >
+                <Menu size={15} />
+              </button>
               <button
                 type="button"
                 className="crg-icon-btn"
@@ -985,6 +1047,35 @@ export default function App() {
               api={api}
               initialStatusFilter={fleetStatusFilter}
               onConfirm={setConfirmAction}
+            />
+          ) : null}
+          {view === "telemetry" ? (
+            <TelemetryView
+              api={api}
+              onConfirm={setConfirmAction}
+              onInspectTenant={(tid) => {
+                setLookupTenantId(tid);
+                navigate("tenants");
+              }}
+              breakGlassReadonly={breakGlassTenantId !== null}
+            />
+          ) : null}
+          {view === "support" ? (
+            <SupportView
+              api={api}
+              onConfirm={setConfirmAction}
+              onInspectTenant={(tid) => {
+                setLookupTenantId(tid);
+                navigate("tenants");
+              }}
+              breakGlassReadonly={breakGlassTenantId !== null}
+            />
+          ) : null}
+          {view === "coupons" ? (
+            <CouponsView
+              api={api}
+              onConfirm={setConfirmAction}
+              breakGlassReadonly={breakGlassTenantId !== null}
             />
           ) : null}
           {view === "billing" ? (

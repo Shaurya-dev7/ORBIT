@@ -11,6 +11,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { AdminApiClient } from "../lib/api";
+import { CmsMediaStatusPanel } from "../components/CmsMediaStatusPanel";
 import type {
   PlatformSettingsDto,
   SiteDeployStatusResponse,
@@ -552,6 +553,12 @@ export const WebsiteView: React.FC<Props> = ({
           </div>
         </button>
       </div>
+
+      <CmsMediaStatusPanel
+        api={api}
+        breakGlassActive={breakGlassActive}
+        onConfirm={onConfirm}
+      />
     </div>
   );
 };

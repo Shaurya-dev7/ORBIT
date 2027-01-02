@@ -611,6 +611,58 @@ summary:focus-visible {
   color: var(--text-secondary);
 }
 
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.banner {
+  padding: 9px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  border: 1px solid var(--border-hairline);
+  background: var(--fill);
+  overflow-wrap: anywhere;
+}
+
+.banner-error {
+  border-color: rgba(255, 69, 58, 0.45);
+  background: var(--down-soft);
+  color: var(--down);
+}
+
+.banner-ok {
+  border-color: rgba(48, 209, 88, 0.45);
+  background: var(--up-soft);
+  color: var(--up);
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  background: rgba(5, 7, 11, 0.68);
+  backdrop-filter: blur(5px);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.drawer-panel {
+  width: 100%;
+  max-width: 520px;
+  height: 100%;
+  overflow-y: auto;
+  background: var(--bg-thick);
+  backdrop-filter: var(--frost-thick);
+  border-left: 1px solid var(--border-hairline);
+  padding: 18px;
+}
+
+.mobile-menu-btn {
+  display: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .admin-shell,
   .card-kpi,
@@ -634,13 +686,31 @@ summary:focus-visible {
   .admin-shell[data-folded="1"] {
     grid-template-columns: 1fr;
   }
+  .mobile-menu-btn {
+    display: inline-flex;
+  }
   .admin-sidebar {
-    position: static;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border-hairline);
+    display: none;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 80;
+    width: 270px;
+    max-width: 85vw;
+    height: 100vh;
+    overflow-y: auto;
+    border-right: 1px solid var(--border-hairline);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  }
+  .admin-sidebar[data-mobile-open="1"] {
+    display: flex;
   }
   .admin-shell[data-folded="1"] .crg-hide-folded {
     display: initial;
+  }
+  .crg-topbar {
+    padding: 10px 12px;
+  }
+  main {
+    padding: 12px !important;
   }
 }

@@ -112,8 +112,8 @@ export const FleetProvidersView: React.FC<Props> = ({
   }, [load]);
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+    <div style={{ display: "grid", gap: 16, minWidth: 0 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
         <div>
           <h2 style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>
             Live Fleet Radar &amp; AI Gateway Ops
@@ -132,7 +132,7 @@ export const FleetProvidersView: React.FC<Props> = ({
       <div className="card" style={{ display: "grid", gap: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <strong style={{ fontSize: 14 }}>Cross-Tenant Live Swarm Radar</strong>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
             <input
               className="input"
               style={{ width: 160 }}

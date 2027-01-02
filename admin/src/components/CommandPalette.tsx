@@ -11,14 +11,17 @@ interface Props {
 }
 
 const COMMANDS: Array<{ id: string; label: string; hint: string; view?: ViewId }> = [
-  { id: "v-overview", label: "Overview & Vitals", hint: "KPIs, kill switches, VPS vitals, signer keys", view: "overview" },
-  { id: "v-tenants", label: "Tenants & Break-Glass", hint: "Provision pilots, quotas, credits, member drawer", view: "tenants" },
+  { id: "v-overview", label: "Overview & Vitals", hint: "KPIs, kill switches, signer keys, anomalies", view: "overview" },
+  { id: "v-fleet", label: "Fleet & Providers", hint: "Swarm radar, bulk cancel, worker cards, circuits", view: "fleet" },
+  { id: "v-telemetry", label: "Errors & Rate Limits", hint: "Fingerprinted crashes, samples, resets, surge boosts", view: "telemetry" },
+  { id: "v-support", label: "Support & Feedback", hint: "Inbox, resolution notes, goodwill rescue credits", view: "support" },
+  { id: "v-tenants", label: "Tenants & Break-Glass", hint: "Provision pilots, flags, surge boosts, bundles", view: "tenants" },
   { id: "v-members", label: "Members & Users", hint: "Cross-tenant team directory, roles, pending invites", view: "members" },
-  { id: "v-website", label: "Website & Growth", hint: "Signup gate, banner, maintenance, remote redeploy", view: "website" },
-  { id: "v-fleet", label: "Fleet & Providers", hint: "Swarm radar, worker cards, 24-provider circuits", view: "fleet" },
+  { id: "v-coupons", label: "Coupons & Growth", hint: "Promo codes, credit packs, notices, CSV exports", view: "coupons" },
+  { id: "v-website", label: "Website & Live CMS", hint: "Copy/theme draft/publish, media, status, changelog", view: "website" },
   { id: "v-billing", label: "Treasury & Replay", hint: "FX rate, GST invoices, webhook delivery replay", view: "billing" },
   { id: "v-enterprise", label: "Enterprise & Licenses", hint: "VPC leads, license registry, offline orbit-keygen", view: "enterprise" },
-  { id: "v-security", label: "Security & Audit", hint: "Threat shield feed, SHA-256 hash-chained log", view: "security" },
+  { id: "v-security", label: "Security, IP & Audit", hint: "IP block/allow rules, shield feed, SHA-256 log", view: "security" },
 ];
 
 export const CommandPalette: React.FC<Props> = ({
@@ -67,7 +70,7 @@ export const CommandPalette: React.FC<Props> = ({
           <Command size={15} color="var(--accent)" />
           <input
             className="input"
-            placeholder="Jump to any of 8 tabs, type tenant ID (e.g. u_...), or verify audit chain..."
+            placeholder="Jump to any of 11 tabs, type tenant ID (e.g. u_...), or verify audit chain..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             autoFocus

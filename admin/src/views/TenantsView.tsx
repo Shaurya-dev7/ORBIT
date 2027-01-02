@@ -13,6 +13,7 @@ import type {
 } from "../lib/types";
 import type { PendingConfirmAction } from "../components/ConfirmActionModal";
 import { PaginationBar } from "../components/PaginationBar";
+import { TenantV2DrawerExtras } from "../components/TenantV2DrawerExtras";
 
 const TENANT_PAGE_SIZE = 25;
 const MEMBER_ROLES = ["admin", "operator", "developer", "viewer", "worker"] as const;
@@ -1053,6 +1054,11 @@ export const TenantsView: React.FC<Props> = ({
                 ))}
               </div>
             </div>
+            <TenantV2DrawerExtras
+              api={api}
+              tenantId={detail.tenant.tenant.tenant_id}
+              onConfirm={onConfirm}
+            />
           </div>
         </div>
       ) : null}

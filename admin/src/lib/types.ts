@@ -1,9 +1,12 @@
 export type ViewId =
   | "overview"
+  | "fleet"
+  | "telemetry"
+  | "support"
   | "tenants"
   | "members"
+  | "coupons"
   | "website"
-  | "fleet"
   | "billing"
   | "enterprise"
   | "security";
@@ -492,4 +495,324 @@ export interface AdminAuditEntryDto {
   prev_hash: string;
   entry_hash: string;
   created_at: string;
+}
+
+// =========================================================================
+// God-Mode v2 (Part 1 + Part 1B) DTO Types
+// =========================================================================
+
+export interface SupportTicketDto {
+  ticket_id: string;
+  tenant_id?: string | null;
+  user_email: string;
+  user_name?: string | null;
+  source: string;
+  category: string;
+  severity: string;
+  status: string;
+  subject: string;
+  description: string;
+  page_url?: string | null;
+  app_version?: string | null;
+  request_id?: string | null;
+  task_id?: string | null;
+  metadata_json?: Record<string, unknown>;
+  admin_notes?: string | null;
+  resolution_note?: string | null;
+  resolved_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  resolved_at?: string | null;
+}
+
+export interface SupportTicketsListResponse {
+  tickets: SupportTicketDto[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface ErrorGroupDto {
+  fingerprint: string;
+  source: string;
+  error_code: string;
+  http_status?: number | null;
+  route?: string | null;
+  title: string;
+  status: string;
+  occurrence_count: number;
+  affected_tenants_count: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  last_tenant_id?: string | null;
+  last_request_id?: string | null;
+  last_task_id?: string | null;
+  admin_notes?: string | null;
+  resolved_at?: string | null;
+}
+
+export interface ErrorSampleDto {
+  sample_id: string;
+  fingerprint: string;
+  tenant_id?: string | null;
+  request_id?: string | null;
+  task_id?: string | null;
+  http_status?: number | null;
+  route?: string | null;
+  message: string;
+  redacted_stack?: string | null;
+  context_json?: Record<string, unknown>;
+  occurred_at: string;
+}
+
+export interface AdminErrorsListResponse {
+  groups: ErrorGroupDto[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface AdminErrorDetailResponse {
+  group: ErrorGroupDto;
+  samples: ErrorSampleDto[];
+}
+
+export interface RateLimitEventDto {
+  event_id: string;
+  tenant_id?: string | null;
+  api_key_prefix?: string | null;
+  client_ip?: string | null;
+  route?: string | null;
+  limit_kind: string;
+  observed_value?: number | null;
+  limit_value?: number | null;
+  retry_after_secs?: number | null;
+  http_status: number;
+  occurred_at: string;
+}
+
+export interface AdminRateLimitEventsResponse {
+  events: RateLimitEventDto[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface TenantRateLimitOverrideDto {
+  tenant_id: string;
+  rpm_limit?: number | null;
+  burst_limit?: number | null;
+  max_concurrent_tasks_override?: number | null;
+  daily_spend_cap_override_nano_usd?: number | null;
+  bypass_rate_limit: boolean;
+  reason?: string | null;
+  updated_by?: string | null;
+  expires_at?: string | null;
+  updated_at?: string | null;
+  active: boolean;
+}
+
+export interface IpAccessRuleDto {
+  rule_id: string;
+  ip_or_cidr: string;
+  action: "block" | "allow" | string;
+  reason: string;
+  created_by: string;
+  expires_at?: string | null;
+  created_at: string;
+}
+
+export interface ListIpAccessRulesResponse {
+  rules: IpAccessRuleDto[];
+}
+
+export interface AnomalyTenantMetricDto {
+  tenant_id: string;
+  value: number;
+  label?: string | null;
+}
+
+export interface AdminAnomaliesResponse {
+  window_hours: number;
+  top_spending_tenants: AnomalyTenantMetricDto[];
+  top_erroring_tenants: AnomalyTenantMetricDto[];
+  top_rate_limited_tenants: AnomalyTenantMetricDto[];
+  stuck_tasks_count: number;
+  conflicted_tasks_count: number;
+  quarantined_tasks_count: number;
+  open_regression_errors_count: number;
+}
+
+export interface TenantFeatureFlagDto {
+  tenant_id: string;
+  flag_key: string;
+  enabled: boolean;
+  reason: string;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface ListTenantFeatureFlagsResponse {
+  flags: TenantFeatureFlagDto[];
+}
+
+export interface TenantNoticeDto {
+  notice_id: string;
+  target_scope: string;
+  target_tenant_id?: string | null;
+  level: string;
+  title: string;
+  message: string;
+  cta_label?: string | null;
+  cta_url?: string | null;
+  active: boolean;
+  expires_at?: string | null;
+  created_by: string;
+  created_at: string;
+}
+
+export interface ListTenantNoticesResponse {
+  notices: TenantNoticeDto[];
+}
+
+export interface AdminBulkCancelTasksResponse {
+  cancelled: string[];
+  already_terminal: string[];
+  not_found: string[];
+  failed: Array<{ task_id: string; error: string }>;
+}
+
+export interface CouponDto {
+  coupon_id: string;
+  code: string;
+  description: string;
+  kind: "fixed_credit" | "topup_bonus_bps" | "checkout_discount_bps" | string;
+  credit_amount_nano_usd: number;
+  bonus_bps: number;
+  discount_bps: number;
+  min_topup_nano_usd: number;
+  max_redemptions?: number | null;
+  redeemed_count: number;
+  per_tenant_limit: number;
+  first_time_only: boolean;
+  allowed_tenant_ids: string[];
+  starts_at?: string | null;
+  expires_at?: string | null;
+  active: boolean;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminCouponsListResponse {
+  coupons: CouponDto[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface CouponRedemptionDto {
+  redemption_id: string;
+  coupon_id: string;
+  code: string;
+  tenant_id: string;
+  kind: string;
+  credited_nano_usd: number;
+  applied_to_order_id?: string | null;
+  ledger_entry_id?: string | null;
+  redeemed_by: string;
+  redeemed_at: string;
+}
+
+export interface CouponRedemptionsListResponse {
+  redemptions: CouponRedemptionDto[];
+}
+
+export interface SiteCmsRevisionDto {
+  revision_id: string;
+  version_seq: number;
+  status: string;
+  content_json: Record<string, unknown>;
+  change_note: string;
+  created_by: string;
+  published_by?: string | null;
+  created_at: string;
+  published_at?: string | null;
+}
+
+export interface AdminCmsRevisionsResponse {
+  published?: SiteCmsRevisionDto | null;
+  draft?: SiteCmsRevisionDto | null;
+  history: SiteCmsRevisionDto[];
+}
+
+export interface SiteMediaAssetDto {
+  media_id: string;
+  slot_key?: string | null;
+  alt_text: string;
+  content_type: string;
+  byte_size: number;
+  sha256: string;
+  url: string;
+  uploaded_by: string;
+  created_at: string;
+}
+
+export interface ListSiteMediaAssetsResponse {
+  assets: SiteMediaAssetDto[];
+}
+
+export interface StatusIncidentDto {
+  incident_id: string;
+  title: string;
+  message: string;
+  severity: string;
+  status: string;
+  is_maintenance: boolean;
+  affected_components: string[];
+  updates: Array<{ at?: string; status?: string; message?: string; actor?: string }>;
+  scheduled_start_at?: string | null;
+  scheduled_end_at?: string | null;
+  resolved_at?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListStatusIncidentsResponse {
+  incidents: StatusIncidentDto[];
+}
+
+export interface ChangelogEntryDto {
+  entry_id: string;
+  slug: string;
+  version_tag?: string | null;
+  title: string;
+  category: string;
+  summary_md: string;
+  published: boolean;
+  published_at?: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ListChangelogResponse {
+  entries: ChangelogEntryDto[];
+  total: number;
+  has_more: boolean;
+}
+
+export interface CreditPackDto {
+  pack_id: string;
+  currency: "USD" | "INR" | string;
+  label: string;
+  amount_minor: number;
+  credit_value_nano_usd: number;
+  bonus_bps: number;
+  badge_text: string;
+  sort_order: number;
+  active: boolean;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface ListCreditPacksResponse {
+  packs: CreditPackDto[];
 }

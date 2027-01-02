@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, Shield, ShieldCheck } from "lucide-react";
+import { Download, RefreshCw, Shield, ShieldCheck } from "lucide-react";
 import { AdminApiClient } from "../lib/api";
+import { buildAdminExportPath } from "../lib/format";
+import { IpRulesPanel } from "../components/IpRulesPanel";
 import type {
   AdminAuditEntryDto,
   AdminAuditVerifyResponse,
@@ -19,6 +21,7 @@ interface Props {
 
 export const SecurityAuditView: React.FC<Props> = ({
   api,
+  onConfirm,
   onAuditVerified,
 }) => {
   const [shield, setShield] = useState<AdminSecurityShieldResponse | null>(null);
@@ -97,6 +100,8 @@ export const SecurityAuditView: React.FC<Props> = ({
 
       {err ? <div className="badge badge-danger">{err}</div> : null}
 
+      <IpRulesPanel api={api} onConfirm={onConfirm} />
+
       <div className="card" style={{ display: "grid", gap: 10 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <Shield size={15} color="var(--up)" />
@@ -159,6 +164,17 @@ export const SecurityAuditView: React.FC<Props> = ({
             />
             <button className="btn" onClick={() => void runChainVerify()}>
               Verify SHA-256 Chain
+            </button>
+            <button
+              className="btn"
+              onClick={() =>
+                void api.downloadText(
+                  buildAdminExportPath("audit_log", { limit: 1000 }),
+                  "orbit-audit-log.csv",
+                )
+              }
+            >
+              <Download size={12} /> CSV
             </button>
           </div>
         </div>

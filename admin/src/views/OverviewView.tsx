@@ -15,6 +15,7 @@ import {
   formatUptime,
   formatUsdCompact,
 } from "../lib/api";
+import { AnomalyRadarPanel } from "../components/AnomalyRadarPanel";
 import type {
   AdminOverviewResponse,
   AdminSystemVitalsResponse,
@@ -566,6 +567,8 @@ export const OverviewView: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      <AnomalyRadarPanel api={api} />
     </div>
   );
 };

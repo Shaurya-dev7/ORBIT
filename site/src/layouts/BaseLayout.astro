@@ -485,6 +485,38 @@ const jsonLd = JSON.stringify({
           })
           .catch(() => {})
           .finally(() => window.clearTimeout(timer));
+
+        // Optional live CMS copy/theme/image hydration (strictly textContent + safe URLs, zero innerHTML)
+        fetch(`${apiBase}/api/public/cms`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((cms) => {
+            if (!cms || typeof cms !== "object" || !cms.content_json) return;
+            const c = cms.content_json;
+            const isSafe = (u: unknown): u is string =>
+              typeof u === "string" &&
+              (u.startsWith("/") && !u.startsWith("//") || u.toLowerCase().startsWith("https://"));
+            if (typeof c.theme_accent_hex === "string" && /^#[0-9a-fA-F]{6}$/.test(c.theme_accent_hex)) {
+              document.documentElement.style.setProperty("--cms-accent", c.theme_accent_hex);
+            }
+            document.querySelectorAll<HTMLElement>("[data-cms-key]").forEach((el) => {
+              const key = el.getAttribute("data-cms-key");
+              if (!key) return;
+              const val = c[key] ?? (c.extra_copy && typeof c.extra_copy === "object" ? c.extra_copy[key] : undefined);
+              if (typeof val === "string" && val.trim()) {
+                el.textContent = val.trim();
+              }
+            });
+            if (c.image_overrides && typeof c.image_overrides === "object") {
+              document.querySelectorAll<HTMLImageElement>("[data-cms-img]").forEach((img) => {
+                const slot = img.getAttribute("data-cms-img");
+                const url = slot ? c.image_overrides[slot] : null;
+                if (isSafe(url)) {
+                  img.setAttribute("src", url);
+                }
+              });
+            }
+          })
+          .catch(() => {});
       }
     </script>
   </body>
