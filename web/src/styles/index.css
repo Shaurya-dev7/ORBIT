@@ -10,7 +10,8 @@
   --orbit-border: #1F2633;
   --orbit-text: #F1F5F9;
   --orbit-muted: #94A3B8;
-  --orbit-subtle: #64748B;
+  /* WCAG 2.2 AA (>= 4.5:1) muted metadata token on #0B0D12 / #0D1017 / #11151E */
+  --orbit-subtle: #8A99B0;
 }
 
 @layer base {
@@ -20,10 +21,31 @@
     color: var(--orbit-text);
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
+
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid #60A5FA;
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Subtle custom scrollbars for dense operational tables */

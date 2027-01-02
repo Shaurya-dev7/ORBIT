@@ -7,6 +7,7 @@ import {
   BarChart3,
   Cpu,
   Database,
+  FileBadge2,
   FolderGit2,
   GitBranch,
   Globe,
@@ -26,7 +27,7 @@ const NAV_ITEMS = [
   { to: "/", label: "Overview", icon: Activity, end: true },
   { to: "/workflows", label: "Workflows", icon: GitBranch },
   { to: "/workspaces", label: "Workspaces", icon: FolderGit2 },
-  { to: "/worker-cards", label: "Worker Cards", icon: ShieldAlert },
+  { to: "/worker-cards", label: "Worker Cards", icon: FileBadge2 },
   { to: "/analytics", label: "Analytics & Savings", icon: BarChart3 },
   { to: "/providers", label: "LLM Providers", icon: Globe },
   { to: "/memory", label: "Memory", icon: Database },
@@ -61,11 +62,13 @@ export function AppShell() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if (e.key === "Escape" && mobileNavOpen) {
+        setMobileNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [mobileNavOpen]);
 
   const pendingApprovals = summaryQuery.data?.pending_approvals_count ?? 0;
   const tenantId = summaryQuery.data?.tenant_id ?? "default";
@@ -123,14 +126,14 @@ export function AppShell() {
           {renderNavLinks()}
         </nav>
 
-        <div className="border-t border-[#1F2633] p-4 text-xs text-[#64748B]">
+        <div className="border-t border-[#1F2633] p-4 text-xs text-[#94A3B8]">
           <div className="flex items-center justify-between">
             <span>Tenant</span>
-            <span className="font-mono text-[#94A3B8]">{tenantId}</span>
+            <span className="font-mono text-[#CBD5E1]">{tenantId}</span>
           </div>
           <div className="mt-1 flex items-center justify-between">
             <span>Auth Mode</span>
-            <span className="font-mono text-[#94A3B8]">{authMode}</span>
+            <span className="font-mono text-[#CBD5E1]">{authMode}</span>
           </div>
         </div>
       </aside>
@@ -149,8 +152,9 @@ export function AppShell() {
               <span className="text-sm font-semibold text-white">ORBIT</span>
               <button
                 type="button"
+                aria-label="Close navigation menu"
                 onClick={() => setMobileNavOpen(false)}
-                className="rounded p-1 text-[#94A3B8]"
+                className="flex min-h-11 min-w-11 items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#161B26] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
