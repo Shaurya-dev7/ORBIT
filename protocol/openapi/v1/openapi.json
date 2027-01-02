@@ -5762,6 +5762,71 @@
           "403": {
             "description": "Forbidden"
           }
+        },
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Provision a pilot tenant with optional starter credit grant and one-time API key (requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Tenant provisioned"
+          },
+          "400": {
+            "description": "Invalid input or missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Tenant already exists"
+          }
         }
       }
     },
@@ -6057,7 +6122,18 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
       }
     },
     "/v1/admin/audit-log/verify": {
@@ -6223,7 +6299,18 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
       }
     },
     "/v1/admin/tenants/{tenant_id}/kill-all": {
@@ -7095,7 +7182,18 @@
           "403": {
             "description": "Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ]
       }
     },
     "/v1/admin/webhooks/deliveries/{delivery_id}/replay": {
@@ -9891,6 +9989,320 @@
           },
           "404": {
             "description": "Resource not found"
+          }
+        }
+      }
+    },
+    "/v1/admin/members": {
+      "get": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "List cross-tenant active members and pending team invites",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid role filter"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/members/{member_id}": {
+      "patch": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Update a tenant member role (protects last admin unless force=true; requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Updated"
+          },
+          "400": {
+            "description": "Invalid role, LAST_ADMIN_PROTECTED, or missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Member not found"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Remove a member from a tenant (protects last admin; requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "member_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed"
+          },
+          "400": {
+            "description": "LAST_ADMIN_PROTECTED or missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Member not found"
+          }
+        }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/invites/{invite_id}": {
+      "delete": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Revoke a pending team invite (requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invite_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "400": {
+            "description": "Missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Invite not found"
+          }
+        }
+      }
+    },
+    "/v1/admin/signer/keys": {
+      "get": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "List public verifying keys from the attached orbit-signer",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "503": {
+            "description": "SIGNER_UNCONFIGURED"
+          }
+        }
+      }
+    },
+    "/v1/admin/signer/keys/rotate": {
+      "post": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Rotate the active receipt signing key (requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Rotated"
+          },
+          "400": {
+            "description": "Missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "503": {
+            "description": "SIGNER_UNCONFIGURED"
+          }
+        }
+      }
+    },
+    "/v1/admin/signer/keys/{kid}/revoke": {
+      "post": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Revoke a receipt signing key (requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revoked"
+          },
+          "400": {
+            "description": "Invalid kid or missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Key not found"
+          },
+          "503": {
+            "description": "SIGNER_UNCONFIGURED"
           }
         }
       }

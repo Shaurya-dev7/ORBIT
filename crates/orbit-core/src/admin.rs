@@ -243,9 +243,21 @@ pub struct PlatformSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_banner: Option<SiteAnnouncementBanner>,
     #[serde(default)]
+    pub maintenance_mode: bool,
+    #[serde(default)]
+    pub maintenance_message: String,
+    #[serde(default = "default_status_override")]
+    pub status_override: String,
+    #[serde(default)]
+    pub promo_badge_text: String,
+    #[serde(default)]
     pub supplier_tax: crate::billing::SupplierTaxConfig,
     #[serde(with = "time::serde::rfc3339")]
     pub updated_at: OffsetDateTime,
+}
+
+fn default_status_override() -> String {
+    "auto".to_string()
 }
 
 fn default_inr_rate_millis() -> i64 {
@@ -277,12 +289,16 @@ impl PlatformSettings {
             razorpay_enabled: true,
             dodo_enabled: true,
             announcement_banner: None,
+            maintenance_mode: false,
+            maintenance_message: String::new(),
+            status_override: default_status_override(),
+            promo_badge_text: String::new(),
             supplier_tax: crate::billing::SupplierTaxConfig::default(),
             updated_at: now,
         }
     }
 
-    /// Validates invariants on FX rate, starter grant, minimum top-ups, and banner text.
+    /// Validates invariants on FX rate, starter grant, minimum top-ups, banner, and site controls.
     pub fn validate(&self) -> Result<(), CoreError> {
         if self.inr_per_usd_rate_millis <= 0 {
             return Err(CoreError::InvalidInput {
@@ -304,6 +320,26 @@ impl PlatformSettings {
                 reason: "min_topup_inr_paise must be positive".to_string(),
             });
         }
+        if !matches!(
+            self.status_override.as_str(),
+            "auto" | "operational" | "degraded" | "maintenance"
+        ) {
+            return Err(CoreError::InvalidInput {
+                reason:
+                    "status_override must be 'auto', 'operational', 'degraded', or 'maintenance'"
+                        .to_string(),
+            });
+        }
+        if self.maintenance_message.trim().chars().count() > 500 {
+            return Err(CoreError::InvalidInput {
+                reason: "maintenance_message exceeds 500 characters".to_string(),
+            });
+        }
+        if self.promo_badge_text.trim().chars().count() > 80 {
+            return Err(CoreError::InvalidInput {
+                reason: "promo_badge_text exceeds 80 characters".to_string(),
+            });
+        }
         self.supplier_tax.clone().validate_and_normalize()?;
         if let Some(banner) = &self.announcement_banner {
             if banner.message.trim().chars().count() > MAX_BANNER_MESSAGE_CHARS {
@@ -313,10 +349,14 @@ impl PlatformSettings {
                     ),
                 });
             }
-            if !matches!(banner.level.as_str(), "info" | "warning" | "promo") {
+            if !matches!(
+                banner.level.as_str(),
+                "info" | "warning" | "promo" | "incident"
+            ) {
                 return Err(CoreError::InvalidInput {
-                    reason: "announcement_banner.level must be 'info', 'warning', or 'promo'"
-                        .to_string(),
+                    reason:
+                        "announcement_banner.level must be 'info', 'warning', 'promo', or 'incident'"
+                            .to_string(),
                 });
             }
         }
@@ -334,6 +374,16 @@ pub struct PublicSiteConfig {
     pub min_topup_inr_paise: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_banner: Option<SiteAnnouncementBanner>,
+    #[serde(default)]
+    pub maintenance_mode: bool,
+    #[serde(default)]
+    pub maintenance_message: String,
+    #[serde(default = "default_status_override")]
+    pub status_override: String,
+    #[serde(default)]
+    pub promo_badge_text: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub updated_at: OffsetDateTime,
 }
 
 impl From<&PlatformSettings> for PublicSiteConfig {
@@ -345,6 +395,11 @@ impl From<&PlatformSettings> for PublicSiteConfig {
             min_topup_usd_cents: s.min_topup_usd_cents,
             min_topup_inr_paise: s.min_topup_inr_paise,
             announcement_banner: s.announcement_banner.clone(),
+            maintenance_mode: s.maintenance_mode,
+            maintenance_message: s.maintenance_message.clone(),
+            status_override: s.status_override.clone(),
+            promo_badge_text: s.promo_badge_text.clone(),
+            updated_at: s.updated_at,
         }
     }
 }

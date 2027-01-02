@@ -125,4 +125,8 @@ export class AdminApiClient {
   patch<T>(path: string, body: unknown, reason: string): Promise<T> {
     return this.request<T>("PATCH", path, { body, reason });
   }
+
+  delete<T>(path: string, reason: string, body?: unknown): Promise<T> {
+    return this.request<T>("DELETE", path, { body, reason });
+  }
 }

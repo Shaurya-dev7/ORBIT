@@ -204,6 +204,7 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("POST", "/v1/mcp"),
         ("GET", "/v1/admin/overview"),
         ("GET", "/v1/admin/tenants"),
+        ("POST", "/v1/admin/tenants"),
         ("GET", "/v1/admin/tenants/{tenant_id}"),
         ("POST", "/v1/admin/tenants/{tenant_id}/status"),
         ("PUT", "/v1/admin/tenants/{tenant_id}/quotas"),
@@ -213,6 +214,19 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
             "/v1/admin/tenants/{tenant_id}/api-keys/{key_id}/revoke",
         ),
         ("POST", "/v1/admin/tenants/{tenant_id}/credits/adjust"),
+        ("GET", "/v1/admin/members"),
+        ("PATCH", "/v1/admin/tenants/{tenant_id}/members/{member_id}"),
+        (
+            "DELETE",
+            "/v1/admin/tenants/{tenant_id}/members/{member_id}",
+        ),
+        (
+            "DELETE",
+            "/v1/admin/tenants/{tenant_id}/invites/{invite_id}",
+        ),
+        ("GET", "/v1/admin/signer/keys"),
+        ("POST", "/v1/admin/signer/keys/rotate"),
+        ("POST", "/v1/admin/signer/keys/{kid}/revoke"),
         ("GET", "/v1/admin/audit-log"),
         ("GET", "/v1/admin/audit-log/verify"),
         ("GET", "/v1/admin/platform-settings"),
@@ -632,7 +646,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/mcp", post(handlers::mcp_rpc))
         .route("/v1/admin/overview", get(handlers::admin_overview))
-        .route("/v1/admin/tenants", get(handlers::admin_list_tenants))
+        .route(
+            "/v1/admin/tenants",
+            get(handlers::admin_list_tenants).post(handlers::admin_create_tenant),
+        )
         .route(
             "/v1/admin/tenants/{tenant_id}",
             get(handlers::admin_get_tenant),
@@ -656,6 +673,28 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/admin/tenants/{tenant_id}/credits/adjust",
             post(handlers::admin_adjust_tenant_credits),
+        )
+        .route("/v1/admin/members", get(handlers::admin_list_members))
+        .route(
+            "/v1/admin/tenants/{tenant_id}/members/{member_id}",
+            patch(handlers::admin_update_tenant_member_role)
+                .delete(handlers::admin_delete_tenant_member),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/invites/{invite_id}",
+            delete(handlers::admin_delete_tenant_invite),
+        )
+        .route(
+            "/v1/admin/signer/keys",
+            get(handlers::admin_list_signer_keys),
+        )
+        .route(
+            "/v1/admin/signer/keys/rotate",
+            post(handlers::admin_rotate_signer_key),
+        )
+        .route(
+            "/v1/admin/signer/keys/{kid}/revoke",
+            post(handlers::admin_revoke_signer_key),
         )
         .route("/v1/admin/audit-log", get(handlers::admin_list_audit_log))
         .route(

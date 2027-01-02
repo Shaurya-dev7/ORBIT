@@ -134,3 +134,38 @@ export function isCardFullyQuarantined(
  * Canonical PATCH body for recording license EULA acceptance (`AdminUpdateEnterpriseLicenseRequest`).
  */
 export const EULA_ACCEPTANCE_PAYLOAD = { eula_accepted: true } as const;
+
+export interface ServerEnvBadge {
+  label: string;
+  tone: "ok" | "warn" | "neutral";
+  title: string;
+}
+
+/**
+ * Classifies the connected `orbitd` storage backend into an explicit environment safety badge
+ * so operators never confuse a local SQLite daemon with production PostgreSQL.
+ */
+export function formatServerEnvBadge(
+  storageBackend: string | undefined | null,
+): ServerEnvBadge {
+  const norm = (storageBackend ?? "").trim().toLowerCase();
+  if (norm.includes("postgres")) {
+    return {
+      label: "PROD · POSTGRES",
+      tone: "ok",
+      title: `Connected to PostgreSQL backend (${storageBackend})`,
+    };
+  }
+  if (norm.includes("sqlite")) {
+    return {
+      label: "LOCAL · SQLITE",
+      tone: "warn",
+      title: `Connected to local SQLite backend (${storageBackend})`,
+    };
+  }
+  return {
+    label: norm ? norm.toUpperCase() : "CONNECTING",
+    tone: "neutral",
+    title: storageBackend ? `Storage backend: ${storageBackend}` : "Waiting for system vitals",
+  };
+}

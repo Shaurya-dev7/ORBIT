@@ -830,4 +830,204 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     );
     expect(wrongPathRes.status).toBe(401);
   });
+
+  it("18. allowlists new 8-tab God Mode routes and blocks mutations during break-glass readonly", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const calls: string[] = [];
+    const mockFetch: typeof fetch = async (url, init) => {
+      const s = String(url);
+      if (s === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      calls.push(`${init?.method ?? "GET"} ${s}`);
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const sessionRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(sessionRes.status).toBe(200);
+    const sessionJson = (await sessionRes.json()) as {
+      admin_allowlist_count: number;
+      admin_allowlist_emails: string[];
+    };
+    expect(sessionJson.admin_allowlist_count).toBe(2);
+    expect(sessionJson.admin_allowlist_emails).toEqual(["founder@orbit.dev", "ops@orbit.dev"]);
+
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/members?limit=25&offset=0", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Pilot onboarding",
+        },
+        body: JSON.stringify({ tenant_id: "pilot_1", display_name: "Pilot 1" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/members/m1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Promote member",
+        },
+        body: JSON.stringify({ role: "admin" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/members/m1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Offboard member",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/invites/inv1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Cancel invite",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/signer/keys", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/signer/keys/rotate", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Scheduled key rotation",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/signer/keys/kid_1/revoke", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Revoke retired key",
+        },
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(200);
+    }
+
+    // Break-glass readonly blocks member DELETE and deploy trigger
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/members/m1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should be blocked",
+          "x-orbit-break-glass-readonly": "1",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/site/deploy", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should be blocked",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ target: "site" }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "BREAK_GLASS_READONLY_ACTIVE",
+      );
+    }
+  });
+
+  it("19. /api/admin/site/deploy returns 503 when unset and triggers hook without leaking URL when set", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const secretSiteHook = "https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/SECRET_SITE_TOKEN";
+    const secretCloudHook = "https://api.cloudflare.com/client/v4/pages/webhooks/deploy_hooks/SECRET_CLOUD_TOKEN";
+    const jwksFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      if (String(url) === secretSiteHook || String(url) === secretCloudHook) {
+        return new Response(JSON.stringify({ success: true }), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const statusUnset = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy/status", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      jwksFetch,
+    );
+    expect(statusUnset.status).toBe(200);
+    expect(await statusUnset.json()).toEqual({
+      site_hook_configured: false,
+      cloud_hook_configured: false,
+    });
+
+    const deployUnset = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Try deploy without hook",
+        },
+        body: JSON.stringify({ target: "site" }),
+      }),
+      baseEnv(),
+      jwksFetch,
+    );
+    expect(deployUnset.status).toBe(503);
+    expect(((await deployUnset.json()) as { error: string }).error).toBe(
+      "DEPLOY_HOOK_NOT_CONFIGURED",
+    );
+
+    const envSet = baseEnv({
+      SITE_DEPLOY_HOOK_URL: secretSiteHook,
+      CLOUD_DEPLOY_HOOK_URL: secretCloudHook,
+    });
+    const statusSet = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy/status", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      envSet,
+      jwksFetch,
+    );
+    const statusSetText = await statusSet.text();
+    expect(statusSet.status).toBe(200);
+    expect(statusSetText).not.toContain("SECRET_SITE_TOKEN");
+    expect(statusSetText).not.toContain("SECRET_CLOUD_TOKEN");
+    expect(JSON.parse(statusSetText)).toEqual({
+      site_hook_configured: true,
+      cloud_hook_configured: true,
+    });
+
+    const deployOk = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/site/deploy", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Publish banner update",
+        },
+        body: JSON.stringify({ target: "both" }),
+      }),
+      envSet,
+      jwksFetch,
+    );
+    const deployOkText = await deployOk.text();
+    expect(deployOk.status).toBe(202);
+    expect(deployOkText).not.toContain("SECRET_SITE_TOKEN");
+    expect(deployOkText).not.toContain("SECRET_CLOUD_TOKEN");
+    const deployJson = JSON.parse(deployOkText) as {
+      target: string;
+      results: Array<{ target: string; ok: boolean; status: number }>;
+    };
+    expect(deployJson.target).toBe("both");
+    expect(deployJson.results).toHaveLength(2);
+    expect(deployJson.results.every((r) => r.ok)).toBe(true);
+  });
 });

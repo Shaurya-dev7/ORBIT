@@ -1825,6 +1825,9 @@ pub trait StateStore: Send + Sync {
         filter: &AdminAuditFilter,
     ) -> Result<Vec<AdminAuditEntry>, StateError>;
 
+    async fn count_admin_audit_entries(&self, filter: &AdminAuditFilter)
+        -> Result<u64, StateError>;
+
     async fn verify_admin_audit_log(&self) -> Result<AdminAuditVerifyReport, StateError>;
 
     async fn get_platform_settings(
@@ -1844,7 +1847,40 @@ pub trait StateStore: Send + Sync {
         status_filter: Option<TenantStatus>,
         search: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<AdminTenantSummary>, StateError>;
+
+    async fn count_admin_tenant_summaries(
+        &self,
+        status_filter: Option<TenantStatus>,
+        search: Option<&str>,
+    ) -> Result<u64, StateError>;
+
+    async fn list_admin_members_paged(
+        &self,
+        filter: &AdminMembersFilter,
+    ) -> Result<AdminMembersPage, StateError>;
+
+    async fn update_admin_tenant_member_role(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+        new_role: Role,
+        force: bool,
+    ) -> Result<Option<(TenantMemberRecord, Role)>, StateError>;
+
+    async fn remove_admin_tenant_member(
+        &self,
+        tenant_id: &TenantId,
+        member_id: &str,
+        force: bool,
+    ) -> Result<Option<TenantMemberRecord>, StateError>;
+
+    async fn revoke_admin_tenant_invite(
+        &self,
+        tenant_id: &TenantId,
+        invite_id: &str,
+    ) -> Result<Option<TenantInviteRecord>, StateError>;
 
     async fn update_tenant_status_and_quotas(
         &self,
@@ -1883,6 +1919,11 @@ pub trait StateStore: Send + Sync {
         &self,
         filter: &AdminLiveTasksFilter,
     ) -> Result<Vec<AdminLiveTaskSummary>, StateError>;
+
+    async fn count_admin_live_tasks(
+        &self,
+        filter: &AdminLiveTasksFilter,
+    ) -> Result<u64, StateError>;
 
     async fn get_admin_f1_f2_vitals_counts(&self) -> Result<AdminF1F2VitalsCounts, StateError>;
 
@@ -1925,6 +1966,11 @@ pub trait StateStore: Send + Sync {
         &self,
         filter: &AdminWebhookFilter,
     ) -> Result<Vec<PaymentWebhookDelivery>, StateError>;
+
+    async fn count_payment_webhook_deliveries(
+        &self,
+        filter: &AdminWebhookFilter,
+    ) -> Result<u64, StateError>;
 
     async fn update_payment_webhook_replay_result(
         &self,
@@ -1996,9 +2042,29 @@ pub struct AppendAdminAuditParams {
 #[derive(Debug, Clone, Default)]
 pub struct AdminAuditFilter {
     pub limit: usize,
+    pub offset: usize,
     pub action: Option<String>,
     pub target_tenant_id: Option<String>,
     pub ascending: bool,
+}
+
+/// Filter parameters for cross-tenant members & pending invites (`GET /v1/admin/members`).
+#[derive(Debug, Clone, Default)]
+pub struct AdminMembersFilter {
+    pub tenant_id: Option<String>,
+    pub search: Option<String>,
+    pub role: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+/// Paginated cross-tenant members & pending invites result.
+#[derive(Debug, Clone, Default)]
+pub struct AdminMembersPage {
+    pub members: Vec<TenantMemberRecord>,
+    pub invites: Vec<TenantInviteRecord>,
+    pub members_total: u64,
+    pub invites_total: u64,
 }
 
 /// Verification report for `admin_audit_log` SHA-256 chain integrity.
@@ -2066,6 +2132,7 @@ pub struct AdminLiveTasksFilter {
     pub tenant_id: Option<String>,
     pub status: Option<String>,
     pub limit: usize,
+    pub offset: usize,
 }
 
 /// Cross-tenant F1/F2 health counters included in `/v1/admin/system/vitals`.
@@ -2137,6 +2204,7 @@ pub struct AdminWebhookFilter {
     pub status: Option<String>,
     pub tenant_id: Option<String>,
     pub limit: usize,
+    pub offset: usize,
 }
 
 /// Filter for listing enterprise CRM leads.

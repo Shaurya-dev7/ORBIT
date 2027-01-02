@@ -1,6 +1,8 @@
 export type ViewId =
   | "overview"
   | "tenants"
+  | "members"
+  | "website"
   | "fleet"
   | "billing"
   | "enterprise"
@@ -11,6 +13,82 @@ export interface AdminSession {
   cf_access_verified: boolean;
   auth_mode: string;
   orbit_api_configured: boolean;
+  admin_allowlist_count?: number;
+  admin_allowlist_emails?: string[];
+}
+
+export interface SiteDeployStatusResponse {
+  site_hook_configured: boolean;
+  cloud_hook_configured: boolean;
+}
+
+export interface SiteDeployTriggerResponse {
+  target: "site" | "cloud" | "both" | string;
+  triggered_at: string;
+  actor: string;
+  results: Array<{ target: string; ok: boolean; status: number }>;
+}
+
+export interface AdminMemberDto {
+  member_id: string;
+  tenant_id: string;
+  email: string;
+  name?: string | null;
+  role: string;
+  status: string;
+  invited_by_email?: string | null;
+  joined_at: string;
+}
+
+export interface AdminInviteDto {
+  invite_id: string;
+  tenant_id: string;
+  email: string;
+  role: string;
+  status: string;
+  invited_by_email: string;
+  expires_at: string;
+  accepted_at?: string | null;
+  created_at: string;
+}
+
+export interface AdminMembersResponse {
+  members: AdminMemberDto[];
+  invites: AdminInviteDto[];
+  members_total: number;
+  members_has_more: boolean;
+  invites_total: number;
+  invites_has_more: boolean;
+}
+
+export interface AdminCreateTenantResponse {
+  tenant: {
+    tenant: {
+      tenant_id: string;
+      display_name: string;
+      status: string;
+      created_at: string;
+    };
+  };
+  initial_balance_nano_usd: number;
+  initial_api_key?: string | null;
+  initial_api_key_prefix?: string | null;
+  initial_api_key_id?: string | null;
+}
+
+export interface SigningKeyRecordDto {
+  kid: string;
+  public_key_b64?: string;
+  signer_trust_tier: string;
+  status: string;
+  created_at?: string;
+  revoked_at?: string | null;
+  revocation_reason?: string | null;
+}
+
+export interface ReceiptKeyringResponse {
+  schema_version: string;
+  keys: SigningKeyRecordDto[];
 }
 
 export interface AdminAuditVerifyResponse {
@@ -264,7 +342,7 @@ export interface AdminPricingResponse {
 export interface SiteAnnouncementBannerDto {
   enabled: boolean;
   message: string;
-  level: "info" | "warning" | "promo" | string;
+  level: "info" | "warning" | "promo" | "incident" | string;
   cta_label?: string | null;
   cta_url?: string | null;
 }
@@ -278,6 +356,11 @@ export interface PlatformSettingsDto {
   razorpay_enabled: boolean;
   dodo_enabled: boolean;
   announcement_banner?: SiteAnnouncementBannerDto | null;
+  maintenance_mode?: boolean;
+  maintenance_message?: string;
+  status_override?: "auto" | "operational" | "degraded" | "maintenance" | string;
+  promo_badge_text?: string;
+  site_updated_at?: string;
   supplier_tax?: SupplierTaxConfigDto | null;
   updated_at: string;
 }

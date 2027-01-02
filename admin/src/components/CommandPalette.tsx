@@ -11,12 +11,14 @@ interface Props {
 }
 
 const COMMANDS: Array<{ id: string; label: string; hint: string; view?: ViewId }> = [
-  { id: "v-overview", label: "Overview & VPS Vitals", hint: "KPIs, kill switches, Oracle vitals", view: "overview" },
-  { id: "v-tenants", label: "Tenants & Break-Glass", hint: "Quotas, credits, BYOK hints, read-only view", view: "tenants" },
-  { id: "v-fleet", label: "Live Fleet & Providers", hint: "Cross-tenant tasks, 24-provider circuits, pricing", view: "fleet" },
-  { id: "v-billing", label: "Treasury & Webhook Replay", hint: "FX rate, Razorpay/Dodo toggles, delivery replay", view: "billing" },
-  { id: "v-enterprise", label: "Enterprise CRM & Licenses", hint: "VPC leads, license registry, offline orbit-keygen", view: "enterprise" },
-  { id: "v-security", label: "Security Shield & Audit Log", hint: "Website controls, threat feed, SHA-256 chain", view: "security" },
+  { id: "v-overview", label: "Overview & Vitals", hint: "KPIs, kill switches, VPS vitals, signer keys", view: "overview" },
+  { id: "v-tenants", label: "Tenants & Break-Glass", hint: "Provision pilots, quotas, credits, member drawer", view: "tenants" },
+  { id: "v-members", label: "Members & Users", hint: "Cross-tenant team directory, roles, pending invites", view: "members" },
+  { id: "v-website", label: "Website & Growth", hint: "Signup gate, banner, maintenance, remote redeploy", view: "website" },
+  { id: "v-fleet", label: "Fleet & Providers", hint: "Swarm radar, worker cards, 24-provider circuits", view: "fleet" },
+  { id: "v-billing", label: "Treasury & Replay", hint: "FX rate, GST invoices, webhook delivery replay", view: "billing" },
+  { id: "v-enterprise", label: "Enterprise & Licenses", hint: "VPC leads, license registry, offline orbit-keygen", view: "enterprise" },
+  { id: "v-security", label: "Security & Audit", hint: "Threat shield feed, SHA-256 hash-chained log", view: "security" },
 ];
 
 export const CommandPalette: React.FC<Props> = ({
@@ -49,6 +51,7 @@ export const CommandPalette: React.FC<Props> = ({
         inset: 0,
         zIndex: 70,
         background: "rgba(5, 7, 11, 0.72)",
+        backdropFilter: "blur(6px)",
         display: "grid",
         placeItems: "start center",
         paddingTop: "12vh",
@@ -57,14 +60,14 @@ export const CommandPalette: React.FC<Props> = ({
     >
       <div
         className="card"
-        style={{ width: "100%", maxWidth: 520, padding: 12 }}
+        style={{ width: "100%", maxWidth: 540, padding: 14 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-          <Command size={15} color="#6366f1" />
+          <Command size={15} color="var(--accent)" />
           <input
             className="input"
-            placeholder="Jump to view, type tenant ID (e.g. u_...), or verify audit chain..."
+            placeholder="Jump to any of 8 tabs, type tenant ID (e.g. u_...), or verify audit chain..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             autoFocus
@@ -74,6 +77,7 @@ export const CommandPalette: React.FC<Props> = ({
           {filtered.map((c) => (
             <button
               key={c.id}
+              type="button"
               className="btn"
               style={{ justifyContent: "space-between", width: "100%" }}
               onClick={() => {
@@ -86,6 +90,7 @@ export const CommandPalette: React.FC<Props> = ({
             </button>
           ))}
           <button
+            type="button"
             className="btn"
             style={{ justifyContent: "space-between", width: "100%" }}
             onClick={() => {
@@ -94,7 +99,7 @@ export const CommandPalette: React.FC<Props> = ({
             }}
           >
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <ShieldCheck size={14} color="#10b981" /> Verify SHA-256 Audit Chain
+              <ShieldCheck size={14} color="var(--up)" /> Verify SHA-256 Audit Chain
             </span>
             <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
               GET /v1/admin/audit-log/verify
@@ -102,6 +107,7 @@ export const CommandPalette: React.FC<Props> = ({
           </button>
           {query.trim().length >= 2 ? (
             <button
+              type="button"
               className="btn btn-primary"
               style={{ justifyContent: "space-between", width: "100%" }}
               onClick={() => {

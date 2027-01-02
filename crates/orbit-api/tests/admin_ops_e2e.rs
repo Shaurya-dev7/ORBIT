@@ -1059,3 +1059,261 @@ async fn admin_prerelease_pass1_actor_drain_break_glass_and_f1_f2_controls() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(verify["verified"].as_bool(), Some(true));
 }
+
+#[tokio::test]
+async fn admin_godmode_complete_provisioning_members_site_pagination_and_signer() {
+    let h = setup().await;
+    let now = h.clock.now();
+
+    // 1. Pilot Tenant Provisioning (with starter grant + 1-time orb_ key + owner_email)
+    let (st, created) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Onboard pilot Acme"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({
+            "tenant_id": "pilot_acme",
+            "display_name": "Acme Pilot",
+            "owner_email": "owner@acme.dev",
+            "initial_credit_nano_usd": 25_000_000_000i64,
+            "max_concurrent_tasks": 12,
+            "daily_spend_cap_nano_usd": 50_000_000_000i64,
+            "mint_initial_api_key": true,
+            "key_label": "acme-init"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "created={created}");
+    assert_eq!(created["tenant"]["tenant"]["tenant_id"], "pilot_acme");
+    assert_eq!(
+        created["initial_balance_nano_usd"].as_i64(),
+        Some(25_000_000_000)
+    );
+    let minted_key = created["initial_api_key"]
+        .as_str()
+        .expect("1-time initial_api_key")
+        .to_string();
+    assert!(minted_key.starts_with("orb_"), "key={minted_key}");
+
+    // Duplicate slug -> 409 CONFLICT
+    let (st, dup) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Duplicate slug check"),
+        &[],
+        Some(json!({
+            "tenant_id": "pilot_acme",
+            "display_name": "Acme Dup"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "dup={dup}");
+
+    // Audit log MUST NEVER contain the plaintext minted orb_ key
+    let (st, aud_page1) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/audit-log?limit=1&offset=0", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "aud_page1={aud_page1}");
+    assert!(!aud_page1.to_string().contains(&minted_key));
+    assert!(aud_page1["total"].as_u64().unwrap_or(0) >= 1);
+
+    // 2. Members directory, invite cancellation, LAST_ADMIN_PROTECTED & force override
+    let pilot_tid = orbit_core::TenantId::new("pilot_acme").expect("tid");
+    let inv = orbit_core::TenantInviteRecord {
+        invite_id: format!("inv_{}", Uuid::new_v4().simple()),
+        tenant_id: pilot_tid.clone(),
+        email: "invitee@acme.dev".to_string(),
+        role: orbit_core::Role::Developer,
+        token_sha256: "f".repeat(64),
+        status: orbit_core::TenantInviteStatus::Pending,
+        invited_by_email: "owner@acme.dev".to_string(),
+        expires_at: now + time::Duration::days(7),
+        accepted_at: None,
+        created_at: now,
+    };
+    h.store
+        .create_tenant_invite(&inv)
+        .await
+        .expect("create invite");
+
+    let (st, mem_res) = send_json(
+        Method::GET,
+        &format!(
+            "{}/v1/admin/members?tenant_id=pilot_acme&limit=10&offset=0",
+            h.base_url
+        ),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "mem_res={mem_res}");
+    assert_eq!(mem_res["members_total"].as_u64(), Some(1));
+    assert_eq!(mem_res["invites_total"].as_u64(), Some(1));
+    let member_id = mem_res["members"][0]["member_id"]
+        .as_str()
+        .expect("member_id")
+        .to_string();
+    // Never expose invite token hash
+    assert!(!mem_res.to_string().contains(&"f".repeat(64)));
+
+    // Demoting sole admin without force -> 409 LAST_ADMIN_PROTECTED
+    let (st, protected_res) = send_json(
+        Method::PATCH,
+        &format!(
+            "{}/v1/admin/tenants/pilot_acme/members/{member_id}",
+            h.base_url
+        ),
+        Some(&h.default_admin_key),
+        Some("Attempt demote sole admin"),
+        &[],
+        Some(json!({ "role": "viewer", "force": false })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "protected={protected_res}");
+    assert_eq!(protected_res["code"], "LAST_ADMIN_PROTECTED");
+
+    // Demoting sole admin WITH force -> 200 OK
+    let (st, forced_res) = send_json(
+        Method::PATCH,
+        &format!(
+            "{}/v1/admin/tenants/pilot_acme/members/{member_id}",
+            h.base_url
+        ),
+        Some(&h.default_admin_key),
+        Some("Override sole admin role"),
+        &[],
+        Some(json!({ "role": "viewer", "force": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "forced={forced_res}");
+    assert_eq!(forced_res["role"], "viewer");
+
+    // Cancel pending invite
+    let (st, del_inv) = send_json(
+        Method::DELETE,
+        &format!(
+            "{}/v1/admin/tenants/pilot_acme/invites/{}",
+            h.base_url, inv.invite_id
+        ),
+        Some(&h.default_admin_key),
+        Some("Revoke unused invite"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "del_inv={del_inv}");
+
+    // Delete member (now viewer, not last admin)
+    let (st, del_mem) = send_json(
+        Method::DELETE,
+        &format!(
+            "{}/v1/admin/tenants/pilot_acme/members/{member_id}",
+            h.base_url
+        ),
+        Some(&h.default_admin_key),
+        Some("Offboard member"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "del_mem={del_mem}");
+
+    // 3. Expanded platform settings -> public/site-config with max-age=30
+    let (st, ps) = send_json(
+        Method::PUT,
+        &format!("{}/v1/admin/platform-settings", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Enable incident banner and maintenance notice"),
+        &[],
+        Some(json!({
+            "signup_mode": "waitlist",
+            "maintenance_mode": true,
+            "maintenance_message": "Upgrading DB nodes",
+            "status_override": "maintenance",
+            "promo_badge_text": "v1.1 GA",
+            "announcement_banner": {
+                "enabled": true,
+                "level": "incident",
+                "message": "Read-only maintenance window"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "ps={ps}");
+    assert_eq!(ps["maintenance_mode"], true);
+    assert_eq!(ps["status_override"], "maintenance");
+
+    let client = reqwest::Client::new();
+    let pub_resp = client
+        .get(format!("{}/v1/public/site-config", h.base_url))
+        .send()
+        .await
+        .expect("site-config");
+    assert_eq!(pub_resp.status(), StatusCode::OK);
+    assert_eq!(
+        pub_resp
+            .headers()
+            .get(reqwest::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok()),
+        Some("public, max-age=30")
+    );
+    let pub_json: serde_json::Value = pub_resp.json().await.expect("json");
+    assert_eq!(pub_json["signup_mode"], "waitlist");
+    assert_eq!(pub_json["maintenance_mode"], true);
+    assert_eq!(pub_json["maintenance_message"], "Upgrading DB nodes");
+    assert_eq!(pub_json["status_override"], "maintenance");
+    assert_eq!(pub_json["promo_badge_text"], "v1.1 GA");
+    assert_eq!(pub_json["announcement_banner"]["level"], "incident");
+    assert!(pub_json["site_updated_at"].is_string());
+
+    // 4. Pagination on /v1/admin/tenants (total >= 3: default, tenant_a, tenant_b, pilot_acme)
+    let (st, tp1) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/tenants?limit=2&offset=0", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tp1={tp1}");
+    let total_tenants = tp1["total"].as_u64().expect("total");
+    assert!(total_tenants >= 3, "total_tenants={total_tenants}");
+    assert_eq!(tp1["has_more"], true);
+    assert_eq!(tp1["tenants"].as_array().map(|a| a.len()), Some(2));
+
+    let (st, tp2) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/tenants?limit=2&offset=2", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tp2={tp2}");
+    assert!(tp2["tenants"].as_array().map_or(0, |a| a.len()) >= 1);
+
+    // 5. Receipt Signer Keys honest 503 SIGNER_UNCONFIGURED when unattached
+    let (st, signer_res) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/signer/keys", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "signer={signer_res}");
+    assert_eq!(signer_res["code"], "SIGNER_UNCONFIGURED");
+}

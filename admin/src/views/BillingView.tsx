@@ -8,6 +8,9 @@ import type {
   PlatformSettingsDto,
 } from "../lib/types";
 import type { PendingConfirmAction } from "../components/ConfirmActionModal";
+import { PaginationBar } from "../components/PaginationBar";
+
+const WEBHOOK_PAGE_SIZE = 25;
 
 interface Props {
   api: AdminApiClient;
@@ -17,6 +20,9 @@ interface Props {
 export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
   const [settings, setSettings] = useState<PlatformSettingsDto | null>(null);
   const [deliveries, setDeliveries] = useState<PaymentWebhookDeliveryDto[]>([]);
+  const [deliveriesOffset, setDeliveriesOffset] = useState(0);
+  const [deliveriesTotal, setDeliveriesTotal] = useState(0);
+  const [deliveriesHasMore, setDeliveriesHasMore] = useState(false);
   const [providerFilter, setProviderFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -46,7 +52,10 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
     setErr(null);
     const requestedFy = fyFilter.trim();
     try {
-      const qs = new URLSearchParams({ limit: "60" });
+      const qs = new URLSearchParams({
+        limit: String(WEBHOOK_PAGE_SIZE),
+        offset: String(deliveriesOffset),
+      });
       if (providerFilter) qs.set("provider", providerFilter);
       if (statusFilter) qs.set("status", statusFilter);
       const invQs = new URLSearchParams({ limit: "60" });
@@ -54,15 +63,19 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
 
       const [s, w, invResp] = await Promise.all([
         api.get<PlatformSettingsDto>("/api/admin/platform-settings"),
-        api.get<{ deliveries: PaymentWebhookDeliveryDto[] }>(
-          `/api/admin/webhooks/deliveries?${qs.toString()}`,
-        ),
+        api.get<{
+          deliveries: PaymentWebhookDeliveryDto[];
+          total?: number;
+          has_more?: boolean;
+        }>(`/api/admin/webhooks/deliveries?${qs.toString()}`),
         api.get<{ invoices: BillingInvoiceDto[] }>(
           `/api/admin/billing/invoices?${invQs.toString()}`,
         ),
       ]);
       setSettings(s);
       setDeliveries(w.deliveries);
+      setDeliveriesTotal(w.total ?? w.deliveries.length);
+      setDeliveriesHasMore(Boolean(w.has_more));
       setInvoices(invResp.invoices ?? []);
       setLoadedFyFilter(requestedFy);
       setInrRate((s.inr_per_usd_rate_millis / 1000).toFixed(2));
@@ -86,7 +99,7 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
     } finally {
       setLoading(false);
     }
-  }, [api, providerFilter, statusFilter, fyFilter]);
+  }, [api, providerFilter, statusFilter, fyFilter, deliveriesOffset]);
 
   useEffect(() => {
     void load();
@@ -245,12 +258,28 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <strong style={{ fontSize: 14 }}>Payment Webhook Delivery Log ({deliveries.length})</strong>
           <div style={{ display: "flex", gap: 8 }}>
-            <select className="select" style={{ width: 130 }} value={providerFilter} onChange={(e) => setProviderFilter(e.target.value)}>
+            <select
+              className="select"
+              style={{ width: 130 }}
+              value={providerFilter}
+              onChange={(e) => {
+                setProviderFilter(e.target.value);
+                setDeliveriesOffset(0);
+              }}
+            >
               <option value="">All Providers</option>
               <option value="razorpay">razorpay</option>
               <option value="dodo">dodo</option>
             </select>
-            <select className="select" style={{ width: 130 }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <select
+              className="select"
+              style={{ width: 130 }}
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setDeliveriesOffset(0);
+              }}
+            >
               <option value="">All Statuses</option>
               <option value="credited">credited</option>
               <option value="duplicate">duplicate</option>
@@ -340,6 +369,15 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
               ))}
             </tbody>
           </table>
+          <PaginationBar
+            offset={deliveriesOffset}
+            limit={WEBHOOK_PAGE_SIZE}
+            count={deliveries.length}
+            total={deliveriesTotal}
+            hasMore={deliveriesHasMore}
+            loading={loading}
+            onChangeOffset={setDeliveriesOffset}
+          />
         </div>
       </div>
       <div className="card" style={{ display: "grid", gap: 10 }}>

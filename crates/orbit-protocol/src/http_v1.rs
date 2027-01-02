@@ -2672,6 +2672,8 @@ pub struct AdminTenantsQuery {
     pub search: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
 }
 
 /// Summary row for `GET /v1/admin/tenants`.
@@ -2710,6 +2712,130 @@ pub struct AdminTenantSummaryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminTenantsResponse {
     pub tenants: Vec<AdminTenantSummaryDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+/// `POST /v1/admin/tenants` request (1-click pilot tenant provisioning).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCreateTenantRequest {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    pub display_name: String,
+    #[serde(default)]
+    pub owner_email: Option<String>,
+    #[serde(default)]
+    pub initial_credit_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub initial_credit_ref: Option<String>,
+    #[serde(default)]
+    pub mint_initial_api_key: bool,
+    #[serde(default)]
+    pub key_label: Option<String>,
+    #[serde(default)]
+    pub max_concurrent_tasks: Option<u32>,
+    #[serde(default)]
+    pub daily_spend_cap_nano_usd: Option<i64>,
+}
+
+/// `POST /v1/admin/tenants` response.
+/// `initial_api_key` is returned ONCE at creation time and never stored in audit logs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminCreateTenantResponse {
+    pub tenant: TenantResponse,
+    pub initial_balance_nano_usd: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_api_key_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_api_key_id: Option<String>,
+}
+
+/// Query parameters for `GET /v1/admin/members`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminMembersQuery {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+/// Cross-tenant member row returned by `GET /v1/admin/members`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminMemberDto {
+    pub member_id: String,
+    pub tenant_id: String,
+    pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub role: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invited_by_email: Option<String>,
+    pub joined_at: String,
+}
+
+/// Cross-tenant pending team invite row returned by `GET /v1/admin/members` (never exposes token hash).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminInviteDto {
+    pub invite_id: String,
+    pub tenant_id: String,
+    pub email: String,
+    pub role: String,
+    pub status: String,
+    pub invited_by_email: String,
+    pub expires_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_at: Option<String>,
+    pub created_at: String,
+}
+
+/// `GET /v1/admin/members` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminMembersResponse {
+    pub members: Vec<AdminMemberDto>,
+    pub invites: Vec<AdminInviteDto>,
+    #[serde(default)]
+    pub members_total: u64,
+    #[serde(default)]
+    pub members_has_more: bool,
+    #[serde(default)]
+    pub invites_total: u64,
+    #[serde(default)]
+    pub invites_has_more: bool,
+}
+
+/// `PATCH /v1/admin/tenants/{tenant_id}/members/{member_id}` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdateMemberRoleRequest {
+    pub role: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// `DELETE /v1/admin/tenants/{tenant_id}/members/{member_id}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminDeleteMemberResponse {
+    pub tenant_id: String,
+    pub member_id: String,
+    pub removed: bool,
+}
+
+/// `DELETE /v1/admin/tenants/{tenant_id}/invites/{invite_id}` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminDeleteInviteResponse {
+    pub tenant_id: String,
+    pub invite_id: String,
+    pub revoked: bool,
 }
 
 /// Safe API key metadata (never contains key hash or plaintext).
@@ -2782,6 +2908,8 @@ pub struct AdminAuditLogQuery {
     #[serde(default)]
     pub limit: Option<usize>,
     #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
     pub action: Option<String>,
     #[serde(default)]
     pub tenant_id: Option<String>,
@@ -2814,6 +2942,10 @@ pub struct AdminAuditEntryDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminAuditLogResponse {
     pub entries: Vec<AdminAuditEntryDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// Site announcement banner DTO.
@@ -2856,9 +2988,23 @@ pub struct PlatformSettingsDto {
     pub dodo_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_banner: Option<SiteAnnouncementBannerDto>,
+    #[serde(default)]
+    pub maintenance_mode: bool,
+    #[serde(default)]
+    pub maintenance_message: String,
+    #[serde(default = "default_auto_status_override")]
+    pub status_override: String,
+    #[serde(default)]
+    pub promo_badge_text: String,
+    #[serde(default)]
+    pub site_updated_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplier_tax: Option<SupplierTaxConfigDto>,
     pub updated_at: String,
+}
+
+fn default_auto_status_override() -> String {
+    "auto".to_string()
 }
 
 /// `PUT /v1/admin/platform-settings` request.
@@ -2883,6 +3029,14 @@ pub struct UpdatePlatformSettingsRequest {
     #[serde(default)]
     pub clear_announcement_banner: Option<bool>,
     #[serde(default)]
+    pub maintenance_mode: Option<bool>,
+    #[serde(default)]
+    pub maintenance_message: Option<String>,
+    #[serde(default)]
+    pub status_override: Option<String>,
+    #[serde(default)]
+    pub promo_badge_text: Option<String>,
+    #[serde(default)]
     pub supplier_tax: Option<SupplierTaxConfigDto>,
 }
 
@@ -2896,6 +3050,16 @@ pub struct PublicSiteConfigDto {
     pub min_topup_inr_paise: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_banner: Option<SiteAnnouncementBannerDto>,
+    #[serde(default)]
+    pub maintenance_mode: bool,
+    #[serde(default)]
+    pub maintenance_message: String,
+    #[serde(default = "default_auto_status_override")]
+    pub status_override: String,
+    #[serde(default)]
+    pub promo_badge_text: String,
+    #[serde(default)]
+    pub site_updated_at: String,
 }
 
 /// `GET` / `PUT /v1/admin/kill-switches` response.
@@ -2936,6 +3100,8 @@ pub struct AdminFleetTasksQuery {
     pub status: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
 }
 
 /// Cross-tenant live task summary for `GET /v1/admin/fleet/tasks`.
@@ -2958,6 +3124,10 @@ pub struct AdminLiveTaskDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminFleetTasksResponse {
     pub tasks: Vec<AdminLiveTaskDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// `POST /v1/admin/tenants/{tenant_id}/kill-all` request.
@@ -3290,12 +3460,18 @@ pub struct AdminWebhookDeliveriesQuery {
     pub tenant_id: Option<String>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
 }
 
 /// `GET /v1/admin/webhooks/deliveries` response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdminWebhookDeliveriesResponse {
     pub deliveries: Vec<PaymentWebhookDeliveryDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
 }
 
 /// `POST /v1/admin/webhooks/deliveries/{delivery_id}/replay` response.

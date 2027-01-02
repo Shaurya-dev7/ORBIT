@@ -8,12 +8,16 @@ import {
   buildInvoicesCsv,
   csvCell,
   EULA_ACCEPTANCE_PAYLOAD,
+  formatServerEnvBadge,
   isCardFullyQuarantined,
   isLoopbackHostname,
   parseStrictNumber,
 } from "../src/lib/format";
+import { PaginationBar } from "../src/components/PaginationBar";
 import { FleetProvidersView } from "../src/views/FleetProvidersView";
+import { MembersView } from "../src/views/MembersView";
 import { OverviewView } from "../src/views/OverviewView";
+import { WebsiteView } from "../src/views/WebsiteView";
 
 describe("Admin Pre-Release Pass 2 UI & Helpers", () => {
   afterEach(() => {
@@ -146,7 +150,7 @@ describe("Admin Pre-Release Pass 2 UI & Helpers", () => {
         onKillSwitchesChanged: () => undefined,
       }),
     );
-    expect(overviewHtml).toContain("Receipt Signer (orbit-signer)");
+    expect(overviewHtml).toContain("Receipt Signer Keys (orbit-signer)");
     expect(overviewHtml).toContain("quarantined tasks");
     expect(overviewHtml).toContain("conflicted tasks");
     expect(overviewHtml).toContain("scheduled cards");
@@ -193,5 +197,72 @@ describe("Admin Pre-Release Pass 2 UI & Helpers", () => {
         irreversible_narrow: "quarantined",
       }),
     ).toBe(true);
+  });
+
+  it("9. formatServerEnvBadge distinguishes local SQLite vs production PostgreSQL", () => {
+    expect(formatServerEnvBadge("postgres").label).toBe("PROD · POSTGRES");
+    expect(formatServerEnvBadge("postgres").tone).toBe("ok");
+    expect(formatServerEnvBadge("sqlite").label).toBe("LOCAL · SQLITE");
+    expect(formatServerEnvBadge("sqlite").tone).toBe("warn");
+    expect(formatServerEnvBadge(undefined).tone).toBe("neutral");
+  });
+
+  it("10. MembersView, WebsiteView, PaginationBar, and clickable OverviewView KPIs render cleanly", () => {
+    const client = new AdminApiClient({ jwtToken: "test" });
+    const membersHtml = renderToStaticMarkup(
+      React.createElement(MembersView, {
+        api: client,
+        session: {
+          actor_email: "founder@orbitkernel.dev",
+          cf_access_verified: true,
+          auth_mode: "neon_jwt_plus_cf_access",
+          orbit_api_configured: true,
+          admin_allowlist_count: 1,
+          admin_allowlist_emails: ["founder@orbitkernel.dev"],
+        },
+        onConfirm: () => undefined,
+        onInspectTenant: () => undefined,
+      }),
+    );
+    expect(membersHtml).toContain("Members &amp; Cross-Tenant Users");
+    expect(membersHtml).toContain("Active Members");
+    expect(membersHtml).toContain("Pending Invites");
+    expect(membersHtml).toContain("founder@orbitkernel.dev");
+
+    const websiteHtml = renderToStaticMarkup(
+      React.createElement(WebsiteView, {
+        api: client,
+        onConfirm: () => undefined,
+        onNavigate: () => undefined,
+      }),
+    );
+    expect(websiteHtml).toContain("Website &amp; Growth Control Room");
+    expect(websiteHtml).toContain("Open Signup");
+    expect(websiteHtml).toContain("Waitlist Mode");
+    expect(websiteHtml).toContain("Invite Only");
+    expect(websiteHtml).toContain("Maintenance Mode");
+    expect(websiteHtml).toContain("Cloudflare Remote Redeploy Triggers");
+
+    const overviewHtml = renderToStaticMarkup(
+      React.createElement(OverviewView, {
+        api: client,
+        onConfirm: () => undefined,
+        onKillSwitchesChanged: () => undefined,
+      }),
+    );
+    expect(overviewHtml).toContain("card-kpi");
+    expect(overviewHtml).toContain("Receipt Signer Keys (orbit-signer)");
+
+    const pageHtml = renderToStaticMarkup(
+      React.createElement(PaginationBar, {
+        offset: 25,
+        limit: 25,
+        count: 12,
+        total: 37,
+        hasMore: false,
+        onChangeOffset: () => undefined,
+      }),
+    );
+    expect(pageHtml).toContain("26–37 of 37");
   });
 });

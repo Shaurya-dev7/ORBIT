@@ -3980,6 +3980,13 @@ impl StateStore for PostgresStore {
         self.list_admin_audit_entries_impl(filter).await
     }
 
+    async fn count_admin_audit_entries(
+        &self,
+        filter: &crate::store::AdminAuditFilter,
+    ) -> Result<u64, StateError> {
+        self.count_admin_audit_entries_impl(filter).await
+    }
+
     async fn verify_admin_audit_log(
         &self,
     ) -> Result<crate::store::AdminAuditVerifyReport, StateError> {
@@ -4011,8 +4018,55 @@ impl StateStore for PostgresStore {
         status_filter: Option<orbit_core::TenantStatus>,
         search: Option<&str>,
         limit: usize,
+        offset: usize,
     ) -> Result<Vec<crate::store::AdminTenantSummary>, StateError> {
-        self.list_admin_tenant_summaries_impl(status_filter, search, limit)
+        self.list_admin_tenant_summaries_impl(status_filter, search, limit, offset)
+            .await
+    }
+
+    async fn count_admin_tenant_summaries(
+        &self,
+        status_filter: Option<orbit_core::TenantStatus>,
+        search: Option<&str>,
+    ) -> Result<u64, StateError> {
+        self.count_admin_tenant_summaries_impl(status_filter, search)
+            .await
+    }
+
+    async fn list_admin_members_paged(
+        &self,
+        filter: &crate::store::AdminMembersFilter,
+    ) -> Result<crate::store::AdminMembersPage, StateError> {
+        self.list_admin_members_paged_impl(filter).await
+    }
+
+    async fn update_admin_tenant_member_role(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        member_id: &str,
+        new_role: orbit_core::Role,
+        force: bool,
+    ) -> Result<Option<(orbit_core::TenantMemberRecord, orbit_core::Role)>, StateError> {
+        self.update_admin_tenant_member_role_impl(tenant_id, member_id, new_role, force)
+            .await
+    }
+
+    async fn remove_admin_tenant_member(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        member_id: &str,
+        force: bool,
+    ) -> Result<Option<orbit_core::TenantMemberRecord>, StateError> {
+        self.remove_admin_tenant_member_impl(tenant_id, member_id, force)
+            .await
+    }
+
+    async fn revoke_admin_tenant_invite(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        invite_id: &str,
+    ) -> Result<Option<orbit_core::TenantInviteRecord>, StateError> {
+        self.revoke_admin_tenant_invite_impl(tenant_id, invite_id)
             .await
     }
 
@@ -4067,6 +4121,13 @@ impl StateStore for PostgresStore {
         filter: &crate::store::AdminLiveTasksFilter,
     ) -> Result<Vec<crate::store::AdminLiveTaskSummary>, StateError> {
         self.list_admin_live_tasks_impl(filter).await
+    }
+
+    async fn count_admin_live_tasks(
+        &self,
+        filter: &crate::store::AdminLiveTasksFilter,
+    ) -> Result<u64, StateError> {
+        self.count_admin_live_tasks_impl(filter).await
     }
 
     async fn get_admin_f1_f2_vitals_counts(
@@ -4129,6 +4190,13 @@ impl StateStore for PostgresStore {
         filter: &crate::store::AdminWebhookFilter,
     ) -> Result<Vec<orbit_core::PaymentWebhookDelivery>, StateError> {
         self.list_payment_webhook_deliveries_impl(filter).await
+    }
+
+    async fn count_payment_webhook_deliveries(
+        &self,
+        filter: &crate::store::AdminWebhookFilter,
+    ) -> Result<u64, StateError> {
+        self.count_payment_webhook_deliveries_impl(filter).await
     }
 
     async fn update_payment_webhook_replay_result(

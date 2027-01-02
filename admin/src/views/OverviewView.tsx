@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, Cpu, HardDrive, RefreshCw, ShieldAlert } from "lucide-react";
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  HardDrive,
+  KeyRound,
+  RefreshCw,
+  ShieldAlert,
+} from "lucide-react";
 import {
   AdminApiClient,
   formatBytes,
@@ -10,23 +19,36 @@ import type {
   AdminOverviewResponse,
   AdminSystemVitalsResponse,
   PlatformKillSwitchesDto,
+  ReceiptKeyringResponse,
+  SigningKeyRecordDto,
+  ViewId,
 } from "../lib/types";
 import type { PendingConfirmAction } from "../components/ConfirmActionModal";
 
 interface Props {
   api: AdminApiClient;
+  breakGlassActive?: boolean;
   onConfirm: (action: PendingConfirmAction) => void;
   onKillSwitchesChanged: (ks: PlatformKillSwitchesDto) => void;
+  onVitalsLoaded?: (vitals: AdminSystemVitalsResponse) => void;
+  onNavigate?: (view: ViewId, opts?: { fleetStatus?: string }) => void;
 }
 
 export const OverviewView: React.FC<Props> = ({
   api,
+  breakGlassActive = false,
   onConfirm,
   onKillSwitchesChanged,
+  onVitalsLoaded,
+  onNavigate,
 }) => {
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
   const [vitals, setVitals] = useState<AdminSystemVitalsResponse | null>(null);
   const [ks, setKs] = useState<PlatformKillSwitchesDto | null>(null);
+  const [signerExpanded, setSignerExpanded] = useState(false);
+  const [signerKeys, setSignerKeys] = useState<SigningKeyRecordDto[]>([]);
+  const [signerKeysLoading, setSignerKeysLoading] = useState(false);
+  const [signerKeysError, setSignerKeysError] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -41,6 +63,7 @@ export const OverviewView: React.FC<Props> = ({
       ]);
       setOverview(ov);
       setVitals(vt);
+      onVitalsLoaded?.(vt);
       setKs(switches);
       onKillSwitchesChanged(switches);
     } catch (e) {
@@ -48,11 +71,33 @@ export const OverviewView: React.FC<Props> = ({
     } finally {
       setLoading(false);
     }
-  }, [api, onKillSwitchesChanged]);
+  }, [api, onKillSwitchesChanged, onVitalsLoaded]);
+
+  const loadSignerKeys = useCallback(async () => {
+    setSignerKeysLoading(true);
+    setSignerKeysError(null);
+    try {
+      const res = await api.get<ReceiptKeyringResponse>("/api/admin/signer/keys");
+      setSignerKeys(res.keys ?? []);
+    } catch (e) {
+      setSignerKeys([]);
+      setSignerKeysError(
+        e instanceof Error ? e.message : "Unable to fetch receipt signer keys",
+      );
+    } finally {
+      setSignerKeysLoading(false);
+    }
+  }, [api]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (signerExpanded && vitals?.signer_status && vitals.signer_status !== "unconfigured") {
+      void loadSignerKeys();
+    }
+  }, [signerExpanded, vitals?.signer_status, loadSignerKeys]);
 
   const toggleDrain = () => {
     if (!ks) return;
@@ -106,12 +151,49 @@ export const OverviewView: React.FC<Props> = ({
     });
   };
 
+  const handleRotateSignerKey = () => {
+    onConfirm({
+      title: "Rotate Receipt Signer Key (Ed25519)",
+      description:
+        "Generates a new active signing key inside the isolated orbit-signer boundary. Existing keys remain verifiable in the keyring until revoked.",
+      danger: false,
+      confirmPhrase: "ROTATE",
+      submitLabel: "Rotate Signing Key",
+      onConfirm: async (reason) => {
+        await api.post("/api/admin/signer/keys/rotate", {}, reason);
+        await Promise.all([load(), loadSignerKeys()]);
+      },
+    });
+  };
+
+  const handleRevokeSignerKey = (kid: string) => {
+    onConfirm({
+      title: `Revoke Signing Key ${kid}`,
+      description:
+        "Marks this receipt signing key as revoked. Receipts signed after revocation fail strict verification.",
+      danger: true,
+      confirmPhrase: kid,
+      submitLabel: "Revoke Key",
+      onConfirm: async (reason) => {
+        await api.post(
+          `/api/admin/signer/keys/${encodeURIComponent(kid)}/revoke`,
+          { reason },
+          reason,
+        );
+        await Promise.all([load(), loadSignerKeys()]);
+      },
+    });
+  };
+
   const watchdogBadge =
     vitals?.oracle_watchdog_status === "healthy"
       ? "badge-ok"
       : vitals?.oracle_watchdog_status === "at_risk_idle"
         ? "badge-warn"
         : "badge-danger";
+
+  const signerAttached =
+    Boolean(vitals?.signer_status) && vitals?.signer_status !== "unconfigured";
 
   return (
     <div style={{ display: "grid", gap: 16 }}>
@@ -138,7 +220,11 @@ export const OverviewView: React.FC<Props> = ({
           gap: 12,
         }}
       >
-        <div className="card">
+        <button
+          type="button"
+          className="card card-kpi"
+          onClick={() => onNavigate?.("tenants")}
+        >
           <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Tenants</div>
           <div className="mono" style={{ fontSize: 22, fontWeight: 600, marginTop: 4 }}>
             {overview?.total_tenants ?? 0}
@@ -146,9 +232,13 @@ export const OverviewView: React.FC<Props> = ({
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
             {overview?.active_tenants ?? 0} active · {overview?.suspended_tenants ?? 0} suspended
           </div>
-        </div>
+        </button>
 
-        <div className="card">
+        <button
+          type="button"
+          className="card card-kpi"
+          onClick={() => onNavigate?.("fleet")}
+        >
           <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Tasks</div>
           <div className="mono" style={{ fontSize: 22, fontWeight: 600, marginTop: 4 }}>
             {overview?.active_tasks ?? 0}
@@ -156,9 +246,13 @@ export const OverviewView: React.FC<Props> = ({
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
             {overview?.paused_tasks ?? 0} paused · {overview?.failed_tasks ?? 0} failed
           </div>
-        </div>
+        </button>
 
-        <div className="card">
+        <button
+          type="button"
+          className="card card-kpi"
+          onClick={() => onNavigate?.("billing")}
+        >
           <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Prepaid Credit Float</div>
           <div className="mono" style={{ fontSize: 22, fontWeight: 600, marginTop: 4 }}>
             {formatUsdCompact(overview?.total_credit_float_nano_usd)}
@@ -167,9 +261,13 @@ export const OverviewView: React.FC<Props> = ({
             +{formatUsdCompact(overview?.total_lifetime_credited_nano_usd)} / -
             {formatUsdCompact(overview?.total_lifetime_debited_nano_usd)}
           </div>
-        </div>
+        </button>
 
-        <div className="card">
+        <button
+          type="button"
+          className="card card-kpi"
+          onClick={() => onNavigate?.("tenants")}
+        >
           <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>Credentials &amp; Vault</div>
           <div className="mono" style={{ fontSize: 22, fontWeight: 600, marginTop: 4 }}>
             {overview?.total_active_api_keys ?? 0}
@@ -177,13 +275,13 @@ export const OverviewView: React.FC<Props> = ({
           <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 4 }}>
             active API keys · {overview?.total_byok_keys ?? 0} BYOK keys
           </div>
-        </div>
+        </button>
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>
         <div className="card" style={{ display: "grid", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <ShieldAlert size={16} color="#f43f5e" />
+            <ShieldAlert size={16} color="var(--down)" />
             <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
               Emergency Platform Kill Switches
             </h3>
@@ -195,9 +293,9 @@ export const OverviewView: React.FC<Props> = ({
               justifyContent: "space-between",
               alignItems: "center",
               padding: "10px 12px",
-              borderRadius: 8,
+              borderRadius: 10,
               border: "1px solid var(--border-hairline)",
-              background: "#0d1018",
+              background: "var(--fill)",
             }}
           >
             <div>
@@ -211,7 +309,7 @@ export const OverviewView: React.FC<Props> = ({
             <button
               className={`btn ${ks?.global_drain_mode ? "btn-primary" : "btn-danger"}`}
               onClick={toggleDrain}
-              disabled={!ks}
+              disabled={!ks || breakGlassActive}
             >
               {ks?.global_drain_mode ? "Disable Drain" : "Enable Drain"}
             </button>
@@ -223,9 +321,9 @@ export const OverviewView: React.FC<Props> = ({
               justifyContent: "space-between",
               alignItems: "center",
               padding: "10px 12px",
-              borderRadius: 8,
+              borderRadius: 10,
               border: "1px solid var(--border-hairline)",
-              background: "#0d1018",
+              background: "var(--fill)",
             }}
           >
             <div>
@@ -239,7 +337,7 @@ export const OverviewView: React.FC<Props> = ({
             <button
               className={`btn ${ks?.sandbox_execution_disabled ? "btn-primary" : "btn-danger"}`}
               onClick={toggleSandbox}
-              disabled={!ks}
+              disabled={!ks || breakGlassActive}
             >
               {ks?.sandbox_execution_disabled ? "Re-enable" : "Kill Sandboxes"}
             </button>
@@ -249,7 +347,7 @@ export const OverviewView: React.FC<Props> = ({
         <div className="card" style={{ display: "grid", gap: 10 }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Cpu size={16} color="#6366f1" />
+              <Cpu size={16} color="var(--accent)" />
               <h3 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>
                 Oracle Always Free VPS Vitals
               </h3>
@@ -321,9 +419,17 @@ export const OverviewView: React.FC<Props> = ({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-              <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                Receipt Signer (orbit-signer)
-              </span>
+              <button
+                type="button"
+                className="btn"
+                style={{ padding: "3px 9px", fontSize: 11 }}
+                aria-expanded={signerExpanded}
+                onClick={() => setSignerExpanded((v) => !v)}
+              >
+                <KeyRound size={12} />
+                Receipt Signer Keys (orbit-signer)
+                {signerExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+              </button>
               <span
                 className={`badge mono ${
                   vitals?.signer_status === "healthy"
@@ -341,24 +447,121 @@ export const OverviewView: React.FC<Props> = ({
                 {vitals?.signer_active_kid ? ` · ${vitals.signer_active_kid}` : ""}
               </span>
             </div>
+
+            {signerExpanded ? (
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 10,
+                  background: "var(--fill)",
+                  border: "1px solid var(--border-hairline)",
+                  display: "grid",
+                  gap: 8,
+                }}
+              >
+                {!signerAttached ? (
+                  <div style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                    orbit-signer is not attached to this orbitd instance (503 SIGNER_UNCONFIGURED).
+                    Attach an isolated signer socket to manage Ed25519 receipt keys.
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <span style={{ fontSize: 11.5, color: "var(--text-secondary)" }}>
+                        Keyring ({signerKeys.length} keys)
+                      </span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn"
+                          style={{ padding: "3px 8px", fontSize: 11 }}
+                          disabled={signerKeysLoading}
+                          onClick={() => void loadSignerKeys()}
+                        >
+                          <RefreshCw size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: "3px 9px", fontSize: 11 }}
+                          disabled={breakGlassActive}
+                          onClick={handleRotateSignerKey}
+                        >
+                          Rotate Key
+                        </button>
+                      </div>
+                    </div>
+                    {signerKeysError ? (
+                      <div className="badge badge-danger">{signerKeysError}</div>
+                    ) : null}
+                    {signerKeys.map((k) => (
+                      <div
+                        key={k.kid}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: 8,
+                          fontSize: 11.5,
+                          padding: "5px 0",
+                          borderTop: "1px solid var(--border-hairline)",
+                        }}
+                      >
+                        <div>
+                          <span className="mono">{k.kid}</span>{" "}
+                          <span className={`badge ${k.status === "active" ? "badge-ok" : "badge-danger"}`}>
+                            {k.status}
+                          </span>{" "}
+                          <span className="mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                            {k.signer_trust_tier}
+                          </span>
+                        </div>
+                        {k.status !== "revoked" && !breakGlassActive ? (
+                          <button
+                            type="button"
+                            className="btn btn-danger"
+                            style={{ padding: "3px 8px", fontSize: 11 }}
+                            onClick={() => handleRevokeSignerKey(k.kid)}
+                          >
+                            Revoke
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            ) : null}
+
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <span
+              <button
+                type="button"
                 className={`badge mono ${
                   (vitals?.quarantined_tasks_count ?? 0) > 0 ? "badge-danger" : ""
                 }`}
+                style={{ cursor: "pointer" }}
+                onClick={() => onNavigate?.("fleet", { fleetStatus: "quarantined" })}
               >
                 quarantined tasks: {vitals ? vitals.quarantined_tasks_count ?? 0 : "—"}
-              </span>
-              <span
+              </button>
+              <button
+                type="button"
                 className={`badge mono ${
                   (vitals?.conflicted_tasks_count ?? 0) > 0 ? "badge-warn" : ""
                 }`}
+                style={{ cursor: "pointer" }}
+                onClick={() => onNavigate?.("fleet", { fleetStatus: "conflicted" })}
               >
                 conflicted tasks: {vitals ? vitals.conflicted_tasks_count ?? 0 : "—"}
-              </span>
-              <span className="badge mono">
+              </button>
+              <button
+                type="button"
+                className="badge mono"
+                style={{ cursor: "pointer" }}
+                onClick={() => onNavigate?.("fleet")}
+              >
                 scheduled cards: {vitals ? vitals.scheduled_worker_cards_count ?? 0 : "—"}
-              </span>
+              </button>
             </div>
           </div>
         </div>

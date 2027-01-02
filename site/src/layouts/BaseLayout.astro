@@ -418,14 +418,30 @@ const jsonLd = JSON.stringify({
           .then((r) => (r.ok ? r.json() : null))
           .then((cfg) => {
             if (!cfg || typeof cfg !== "object") return;
+            const bar = document.getElementById("orbit-announcement-banner");
+            const textEl = document.getElementById("orbit-announcement-text");
+            const ctaEl = document.getElementById("orbit-announcement-cta") as HTMLAnchorElement | null;
             const banner = cfg.announcement_banner;
-            if (banner?.enabled && typeof banner.message === "string" && banner.message.trim()) {
-              const bar = document.getElementById("orbit-announcement-banner");
-              const textEl = document.getElementById("orbit-announcement-text");
-              const ctaEl = document.getElementById("orbit-announcement-cta") as HTMLAnchorElement | null;
+            if (cfg.maintenance_mode === true && bar && textEl) {
+              const msg =
+                typeof cfg.maintenance_message === "string" && cfg.maintenance_message.trim()
+                  ? cfg.maintenance_message.trim()
+                  : "Scheduled maintenance is currently in progress.";
+              textEl.textContent = msg;
+              bar.style.background = "#450A0A";
+              bar.style.color = "#FECACA";
+              bar.removeAttribute("hidden");
+            } else if (banner?.enabled && typeof banner.message === "string" && banner.message.trim()) {
               if (bar && textEl) {
-                textEl.textContent = banner.message.trim();
-                if (banner.level === "warning") {
+                const promoPrefix =
+                  typeof cfg.promo_badge_text === "string" && cfg.promo_badge_text.trim()
+                    ? `[${cfg.promo_badge_text.trim()}] `
+                    : "";
+                textEl.textContent = `${promoPrefix}${banner.message.trim()}`;
+                if (banner.level === "incident") {
+                  bar.style.background = "#450A0A";
+                  bar.style.color = "#FECACA";
+                } else if (banner.level === "warning") {
                   bar.style.background = "#422006";
                   bar.style.color = "#FEF3C7";
                 } else if (banner.level === "promo") {
@@ -448,6 +464,16 @@ const jsonLd = JSON.stringify({
                 }
                 bar.removeAttribute("hidden");
               }
+            } else if (
+              typeof cfg.promo_badge_text === "string" &&
+              cfg.promo_badge_text.trim() &&
+              bar &&
+              textEl
+            ) {
+              textEl.textContent = cfg.promo_badge_text.trim();
+              bar.style.background = "#064E3B";
+              bar.style.color = "#ECFDF5";
+              bar.removeAttribute("hidden");
             }
             if (cfg.signup_mode === "waitlist" || cfg.signup_mode === "invite_only") {
               const label = cfg.signup_mode === "waitlist" ? "Join Waitlist" : "Request Invite";

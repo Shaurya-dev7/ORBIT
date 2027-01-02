@@ -1,4 +1,4 @@
-import { authenticateAdminRequest } from "./auth";
+import { authenticateAdminRequest, parseAdminAllowlist } from "./auth";
 import { AdminEnv, adminErrorResponse, adminJsonResponse } from "./types";
 
 const adminRateBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -39,6 +39,7 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "GET", pattern: /^\/v1\/admin\/system\/vitals$/ },
   // Tenants
   { method: "GET", pattern: /^\/v1\/admin\/tenants$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants$/ },
   { method: "GET", pattern: /^\/v1\/admin\/tenants\/[^/]+$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/status$/ },
   { method: "PUT", pattern: /^\/v1\/admin\/tenants\/[^/]+\/quotas$/ },
@@ -47,6 +48,15 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/credits\/adjust$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/kill-all$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/break-glass$/ },
+  // Cross-tenant members & invites
+  { method: "GET", pattern: /^\/v1\/admin\/members$/ },
+  { method: "PATCH", pattern: /^\/v1\/admin\/tenants\/[^/]+\/members\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/tenants\/[^/]+\/members\/[^/]+$/ },
+  { method: "DELETE", pattern: /^\/v1\/admin\/tenants\/[^/]+\/invites\/[^/]+$/ },
+  // Receipt signer keys
+  { method: "GET", pattern: /^\/v1\/admin\/signer\/keys$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/signer\/keys\/rotate$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/signer\/keys\/[^/]+\/revoke$/ },
   // Worker Cards (F2 emergency controls)
   { method: "GET", pattern: /^\/v1\/admin\/worker-cards$/ },
   { method: "POST", pattern: /^\/v1\/admin\/worker-cards\/[^/]+\/quarantine$/ },
@@ -319,12 +329,104 @@ export async function handleAdminRequest(
   }
 
   if (path === "/api/admin/session" && req.method === "GET") {
+    const allowlist = Array.from(parseAdminAllowlist(env.ADMIN_EMAILS)).sort();
     return adminJsonResponse({
       actor_email: principal.email,
       cf_access_verified: principal.cfAccessVerified,
       auth_mode: principal.authMode,
       orbit_api_configured: Boolean(env.ORBIT_API_BASE_URL && env.ORBIT_ADMIN_API_KEY),
+      admin_allowlist_count: allowlist.length,
+      admin_allowlist_emails: allowlist,
     });
+  }
+
+  if (path === "/api/admin/site/deploy/status" && req.method === "GET") {
+    return adminJsonResponse({
+      site_hook_configured: Boolean(env.SITE_DEPLOY_HOOK_URL?.trim()),
+      cloud_hook_configured: Boolean(env.CLOUD_DEPLOY_HOOK_URL?.trim()),
+    });
+  }
+
+  if (path === "/api/admin/site/deploy" && req.method === "POST") {
+    if (req.headers.get("x-orbit-break-glass-readonly") === "1") {
+      return adminErrorResponse(
+        "BREAK_GLASS_READONLY_ACTIVE",
+        "Mutating admin requests are blocked while break-glass read-only mode is active.",
+        403,
+      );
+    }
+    const reason = req.headers.get("x-admin-reason")?.trim() ?? "";
+    if (reason.length < 3 || reason.length > 500) {
+      return adminErrorResponse(
+        "ADMIN_REASON_REQUIRED",
+        "X-Admin-Reason header (3..=500 chars) is required for admin mutations",
+        400,
+      );
+    }
+    let target = "";
+    try {
+      const parsed = (await req.json()) as { target?: unknown };
+      target = typeof parsed?.target === "string" ? parsed.target.trim().toLowerCase() : "";
+    } catch {
+      return adminErrorResponse("INVALID_INPUT", "Invalid JSON body", 400);
+    }
+    if (!["site", "cloud", "both"].includes(target)) {
+      return adminErrorResponse(
+        "INVALID_INPUT",
+        "target must be 'site', 'cloud', or 'both'",
+        400,
+      );
+    }
+    const hooks: Array<{ name: "site" | "cloud"; url: string }> = [];
+    if (target === "site" || target === "both") {
+      const u = env.SITE_DEPLOY_HOOK_URL?.trim();
+      if (!u) {
+        return adminErrorResponse(
+          "DEPLOY_HOOK_NOT_CONFIGURED",
+          "Configure SITE_DEPLOY_HOOK_URL / CLOUD_DEPLOY_HOOK_URL in Cloudflare Worker secrets to trigger remote redeploys.",
+          503,
+        );
+      }
+      hooks.push({ name: "site", url: u });
+    }
+    if (target === "cloud" || target === "both") {
+      const u = env.CLOUD_DEPLOY_HOOK_URL?.trim();
+      if (!u) {
+        return adminErrorResponse(
+          "DEPLOY_HOOK_NOT_CONFIGURED",
+          "Configure SITE_DEPLOY_HOOK_URL / CLOUD_DEPLOY_HOOK_URL in Cloudflare Worker secrets to trigger remote redeploys.",
+          503,
+        );
+      }
+      hooks.push({ name: "cloud", url: u });
+    }
+
+    const results: Array<{ target: string; ok: boolean; status: number }> = [];
+    for (const h of hooks) {
+      try {
+        const res = await fetchFn(h.url, {
+          method: "POST",
+          signal:
+            typeof AbortSignal.timeout === "function"
+              ? AbortSignal.timeout(10_000)
+              : undefined,
+        });
+        results.push({ target: h.name, ok: res.ok, status: res.status });
+      } catch {
+        // Never leak the secret deploy hook URL in error messages.
+        results.push({ target: h.name, ok: false, status: 502 });
+      }
+    }
+    const allOk = results.every((r) => r.ok);
+    return adminJsonResponse(
+      {
+        target,
+        triggered_at: new Date().toISOString(),
+        actor: principal.email,
+        results,
+      },
+      allOk ? 202 : 502,
+    );
   }
 
   const suffix = path.slice("/api/admin".length);

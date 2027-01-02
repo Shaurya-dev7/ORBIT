@@ -3,18 +3,27 @@ import {
   Activity,
   Building2,
   Command,
+  Contrast,
   CreditCard,
   Eye,
   EyeOff,
+  Globe,
   LayoutDashboard,
   Lock,
   LogOut,
+  Moon,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  Sun,
+  UserCheck,
   Users,
 } from "lucide-react";
 import { AdminApiClient } from "./lib/api";
-import { isLoopbackHostname } from "./lib/format";
+import { formatServerEnvBadge, isLoopbackHostname } from "./lib/format";
 import {
   exchangeSessionVerifier,
   fetchAdminSessionJwt,
@@ -27,6 +36,7 @@ import type {
   AdminAuditVerifyResponse,
   AdminBreakGlassResponse,
   AdminSession,
+  AdminSystemVitalsResponse,
   PlatformKillSwitchesDto,
   ViewId,
 } from "./lib/types";
@@ -37,6 +47,8 @@ import {
 import { CommandPalette } from "./components/CommandPalette";
 import { OverviewView } from "./views/OverviewView";
 import { TenantsView } from "./views/TenantsView";
+import { MembersView } from "./views/MembersView";
+import { WebsiteView } from "./views/WebsiteView";
 import { FleetProvidersView } from "./views/FleetProvidersView";
 import { BillingView } from "./views/BillingView";
 import { EnterpriseView } from "./views/EnterpriseView";
@@ -45,6 +57,8 @@ import { SecurityAuditView } from "./views/SecurityAuditView";
 const NAV_ITEMS: Array<{ id: ViewId; label: string; icon: React.ReactNode }> = [
   { id: "overview", label: "Overview & Vitals", icon: <LayoutDashboard size={15} /> },
   { id: "tenants", label: "Tenants & Break-Glass", icon: <Users size={15} /> },
+  { id: "members", label: "Members & Users", icon: <UserCheck size={15} /> },
+  { id: "website", label: "Website & Growth", icon: <Globe size={15} /> },
   { id: "fleet", label: "Fleet & Providers", icon: <Activity size={15} /> },
   { id: "billing", label: "Treasury & Replay", icon: <CreditCard size={15} /> },
   { id: "enterprise", label: "Enterprise & Licenses", icon: <Building2 size={15} /> },
@@ -131,12 +145,73 @@ export default function App() {
 
   const [view, setView] = useState<ViewId>("overview");
   const [lookupTenantId, setLookupTenantId] = useState<string | null>(null);
+  const [fleetStatusFilter, setFleetStatusFilter] = useState<string>("");
   const [confirmAction, setConfirmAction] = useState<PendingConfirmAction | null>(null);
+  const [signOutConfirmOpen, setSignOutConfirmOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // Glass Control Room presentation preferences (non-secret UI state)
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return localStorage.getItem("orbit_admin_theme") === "light" ? "light" : "dark";
+    } catch {
+      return "dark";
+    }
+  });
+  const [tint, setTint] = useState<"ambient" | "minimal">(() => {
+    try {
+      return localStorage.getItem("orbit_admin_tint") === "minimal" ? "minimal" : "ambient";
+    } catch {
+      return "ambient";
+    }
+  });
+  const [folded, setFolded] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("orbit_admin_folded") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const [auditVerify, setAuditVerify] = useState<AdminAuditVerifyResponse | null>(null);
   const [killSwitches, setKillSwitches] = useState<PlatformKillSwitchesDto | null>(null);
+  const [vitals, setVitals] = useState<AdminSystemVitalsResponse | null>(null);
   const [sessionNonce, setSessionNonce] = useState(0);
+
+  const toggleTheme = () => {
+    const next = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    try {
+      localStorage.setItem("orbit_admin_theme", next);
+    } catch {
+      // ignore
+    }
+  };
+  const toggleTint = () => {
+    const next = tint === "ambient" ? "minimal" : "ambient";
+    setTint(next);
+    try {
+      localStorage.setItem("orbit_admin_tint", next);
+    } catch {
+      // ignore
+    }
+  };
+  const toggleFolded = () => {
+    const next = !folded;
+    setFolded(next);
+    try {
+      localStorage.setItem("orbit_admin_folded", next ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  };
+
+  const navigate = useCallback((nextView: ViewId, opts?: { fleetStatus?: string }) => {
+    if (nextView === "fleet" && opts?.fleetStatus !== undefined) {
+      setFleetStatusFilter(opts.fleetStatus);
+    }
+    setView(nextView);
+  }, []);
 
   // Break-Glass 15m audited read-only timer
   const [breakGlassTenantId, setBreakGlassTenantId] = useState<string | null>(null);
@@ -206,12 +281,16 @@ export default function App() {
       return;
     }
     try {
-      const [ver, ks] = await Promise.all([
+      const [ver, ks, vt] = await Promise.all([
         client.get<AdminAuditVerifyResponse>("/api/admin/audit-log/verify"),
         client.get<PlatformKillSwitchesDto>("/api/admin/kill-switches"),
+        client
+          .get<AdminSystemVitalsResponse>("/api/admin/system/vitals")
+          .catch(() => null),
       ]);
       setAuditVerify(ver);
       setKillSwitches(ks);
+      if (vt) setVitals(vt);
     } catch (e) {
       setAuthError(e instanceof Error ? e.message : "Failed to load secondary admin state");
     }
@@ -421,10 +500,12 @@ export default function App() {
 
   const formattedAuthError = authError ? formatLoginError(authError) : null;
   const authBusy = authAction !== "idle";
+  const envBadge = formatServerEnvBadge(vitals?.storage_backend);
+  const currentNav = NAV_ITEMS.find((n) => n.id === view) ?? NAV_ITEMS[0];
 
   if (!session) {
     return (
-      <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
+      <div className="crg-root crg-login-shell" data-theme={theme} data-tint={tint}>
         <div className="card" style={{ width: "100%", maxWidth: 440, display: "grid", gap: 16 }}>
           <div style={{ display: "grid", gap: 6 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -625,103 +706,166 @@ export default function App() {
     );
   }
 
+  const tickTotal = 16;
+  const cpuWarnTicks = vitals
+    ? Math.max(0, Math.min(tickTotal, Math.round((vitals.cpu_usage_pct / 100) * tickTotal)))
+    : 0;
+  const memHigh = (vitals?.memory_usage_pct ?? 0) >= 85;
+
   return (
-    <div
-      className="admin-shell"
-      style={{
-        minHeight: "100vh",
-        display: "grid",
-        gridTemplateColumns: "235px 1fr",
-      }}
-    >
-      <aside
-        className="admin-sidebar"
-        style={{
-          position: "sticky",
-          top: 0,
-          height: "100vh",
-          borderRight: "1px solid var(--border-hairline)",
-          background: "#0e1119",
-          padding: 14,
-          display: "flex",
-          flexDirection: "column",
-          justifyContent: "space-between",
-        }}
-      >
-        <div style={{ display: "grid", gap: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 6px" }}>
-            <Lock size={15} color="#6366f1" />
-            <strong style={{ fontSize: 13 }}>ORBIT God Mode</strong>
+    <div className="crg-root" data-theme={theme} data-tint={tint}>
+      <div className="admin-shell" data-folded={folded ? "1" : "0"}>
+        <aside className="admin-sidebar">
+          <div style={{ display: "grid", gap: 10 }}>
+            <div className="crg-brand">
+              <div className="crg-brand__mark">
+                <Lock size={14} />
+              </div>
+              <strong className="crg-hide-folded" style={{ fontSize: 13.5, letterSpacing: "-0.01em" }}>
+                ORBIT
+              </strong>
+              <span className="crg-brand__tag crg-hide-folded">God Mode</span>
+            </div>
+
+            <div className="crg-rail-label crg-hide-folded">Control Plane</div>
+            <nav className="crg-nav" aria-label="Mission Control navigation">
+              {NAV_ITEMS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="crg-nav-btn"
+                  aria-current={view === item.id ? "page" : undefined}
+                  title={item.label}
+                  onClick={() => navigate(item.id)}
+                >
+                  {item.icon}
+                  <span className="crg-hide-folded">{item.label}</span>
+                </button>
+              ))}
+            </nav>
           </div>
-          <nav style={{ display: "grid", gap: 4 }}>
-            {NAV_ITEMS.map((item) => (
-              <button
-                key={item.id}
-                className={`btn ${view === item.id ? "btn-primary" : ""}`}
-                style={{ justifyContent: "flex-start", width: "100%" }}
-                onClick={() => setView(item.id)}
-              >
-                {item.icon}
-                {item.label}
-              </button>
-            ))}
-          </nav>
-        </div>
 
-        <div style={{ display: "grid", gap: 8 }}>
-          <button
-            className="btn"
-            style={{ justifyContent: "space-between", width: "100%" }}
-            onClick={() => setPaletteOpen(true)}
-          >
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Command size={13} /> Palette
-            </span>
-            <span className="mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
-              Ctrl+K
-            </span>
-          </button>
-          <button
-            className="btn"
-            style={{ justifyContent: "flex-start", width: "100%" }}
-            onClick={() => void handleSignOut()}
-          >
-            <LogOut size={13} /> Sign Out
-          </button>
-        </div>
-      </aside>
+          <div style={{ display: "grid", gap: 8 }}>
+            <div className="crg-system-mini crg-hide-folded">
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--text-secondary)" }}>
+                <span>Kernel Vitals</span>
+                <span className="mono">
+                  {vitals ? `${vitals.cpu_usage_pct.toFixed(0)}% CPU` : "syncing"}
+                </span>
+              </div>
+              <div className="crg-system-ticks" aria-hidden="true">
+                {Array.from({ length: tickTotal }).map((_, i) => (
+                  <span
+                    key={i}
+                    data-down={memHigh && i >= tickTotal - 3 ? "1" : undefined}
+                    data-warn={!memHigh && i < cpuWarnTicks && vitals && vitals.cpu_usage_pct >= 65 ? "1" : undefined}
+                    style={{ opacity: vitals ? (i < Math.max(1, cpuWarnTicks) ? 0.95 : 0.25) : 0.2 }}
+                  />
+                ))}
+              </div>
+              <div className="mono" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                {vitals
+                  ? `RAM ${vitals.memory_usage_pct.toFixed(0)}% · ${vitals.active_workers} workers`
+                  : "Waiting for /system/vitals"}
+              </div>
+            </div>
 
-      <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-        <header
-          style={{
-            borderBottom: "1px solid var(--border-hairline)",
-            padding: "10px 20px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: 8,
-            background: "#0d1018",
-          }}
-        >
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            <span className="badge mono">{session.actor_email}</span>
-            <span className={`badge ${session.cf_access_verified ? "badge-ok" : "badge-warn"}`}>
-              {session.cf_access_verified ? "Neon JWT + CF Access" : session.auth_mode}
-            </span>
-            {auditVerify ? (
-              <span className={`badge ${auditVerify.verified ? "badge-ok" : "badge-danger"}`}>
-                Audit Chain: {auditVerify.verified ? "Verified" : "BROKEN"}
+            <button
+              type="button"
+              className="crg-nav-btn"
+              title="Command Palette (Ctrl+K)"
+              onClick={() => setPaletteOpen(true)}
+            >
+              <Command size={14} />
+              <span className="crg-hide-folded" style={{ flex: 1 }}>
+                Palette
               </span>
-            ) : null}
+              <span className="mono crg-hide-folded" style={{ fontSize: 10, color: "var(--text-muted)" }}>
+                Ctrl+K
+              </span>
+            </button>
+            <button
+              type="button"
+              className="crg-nav-btn"
+              title="Sign Out"
+              onClick={() => setSignOutConfirmOpen(true)}
+            >
+              <LogOut size={14} />
+              <span className="crg-hide-folded">Sign Out</span>
+            </button>
           </div>
+        </aside>
 
-          {killSwitches?.global_drain_mode ? (
-            <span className="badge badge-danger">
-              <ShieldAlert size={11} /> Global Drain Active
-            </span>
-          ) : null}
-        </header>
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+          <header className="crg-topbar">
+            <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="crg-icon-btn"
+                aria-label={folded ? "Expand sidebar" : "Collapse sidebar"}
+                onClick={toggleFolded}
+              >
+                {folded ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+              </button>
+              <span style={{ fontSize: 13, fontWeight: 600 }}>{currentNav.label}</span>
+              <button
+                type="button"
+                className="crg-search-pill"
+                onClick={() => setPaletteOpen(true)}
+              >
+                <Search size={13} />
+                <span>Jump or lookup tenant…</span>
+                <kbd className="mono">Ctrl+K</kbd>
+              </button>
+            </div>
+
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              <span
+                className={`badge mono ${
+                  envBadge.tone === "ok"
+                    ? "badge-ok"
+                    : envBadge.tone === "warn"
+                      ? "badge-warn"
+                      : ""
+                }`}
+                title={envBadge.title}
+              >
+                {envBadge.label}
+              </span>
+              <span className="badge mono">{session.actor_email}</span>
+              <span className={`badge ${session.cf_access_verified ? "badge-ok" : "badge-warn"}`}>
+                {session.cf_access_verified ? "Neon JWT + CF Access" : session.auth_mode}
+              </span>
+              {auditVerify ? (
+                <span className={`badge ${auditVerify.verified ? "badge-ok" : "badge-danger"}`}>
+                  Audit Chain: {auditVerify.verified ? "Verified" : "BROKEN"}
+                </span>
+              ) : null}
+              {killSwitches?.global_drain_mode ? (
+                <span className="badge badge-danger">
+                  <ShieldAlert size={11} /> Global Drain Active
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="crg-icon-btn"
+                aria-label={`Switch to ${tint === "ambient" ? "minimal solid" : "ambient glass"} style`}
+                title={`Surface style: ${tint}`}
+                onClick={toggleTint}
+              >
+                {tint === "ambient" ? <Palette size={14} /> : <Contrast size={14} />}
+              </button>
+              <button
+                type="button"
+                className="crg-icon-btn"
+                aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+                title={`Theme: ${theme}`}
+                onClick={toggleTheme}
+              >
+                {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+              </button>
+            </div>
+          </header>
 
         {breakGlassEndError && !breakGlassTenantId ? (
           <div
@@ -792,12 +936,15 @@ export default function App() {
           </div>
         ) : null}
 
-        <main style={{ padding: 20, maxWidth: 1320, width: "100%" }}>
+        <main style={{ padding: 20, maxWidth: 1360, width: "100%" }}>
           {view === "overview" ? (
             <OverviewView
               api={api}
+              breakGlassActive={breakGlassTenantId !== null}
               onConfirm={setConfirmAction}
               onKillSwitchesChanged={setKillSwitches}
+              onVitalsLoaded={setVitals}
+              onNavigate={navigate}
             />
           ) : null}
           {view === "tenants" ? (
@@ -813,8 +960,32 @@ export default function App() {
               }}
             />
           ) : null}
+          {view === "members" ? (
+            <MembersView
+              api={api}
+              session={session}
+              breakGlassActive={breakGlassTenantId !== null}
+              onConfirm={setConfirmAction}
+              onInspectTenant={(tid) => {
+                setLookupTenantId(tid);
+                navigate("tenants");
+              }}
+            />
+          ) : null}
+          {view === "website" ? (
+            <WebsiteView
+              api={api}
+              breakGlassActive={breakGlassTenantId !== null}
+              onConfirm={setConfirmAction}
+              onNavigate={navigate}
+            />
+          ) : null}
           {view === "fleet" ? (
-            <FleetProvidersView api={api} onConfirm={setConfirmAction} />
+            <FleetProvidersView
+              api={api}
+              initialStatusFilter={fleetStatusFilter}
+              onConfirm={setConfirmAction}
+            />
           ) : null}
           {view === "billing" ? (
             <BillingView api={api} onConfirm={setConfirmAction} />
@@ -837,10 +1008,52 @@ export default function App() {
         onClose={() => setConfirmAction(null)}
       />
 
+      {signOutConfirmOpen ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 75,
+            background: "rgba(5, 7, 11, 0.72)",
+            backdropFilter: "blur(6px)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+          }}
+        >
+          <div className="card" style={{ width: "100%", maxWidth: 380, display: "grid", gap: 12 }}>
+            <h3 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>
+              Sign Out of Mission Control?
+            </h3>
+            <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)" }}>
+              Clears your in-memory JWT session for <span className="mono">{session.actor_email}</span>
+              {breakGlassTenantId ? " and exits your active break-glass view." : "."}
+            </p>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+              <button type="button" className="btn" onClick={() => setSignOutConfirmOpen(false)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => {
+                  setSignOutConfirmOpen(false);
+                  void handleSignOut();
+                }}
+              >
+                <LogOut size={13} /> Sign Out
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        onNavigate={setView}
+        onNavigate={navigate}
         onVerifyAudit={() => {
           void api
             .get<AdminAuditVerifyResponse>("/api/admin/audit-log/verify")
@@ -848,9 +1061,10 @@ export default function App() {
         }}
         onLookupTenant={(tid) => {
           setLookupTenantId(tid);
-          setView("tenants");
+          navigate("tenants");
         }}
       />
+      </div>
     </div>
   );
 }
