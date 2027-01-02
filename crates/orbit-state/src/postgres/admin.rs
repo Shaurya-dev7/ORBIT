@@ -1145,6 +1145,218 @@ impl PostgresStore {
                 ))
             })
     }
+
+    pub(super) async fn get_admin_f1_f2_vitals_counts_impl(
+        &self,
+    ) -> Result<crate::store::AdminF1F2VitalsCounts, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let task_row = sqlx::query(
+            "SELECT
+                COALESCE(SUM(CASE WHEN status = 'quarantined' THEN 1 ELSE 0 END), 0)::BIGINT AS quarantined_cnt,
+                COALESCE(SUM(CASE WHEN status = 'conflicted' THEN 1 ELSE 0 END), 0)::BIGINT AS conflicted_cnt
+             FROM tasks",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        let sched_row = sqlx::query(
+            "SELECT COUNT(DISTINCT card_digest)::BIGINT AS scheduled_cnt
+             FROM worker_card_trust_states
+             WHERE trust_tier = 'scheduled'",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(crate::store::AdminF1F2VitalsCounts {
+            quarantined_tasks_count: task_row.try_get::<i64, _>("quarantined_cnt")?.max(0) as u64,
+            conflicted_tasks_count: task_row.try_get::<i64, _>("conflicted_cnt")?.max(0) as u64,
+            scheduled_worker_cards_count: sched_row.try_get::<i64, _>("scheduled_cnt")?.max(0)
+                as u64,
+        })
+    }
+
+    pub(super) async fn list_admin_worker_cards_impl(
+        &self,
+        filter: &crate::store::AdminWorkerCardsFilter,
+    ) -> Result<Vec<crate::store::AdminWorkerCardSummary>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let limit = filter.limit.clamp(1, 200) as i64;
+        let rows = sqlx::query(
+            "SELECT c.card_id, c.tenant_id, c.slug, c.version_seq, c.card_digest,
+                    c.model_pin, c.status, c.schedule_eligible, c.created_at
+             FROM worker_cards c
+             WHERE ($1::text IS NULL OR c.tenant_id = $1)
+               AND ($2::text IS NULL OR c.status = $2)
+               AND ($3::text IS NULL OR EXISTS (
+                   SELECT 1 FROM worker_card_trust_states t
+                   WHERE t.tenant_id = c.tenant_id
+                     AND t.card_digest = c.card_digest
+                     AND t.trust_tier = $3
+               ))
+             ORDER BY c.created_at DESC
+             LIMIT $4",
+        )
+        .bind(&filter.tenant_id)
+        .bind(&filter.status)
+        .bind(&filter.trust_tier)
+        .bind(limit)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let tenant_str: String = row.try_get("tenant_id")?;
+            let digest_str: String = row.try_get("card_digest")?;
+            let t_rows = sqlx::query(
+                "SELECT action_risk_class, trust_tier
+                 FROM worker_card_trust_states
+                 WHERE tenant_id = $1 AND card_digest = $2",
+            )
+            .bind(&tenant_str)
+            .bind(&digest_str)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut trust_tiers = std::collections::BTreeMap::new();
+            for tr in t_rows {
+                trust_tiers.insert(
+                    tr.try_get::<String, _>("action_risk_class")?,
+                    tr.try_get::<String, _>("trust_tier")?,
+                );
+            }
+            out.push(crate::store::AdminWorkerCardSummary {
+                card_id: orbit_core::WorkerCardId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("card_id")?,
+                )?),
+                tenant_id: TenantId::new(tenant_str)?,
+                slug: row.try_get("slug")?,
+                version_seq: row.try_get::<i64, _>("version_seq")?.max(0) as u64,
+                card_digest: orbit_core::ContentDigest::new(digest_str)?,
+                model_pin: row.try_get("model_pin")?,
+                status: row.try_get("status")?,
+                schedule_eligible: row.try_get::<bool, _>("schedule_eligible")?,
+                trust_tiers,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+            });
+        }
+        tx.commit().await?;
+        Ok(out)
+    }
+
+    pub(super) async fn force_quarantine_worker_card_impl(
+        &self,
+        card_id: orbit_core::WorkerCardId,
+        actor: &str,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<(crate::store::AdminWorkerCardSummary, usize)>, StateError> {
+        let mut tx = self.begin_system_tx().await?;
+        let card_row = sqlx::query(
+            "SELECT card_id, tenant_id, slug, version_seq, card_digest,
+                    model_pin, status, schedule_eligible, created_at
+             FROM worker_cards
+             WHERE card_id = $1",
+        )
+        .bind(card_id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(row) = card_row else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let tenant_str: String = row.try_get("tenant_id")?;
+        let digest_str: String = row.try_get("card_digest")?;
+        let now_str = format_ts(now)?;
+
+        let existing_states = sqlx::query(
+            "SELECT action_risk_class, trust_tier
+             FROM worker_card_trust_states
+             WHERE tenant_id = $1 AND card_digest = $2",
+        )
+        .bind(&tenant_str)
+        .bind(&digest_str)
+        .fetch_all(&mut *tx)
+        .await?;
+
+        let mut prior_by_risk = std::collections::BTreeMap::new();
+        for sr in existing_states {
+            prior_by_risk.insert(
+                sr.try_get::<String, _>("action_risk_class")?,
+                sr.try_get::<String, _>("trust_tier")?,
+            );
+        }
+        let risks: Vec<String> = if prior_by_risk.is_empty() {
+            orbit_core::ActionRiskClass::ALL
+                .iter()
+                .map(|r| r.as_str().to_string())
+                .collect()
+        } else {
+            prior_by_risk.keys().cloned().collect()
+        };
+
+        let mut trust_tiers = std::collections::BTreeMap::new();
+        for risk in &risks {
+            let from_tier = prior_by_risk
+                .get(risk)
+                .cloned()
+                .unwrap_or_else(|| "manual".to_string());
+            sqlx::query(
+                "INSERT INTO worker_card_trust_states (
+                     tenant_id, card_digest, action_risk_class, trust_tier,
+                     evidence_window_reset_at, updated_by, updated_at
+                 ) VALUES ($1, $2, $3, 'quarantined', $4, $5, $4)
+                 ON CONFLICT(tenant_id, card_digest, action_risk_class) DO UPDATE SET
+                     trust_tier = 'quarantined',
+                     evidence_window_reset_at = EXCLUDED.evidence_window_reset_at,
+                     updated_by = EXCLUDED.updated_by,
+                     updated_at = EXCLUDED.updated_at",
+            )
+            .bind(&tenant_str)
+            .bind(&digest_str)
+            .bind(risk)
+            .bind(&now_str)
+            .bind(actor)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "INSERT INTO trust_tier_audit_log (
+                     audit_id, tenant_id, card_digest, action_risk_class,
+                     from_tier, to_tier, trigger_kind, actor, reason,
+                     evidence_window_reset_at, created_at
+                 ) VALUES ($1, $2, $3, $4, $5, 'quarantined', 'admin_force_quarantine', $6, $7, $8, $8)",
+            )
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(&tenant_str)
+            .bind(&digest_str)
+            .bind(risk)
+            .bind(&from_tier)
+            .bind(actor)
+            .bind(reason)
+            .bind(&now_str)
+            .execute(&mut *tx)
+            .await?;
+            trust_tiers.insert(risk.clone(), "quarantined".to_string());
+        }
+
+        let count = risks.len();
+        tx.commit().await?;
+        Ok(Some((
+            crate::store::AdminWorkerCardSummary {
+                card_id: orbit_core::WorkerCardId::from_uuid(parse_uuid_str(
+                    &row.try_get::<String, _>("card_id")?,
+                )?),
+                tenant_id: TenantId::new(tenant_str)?,
+                slug: row.try_get("slug")?,
+                version_seq: row.try_get::<i64, _>("version_seq")?.max(0) as u64,
+                card_digest: orbit_core::ContentDigest::new(digest_str)?,
+                model_pin: row.try_get("model_pin")?,
+                status: row.try_get("status")?,
+                schedule_eligible: row.try_get::<bool, _>("schedule_eligible")?,
+                trust_tiers,
+                created_at: parse_ts(&row.try_get::<String, _>("created_at")?)?,
+            },
+            count,
+        )))
+    }
 }
 
 fn row_to_webhook_delivery_pg(

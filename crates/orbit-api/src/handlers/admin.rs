@@ -5,27 +5,30 @@ use orbit_core::{
     EnterpriseLead, EnterpriseLeadStatus, EnterpriseLicenseRecord, EnterpriseLicenseStatus,
     LicenseCommandSpec, ModelPricingOverride, PaymentProvider, PaymentWebhookDelivery,
     PlatformKillSwitches, PlatformRateOverrides, PlatformSettings, ProviderCircuitMode,
-    ProviderCircuitOverride, PublicSiteConfig, Role, SignupMode, SiteAnnouncementBanner, TaskId,
-    TenantGuardrailPolicy, TenantId, TenantQuota, TenantRecord, TenantStatus,
-    WebhookDeliveryStatus, DEFAULT_TENANT_ID,
+    ProviderCircuitOverride, PublicSiteConfig, Role, SignerTrustTier, SigningKeyStatus, SignupMode,
+    SiteAnnouncementBanner, TaskId, TenantGuardrailPolicy, TenantId, TenantQuota, TenantRecord,
+    TenantStatus, TrustTier, WebhookDeliveryStatus, WorkerCardId, DEFAULT_TENANT_ID,
 };
 use orbit_protocol::{
     AcceptTenantInviteRequest, AcceptTenantInviteResponse, AdminAdjustCreditsRequest,
     AdminApiKeyMetaDto, AdminAuditEntryDto, AdminAuditLogQuery, AdminAuditLogResponse,
-    AdminAuditVerifyResponse, AdminCancelTaskResponse, AdminCreateEnterpriseLicenseRequest,
+    AdminAuditVerifyResponse, AdminBreakGlassRequest, AdminBreakGlassResponse,
+    AdminCancelTaskResponse, AdminCreateEnterpriseLicenseRequest,
     AdminCreateEnterpriseLicenseResponse, AdminEnterpriseLeadsQuery, AdminEnterpriseLeadsResponse,
     AdminEnterpriseLicensesQuery, AdminEnterpriseLicensesResponse, AdminFleetTasksQuery,
     AdminFleetTasksResponse, AdminLicenseCommandPreviewRequest, AdminLiveTaskDto,
     AdminOverviewResponse, AdminPricingResponse, AdminProviderStatusDto, AdminProvidersResponse,
-    AdminRevokeApiKeyResponse, AdminSecurityShieldEventDto, AdminSecurityShieldKindCountDto,
-    AdminSecurityShieldQuery, AdminSecurityShieldResponse, AdminSetProviderCircuitRequest,
-    AdminSystemVitalsResponse, AdminTenantDetailResponse, AdminTenantKillAllRequest,
-    AdminTenantKillAllResponse, AdminTenantSummaryDto, AdminTenantsQuery, AdminTenantsResponse,
-    AdminUpdateEnterpriseLeadRequest, AdminUpdateEnterpriseLicenseRequest,
-    AdminUpdateTenantQuotasRequest, AdminUpdateTenantStatusRequest, AdminWebhookDeliveriesQuery,
-    AdminWebhookDeliveriesResponse, AdminWebhookReplayResponse, CheckoutOrderDto,
-    ClaimLowBalanceAlertsRequest, ClaimLowBalanceAlertsResponse, CreateCheckoutOrderRequest,
-    CreditLedgerEntryDto, CreditMeteringScheduleDto, EnterpriseLeadDto, EnterpriseLicenseRecordDto,
+    AdminQuarantineWorkerCardResponse, AdminRevokeApiKeyResponse, AdminSecurityShieldEventDto,
+    AdminSecurityShieldKindCountDto, AdminSecurityShieldQuery, AdminSecurityShieldResponse,
+    AdminSetProviderCircuitRequest, AdminSystemVitalsResponse, AdminTenantDetailResponse,
+    AdminTenantKillAllRequest, AdminTenantKillAllResponse, AdminTenantSummaryDto,
+    AdminTenantsQuery, AdminTenantsResponse, AdminUpdateEnterpriseLeadRequest,
+    AdminUpdateEnterpriseLicenseRequest, AdminUpdateTenantQuotasRequest,
+    AdminUpdateTenantStatusRequest, AdminWebhookDeliveriesQuery, AdminWebhookDeliveriesResponse,
+    AdminWebhookReplayResponse, AdminWorkerCardSummaryDto, AdminWorkerCardsQuery,
+    AdminWorkerCardsResponse, CheckoutOrderDto, ClaimLowBalanceAlertsRequest,
+    ClaimLowBalanceAlertsResponse, CreateCheckoutOrderRequest, CreditLedgerEntryDto,
+    CreditMeteringScheduleDto, EnterpriseLeadDto, EnterpriseLicenseRecordDto,
     IssueBillingInvoiceRequest, IssueBillingInvoiceResponse, ListBillingInvoicesResponse,
     ListUserMembershipsResponse, LowBalanceAlertCandidateDto, ModelPricingOverrideDto,
     OfflineKeygenCommandsDto, PaymentWebhookDeliveryDto, PlatformKillSwitchesDto,
@@ -39,8 +42,8 @@ use orbit_protocol::{
 };
 use orbit_state::{
     AdminAuditFilter, AdminLeadFilter, AdminLicenseFilter, AdminLiveTasksFilter,
-    AdminSecurityShieldFilter, AdminWebhookFilter, AppendAdminAuditParams,
-    CreateSteeringDirectiveParams, StateError, UpdateEnterpriseLeadParams,
+    AdminSecurityShieldFilter, AdminWebhookFilter, AdminWorkerCardSummary, AdminWorkerCardsFilter,
+    AppendAdminAuditParams, CreateSteeringDirectiveParams, StateError, UpdateEnterpriseLeadParams,
     UpdateEnterpriseLicenseParams,
 };
 use serde::Deserialize;
@@ -107,6 +110,28 @@ fn extract_actor_ip(headers: &HeaderMap) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+}
+
+/// Resolves the attributed admin actor from `X-Orbit-Admin-Actor` (set by the
+/// double-lock Cloudflare Worker BFF after verifying Neon Auth + CF Access JWTs).
+/// Validates bounded length (`1..=254`) and printable ASCII without control chars
+/// or whitespace; falls back to `principal.subject` when absent or malformed.
+fn resolve_admin_actor(headers: &HeaderMap, principal: &AuthPrincipal) -> String {
+    if let Some(raw) = headers
+        .get("x-orbit-admin-actor")
+        .and_then(|v| v.to_str().ok())
+    {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 254
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && !b.is_ascii_control())
+        {
+            return trimmed.to_string();
+        }
+    }
+    principal.subject.clone()
 }
 
 fn tenant_to_dto(t: TenantRecord) -> TenantResponse {
@@ -432,7 +457,7 @@ pub async fn admin_update_tenant_status(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: if target_status == TenantStatus::Suspended {
                 "tenant.suspend".to_string()
@@ -497,7 +522,7 @@ pub async fn admin_update_tenant_quotas(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "tenant.quotas.update".to_string(),
             target_tenant_id: Some(tenant_id.to_string()),
@@ -561,7 +586,7 @@ pub async fn admin_update_tenant_guardrails(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "tenant.guardrails.update".to_string(),
             target_tenant_id: Some(tenant_id.to_string()),
@@ -633,7 +658,7 @@ pub async fn admin_revoke_tenant_api_key(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "tenant.api_key.revoke".to_string(),
             target_tenant_id: Some(tenant_id.to_string()),
@@ -736,7 +761,7 @@ pub async fn admin_adjust_tenant_credits(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "tenant.credits.adjust".to_string(),
             target_tenant_id: Some(tenant_id.to_string()),
@@ -932,7 +957,7 @@ pub async fn admin_update_platform_settings(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "platform_settings.update".to_string(),
             target_tenant_id: None,
@@ -1048,7 +1073,7 @@ pub async fn admin_update_kill_switches(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "platform.kill_switches.update".to_string(),
             target_tenant_id: None,
@@ -1163,7 +1188,7 @@ pub async fn admin_tenant_kill_all(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "tenant.kill_all".to_string(),
             target_tenant_id: Some(tenant_id.to_string()),
@@ -1254,7 +1279,7 @@ pub async fn admin_steer_task(
             tenant_id: task_tenant.clone(),
             task_id,
             source: "admin".to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             message: trimmed.to_string(),
             persistent: req.persistent,
             now,
@@ -1266,7 +1291,7 @@ pub async fn admin_steer_task(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "task.steer".to_string(),
             target_tenant_id: Some(task_tenant.to_string()),
@@ -1356,7 +1381,7 @@ pub async fn admin_cancel_task(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "task.cancel".to_string(),
             target_tenant_id: Some(task_tenant.to_string()),
@@ -1517,7 +1542,7 @@ pub async fn admin_set_provider_circuit(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "provider.circuit.override".to_string(),
             target_tenant_id: None,
@@ -1691,7 +1716,7 @@ pub async fn admin_update_pricing(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(&headers, &principal),
             actor_ip: extract_actor_ip(&headers),
             action: "platform.pricing.update".to_string(),
             target_tenant_id: None,
@@ -1796,6 +1821,36 @@ pub async fn admin_system_vitals(
     let oracle_watchdog_status =
         classify_vps_vitals(cpu_usage_pct, memory_usage_pct, disk_usage_pct);
 
+    let maybe_signer = state.ops.receipt_signer.read().ok().and_then(|g| g.clone());
+    let (signer_status, signer_active_kid, signer_trust_tier) = match maybe_signer {
+        None => ("unconfigured".to_string(), None, None),
+        Some(signer) => match signer.active_key().await {
+            Ok(rec) => {
+                let status = match rec.signer_trust_tier {
+                    SignerTrustTier::LocalDev => "local_dev",
+                    SignerTrustTier::IsolatedProcess | SignerTrustTier::ExternalKms => {
+                        if rec.status == SigningKeyStatus::Active {
+                            "healthy"
+                        } else {
+                            "degraded"
+                        }
+                    }
+                };
+                (
+                    status.to_string(),
+                    Some(rec.kid),
+                    Some(rec.signer_trust_tier.as_str().to_string()),
+                )
+            }
+            Err(_) => ("degraded".to_string(), None, None),
+        },
+    };
+    let f1_f2 = state
+        .store
+        .get_admin_f1_f2_vitals_counts()
+        .await
+        .unwrap_or_default();
+
     Ok(Json(AdminSystemVitalsResponse {
         cpu_usage_pct,
         cpu_cores,
@@ -1812,6 +1867,12 @@ pub async fn admin_system_vitals(
         active_workers,
         orbitd_version: env!("CARGO_PKG_VERSION").to_string(),
         oracle_watchdog_status: oracle_watchdog_status.as_str().to_string(),
+        signer_status,
+        signer_active_kid,
+        signer_trust_tier,
+        quarantined_tasks_count: f1_f2.quarantined_tasks_count,
+        conflicted_tasks_count: f1_f2.conflicted_tasks_count,
+        scheduled_worker_cards_count: f1_f2.scheduled_worker_cards_count,
     }))
 }
 
@@ -2485,7 +2546,7 @@ async fn append_admin_audit(
         .store
         .append_admin_audit_entry(AppendAdminAuditParams {
             entry_id: Uuid::new_v4().to_string(),
-            actor: principal.subject.clone(),
+            actor: resolve_admin_actor(headers, principal),
             actor_ip: extract_actor_ip(headers),
             action: action.to_string(),
             target_tenant_id: target_tenant_id.map(ToString::to_string),
@@ -2850,4 +2911,193 @@ pub async fn public_status(State(state): State<AppState>) -> Json<PublicStatusRe
         providers_total,
         checked_at: fmt_ts(now),
     })
+}
+
+fn trust_tier_rank(raw: &str) -> u8 {
+    match raw {
+        "quarantined" => 4,
+        "scheduled" => 3,
+        "assisted" => 2,
+        "manual" => 1,
+        _ => 0,
+    }
+}
+
+fn admin_worker_card_to_dto(c: AdminWorkerCardSummary) -> AdminWorkerCardSummaryDto {
+    let highest_trust_tier = c
+        .trust_tiers
+        .values()
+        .max_by_key(|v| trust_tier_rank(v.as_str()))
+        .cloned()
+        .unwrap_or_else(|| TrustTier::Manual.as_str().to_string());
+    AdminWorkerCardSummaryDto {
+        card_id: c.card_id.to_string(),
+        tenant_id: c.tenant_id.to_string(),
+        slug: c.slug,
+        version_seq: c.version_seq,
+        card_digest: c.card_digest.as_str().to_string(),
+        model_pin: c.model_pin,
+        status: c.status,
+        schedule_eligible: c.schedule_eligible,
+        highest_trust_tier,
+        trust_tiers: c.trust_tiers,
+        created_at: fmt_ts(c.created_at),
+    }
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/break-glass` — audits start/end of a
+/// bounded (max 15 min) read-only break-glass impersonation session.
+pub async fn admin_break_glass(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(tenant_id_raw): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<AdminBreakGlassRequest>,
+) -> Result<Json<AdminBreakGlassResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let tenant_id =
+        TenantId::new(tenant_id_raw).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+
+    let action = req.action.trim().to_ascii_lowercase();
+    let (audit_action, ttl_minutes) = match action.as_str() {
+        "start" => {
+            let ttl = req.ttl_minutes.unwrap_or(15).clamp(1, 15);
+            ("break_glass_start", Some(ttl))
+        }
+        "end" => ("break_glass_end", None),
+        other => {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::InvalidInput {
+                    reason: format!("invalid break-glass action '{other}' (expected start|end)"),
+                }),
+                rid,
+            ));
+        }
+    };
+
+    state
+        .store
+        .get_tenant(&tenant_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::NotFound(format!("tenant {tenant_id}")), rid)
+        })?;
+
+    let now = state.ops.clock.now();
+    let expires_at = ttl_minutes.map(|m| fmt_ts(now + Duration::minutes(i64::from(m))));
+    let actor = resolve_admin_actor(&headers, &principal);
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        audit_action,
+        Some(tenant_id.as_str()),
+        Some("break_glass"),
+        &reason,
+        None,
+        Some(serde_json::json!({
+            "action": action,
+            "expires_at": expires_at,
+            "read_only": true,
+        })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(AdminBreakGlassResponse {
+        tenant_id: tenant_id.to_string(),
+        action,
+        actor,
+        expires_at,
+    }))
+}
+
+/// `GET /v1/admin/worker-cards` — cross-tenant Worker Card overview for super-admin triage.
+pub async fn admin_list_worker_cards(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Query(query): Query<AdminWorkerCardsQuery>,
+    headers: HeaderMap,
+) -> Result<Json<AdminWorkerCardsResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    if let Some(ref tier) = query.trust_tier {
+        TrustTier::parse(tier).map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    }
+    let rows = state
+        .store
+        .list_admin_worker_cards(&AdminWorkerCardsFilter {
+            tenant_id: query.tenant_id,
+            status: query.status,
+            trust_tier: query.trust_tier,
+            limit: query.limit.unwrap_or(100).clamp(1, 200),
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    Ok(Json(AdminWorkerCardsResponse {
+        worker_cards: rows.into_iter().map(admin_worker_card_to_dto).collect(),
+    }))
+}
+
+/// `POST /v1/admin/worker-cards/{card_id}/quarantine` — emergency cross-tenant
+/// force-quarantine of all trust tiers for a Worker Card digest with evidence reset.
+pub async fn admin_quarantine_worker_card(
+    State(state): State<AppState>,
+    Extension(principal): Extension<AuthPrincipal>,
+    Path(raw_card_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<AdminQuarantineWorkerCardResponse>, ApiError> {
+    let rid = req_id(&headers);
+    require_global_admin(&principal, rid)?;
+    let reason = extract_admin_reason(&headers, rid)?;
+    let uuid = Uuid::parse_str(raw_card_id.trim()).map_err(|e| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidInput {
+                reason: format!("invalid card_id UUID '{raw_card_id}': {e}"),
+            }),
+            rid,
+        )
+    })?;
+    let card_id = WorkerCardId::from_uuid(uuid);
+    let now = state.ops.clock.now();
+    let actor = resolve_admin_actor(&headers, &principal);
+
+    let (card, quarantined_risk_classes) = state
+        .store
+        .force_quarantine_worker_card(card_id, &actor, &reason, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::NotFound(format!("worker card {card_id}")), rid)
+        })?;
+
+    append_admin_audit(
+        &state,
+        &principal,
+        &headers,
+        "worker_card.force_quarantine",
+        Some(card.tenant_id.as_str()),
+        Some(&format!("worker_card:{card_id}")),
+        &reason,
+        None,
+        Some(serde_json::json!({
+            "card_id": card_id.to_string(),
+            "card_digest": card.card_digest.as_str(),
+            "quarantined_risk_classes": quarantined_risk_classes,
+            "evidence_window_reset_at": fmt_ts(now),
+        })),
+        now,
+    )
+    .await
+    .map_err(|e| ApiError::from_state(e, rid))?;
+
+    Ok(Json(AdminQuarantineWorkerCardResponse {
+        card: admin_worker_card_to_dto(card),
+        quarantined_risk_classes,
+    }))
 }

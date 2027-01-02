@@ -4069,6 +4069,30 @@ impl StateStore for PostgresStore {
         self.list_admin_live_tasks_impl(filter).await
     }
 
+    async fn get_admin_f1_f2_vitals_counts(
+        &self,
+    ) -> Result<crate::store::AdminF1F2VitalsCounts, StateError> {
+        self.get_admin_f1_f2_vitals_counts_impl().await
+    }
+
+    async fn list_admin_worker_cards(
+        &self,
+        filter: &crate::store::AdminWorkerCardsFilter,
+    ) -> Result<Vec<crate::store::AdminWorkerCardSummary>, StateError> {
+        self.list_admin_worker_cards_impl(filter).await
+    }
+
+    async fn force_quarantine_worker_card(
+        &self,
+        card_id: orbit_core::WorkerCardId,
+        actor: &str,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<(crate::store::AdminWorkerCardSummary, usize)>, StateError> {
+        self.force_quarantine_worker_card_impl(card_id, actor, reason, now)
+            .await
+    }
+
     async fn cancel_all_active_tasks_for_tenant(
         &self,
         tenant_id: &orbit_core::TenantId,
