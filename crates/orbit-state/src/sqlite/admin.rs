@@ -295,13 +295,26 @@ impl SqliteStore {
         let json_str = serde_json::to_string(settings)?;
         let updated_str = fmt_ts(settings.updated_at)?;
         sqlx::query(
-            "INSERT INTO platform_settings (singleton_id, settings_json, updated_at)
-             VALUES (1, ?1, ?2)
+            "INSERT INTO platform_settings (
+                singleton_id, settings_json, updated_at,
+                maintenance_mode, maintenance_message, status_override, promo_badge_text, site_updated_at
+             )
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(singleton_id) DO UPDATE SET
                  settings_json = excluded.settings_json,
-                 updated_at = excluded.updated_at",
+                 updated_at = excluded.updated_at,
+                 maintenance_mode = excluded.maintenance_mode,
+                 maintenance_message = excluded.maintenance_message,
+                 status_override = excluded.status_override,
+                 promo_badge_text = excluded.promo_badge_text,
+                 site_updated_at = excluded.site_updated_at",
         )
         .bind(&json_str)
+        .bind(&updated_str)
+        .bind(i64::from(settings.maintenance_mode))
+        .bind(&settings.maintenance_message)
+        .bind(&settings.status_override)
+        .bind(&settings.promo_badge_text)
         .bind(&updated_str)
         .execute(self.writer_pool())
         .await?;

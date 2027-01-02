@@ -281,13 +281,26 @@ impl PostgresStore {
         let updated_str = format_ts(settings.updated_at)?;
         let mut tx = self.begin_system_tx().await?;
         sqlx::query(
-            "INSERT INTO platform_settings (singleton_id, settings_json, updated_at)
-             VALUES (1, $1, $2)
+            "INSERT INTO platform_settings (
+                singleton_id, settings_json, updated_at,
+                maintenance_mode, maintenance_message, status_override, promo_badge_text, site_updated_at
+             )
+             VALUES (1, $1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT(singleton_id) DO UPDATE SET
                  settings_json = EXCLUDED.settings_json,
-                 updated_at = EXCLUDED.updated_at",
+                 updated_at = EXCLUDED.updated_at,
+                 maintenance_mode = EXCLUDED.maintenance_mode,
+                 maintenance_message = EXCLUDED.maintenance_message,
+                 status_override = EXCLUDED.status_override,
+                 promo_badge_text = EXCLUDED.promo_badge_text,
+                 site_updated_at = EXCLUDED.site_updated_at",
         )
         .bind(&json_str)
+        .bind(&updated_str)
+        .bind(settings.maintenance_mode)
+        .bind(&settings.maintenance_message)
+        .bind(&settings.status_override)
+        .bind(&settings.promo_badge_text)
         .bind(&updated_str)
         .execute(&mut *tx)
         .await?;

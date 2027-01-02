@@ -2021,6 +2021,149 @@ pub trait StateStore: Send + Sync {
         registry_id: &str,
         patch: &UpdateEnterpriseLicenseParams,
     ) -> Result<EnterpriseLicenseRecord, StateError>;
+
+    // -- God-Mode v2: Support Tickets, Errors, Rate-Limits, Overrides, IP Rules,
+    // -- Feature Flags, Targeted Notices, and Anomaly Radar
+    async fn create_support_ticket(
+        &self,
+        ticket: &orbit_core::SupportTicketRecord,
+    ) -> Result<orbit_core::SupportTicketRecord, StateError>;
+
+    async fn get_support_ticket(
+        &self,
+        ticket_id: &str,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError>;
+
+    async fn list_support_tickets(
+        &self,
+        filter: &SupportTicketFilter,
+    ) -> Result<(Vec<orbit_core::SupportTicketRecord>, u64), StateError>;
+
+    async fn update_support_ticket(
+        &self,
+        ticket_id: &str,
+        patch: &UpdateSupportTicketParams,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError>;
+
+    async fn record_error_occurrence(
+        &self,
+        params: &RecordErrorOccurrenceParams,
+    ) -> Result<orbit_core::ErrorGroupRecord, StateError>;
+
+    async fn list_error_groups(
+        &self,
+        filter: &ErrorGroupFilter,
+    ) -> Result<(Vec<orbit_core::ErrorGroupRecord>, u64), StateError>;
+
+    async fn get_error_group_with_samples(
+        &self,
+        fingerprint: &str,
+        sample_limit: usize,
+    ) -> Result<
+        Option<(
+            orbit_core::ErrorGroupRecord,
+            Vec<orbit_core::ErrorSampleRecord>,
+        )>,
+        StateError,
+    >;
+
+    async fn list_error_samples_for_tenant(
+        &self,
+        tenant_id: &str,
+        limit: usize,
+    ) -> Result<Vec<orbit_core::ErrorSampleRecord>, StateError>;
+
+    async fn update_error_group(
+        &self,
+        fingerprint: &str,
+        status: Option<&str>,
+        admin_notes: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ErrorGroupRecord>, StateError>;
+
+    async fn record_rate_limit_event(
+        &self,
+        event: &orbit_core::RateLimitEventRecord,
+    ) -> Result<(), StateError>;
+
+    async fn list_rate_limit_events(
+        &self,
+        filter: &RateLimitEventFilter,
+    ) -> Result<(Vec<orbit_core::RateLimitEventRecord>, u64), StateError>;
+
+    async fn get_tenant_rate_limit_override(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Option<orbit_core::TenantRateLimitOverrideRecord>, StateError>;
+
+    async fn list_active_tenant_rate_limit_overrides(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantRateLimitOverrideRecord>, StateError>;
+
+    async fn upsert_tenant_rate_limit_override(
+        &self,
+        record: &orbit_core::TenantRateLimitOverrideRecord,
+    ) -> Result<orbit_core::TenantRateLimitOverrideRecord, StateError>;
+
+    async fn list_ip_access_rules(&self)
+        -> Result<Vec<orbit_core::IpAccessRuleRecord>, StateError>;
+
+    async fn create_ip_access_rule(
+        &self,
+        rule: &orbit_core::IpAccessRuleRecord,
+    ) -> Result<orbit_core::IpAccessRuleRecord, StateError>;
+
+    async fn delete_ip_access_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<Option<orbit_core::IpAccessRuleRecord>, StateError>;
+
+    async fn list_tenant_feature_flags(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<orbit_core::TenantFeatureFlagRecord>, StateError>;
+
+    async fn upsert_tenant_feature_flag(
+        &self,
+        flag: &orbit_core::TenantFeatureFlagRecord,
+    ) -> Result<orbit_core::TenantFeatureFlagRecord, StateError>;
+
+    async fn create_tenant_notice(
+        &self,
+        notice: &orbit_core::TenantNoticeRecord,
+    ) -> Result<orbit_core::TenantNoticeRecord, StateError>;
+
+    async fn list_all_tenant_notices(
+        &self,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError>;
+
+    async fn update_tenant_notice_active(
+        &self,
+        notice_id: &str,
+        active: bool,
+    ) -> Result<Option<orbit_core::TenantNoticeRecord>, StateError>;
+
+    async fn list_effective_notices_for_tenant(
+        &self,
+        tenant_id: &str,
+        is_suspended: bool,
+        is_low_balance: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError>;
+
+    async fn dismiss_tenant_notice(
+        &self,
+        notice_id: &str,
+        tenant_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<bool, StateError>;
+
+    async fn get_admin_anomalies(
+        &self,
+        window_hours: u64,
+        now: OffsetDateTime,
+    ) -> Result<AdminAnomaliesSnapshot, StateError>;
 }
 
 /// Parameters to append an immutable hash-chained entry to `admin_audit_log`.
@@ -3804,4 +3947,74 @@ pub struct StoredWorkerCardSchedule {
     pub next_run_at: OffsetDateTime,
     pub created_by: String,
     pub created_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SupportTicketFilter {
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub severity: Option<String>,
+    pub tenant_id: Option<String>,
+    pub search: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateSupportTicketParams {
+    pub status: Option<String>,
+    pub severity: Option<String>,
+    pub admin_notes: Option<String>,
+    pub resolution_note: Option<String>,
+    pub resolved_by: Option<String>,
+    pub now: OffsetDateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordErrorOccurrenceParams {
+    pub sample_id: String,
+    pub fingerprint: String,
+    pub source: String,
+    pub error_code: String,
+    pub http_status: Option<i32>,
+    pub route: Option<String>,
+    pub title: String,
+    pub message: String,
+    pub redacted_stack: Option<String>,
+    pub tenant_id: Option<String>,
+    pub request_id: Option<String>,
+    pub task_id: Option<String>,
+    pub context_json: serde_json::Value,
+    pub occurred_at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ErrorGroupFilter {
+    pub status: Option<String>,
+    pub source: Option<String>,
+    pub tenant_id: Option<String>,
+    pub search: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RateLimitEventFilter {
+    pub tenant_id: Option<String>,
+    pub limit_kind: Option<String>,
+    pub client_ip: Option<String>,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AdminAnomaliesSnapshot {
+    pub top_spending_tenants: Vec<(String, i64)>,
+    pub top_erroring_tenants: Vec<(String, i64)>,
+    pub top_rate_limited_tenants: Vec<(String, i64)>,
+    pub stuck_tasks_count: u64,
+    pub conflicted_tasks_count: u64,
+    pub quarantined_tasks_count: u64,
+    pub open_regression_errors_count: u64,
+    pub open_support_tickets_count: u64,
 }

@@ -59,6 +59,7 @@ mod cloud;
 mod coord;
 mod gatekeeper;
 mod goals;
+mod godmode_v2;
 mod planning;
 mod receipts;
 mod recovery;
@@ -4272,6 +4273,204 @@ impl StateStore for PostgresStore {
     ) -> Result<orbit_core::EnterpriseLicenseRecord, StateError> {
         self.update_enterprise_license_record_impl(registry_id, patch)
             .await
+    }
+
+    async fn create_support_ticket(
+        &self,
+        ticket: &orbit_core::SupportTicketRecord,
+    ) -> Result<orbit_core::SupportTicketRecord, StateError> {
+        self.create_support_ticket_impl(ticket).await
+    }
+
+    async fn get_support_ticket(
+        &self,
+        ticket_id: &str,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError> {
+        self.get_support_ticket_impl(ticket_id).await
+    }
+
+    async fn list_support_tickets(
+        &self,
+        filter: &crate::store::SupportTicketFilter,
+    ) -> Result<(Vec<orbit_core::SupportTicketRecord>, u64), StateError> {
+        self.list_support_tickets_impl(filter).await
+    }
+
+    async fn update_support_ticket(
+        &self,
+        ticket_id: &str,
+        patch: &crate::store::UpdateSupportTicketParams,
+    ) -> Result<Option<orbit_core::SupportTicketRecord>, StateError> {
+        self.update_support_ticket_impl(ticket_id, patch).await
+    }
+
+    async fn record_error_occurrence(
+        &self,
+        params: &crate::store::RecordErrorOccurrenceParams,
+    ) -> Result<orbit_core::ErrorGroupRecord, StateError> {
+        self.record_error_occurrence_impl(params).await
+    }
+
+    async fn list_error_groups(
+        &self,
+        filter: &crate::store::ErrorGroupFilter,
+    ) -> Result<(Vec<orbit_core::ErrorGroupRecord>, u64), StateError> {
+        self.list_error_groups_impl(filter).await
+    }
+
+    async fn get_error_group_with_samples(
+        &self,
+        fingerprint: &str,
+        sample_limit: usize,
+    ) -> Result<
+        Option<(
+            orbit_core::ErrorGroupRecord,
+            Vec<orbit_core::ErrorSampleRecord>,
+        )>,
+        StateError,
+    > {
+        self.get_error_group_with_samples_impl(fingerprint, sample_limit)
+            .await
+    }
+
+    async fn list_error_samples_for_tenant(
+        &self,
+        tenant_id: &str,
+        limit: usize,
+    ) -> Result<Vec<orbit_core::ErrorSampleRecord>, StateError> {
+        self.list_error_samples_for_tenant_impl(tenant_id, limit)
+            .await
+    }
+
+    async fn update_error_group(
+        &self,
+        fingerprint: &str,
+        status: Option<&str>,
+        admin_notes: Option<&str>,
+        now: OffsetDateTime,
+    ) -> Result<Option<orbit_core::ErrorGroupRecord>, StateError> {
+        self.update_error_group_impl(fingerprint, status, admin_notes, now)
+            .await
+    }
+
+    async fn record_rate_limit_event(
+        &self,
+        event: &orbit_core::RateLimitEventRecord,
+    ) -> Result<(), StateError> {
+        self.record_rate_limit_event_impl(event).await
+    }
+
+    async fn list_rate_limit_events(
+        &self,
+        filter: &crate::store::RateLimitEventFilter,
+    ) -> Result<(Vec<orbit_core::RateLimitEventRecord>, u64), StateError> {
+        self.list_rate_limit_events_impl(filter).await
+    }
+
+    async fn get_tenant_rate_limit_override(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Option<orbit_core::TenantRateLimitOverrideRecord>, StateError> {
+        self.get_tenant_rate_limit_override_impl(tenant_id).await
+    }
+
+    async fn list_active_tenant_rate_limit_overrides(
+        &self,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantRateLimitOverrideRecord>, StateError> {
+        self.list_active_tenant_rate_limit_overrides_impl(now).await
+    }
+
+    async fn upsert_tenant_rate_limit_override(
+        &self,
+        record: &orbit_core::TenantRateLimitOverrideRecord,
+    ) -> Result<orbit_core::TenantRateLimitOverrideRecord, StateError> {
+        self.upsert_tenant_rate_limit_override_impl(record).await
+    }
+
+    async fn list_ip_access_rules(
+        &self,
+    ) -> Result<Vec<orbit_core::IpAccessRuleRecord>, StateError> {
+        self.list_ip_access_rules_impl().await
+    }
+
+    async fn create_ip_access_rule(
+        &self,
+        rule: &orbit_core::IpAccessRuleRecord,
+    ) -> Result<orbit_core::IpAccessRuleRecord, StateError> {
+        self.create_ip_access_rule_impl(rule).await
+    }
+
+    async fn delete_ip_access_rule(
+        &self,
+        rule_id: &str,
+    ) -> Result<Option<orbit_core::IpAccessRuleRecord>, StateError> {
+        self.delete_ip_access_rule_impl(rule_id).await
+    }
+
+    async fn list_tenant_feature_flags(
+        &self,
+        tenant_id: &str,
+    ) -> Result<Vec<orbit_core::TenantFeatureFlagRecord>, StateError> {
+        self.list_tenant_feature_flags_impl(tenant_id).await
+    }
+
+    async fn upsert_tenant_feature_flag(
+        &self,
+        flag: &orbit_core::TenantFeatureFlagRecord,
+    ) -> Result<orbit_core::TenantFeatureFlagRecord, StateError> {
+        self.upsert_tenant_feature_flag_impl(flag).await
+    }
+
+    async fn create_tenant_notice(
+        &self,
+        notice: &orbit_core::TenantNoticeRecord,
+    ) -> Result<orbit_core::TenantNoticeRecord, StateError> {
+        self.create_tenant_notice_impl(notice).await
+    }
+
+    async fn list_all_tenant_notices(
+        &self,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError> {
+        self.list_all_tenant_notices_impl().await
+    }
+
+    async fn update_tenant_notice_active(
+        &self,
+        notice_id: &str,
+        active: bool,
+    ) -> Result<Option<orbit_core::TenantNoticeRecord>, StateError> {
+        self.update_tenant_notice_active_impl(notice_id, active)
+            .await
+    }
+
+    async fn list_effective_notices_for_tenant(
+        &self,
+        tenant_id: &str,
+        is_suspended: bool,
+        is_low_balance: bool,
+        now: OffsetDateTime,
+    ) -> Result<Vec<orbit_core::TenantNoticeRecord>, StateError> {
+        self.list_effective_notices_for_tenant_impl(tenant_id, is_suspended, is_low_balance, now)
+            .await
+    }
+
+    async fn dismiss_tenant_notice(
+        &self,
+        notice_id: &str,
+        tenant_id: &str,
+        now: OffsetDateTime,
+    ) -> Result<bool, StateError> {
+        self.dismiss_tenant_notice_impl(notice_id, tenant_id, now)
+            .await
+    }
+
+    async fn get_admin_anomalies(
+        &self,
+        window_hours: u64,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::AdminAnomaliesSnapshot, StateError> {
+        self.get_admin_anomalies_impl(window_hours, now).await
     }
 }
 

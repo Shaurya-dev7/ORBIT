@@ -2,10 +2,22 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use orbit_core::{
+    ip_matches_rule, is_rule_active, IpAccessRuleRecord, TenantRateLimitOverrideRecord,
+};
+use time::OffsetDateTime;
+
 use crate::auth::AuthMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpRuleVerdict {
+    Allow,
+    Block,
+    None,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ApiRateLimitConfig {
@@ -45,11 +57,15 @@ struct TokenBucket {
     last_seen: Instant,
 }
 
-/// Thread-safe per-tenant/IP token-bucket rate limiter and per-IP 401 sliding-window guard.
+/// Thread-safe per-tenant/IP token-bucket rate limiter, per-IP 401 sliding-window guard,
+/// and cached live IP rules / per-tenant surge overrides.
 pub struct ApiRateLimiter {
     cfg: ApiRateLimitConfig,
     buckets: Mutex<HashMap<String, TokenBucket>>,
     auth_fails: Mutex<HashMap<String, VecDeque<Instant>>>,
+    ip_rules: RwLock<Vec<IpAccessRuleRecord>>,
+    tenant_overrides: RwLock<HashMap<String, TenantRateLimitOverrideRecord>>,
+    policy_synced_at: RwLock<Option<Instant>>,
     ops_counter: AtomicU64,
     pub rate_limited_total: AtomicU64,
 }
@@ -61,9 +77,198 @@ impl ApiRateLimiter {
             cfg,
             buckets: Mutex::new(HashMap::new()),
             auth_fails: Mutex::new(HashMap::new()),
+            ip_rules: RwLock::new(Vec::new()),
+            tenant_overrides: RwLock::new(HashMap::new()),
+            policy_synced_at: RwLock::new(None),
             ops_counter: AtomicU64::new(0),
             rate_limited_total: AtomicU64::new(0),
         }
+    }
+
+    /// Returns true if the cached IP rules / tenant overrides should be refreshed from durable state.
+    #[must_use]
+    pub fn policy_cache_stale(&self, now: Instant) -> bool {
+        let guard = self
+            .policy_synced_at
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
+    }
+
+    /// Replaces the in-memory IP rules and tenant overrides caches atomically.
+    pub fn replace_policies(
+        &self,
+        rules: Vec<IpAccessRuleRecord>,
+        overrides: Vec<TenantRateLimitOverrideRecord>,
+        now: Instant,
+    ) {
+        if let Ok(mut g) = self.ip_rules.write() {
+            *g = rules;
+        }
+        if let Ok(mut g) = self.tenant_overrides.write() {
+            *g = overrides
+                .into_iter()
+                .map(|o| (o.tenant_id.clone(), o))
+                .collect();
+        }
+        if let Ok(mut g) = self.policy_synced_at.write() {
+            *g = Some(now);
+        }
+    }
+
+    /// Evaluates active IP allow/block rules against `client_ip` (`allow` wins over `block`).
+    #[must_use]
+    pub fn check_ip_rule(&self, client_ip: &str, now_utc: OffsetDateTime) -> IpRuleVerdict {
+        let Ok(rules) = self.ip_rules.read() else {
+            return IpRuleVerdict::None;
+        };
+        let mut blocked = false;
+        for r in rules.iter() {
+            if !is_rule_active(r.expires_at, now_utc) {
+                continue;
+            }
+            if ip_matches_rule(client_ip, &r.ip_or_cidr) {
+                if r.action == "allow" {
+                    return IpRuleVerdict::Allow;
+                }
+                if r.action == "block" {
+                    blocked = true;
+                }
+            }
+        }
+        if blocked {
+            IpRuleVerdict::Block
+        } else {
+            IpRuleVerdict::None
+        }
+    }
+
+    /// Returns the active non-expired override for `tenant_id`, if any.
+    #[must_use]
+    pub fn active_override(
+        &self,
+        tenant_id: &str,
+        now_utc: OffsetDateTime,
+    ) -> Option<TenantRateLimitOverrideRecord> {
+        let g = self.tenant_overrides.read().ok()?;
+        let ov = g.get(tenant_id)?;
+        if is_rule_active(ov.expires_at, now_utc) {
+            Some(ov.clone())
+        } else {
+            None
+        }
+    }
+
+    /// Immediately clears active token buckets and/or 401 failure windows for a tenant or IP.
+    pub fn reset_bucket(&self, tenant_id: Option<&str>, client_ip: Option<&str>) -> (u64, u64) {
+        let mut cleared_buckets = 0u64;
+        let mut cleared_auth_fails = 0u64;
+        if let Ok(mut b) = self.buckets.lock() {
+            if let Some(tid) = tenant_id.filter(|s| !s.is_empty()) {
+                if b.remove(tid).is_some() {
+                    cleared_buckets += 1;
+                }
+            }
+            if let Some(ip) = client_ip.filter(|s| !s.is_empty()) {
+                if b.remove(ip).is_some() {
+                    cleared_buckets += 1;
+                }
+            }
+            if tenant_id.is_none() && client_ip.is_none() {
+                cleared_buckets = b.len() as u64;
+                b.clear();
+            }
+        }
+        if let Ok(mut af) = self.auth_fails.lock() {
+            if let Some(ip) = client_ip.filter(|s| !s.is_empty()) {
+                if af.remove(ip).is_some() {
+                    cleared_auth_fails += 1;
+                }
+            } else if tenant_id.is_none() {
+                cleared_auth_fails = af.len() as u64;
+                af.clear();
+            }
+        }
+        (cleared_buckets, cleared_auth_fails)
+    }
+
+    /// Checks per-tenant / per-IP token bucket respecting active per-tenant overrides.
+    /// Returns `Ok(())` or `Err((retry_after_secs, observed_rpm_approx, limit_rpm))`.
+    pub fn check_request_with_override(
+        &self,
+        key: &str,
+        tenant_id: Option<&str>,
+        now: Instant,
+        now_utc: OffsetDateTime,
+    ) -> Result<(), (u64, i64, i64)> {
+        let ov = tenant_id.and_then(|tid| self.active_override(tid, now_utc));
+        if ov.as_ref().is_some_and(|o| o.bypass_rate_limit) {
+            return Ok(());
+        }
+        let (rate_per_sec, burst, limit_rpm) = if let Some(ref o) = ov {
+            if let Some(rpm) = o.rpm_limit.filter(|&v| v > 0) {
+                let r = (rpm as f64 / 60.0).max(1.0 / 60.0);
+                let b = o.burst_limit.filter(|&v| v > 0).unwrap_or(rpm.max(1)) as f64;
+                (r, b, rpm)
+            } else {
+                let rps = self.cfg.requests_per_sec;
+                if rps == 0 {
+                    return Ok(());
+                }
+                (
+                    f64::from(rps),
+                    f64::from(self.cfg.burst.max(rps).max(1)),
+                    i64::from(rps) * 60,
+                )
+            }
+        } else {
+            let rps = self.cfg.requests_per_sec;
+            if rps == 0 {
+                return Ok(());
+            }
+            (
+                f64::from(rps),
+                f64::from(self.cfg.burst.max(rps).max(1)),
+                i64::from(rps) * 60,
+            )
+        };
+
+        let mut guard = self
+            .buckets
+            .lock()
+            .expect("rate_limit buckets lock poisoned");
+        let bucket = guard.entry(key.to_string()).or_insert_with(|| TokenBucket {
+            tokens: burst,
+            last_refill: now,
+            last_seen: now,
+        });
+
+        let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
+        bucket.tokens = (bucket.tokens + elapsed * rate_per_sec).min(burst);
+        bucket.last_refill = now;
+        bucket.last_seen = now;
+
+        let res = if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            Ok(())
+        } else {
+            let deficit = 1.0 - bucket.tokens;
+            let wait_secs = (deficit / rate_per_sec).ceil().max(1.0) as u64;
+            self.rate_limited_total.fetch_add(1, Ordering::Relaxed);
+            Err((wait_secs, limit_rpm + 1, limit_rpm))
+        };
+
+        if self
+            .ops_counter
+            .fetch_add(1, Ordering::Relaxed)
+            .is_multiple_of(128)
+            && guard.len() > 64
+        {
+            let stale = Duration::from_secs(300);
+            guard.retain(|_, b| now.duration_since(b.last_seen) < stale);
+        }
+
+        res
     }
 
     #[must_use]
@@ -294,6 +499,8 @@ pub struct OpsRuntimeState {
     /// Dedicated HMAC secret for Gatekeeper one-shot release tokens (`ORBIT_GATEKEEPER_SECRET`).
     /// Never shares `worker_secret` and never uses a static hardcoded literal.
     pub gatekeeper_secret: Option<String>,
+    /// Bounded backpressure guard for fire-and-forget error / rate-limit telemetry writes.
+    pub telemetry_permits: Arc<tokio::sync::Semaphore>,
 }
 
 fn gatekeeper_secret_from_env(auth_mode: AuthMode) -> Option<String> {
@@ -368,6 +575,7 @@ impl OpsRuntimeState {
             sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
             receipt_signer: std::sync::RwLock::new(None),
             gatekeeper_secret: gatekeeper_secret_from_env(auth_mode),
+            telemetry_permits: Arc::new(tokio::sync::Semaphore::new(32)),
         }
     }
 
@@ -437,6 +645,7 @@ impl OpsRuntimeState {
             sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
             receipt_signer: std::sync::RwLock::new(None),
             gatekeeper_secret: gatekeeper_secret_from_env(AuthMode::Local),
+            telemetry_permits: Arc::new(tokio::sync::Semaphore::new(32)),
         }
     }
 

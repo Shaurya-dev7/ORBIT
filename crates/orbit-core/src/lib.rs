@@ -23,6 +23,7 @@ pub mod error;
 pub mod event;
 pub mod gatekeeper;
 pub mod goal;
+pub mod godmode_v2;
 pub mod handoff;
 pub mod hybrid_search;
 pub mod ids;
@@ -151,6 +152,16 @@ pub use gatekeeper::{
 pub use goal::{
     evaluate_goal_complexity, AgentRoleCard, GoalExecutionMode, GoalRecord, GoalRoutingDecision,
     GoalStatus,
+};
+pub use godmode_v2::{
+    compute_error_fingerprint, ip_matches_rule, is_rule_active, normalize_error_title,
+    normalize_route_pattern, redact_telemetry_json, redact_telemetry_text, validate_flag_key,
+    validate_ip_or_cidr, validate_notice_fields, validate_support_ticket_fields, ErrorGroupRecord,
+    ErrorSampleRecord, IpAccessRuleRecord, RateLimitEventRecord, SupportTicketRecord,
+    TenantFeatureFlagRecord, TenantNoticeRecord, TenantRateLimitOverrideRecord,
+    MAX_BULK_CANCEL_TASKS, MAX_ERROR_MESSAGE_BYTES, MAX_ERROR_SAMPLES_PER_GROUP,
+    MAX_ERROR_STACK_BYTES, MAX_NOTICE_MESSAGE_CHARS, MAX_NOTICE_TITLE_CHARS,
+    MAX_TICKET_DESCRIPTION_CHARS, MAX_TICKET_SUBJECT_CHARS,
 };
 pub use handoff::{
     build_gateway_handoff_message, inject_handoff_preserving_prefix, parse_context_from_header,

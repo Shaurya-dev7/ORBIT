@@ -5052,3 +5052,496 @@ pub struct TriggerCardScheduleResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
 }
+
+// ---------------------------------------------------------------------------
+// God-Mode v2 DTOs (Support Tickets, Error Explorer, Rate-Limit Radar,
+// Surge Overrides, IP Rules, Anomalies, Diagnostic Bundle, Feature Flags,
+// Targeted Notices, Bulk Task Cancel)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportTicketDto {
+    pub ticket_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    pub user_email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
+    pub source: String,
+    pub category: String,
+    pub severity: String,
+    pub status: String,
+    pub subject: String,
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub metadata_json: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateSupportTicketRequest {
+    #[serde(default)]
+    pub user_email: Option<String>,
+    #[serde(default)]
+    pub user_name: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    pub subject: String,
+    pub description: String,
+    #[serde(default)]
+    pub page_url: Option<String>,
+    #[serde(default)]
+    pub app_version: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    pub website: Option<String>, // honeypot field for public submissions
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminSupportTicketsQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupportTicketsListResponse {
+    pub tickets: Vec<SupportTicketDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminUpdateSupportTicketRequest {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub admin_notes: Option<String>,
+    #[serde(default)]
+    pub resolution_note: Option<String>,
+    #[serde(default)]
+    pub goodwill_credit_nano_usd: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminUpdateSupportTicketResponse {
+    pub ticket: SupportTicketDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goodwill_credited_nano_usd: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PublicClientErrorRequest {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub http_status: Option<i32>,
+    #[serde(default)]
+    pub route: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub stack: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub context: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicClientErrorResponse {
+    pub accepted: bool,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorGroupDto {
+    pub fingerprint: String,
+    pub source: String,
+    pub error_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub occurrence_count: i64,
+    pub affected_tenants_count: i64,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_notes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorSampleDto {
+    pub sample_id: String,
+    pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redacted_stack: Option<String>,
+    #[serde(default)]
+    pub context_json: serde_json::Value,
+    pub occurred_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminErrorsQuery {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub search: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminErrorsListResponse {
+    pub groups: Vec<ErrorGroupDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminErrorDetailResponse {
+    pub group: ErrorGroupDto,
+    pub samples: Vec<ErrorSampleDto>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminUpdateErrorGroupRequest {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub admin_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RateLimitEventDto {
+    pub event_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tenant_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    pub limit_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_value: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_value: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_secs: Option<i64>,
+    pub http_status: i32,
+    pub occurred_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminRateLimitEventsQuery {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub limit_kind: Option<String>,
+    #[serde(default)]
+    pub client_ip: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRateLimitEventsResponse {
+    pub events: Vec<RateLimitEventDto>,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminRateLimitResetRequest {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub client_ip: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminRateLimitResetResponse {
+    pub cleared_buckets: u64,
+    pub cleared_auth_fail_windows: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantRateLimitOverrideDto {
+    pub tenant_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm_limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_limit: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_tasks_override: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_spend_cap_override_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub bypass_rate_limit: bool,
+    pub reason: String,
+    pub updated_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    pub updated_at: String,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpsertTenantRateLimitOverrideRequest {
+    #[serde(default)]
+    pub rpm_limit: Option<i64>,
+    #[serde(default)]
+    pub burst_limit: Option<i64>,
+    #[serde(default)]
+    pub max_concurrent_tasks_override: Option<i64>,
+    #[serde(default)]
+    pub daily_spend_cap_override_nano_usd: Option<i64>,
+    #[serde(default)]
+    pub bypass_rate_limit: bool,
+    #[serde(default)]
+    pub ttl_minutes: Option<u64>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpAccessRuleDto {
+    pub rule_id: String,
+    pub ip_or_cidr: String,
+    pub action: String,
+    pub reason: String,
+    pub created_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListIpAccessRulesResponse {
+    pub rules: Vec<IpAccessRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateIpAccessRuleRequest {
+    pub ip_or_cidr: String,
+    pub action: String,
+    #[serde(default)]
+    pub ttl_minutes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteIpAccessRuleResponse {
+    pub rule_id: String,
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminAnomaliesQuery {
+    #[serde(default)]
+    pub window_hours: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnomalyTenantMetricDto {
+    pub tenant_id: String,
+    pub value: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminAnomaliesResponse {
+    pub window_hours: u64,
+    pub top_spending_tenants: Vec<AnomalyTenantMetricDto>,
+    pub top_erroring_tenants: Vec<AnomalyTenantMetricDto>,
+    pub top_rate_limited_tenants: Vec<AnomalyTenantMetricDto>,
+    pub stuck_tasks_count: u64,
+    pub conflicted_tasks_count: u64,
+    pub quarantined_tasks_count: u64,
+    pub open_regression_errors_count: u64,
+    pub open_support_tickets_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminDiagnosticBundleResponse {
+    pub tenant_id: String,
+    pub generated_at: String,
+    pub profile: serde_json::Value,
+    pub quotas: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_override: Option<TenantRateLimitOverrideDto>,
+    pub feature_flags: Vec<TenantFeatureFlagDto>,
+    pub recent_errors: Vec<ErrorSampleDto>,
+    pub recent_rate_limits: Vec<RateLimitEventDto>,
+    pub recent_failed_or_paused_tasks: Vec<AdminLiveTaskDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantFeatureFlagDto {
+    pub tenant_id: String,
+    pub flag_key: String,
+    pub enabled: bool,
+    pub reason: String,
+    pub updated_by: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListTenantFeatureFlagsResponse {
+    pub tenant_id: String,
+    pub flags: Vec<TenantFeatureFlagDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertTenantFeatureFlagRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TenantNoticeDto {
+    pub notice_id: String,
+    pub target_scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tenant_id: Option<String>,
+    pub level: String,
+    pub title: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cta_url: Option<String>,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListTenantNoticesResponse {
+    pub notices: Vec<TenantNoticeDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateTenantNoticeRequest {
+    pub target_scope: String,
+    #[serde(default)]
+    pub target_tenant_id: Option<String>,
+    #[serde(default = "default_notice_level")]
+    pub level: String,
+    pub title: String,
+    pub message: String,
+    #[serde(default)]
+    pub cta_label: Option<String>,
+    #[serde(default)]
+    pub cta_url: Option<String>,
+    #[serde(default)]
+    pub ttl_minutes: Option<u64>,
+}
+
+fn default_notice_level() -> String {
+    "info".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateTenantNoticeRequest {
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DismissTenantNoticeResponse {
+    pub notice_id: String,
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdminBulkCancelTasksRequest {
+    pub task_ids: Vec<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminBulkCancelTasksResponse {
+    pub cancelled: Vec<String>,
+    pub skipped: Vec<String>,
+    pub not_found: Vec<String>,
+}

@@ -744,7 +744,9 @@ async function handleCloudRequestInner(
   if (
     (path === "/api/public/site-config" ||
       path === "/api/public/status" ||
-      path === "/api/public/enterprise-leads") &&
+      path === "/api/public/enterprise-leads" ||
+      path === "/api/public/support-tickets" ||
+      path === "/api/public/client-errors") &&
     req.method === "OPTIONS"
   ) {
     return new Response(null, {
@@ -830,6 +832,52 @@ async function handleCloudRequestInner(
         // Non-blocking
       }
     }
+    return new Response(JSON.stringify(respBody), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        { "content-type": "application/json; charset=utf-8" },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/support-tickets" && req.method === "POST") {
+    const ticketLimit = checkRateLimit(`public-ticket:${getClientIp(req)}`, 8, 60_000);
+    if (!ticketLimit.allowed) {
+      return rateLimitedResponse(ticketLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 32_768);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitAdminFetch(
+      env,
+      "/v1/public/support-tickets",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    const respBody = await r.json().catch(() => ({}));
+    return new Response(JSON.stringify(respBody), {
+      status: r.status,
+      headers: withPublicCorsHeaders(
+        { "content-type": "application/json; charset=utf-8" },
+        req,
+        env,
+      ),
+    });
+  }
+  if (path === "/api/public/client-errors" && req.method === "POST") {
+    const errLimit = checkRateLimit(`public-client-err:${getClientIp(req)}`, 20, 60_000);
+    if (!errLimit.allowed) {
+      return rateLimitedResponse(errLimit.retryAfterSecs);
+    }
+    const bodyOrErr = await readBodyWithLimit(req, 16_384);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitAdminFetch(
+      env,
+      "/v1/public/client-errors",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    const respBody = await r.json().catch(() => ({}));
     return new Response(JSON.stringify(respBody), {
       status: r.status,
       headers: withPublicCorsHeaders(
@@ -1739,6 +1787,47 @@ async function handleCloudRequestInner(
       fetchFn,
     );
     return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/support-tickets" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/support-tickets", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({ tickets: [], total: 0, has_more: false })), r.status);
+  }
+
+  if (path === "/api/cloud/support-tickets" && req.method === "POST") {
+    const bodyOrErr = await readBodyWithLimit(req, 32_768);
+    if (bodyOrErr instanceof Response) return bodyOrErr;
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      "/v1/tenant/support-tickets",
+      { method: "POST", body: bodyOrErr },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/notices" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/notices", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({ notices: [] })), r.status);
+  }
+
+  const noticeDismissMatch = path.match(/^\/api\/cloud\/notices\/([^/]+)\/dismiss$/);
+  if (noticeDismissMatch && req.method === "POST") {
+    const noticeId = decodeURIComponent(noticeDismissMatch[1]);
+    const r = await orbitTenantFetch(
+      env,
+      user,
+      `/v1/tenant/notices/${encodeURIComponent(noticeId)}/dismiss`,
+      { method: "POST" },
+      fetchFn,
+    );
+    return jsonResponse(await r.json().catch(() => ({})), r.status);
+  }
+
+  if (path === "/api/cloud/feature-flags" && req.method === "GET") {
+    const r = await orbitTenantFetch(env, user, "/v1/tenant/feature-flags", { method: "GET" }, fetchFn);
+    return jsonResponse(await r.json().catch(() => ({ flags: [] })), r.status);
   }
 
   if (path === "/api/cloud/team/invites/accept" && req.method === "POST") {

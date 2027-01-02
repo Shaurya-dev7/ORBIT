@@ -1030,4 +1030,175 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     expect(deployJson.results).toHaveLength(2);
     expect(deployJson.results.every((r) => r.ok)).toBe(true);
   });
+
+  it("20. allowlists all God-Mode v2 routes and blocks mutations during break-glass readonly", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/support-tickets?status=open&limit=25&offset=0", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/support-tickets/tkt_1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Resolved ticket with goodwill credit",
+        },
+        body: JSON.stringify({ status: "resolved", goodwill_credit_nano_usd: 5_000_000_000 }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/errors?status=regression", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/errors/abc123", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/errors/abc123", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Mark error resolved after hotfix",
+        },
+        body: JSON.stringify({ status: "resolved" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/rate-limits/events?limit=25&offset=0", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/rate-limits/reset", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Clear burst throttle for pilot demo",
+        },
+        body: JSON.stringify({ tenant_id: "t1" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/rate-limit-override", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/rate-limit-override", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "2-hour surge boost",
+        },
+        body: JSON.stringify({ rpm_limit: 600, ttl_minutes: 120 }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/ip-rules", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/ip-rules", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Block abusive scanner IP",
+        },
+        body: JSON.stringify({ ip_or_cidr: "203.0.113.5", action: "block" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/ip-rules/ipr_1", {
+        method: "DELETE",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Remove expired block rule",
+        },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/anomalies?window_hours=24", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/diagnostic-bundle", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/feature-flags", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/feature-flags/beta_rag", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Enable beta RAG for pilot",
+        },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/notices", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      new Request("https://admin.orbit.dev/api/admin/notices", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Send maintenance notice",
+        },
+        body: JSON.stringify({ target_scope: "all", level: "info", title: "Hi", message: "Msg" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/notices/ntc_1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Deactivate notice",
+        },
+        body: JSON.stringify({ active: false }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/fleet/tasks/bulk-cancel", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Cancel runaway batch",
+        },
+        body: JSON.stringify({ task_ids: ["00000000-0000-0000-0000-000000000001"] }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(200);
+    }
+
+    // Break-glass readonly blocks mutations across ip-rules, bulk-cancel, feature-flags, tickets
+    for (const req of [
+      new Request("https://admin.orbit.dev/api/admin/ip-rules", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ ip_or_cidr: "198.51.100.1", action: "block" }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/fleet/tasks/bulk-cancel", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ task_ids: ["t1"] }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/feature-flags/beta_x", {
+        method: "PUT",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ enabled: true }),
+      }),
+      new Request("https://admin.orbit.dev/api/admin/support-tickets/tkt_1", {
+        method: "PATCH",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Should fail in readonly",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ status: "resolved" }),
+      }),
+    ]) {
+      const res = await handleAdminRequest(req, baseEnv(), mockFetch);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { error: string }).error).toBe(
+        "BREAK_GLASS_READONLY_ACTIVE",
+      );
+    }
+  });
 });
