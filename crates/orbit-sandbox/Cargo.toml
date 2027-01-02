@@ -12,7 +12,7 @@ thiserror = { workspace = true }
 time = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
-wasmtime = "48"
+wasmtime = "52"
 
 [dev-dependencies]
 wat = "1"
