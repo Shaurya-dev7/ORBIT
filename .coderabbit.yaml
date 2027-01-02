@@ -54,6 +54,24 @@ reviews:
     - path: "crates/orbit-state/migrations_pg/003{5,6,7}_*.sql"
       instructions: |
         - Verify every table has ENABLE + FORCE ROW LEVEL SECURITY with fail-closed orbit_tenant_isolation (USING + WITH CHECK) and zero bare &self.pool calls.
+    - path: "crates/orbit-core/src/{worker_card,gatekeeper,autonomy}.rs"
+      instructions: |
+        - Pure domain: zero I/O, zero system clock, RFC-8785 digest immutability, zero trust laundering on card mutation.
+        - Router-stripped cross-family model extraction (openrouter/azure/bedrock/vertex/etc.), NaN-safe Wilson 95% LCB & Page-CUSUM, permanent IrreversibleWide < Scheduled hard cap.
+    - path: "crates/orbit-api/src/handlers/{worker_cards,gatekeeper,autonomy}.rs"
+      instructions: |
+        - Fail closed on DB errors (never swallow with unwrap_or_default), never share worker_secret or static literals for ORBIT_GATEKEEPER_SECRET.
+        - Block orb_wt_ worker tokens on verifier attestations, promotions, and decisions; enforce strict_reject_revoked = true in Gatekeeper.
+        - Reject duplicate YAML keys and anchors/aliases; never reflect raw Host header in A2A URLs; enforce audit_probe human approval and real task dispatch.
+    - path: "crates/orbit-gateway/src/tool_gateway.rs"
+      instructions: |
+        - Verify Gatekeeper release-token lookup fails closed on state-store errors (no unwrap_or_default).
+    - path: "crates/orbit-state/migrations_pg/003{8,9}_*.sql"
+      instructions: |
+        - Verify ENABLE + FORCE ROW LEVEL SECURITY with fail-closed orbit_tenant_isolation (USING + WITH CHECK) and zero bare &self.pool calls.
+    - path: "crates/orbit-state/migrations_pg/0040_*.sql"
+      instructions: |
+        - Verify ENABLE + FORCE ROW LEVEL SECURITY with fail-closed orbit_tenant_isolation (USING + WITH CHECK), ADD COLUMN IF NOT EXISTS safety, and zero bare &self.pool calls.
     - path: "cloud/worker/**"
       instructions: |
         - Verify /api/v1/* and /api/mcp accept orb_... API keys without passing them to Neon Auth JWT verification, and block /api/v1/admin/*.

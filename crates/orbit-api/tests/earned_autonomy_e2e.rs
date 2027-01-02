@@ -501,8 +501,40 @@ async fn test_4_policy_guarded_schedule_and_audit_probe() {
         .await;
         assert_eq!(st_tr, StatusCode::OK, "trigger failed: {tr}");
         assert_eq!(tr["dispatched"], true);
+        let tid_str = tr["task_id"]
+            .as_str()
+            .expect("HIGH-5: schedule must return real task_id");
+        let tid = TaskId::from_uuid(Uuid::parse_str(tid_str).unwrap());
+        assert!(
+            h.store.get_task(tid).await.unwrap().is_some(),
+            "HIGH-5: dispatched task {tid} must exist in store"
+        );
         if tr["audit_probe"] == true {
             probes += 1;
+            // HIGH-5: audit_probe task MUST fail Gatekeeper without explicit human approval
+            let (st_ap, err_ap) = send(
+                &h.app,
+                "POST",
+                "/v1/gatekeeper/evaluate",
+                &[("authorization", &auth)],
+                Some(json!({
+                    "task_id": tid_str,
+                    "attempt_epoch": 0,
+                    "worker_card_id": card_id,
+                    "tool_id": "noop",
+                    "action_class": "read",
+                    "target_digest": "c".repeat(64),
+                    "action_risk_class": "reversible_narrow",
+                    "approve_as_human": false
+                })),
+            )
+            .await;
+            assert_eq!(
+                st_ap,
+                StatusCode::FORBIDDEN,
+                "audit probe must require human approval"
+            );
+            assert_eq!(err_ap["code"], "GATEKEEPER_APPROVAL_REQUIRED");
         }
     }
     assert!(probes >= 1, "expected >=1 audit probe in 40 runs");

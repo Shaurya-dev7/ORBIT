@@ -223,3 +223,41 @@ fn release_token_binds_every_scope_field_in_constant_time() {
         &digest('d')
     ));
 }
+
+#[test]
+fn router_prefixed_same_family_models_are_rejected() {
+    use orbit_core::{extract_model_family, validate_verifier_separation};
+
+    assert_eq!(extract_model_family("openrouter/openai/gpt-4o"), "openai");
+    assert_eq!(extract_model_family("azure/gpt-4o"), "openai");
+    assert_eq!(
+        extract_model_family("bedrock/anthropic.claude-3-5-sonnet"),
+        "anthropic"
+    );
+    assert_eq!(extract_model_family("vertex/gemini-2.5-pro"), "google");
+    assert_eq!(
+        extract_model_family("fireworks/accounts/meta-llama/llama-3"),
+        "meta"
+    );
+    assert_eq!(extract_model_family("together/qwen/qwen2.5-72b"), "qwen");
+
+    // Same family via router prefix MUST fail closed
+    assert!(
+        validate_verifier_separation("openai/gpt-5", "openrouter/openai/gpt-4o", false).is_err()
+    );
+    assert!(validate_verifier_separation("openai/gpt-5", "azure/gpt-4o", false).is_err());
+    assert!(validate_verifier_separation(
+        "anthropic/claude-3.5-sonnet",
+        "bedrock/anthropic.claude-3",
+        false
+    )
+    .is_err());
+    assert!(
+        validate_verifier_separation("google/gemini-2.5-pro", "vertex/gemini-2.5", false).is_err()
+    );
+
+    // Genuine cross-family through routers MUST pass
+    assert!(
+        validate_verifier_separation("openai/gpt-5", "bedrock/anthropic.claude-3", false).is_ok()
+    );
+}

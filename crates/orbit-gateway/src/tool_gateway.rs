@@ -600,11 +600,8 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
 
         // 6b. Feature 2 Phase F2.2: One-shot Gatekeeper release token enforcement for
         // card-bound tasks invoking IrreversibleNarrow / IrreversibleWide tools.
-        let task_events = self
-            .store
-            .list_events_for_task(input.task_id)
-            .await
-            .unwrap_or_default();
+        // Fail closed on any state-store error (never swallow DB errors with unwrap_or_default).
+        let task_events = self.store.list_events_for_task(input.task_id).await?;
         if let Some(ev) = task_events
             .iter()
             .rev()

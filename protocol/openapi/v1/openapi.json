@@ -9160,6 +9160,9 @@
         "responses": {
           "200": {
             "description": "Worker Cards listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9209,6 +9212,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9252,6 +9258,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9277,6 +9286,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9312,6 +9324,12 @@
           },
           "403": {
             "description": "Forbidden"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
           }
         }
       },
@@ -9332,6 +9350,12 @@
         "responses": {
           "200": {
             "description": "Attestations listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
           }
         }
       }
@@ -9356,6 +9380,9 @@
           },
           "403": {
             "description": "Denied"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9388,6 +9415,9 @@
         "responses": {
           "200": {
             "description": "Tokens listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9429,6 +9459,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9467,6 +9500,12 @@
           },
           "409": {
             "description": "Baseline insufficient"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
           }
         }
       }
@@ -9498,6 +9537,9 @@
         "responses": {
           "200": {
             "description": "Promotions listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9533,6 +9575,12 @@
           },
           "403": {
             "description": "Forbidden"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
           }
         }
       }
@@ -9568,6 +9616,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9593,6 +9644,9 @@
           },
           "404": {
             "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9617,6 +9671,9 @@
           },
           "403": {
             "description": "Forbidden"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       },
@@ -9626,6 +9683,9 @@
         "responses": {
           "200": {
             "description": "Schedules listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
           }
         }
       }
@@ -9654,6 +9714,12 @@
           },
           "409": {
             "description": "Card digest drifted"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
           }
         }
       }

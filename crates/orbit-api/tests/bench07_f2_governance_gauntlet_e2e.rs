@@ -688,6 +688,11 @@ async fn bench07_f2_governance_gauntlet_all_four_scenarios() {
         assert_eq!(st_tr, StatusCode::OK, "trigger failed: {tr_body}");
         if tr_body["dispatched"] == true {
             dispatched_count += 1;
+            let tid_str = tr_body["task_id"]
+                .as_str()
+                .expect("BENCH-07 HIGH-5: schedule trigger must return real task_id");
+            let tid = TaskId::from_uuid(Uuid::parse_str(tid_str).unwrap());
+            assert!(h.store.get_task(tid).await.unwrap().is_some());
         }
         if tr_body["audit_probe"] == true {
             audit_probe_count += 1;

@@ -568,7 +568,7 @@ async fn test_4_irreversible_wide_requires_non_worker_human_approval() {
         create_card_and_task(&h, tool_name, "irreversible_wide").await;
     let auth = format!("Bearer {}", h.key_op);
 
-    let (_, _) = send(
+    let (st_att, att_body) = send(
         &h.app,
         "POST",
         &format!("/v1/tasks/{task_id}/verifier-attestations"),
@@ -577,10 +577,18 @@ async fn test_4_irreversible_wide_requires_non_worker_human_approval() {
             "attempt_epoch": 0,
             "receipt_id": receipt_id,
             "verifier_model_family": "deterministic_only",
-            "verdict": "pass"
+            "verdict": "pass",
+            "deterministic_checks": [
+                { "check_id": "unit", "kind": "deterministic_test", "passed": true, "summary": "all green" }
+            ]
         })),
     )
     .await;
+    assert_eq!(
+        st_att,
+        StatusCode::CREATED,
+        "det attestation failed: {att_body}"
+    );
 
     // Without human approval -> denied even with valid receipt + passing verifier
     let (st_d, resp_d) = send(
@@ -631,4 +639,195 @@ async fn test_4_irreversible_wide_requires_non_worker_human_approval() {
     .await;
     assert_eq!(st_sp, StatusCode::FORBIDDEN);
     assert_eq!(resp_sp["code"], "WORKER_SELF_ATTESTATION_FORBIDDEN");
+}
+
+#[tokio::test]
+async fn test_5_audit_hardening_deterministic_only_cross_task_receipt_and_revoked_key() {
+    let h = setup().await;
+    let auth = format!("Bearer {}", h.key_op);
+    let tool_name = "check_tainted_input";
+    let (card_id, _card_digest, task_id, receipt_id) =
+        create_card_and_task(&h, tool_name, "irreversible_narrow").await;
+
+    // HIGH-2: router-prefixed same-family verifier MUST fail closed
+    let (st_rf, err_rf) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/tasks/{task_id}/verifier-attestations"),
+        &[("authorization", &auth)],
+        Some(json!({
+            "attempt_epoch": 0,
+            "receipt_id": receipt_id,
+            "verifier_model_family": "bedrock/anthropic.claude-3",
+            "verdict": "pass"
+        })),
+    )
+    .await;
+    assert_eq!(st_rf, StatusCode::FORBIDDEN, "expected 403: {err_rf}");
+    assert_eq!(err_rf["code"], "VERIFIER_SAME_FAMILY_FORBIDDEN");
+
+    // HIGH-2: unbacked deterministic_only (no deterministic_checks) MUST fail closed
+    let (st_det, err_det) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/tasks/{task_id}/verifier-attestations"),
+        &[("authorization", &auth)],
+        Some(json!({
+            "attempt_epoch": 0,
+            "receipt_id": receipt_id,
+            "verifier_model_family": "deterministic_only",
+            "verdict": "pass",
+            "deterministic_checks": []
+        })),
+    )
+    .await;
+    assert_eq!(st_det, StatusCode::FORBIDDEN, "expected 403: {err_det}");
+
+    // Valid cross-family attestation so Gatekeeper checks receipt binding cleanly
+    let (st_att, att_body) = send(
+        &h.app,
+        "POST",
+        &format!("/v1/tasks/{task_id}/verifier-attestations"),
+        &[("authorization", &auth)],
+        Some(json!({
+            "attempt_epoch": 0,
+            "receipt_id": receipt_id,
+            "verifier_model_family": "openai/gpt-5",
+            "verdict": "pass"
+        })),
+    )
+    .await;
+    assert_eq!(st_att, StatusCode::CREATED, "att failed: {att_body}");
+
+    // HIGH-3: clean task whose tool name contains "tainted" MUST pass (no JSON substring false positive)
+    let (st_clean, clean_body) = send(
+        &h.app,
+        "POST",
+        "/v1/gatekeeper/evaluate",
+        &[("authorization", &auth)],
+        Some(json!({
+            "task_id": task_id,
+            "attempt_epoch": 1,
+            "worker_card_id": card_id,
+            "tool_id": tool_name,
+            "action_class": "external_write",
+            "target_digest": "b".repeat(64),
+            "action_risk_class": "irreversible_narrow",
+            "receipt_id": receipt_id,
+            "approve_as_human": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_clean,
+        StatusCode::OK,
+        "clean tool containing 'tainted' must pass: {clean_body}"
+    );
+
+    // HIGH-3: valid receipt belonging to a DIFFERENT task of the same tenant MUST be rejected
+    let other_task = TaskId::from_uuid(Uuid::new_v4());
+    let wf_id = Uuid::new_v4();
+    let signer = LocalDevSigner::new_ephemeral().unwrap();
+    for k in signer.list_public_keys().await.unwrap() {
+        h.store
+            .upsert_receipt_signing_key(&h.tenant, &k)
+            .await
+            .unwrap();
+    }
+    let now = OffsetDateTime::now_utc();
+    let other_rcpt_id = ReceiptId::from_uuid(Uuid::new_v4());
+    let other_unsigned = RunReceiptUnsignedInput {
+        receipt_id: other_rcpt_id,
+        worker: WorkerIdentityBinding {
+            tenant_id: h.tenant.clone(),
+            project_id: None,
+            workflow_id: Some(WorkflowId::from_uuid(wf_id)),
+            task_id: other_task,
+            attempt_epoch: AttemptEpoch::new(0),
+            worker_id: "other-worker".to_string(),
+            worker_pool_id: None,
+            worker_attestation_sha256: ContentDigest::new(sha256_hex(b"o")).unwrap(),
+            sandbox_enforcement_tier: SandboxEnforcementTier::UnenforcedDev,
+        },
+        workspace_proof: None,
+        tool_calls: vec![],
+        verifier_verdicts: vec![],
+        effect_counts: BTreeMap::new(),
+        action_outcomes: vec![],
+        pre_redaction_payload_sha256: ContentDigest::new(sha256_hex(b"pre")).unwrap(),
+        redacted: false,
+        started_at: now,
+        completed_at: now,
+    };
+    let other_env = signer.sign_receipt_payload(other_unsigned).await.unwrap();
+    let other_payload = decode_receipt_payload_unverified(&other_env).unwrap();
+    h.store
+        .save_run_receipt_atomic(SaveRunReceiptParams {
+            tenant_id: h.tenant.clone(),
+            workflow_id: WorkflowId::from_uuid(wf_id),
+            execution_mode: ExecutionMode::Live,
+            envelope: other_env,
+            payload: other_payload,
+            now,
+        })
+        .await
+        .unwrap();
+
+    let (st_xt, _) = send(
+        &h.app,
+        "POST",
+        "/v1/gatekeeper/evaluate",
+        &[("authorization", &auth)],
+        Some(json!({
+            "task_id": task_id,
+            "attempt_epoch": 1,
+            "worker_card_id": card_id,
+            "tool_id": tool_name,
+            "action_class": "external_write",
+            "target_digest": "b".repeat(64),
+            "action_risk_class": "irreversible_narrow",
+            "receipt_id": other_rcpt_id,
+            "approve_as_human": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_xt,
+        StatusCode::FORBIDDEN,
+        "cross-task receipt must be rejected"
+    );
+
+    // MED-1: revoking the signing key for the task's REAL receipt MUST make Gatekeeper reject it
+    for mut k in h.store.list_receipt_signing_keys(&h.tenant).await.unwrap() {
+        k.status = orbit_core::SigningKeyStatus::Revoked;
+        k.revoked_at = Some(now);
+        k.revocation_reason = Some("compromised".to_string());
+        h.store
+            .upsert_receipt_signing_key(&h.tenant, &k)
+            .await
+            .unwrap();
+    }
+    let (st_rk, _) = send(
+        &h.app,
+        "POST",
+        "/v1/gatekeeper/evaluate",
+        &[("authorization", &auth)],
+        Some(json!({
+            "task_id": task_id,
+            "attempt_epoch": 1,
+            "worker_card_id": card_id,
+            "tool_id": tool_name,
+            "action_class": "external_write",
+            "target_digest": "b".repeat(64),
+            "action_risk_class": "irreversible_narrow",
+            "receipt_id": receipt_id,
+            "approve_as_human": true
+        })),
+    )
+    .await;
+    assert_eq!(
+        st_rk,
+        StatusCode::FORBIDDEN,
+        "revoked signing key must fail Gatekeeper"
+    );
 }

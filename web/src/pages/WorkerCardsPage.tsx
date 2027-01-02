@@ -107,8 +107,25 @@ export default function WorkerCardsPage() {
       []);
   const auditEntries = auditQuery.data?.entries ?? [];
 
+  const actionError =
+    decideMutation.error ??
+    driftMutation.error ??
+    revokeMutation.error ??
+    triggerMutation.error;
+
   return (
     <div className="space-y-5 p-6 text-[#F1F5F9]">
+      {actionError && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-2.5 text-xs text-[#FCA5A5]"
+        >
+          Action failed:{" "}
+          {actionError instanceof Error
+            ? actionError.message
+            : String(actionError)}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="flex items-center gap-2 text-xl font-semibold text-white">

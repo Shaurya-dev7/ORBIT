@@ -25,18 +25,6 @@ pub struct ListWorkerCardsQuery {
     pub limit: Option<u32>,
 }
 
-fn parse_card_id(raw: &str, rid: Option<Uuid>) -> Result<WorkerCardId, ApiError> {
-    let uuid = Uuid::parse_str(raw).map_err(|_| {
-        ApiError::from_state(
-            StateError::Core(CoreError::InvalidIdentifier {
-                reason: format!("invalid worker card_id '{raw}'"),
-            }),
-            rid,
-        )
-    })?;
-    Ok(WorkerCardId::from_uuid(uuid))
-}
-
 fn stored_to_response(card: StoredWorkerCard) -> WorkerCardResponse {
     WorkerCardResponse {
         card_id: card.card_id,
@@ -209,6 +197,9 @@ fn parse_yaml_seq(
                 } else {
                     parse_yaml_scalar(sv)?
                 };
+                if map.contains_key(sk) {
+                    return Err(format!("duplicate YAML key '{sk}'"));
+                }
                 map.insert(sk.to_string(), sval);
             }
             arr.push(serde_json::Value::Object(map));
@@ -247,6 +238,9 @@ fn parse_yaml_map(
         } else {
             parse_yaml_scalar(rest)?
         };
+        if map.contains_key(key) {
+            return Err(format!("duplicate YAML key '{key}'"));
+        }
         map.insert(key.to_string(), value);
     }
     Ok(serde_json::Value::Object(map))
@@ -274,6 +268,9 @@ fn split_yaml_kv(s: &str) -> Option<(&str, &str)> {
 
 fn parse_yaml_scalar(raw: &str) -> Result<serde_json::Value, String> {
     let s = raw.trim();
+    if s.starts_with('&') || s.starts_with('*') || s.starts_with("<<") {
+        return Err(format!("unsupported YAML anchor/alias syntax near '{s}'"));
+    }
     if s.is_empty() || s == "null" || s == "~" {
         return Ok(serde_json::Value::Null);
     }
@@ -410,7 +407,7 @@ pub async fn get_worker_card(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let card = state
         .store
         .get_worker_card_by_id(&principal.tenant_id, card_id)
@@ -438,7 +435,7 @@ pub async fn revoke_worker_card(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ApproveEffect)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let now = OffsetDateTime::now_utc();
     let card = state
         .store
@@ -458,7 +455,7 @@ pub async fn export_worker_card_a2a(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let card = state
         .store
         .get_worker_card_by_id(&principal.tenant_id, card_id)
@@ -472,15 +469,12 @@ pub async fn export_worker_card_a2a(
                 rid,
             )
         })?;
-    let host = headers
-        .get("host")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http://127.0.0.1:8080");
-    let base_url = if host.starts_with("http://") || host.starts_with("https://") {
-        host.to_string()
-    } else {
-        format!("https://{host}")
-    };
+    // MED-4: Never reflect raw caller Host header into A2A export URLs.
+    let base_url = std::env::var("ORBIT_PUBLIC_BASE_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+        .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
     let doc = export_a2a_agent_card(&card.card_id, &card.manifest, &card.card_digest, &base_url);
     Ok((StatusCode::OK, Json(doc)))
 }

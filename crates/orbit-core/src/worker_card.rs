@@ -527,13 +527,16 @@ fn normalize_manifest_for_digest(manifest: &WorkerCardManifest) -> Value {
             .cmp(&b.check_id)
             .then_with(|| a.kind.cmp(&b.kind))
             .then_with(|| a.required.cmp(&b.required))
+            .then_with(|| {
+                canonicalize_json_rfc8785(&a.config).cmp(&canonicalize_json_rfc8785(&b.config))
+            })
     });
 
     json!({
         "schema_version": manifest.schema_version,
         "slug": manifest.slug,
-        "display_name": manifest.display_name,
-        "harness_kind": manifest.harness_kind,
+        "display_name": manifest.display_name.trim(),
+        "harness_kind": manifest.harness_kind.trim(),
         "model_pin": manifest.model_pin.trim(),
         "max_budget_nano_usd": manifest.max_budget_nano_usd,
         "max_steps": manifest.max_steps,

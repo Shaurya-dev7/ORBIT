@@ -5,11 +5,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use orbit_core::{
-    authorize_action, evaluate_drift, evaluate_promotion_eligibility, evaluate_schedule_dispatch,
-    wilson_lower_bound_95, ActionRiskClass, AuthAction, AuthPrincipal, AutonomyGovernanceConfig,
-    CoreError, EventKind, EvidenceOutcomeSample, ExecutionMode, PromotionRequestId,
-    ScheduleDispatchVerdict, ScheduleId, TrustTier, WorkerCardId, WorkflowId,
-    WORKER_TASK_TOKEN_PREFIX,
+    authorize_action, evaluate_drift, evaluate_promotion_eligibility, should_trigger_audit_probe,
+    wilson_lower_bound_95, ActionRiskClass, AgentId, AgentSpec, AgentStatus, AuthAction,
+    AuthPrincipal, AutonomyGovernanceConfig, BudgetLimits, ContentDigest, CoreError, EventKind,
+    EvidenceOutcomeSample, ExecutionMode, IdempotencyKey, PromotionRequestId, ScheduleId, TaskId,
+    TrustTier, WorkflowId,
 };
 use orbit_protocol::{
     CardAutonomyStatusResponse, CreateCardScheduleRequest, CreatePromotionRequest,
@@ -39,31 +39,6 @@ pub struct CardAutonomyQuery {
 pub struct ListPromotionsQuery {
     pub status: Option<String>,
     pub limit: Option<u32>,
-}
-
-fn is_worker_token_caller(headers: &HeaderMap) -> bool {
-    let bearer = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("");
-    let task_tok = headers
-        .get("x-orbit-task-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    bearer.starts_with(WORKER_TASK_TOKEN_PREFIX) || task_tok.starts_with(WORKER_TASK_TOKEN_PREFIX)
-}
-
-fn parse_card_id(raw: &str, rid: Option<Uuid>) -> Result<WorkerCardId, ApiError> {
-    let u = Uuid::parse_str(raw).map_err(|_| {
-        ApiError::from_state(
-            StateError::Core(CoreError::InvalidIdentifier {
-                reason: format!("invalid card_id '{raw}'"),
-            }),
-            rid,
-        )
-    })?;
-    Ok(WorkerCardId::from_uuid(u))
 }
 
 fn parse_req_id(raw: &str, rid: Option<Uuid>) -> Result<PromotionRequestId, ApiError> {
@@ -179,7 +154,7 @@ pub async fn get_card_autonomy(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let card = state
         .store
         .get_worker_card_by_id(&principal.tenant_id, card_id)
@@ -274,7 +249,7 @@ pub async fn create_promotion_request(
     }
     authorize_action(&principal, &principal.tenant_id, AuthAction::ManageAgent)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let card = state
         .store
         .get_worker_card_by_id(&principal.tenant_id, card_id)
@@ -445,7 +420,7 @@ pub async fn evaluate_card_drift(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ApproveEffect)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let card = state
         .store
         .get_worker_card_by_id(&principal.tenant_id, card_id)
@@ -580,7 +555,7 @@ pub async fn list_card_audit_log(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let card_id = parse_card_id(&raw_card_id, rid)?;
+    let card_id = parse_worker_card_id(&raw_card_id, rid)?;
     let card = state
         .store
         .get_worker_card_by_id(&principal.tenant_id, card_id)
@@ -721,131 +696,241 @@ pub async fn trigger_card_schedule(
                 rid,
             )
         })?;
+    // HIGH-5 + MED-3: Validate card/schedule policy FIRST, advance run_seq atomically SECOND,
+    // compute deterministic audit probe from the COMMITTED run_seq, then dispatch a real queued task.
     let current_tier = card
         .trust_states
         .get(&sched.action_risk_class)
         .copied()
         .unwrap_or(TrustTier::Manual);
-    let next_seq = sched.run_seq.saturating_add(1);
-    let verdict = evaluate_schedule_dispatch(
-        card.status.as_str(),
+    let now = OffsetDateTime::now_utc();
+    let blocked: Option<(StatusCode, String, String)> = if card.status.as_str() != "active" {
+        Some((
+            StatusCode::FORBIDDEN,
+            "WORKER_CARD_REVOKED".to_string(),
+            format!(
+                "worker card status is '{}', expected 'active'",
+                card.status.as_str()
+            ),
+        ))
+    } else if card.card_digest != sched.pinned_card_digest {
+        Some((
+            StatusCode::CONFLICT,
+            "SCHEDULE_CARD_DIGEST_DRIFTED".to_string(),
+            format!(
+                "pinned card digest '{}' != active card digest '{}'",
+                sched.pinned_card_digest, card.card_digest
+            ),
+        ))
+    } else if !card.schedule_eligible
+        || sched.action_risk_class == ActionRiskClass::IrreversibleWide
+    {
+        Some((
+            StatusCode::FORBIDDEN,
+            "AUTONOMY_HARD_CAP_VIOLATION".to_string(),
+            format!(
+                "risk '{}' (schedule_eligible={}) is not allowed for unattended scheduling",
+                sched.action_risk_class.as_str(),
+                card.schedule_eligible
+            ),
+        ))
+    } else if current_tier != TrustTier::Scheduled {
+        Some((
+            StatusCode::FORBIDDEN,
+            "SCHEDULE_TRUST_TIER_INSUFFICIENT".to_string(),
+            format!(
+                "current trust tier is '{}', expected 'scheduled'",
+                current_tier.as_str()
+            ),
+        ))
+    } else {
+        None
+    };
+
+    if let Some((status, error_code, reason)) = blocked {
+        let _ = state
+            .store
+            .record_event(RecordEventParams {
+                ts: now,
+                workflow_id: WorkflowId::from_uuid(Uuid::nil()),
+                task_id: None,
+                attempt_epoch: None,
+                execution_mode: ExecutionMode::Live,
+                kind: EventKind::CardScheduleBlocked,
+                detail: serde_json::json!({
+                    "schedule_id": schedule_id,
+                    "error_code": error_code,
+                    "reason": reason,
+                }),
+            })
+            .await;
+        return Ok((
+            status,
+            Json(TriggerCardScheduleResponse {
+                schedule_id,
+                dispatched: false,
+                audit_probe: false,
+                run_seq: sched.run_seq,
+                task_id: None,
+                blocked_code: Some(error_code),
+                blocked_reason: Some(reason),
+            }),
+        ));
+    }
+
+    // MED-3: Atomically commit run_seq BEFORE evaluating deterministic audit probe so
+    // concurrent triggers never share the same run_seq bucket.
+    let adv = state
+        .store
+        .advance_worker_card_schedule_atomic(&principal.tenant_id, schedule_id, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let audit_probe = should_trigger_audit_probe(
         &card.card_digest,
-        &sched.pinned_card_digest,
-        card.schedule_eligible,
-        sched.action_risk_class,
-        current_tier,
         schedule_id,
-        next_seq,
+        adv.run_seq,
         sched.audit_probe_bps,
     );
-    let now = OffsetDateTime::now_utc();
 
-    match verdict {
-        ScheduleDispatchVerdict::Blocked { error_code, reason } => {
-            let _ = state
-                .store
-                .record_event(RecordEventParams {
-                    ts: now,
-                    workflow_id: WorkflowId::from_uuid(Uuid::nil()),
-                    task_id: None,
-                    attempt_epoch: None,
-                    execution_mode: ExecutionMode::Live,
-                    kind: EventKind::CardScheduleBlocked,
-                    detail: serde_json::json!({
-                        "schedule_id": schedule_id,
-                        "error_code": error_code,
-                        "reason": reason,
-                    }),
-                })
-                .await;
-            let status = if error_code == "SCHEDULE_CARD_DIGEST_DRIFTED" {
-                StatusCode::CONFLICT
-            } else {
-                StatusCode::FORBIDDEN
-            };
-            Ok((
-                status,
-                Json(TriggerCardScheduleResponse {
-                    schedule_id,
-                    dispatched: false,
-                    audit_probe: false,
-                    run_seq: sched.run_seq,
-                    task_id: None,
-                    blocked_code: Some(error_code),
-                    blocked_reason: Some(reason),
-                }),
-            ))
-        }
-        ScheduleDispatchVerdict::DispatchLive => {
-            let adv = state
-                .store
-                .advance_worker_card_schedule_atomic(&principal.tenant_id, schedule_id, now)
-                .await
-                .map_err(|e| ApiError::from_state(e, rid))?;
-            let _ = state
-                .store
-                .record_event(RecordEventParams {
-                    ts: now,
-                    workflow_id: WorkflowId::from_uuid(Uuid::nil()),
-                    task_id: None,
-                    attempt_epoch: None,
-                    execution_mode: ExecutionMode::Live,
-                    kind: EventKind::CardScheduleDispatched,
-                    detail: serde_json::json!({
-                        "schedule_id": schedule_id,
-                        "run_seq": adv.run_seq,
-                        "audit_probe": false,
-                    }),
-                })
-                .await;
-            Ok((
-                StatusCode::OK,
-                Json(TriggerCardScheduleResponse {
-                    schedule_id,
-                    dispatched: true,
-                    audit_probe: false,
-                    run_seq: adv.run_seq,
-                    task_id: None,
-                    blocked_code: None,
-                    blocked_reason: None,
-                }),
-            ))
-        }
-        ScheduleDispatchVerdict::DispatchAuditProbe { probe_reason } => {
-            let adv = state
-                .store
-                .advance_worker_card_schedule_atomic(&principal.tenant_id, schedule_id, now)
-                .await
-                .map_err(|e| ApiError::from_state(e, rid))?;
-            let _ = state
-                .store
-                .record_event(RecordEventParams {
-                    ts: now,
-                    workflow_id: WorkflowId::from_uuid(Uuid::nil()),
-                    task_id: None,
-                    attempt_epoch: None,
-                    execution_mode: ExecutionMode::Live,
-                    kind: EventKind::ScheduledAuditProbeTriggered,
-                    detail: serde_json::json!({
-                        "schedule_id": schedule_id,
-                        "run_seq": adv.run_seq,
-                        "audit_probe": true,
-                        "probe_reason": probe_reason,
-                    }),
-                })
-                .await;
-            Ok((
-                StatusCode::OK,
-                Json(TriggerCardScheduleResponse {
-                    schedule_id,
-                    dispatched: true,
-                    audit_probe: true,
-                    run_seq: adv.run_seq,
-                    task_id: None,
-                    blocked_code: None,
-                    blocked_reason: None,
-                }),
-            ))
-        }
+    // HIGH-5: Dispatch a real queued task bound to the pinned Worker Card.
+    // The reusable agent ceiling carries the long-lived card expiry while each dispatched
+    // task gets a tight 1-day capability grant so `task_expiry <= ceiling_expiry` (INV-06).
+    let card_caps = card
+        .compiled_policy
+        .build_capability_set("schedule-dispatch", now + time::Duration::days(1))
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let agent_ceiling_caps = card
+        .compiled_policy
+        .to_capability_set(now)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let agent_digest = orbit_core::sha256_hex(
+        format!("orbit-sched:{}:{}", principal.tenant_id, card.card_digest).as_bytes(),
+    );
+    let mut agent_bytes = [0u8; 16];
+    let raw_bytes = hex::decode(&agent_digest[..32]).unwrap_or_else(|_| vec![0u8; 16]);
+    agent_bytes.copy_from_slice(&raw_bytes[..16]);
+    let sched_agent_id = AgentId::from_uuid(Uuid::from_bytes(agent_bytes));
+    let sched_budget = BudgetLimits {
+        cost_nano_usd: Some(card.compiled_policy.budget_cap_nano_usd),
+        model_calls: Some(u64::from(card.compiled_policy.max_steps)),
+        tool_calls: Some(u64::from(card.compiled_policy.max_steps)),
+        ..BudgetLimits::default()
+    };
+    if state
+        .store
+        .get_agent(sched_agent_id, "1.0.0")
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .is_none()
+    {
+        let _ = state
+            .store
+            .register_agent(&AgentSpec {
+                agent_id: sched_agent_id,
+                name: format!("sched-{}", card.slug),
+                version: "1.0.0".to_string(),
+                runtime: "python".to_string(),
+                entrypoint: format!("{}.py", card.slug),
+                capability_ceiling: agent_ceiling_caps,
+                default_budget: sched_budget.clone(),
+                checkpoint_schema_version: 1,
+                status: AgentStatus::Active,
+                created_at: now,
+            })
+            .await;
+        let _ = state
+            .store
+            .set_agent_tenant(sched_agent_id, "1.0.0", &principal.tenant_id)
+            .await;
     }
+    let wf_id = WorkflowId::from_uuid(schedule_id.as_uuid());
+    let _ = state
+        .store
+        .ensure_workflow_for_tenant(wf_id, &principal.tenant_id, &sched_budget, now)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    let idem_raw = format!("sched-{}-{}", schedule_id.as_uuid().simple(), adv.run_seq);
+    let req_digest = ContentDigest::new(orbit_core::sha256_hex(idem_raw.as_bytes()))
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    let idempotency_key = IdempotencyKey::new(idem_raw)
+        .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    state
+        .store
+        .submit_task(SubmitTaskParams {
+            task_id,
+            workflow_id: wf_id,
+            agent_id: sched_agent_id,
+            agent_version: "1.0.0".to_string(),
+            priority: "normal".to_string(),
+            idempotency_key,
+            request_digest: req_digest,
+            input_json: sched.input_json.clone(),
+            requested_caps: card_caps,
+            budget_limits: sched_budget,
+            deadline_at: None,
+            required_tags: Vec::new(),
+            now,
+        })
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let _ = state
+        .store
+        .set_task_tenant(task_id, &principal.tenant_id)
+        .await;
+    let _ = state
+        .store
+        .record_event(RecordEventParams {
+            ts: now,
+            workflow_id: wf_id,
+            task_id: Some(task_id),
+            attempt_epoch: Some(orbit_core::AttemptEpoch::new(0)),
+            execution_mode: ExecutionMode::Live,
+            kind: EventKind::WorkerCardCompiledToTask,
+            detail: serde_json::json!({
+                "card_id": card.card_id,
+                "card_digest": card.card_digest,
+                "version_seq": card.version_seq,
+                "max_steps": card.compiled_policy.max_steps,
+                "schedule_id": schedule_id,
+                "run_seq": adv.run_seq,
+                "audit_probe": audit_probe,
+            }),
+        })
+        .await;
+    let _ = state
+        .store
+        .record_event(RecordEventParams {
+            ts: now,
+            workflow_id: wf_id,
+            task_id: Some(task_id),
+            attempt_epoch: Some(orbit_core::AttemptEpoch::new(0)),
+            execution_mode: ExecutionMode::Live,
+            kind: if audit_probe {
+                EventKind::ScheduledAuditProbeTriggered
+            } else {
+                EventKind::CardScheduleDispatched
+            },
+            detail: serde_json::json!({
+                "schedule_id": schedule_id,
+                "run_seq": adv.run_seq,
+                "task_id": task_id,
+                "audit_probe": audit_probe,
+            }),
+        })
+        .await;
+    state.supervisor.notify_work();
+
+    Ok((
+        StatusCode::OK,
+        Json(TriggerCardScheduleResponse {
+            schedule_id,
+            dispatched: true,
+            audit_probe,
+            run_seq: adv.run_seq,
+            task_id: Some(task_id),
+            blocked_code: None,
+            blocked_reason: None,
+        }),
+    ))
 }

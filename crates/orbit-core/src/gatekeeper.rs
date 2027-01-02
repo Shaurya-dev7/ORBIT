@@ -128,46 +128,132 @@ pub struct VerifierAttestation {
     pub created_at: OffsetDateTime,
 }
 
-/// Extracts the canonical model family identifier from a model pin or family string.
+/// Known router / cloud aggregator prefixes stripped before extracting the underlying model family.
+const ROUTER_PREFIXES: &[&str] = &[
+    "openrouter/",
+    "azure/",
+    "azure-openai/",
+    "bedrock/",
+    "aws/",
+    "vertex/",
+    "vertex_ai/",
+    "together/",
+    "together_ai/",
+    "fireworks/",
+    "groq/",
+    "nvidia/",
+    "litellm/",
+    "cloudflare/",
+    "deepinfra/",
+];
+
+/// Extracts the canonical model family identifier from a model pin or family string,
+/// stripping known router/cloud prefixes so `openrouter/openai/gpt-4o`, `azure/gpt-4o`,
+/// `bedrock/anthropic.claude-3`, and `vertex/gemini-2.5` resolve to their real family.
 #[must_use]
 pub fn extract_model_family(model_pin: &str) -> String {
-    let lower = model_pin.trim().to_ascii_lowercase();
-    if lower.is_empty() {
+    let mut s = model_pin.trim().to_ascii_lowercase();
+    if s.is_empty() {
         return String::new();
     }
-    if lower == "deterministic_only" {
+    if s == "deterministic_only" {
         return "deterministic_only".to_string();
     }
-    if lower.starts_with("openai/")
-        || lower.starts_with("gpt-")
-        || lower.starts_with("o1")
-        || lower.starts_with("o3")
-        || lower.starts_with("o4")
+    // Iteratively strip any router/aggregator prefix (e.g. `openrouter/azure/gpt-4o`).
+    loop {
+        let mut stripped = false;
+        for prefix in ROUTER_PREFIXES {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                s = rest.trim_start_matches('/').to_string();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    // Check vendor/model-family tokens cleanly (aligned with verification::normalize_model_family).
+    if s.starts_with("openai/")
+        || s.starts_with("openai.")
+        || s.starts_with("gpt-")
+        || s.starts_with("gpt4")
+        || s.starts_with("gpt5")
+        || s.starts_with("o1")
+        || s.starts_with("o3")
+        || s.starts_with("o4")
+        || s == "openai"
     {
         return "openai".to_string();
     }
-    if lower.starts_with("anthropic/") || lower.starts_with("claude-") {
+    if s.starts_with("anthropic/")
+        || s.starts_with("anthropic.")
+        || s.starts_with("claude-")
+        || s.starts_with("claude.")
+        || s == "anthropic"
+    {
         return "anthropic".to_string();
     }
-    if lower.starts_with("google/") || lower.starts_with("gemini-") {
+    if s.starts_with("google/")
+        || s.starts_with("google.")
+        || s.starts_with("gemini-")
+        || s.starts_with("gemini.")
+        || s == "google"
+    {
         return "google".to_string();
     }
-    if lower.starts_with("meta/") || lower.starts_with("llama-") {
+    if s.starts_with("meta/")
+        || s.starts_with("meta-llama/")
+        || s.starts_with("meta.")
+        || s.starts_with("llama-")
+        || s.contains("/meta-llama/")
+        || s.contains("/llama-")
+        || s == "meta"
+    {
         return "meta".to_string();
     }
-    if lower.starts_with("deepseek/") || lower.starts_with("deepseek-") {
+    if s.starts_with("deepseek/") || s.starts_with("deepseek-") || s == "deepseek" {
         return "deepseek".to_string();
     }
-    if lower.starts_with("mistral/") || lower.starts_with("mistral-") {
+    if s.starts_with("qwen/")
+        || s.starts_with("qwen-")
+        || s.starts_with("qwen2")
+        || s.starts_with("qwen3")
+        || s == "qwen"
+    {
+        return "qwen".to_string();
+    }
+    if s.starts_with("mistral/")
+        || s.starts_with("mistralai/")
+        || s.starts_with("mistral-")
+        || s == "mistral"
+    {
         return "mistral".to_string();
     }
-    if let Some((prefix, _)) = lower.split_once('/') {
+    if s.starts_with("moonshot/")
+        || s.starts_with("kimi-")
+        || s.starts_with("kimi/")
+        || s == "kimi"
+        || s == "moonshot"
+    {
+        return "kimi".to_string();
+    }
+    if s.starts_with("z-ai/") || s.starts_with("zhipu/") || s.starts_with("glm-") || s == "glm" {
+        return "glm".to_string();
+    }
+    if s.starts_with("nemotron") || s.contains("/nemotron") {
+        return "nemotron".to_string();
+    }
+    if s.starts_with("minimax/") || s.starts_with("minimax-") || s == "minimax" {
+        return "minimax".to_string();
+    }
+    if let Some((prefix, _)) = s.split_once('/') {
         return prefix.to_string();
     }
-    if let Some((prefix, _)) = lower.split_once(':') {
+    if let Some((prefix, _)) = s.split_once(':') {
         return prefix.to_string();
     }
-    lower
+    s
 }
 
 /// Validates that Plane 2 verifier attestation is independent from Plane 1 worker execution.

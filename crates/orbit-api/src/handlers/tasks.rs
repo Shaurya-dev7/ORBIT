@@ -202,7 +202,7 @@ pub async fn submit_task(
     }
 
     let mut effective_budget = req.budget_override.clone().unwrap_or_default();
-    let mut compiled_card_audit: Option<(orbit_core::WorkerCardId, ContentDigest, u64)> = None;
+    let mut compiled_card_audit: Option<(orbit_core::WorkerCardId, ContentDigest, u64, u32)> = None;
     if let Some(card_id) = req.worker_card_id {
         let card = state
             .store
@@ -256,6 +256,36 @@ pub async fn submit_task(
         } else {
             effective_budget.cost_nano_usd = Some(card.compiled_policy.budget_cap_nano_usd);
         }
+        // Single Source of Truth (HIGH-6): enforce card max_steps via model_calls / tool_calls ceilings.
+        let card_max_steps = u64::from(card.compiled_policy.max_steps);
+        if let Some(req_mc) = effective_budget.model_calls {
+            if req_mc > card_max_steps {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::WorkerCardPolicyViolation {
+                        reason: format!(
+                            "requested model_calls {req_mc} exceeds card max_steps {card_max_steps}"
+                        ),
+                    }),
+                    rid,
+                ));
+            }
+        } else {
+            effective_budget.model_calls = Some(card_max_steps);
+        }
+        if let Some(req_tc) = effective_budget.tool_calls {
+            if req_tc > card_max_steps {
+                return Err(ApiError::from_state(
+                    StateError::Core(CoreError::WorkerCardPolicyViolation {
+                        reason: format!(
+                            "requested tool_calls {req_tc} exceeds card max_steps {card_max_steps}"
+                        ),
+                    }),
+                    rid,
+                ));
+            }
+        } else {
+            effective_budget.tool_calls = Some(card_max_steps);
+        }
         // Single Source of Truth: any caller-requested capabilities must be subsumed by compiled card.
         let card_cap_set = card
             .compiled_policy
@@ -280,7 +310,12 @@ pub async fn submit_task(
         if req.requested_capabilities.is_empty() {
             caps = card_cap_set;
         }
-        compiled_card_audit = Some((card.card_id, card.card_digest, card.version_seq));
+        compiled_card_audit = Some((
+            card.card_id,
+            card.card_digest,
+            card.version_seq,
+            card.compiled_policy.max_steps,
+        ));
     } else if req.expected_card_digest.is_some() {
         return Err(ApiError::from_state(
             StateError::Core(CoreError::WorkerCardInvalid {
@@ -409,7 +444,7 @@ pub async fn submit_task(
         Err(e) => return Err(refund_submit_credit(e).await),
     };
 
-    if let Some((card_id, card_digest, version_seq)) = compiled_card_audit {
+    if let Some((card_id, card_digest, version_seq, max_steps)) = compiled_card_audit {
         let _ = state
             .store
             .record_event(RecordEventParams {
@@ -423,6 +458,8 @@ pub async fn submit_task(
                     "card_id": card_id,
                     "card_digest": card_digest,
                     "version_seq": version_seq,
+                    "max_steps": max_steps,
+                    "audit_probe": false,
                 }),
             })
             .await;

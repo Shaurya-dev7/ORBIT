@@ -92,6 +92,50 @@ pub use tasks::*;
 pub use worker_cards::*;
 pub use workspaces::*;
 
+/// Shared helper: returns `true` when the caller authenticated using an `orb_wt_` worker task token.
+pub(crate) fn is_worker_token_caller(headers: &HeaderMap) -> bool {
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let task_tok = headers
+        .get("x-orbit-task-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    bearer.starts_with(orbit_core::WORKER_TASK_TOKEN_PREFIX)
+        || task_tok.starts_with(orbit_core::WORKER_TASK_TOKEN_PREFIX)
+}
+
+/// Shared helper: parses a UUID-backed [`orbit_core::WorkerCardId`] path parameter.
+pub(crate) fn parse_worker_card_id(
+    raw: &str,
+    rid: Option<Uuid>,
+) -> Result<orbit_core::WorkerCardId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid card_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(orbit_core::WorkerCardId::from_uuid(u))
+}
+
+/// Shared helper: parses a UUID-backed [`TaskId`] path parameter.
+pub(crate) fn parse_task_id_param(raw: &str, rid: Option<Uuid>) -> Result<TaskId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid task_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(TaskId::from_uuid(u))
+}
+
 /// Shared application state for `orbit-api`.
 #[derive(Clone)]
 pub struct AppState {

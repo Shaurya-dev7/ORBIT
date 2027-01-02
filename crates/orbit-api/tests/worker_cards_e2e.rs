@@ -501,4 +501,178 @@ async fn test_5_a2a_agent_card_export() {
     let raw = doc.to_string().to_ascii_lowercase();
     assert!(!raw.contains("orb_key_"));
     assert!(!raw.contains("secret"));
+
+    // MED-4: A2A URL must NOT reflect arbitrary caller Host header
+    let resp_host = h
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/worker-cards/{card_id}/a2a-card"))
+                .header("authorization", format!("Bearer {}", h.key_a))
+                .header("host", "evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_host.status(), StatusCode::OK);
+    let host_bytes = resp_host.into_body().collect().await.unwrap().to_bytes();
+    let host_doc: Value = serde_json::from_slice(&host_bytes).unwrap();
+    assert!(!host_doc["url"]
+        .as_str()
+        .unwrap()
+        .contains("evil.example.com"));
+}
+
+#[tokio::test]
+async fn test_6_yaml_duplicate_keys_anchors_and_max_steps_enforced() {
+    let h = setup().await;
+
+    // MED-2: Duplicate key in YAML must fail with 400
+    let dup_yaml = format!(
+        "schema_version: orbit.worker_card.v1\nslug: dup-card\ndisplay_name: Dup\nharness_kind: coding_agent\nmodel_pin: openai/gpt-4o\nmodel_pin: anthropic/claude-sonnet-4\nmax_budget_nano_usd: 1000\nmax_steps: 3\nverifier_policy_hash: {}\n",
+        "a".repeat(64)
+    );
+    let (st_dup, _) = send(
+        &h.app,
+        "POST",
+        "/v1/worker-cards/validate",
+        &h.key_a,
+        Some(json!({ "manifest_yaml": dup_yaml })),
+    )
+    .await;
+    assert_eq!(
+        st_dup,
+        StatusCode::BAD_REQUEST,
+        "duplicate YAML key must fail"
+    );
+
+    // MED-2: Anchor/alias in YAML must fail with 400
+    let anchor_yaml = format!(
+        "schema_version: orbit.worker_card.v1\nslug: anc-card\ndisplay_name: &d Anchor\nharness_kind: *d\nmodel_pin: openai/gpt-4o\nmax_budget_nano_usd: 1000\nmax_steps: 3\nverifier_policy_hash: {}\n",
+        "a".repeat(64)
+    );
+    let (st_anc, _) = send(
+        &h.app,
+        "POST",
+        "/v1/worker-cards/validate",
+        &h.key_a,
+        Some(json!({ "manifest_yaml": anchor_yaml })),
+    )
+    .await;
+    assert_eq!(
+        st_anc,
+        StatusCode::BAD_REQUEST,
+        "YAML anchor/alias must fail"
+    );
+
+    // HIGH-6: max_steps enforced on POST /v1/tasks
+    let (st_c, card) = send(
+        &h.app,
+        "POST",
+        "/v1/worker-cards",
+        &h.key_a,
+        Some(json!({
+            "manifest": {
+                "schema_version": "orbit.worker_card.v1",
+                "slug": "max-steps-worker",
+                "display_name": "Max Steps",
+                "harness_kind": "coding_agent",
+                "model_pin": "anthropic/claude-sonnet-4",
+                "max_budget_nano_usd": 100_000_000,
+                "max_steps": 4,
+                "sandbox_enforcement_policy": "allow_dev_fallback",
+                "verifier_policy_hash": "b".repeat(64)
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CREATED);
+    let card_id = card["card_id"].as_str().unwrap();
+
+    let agent_id = Uuid::new_v4();
+    let exp = (OffsetDateTime::now_utc() + time::Duration::days(10))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let (st_ag, _) = send(
+        &h.app,
+        "POST",
+        "/v1/agents",
+        &h.key_a,
+        Some(json!({
+            "agent_id": agent_id,
+            "version": "1.0.0",
+            "name": "ms-agent",
+            "runtime": "python",
+            "entrypoint": "main.py",
+            "checkpoint_schema_version": 1,
+            "capability_ceiling": [
+                { "grant_id": Uuid::new_v4(), "capability": Capability::llm("anthropic/claude-sonnet-4", WildcardPolicy::Deny).unwrap(), "expires_at": exp }
+            ],
+            "default_budget": { "cost_nano_usd": 1_000_000_000 }
+        })),
+    )
+    .await;
+    assert_eq!(st_ag, StatusCode::CREATED);
+    let _ = h
+        .store
+        .set_agent_tenant(
+            orbit_core::AgentId::from_uuid(agent_id),
+            "1.0.0",
+            &h.tenant_a,
+        )
+        .await;
+
+    let wf_id = Uuid::new_v4();
+    let (st_over, err_over) = send(
+        &h.app,
+        "POST",
+        "/v1/tasks",
+        &h.key_a,
+        Some(json!({
+            "workflow_id": wf_id,
+            "agent_id": agent_id,
+            "agent_version": "1.0.0",
+            "idempotency_key": format!("ms-over-{}", Uuid::new_v4().simple()),
+            "worker_card_id": card_id,
+            "budget_override": { "model_calls": 10 },
+            "input": {}
+        })),
+    )
+    .await;
+    assert_eq!(st_over, StatusCode::FORBIDDEN, "expected 403: {err_over}");
+    assert_eq!(err_over["code"], "WORKER_CARD_POLICY_VIOLATION");
+
+    // Default task inherits max_steps=4 as model_calls & tool_calls ceilings
+    let (st_ok, task_ok) = send(
+        &h.app,
+        "POST",
+        "/v1/tasks",
+        &h.key_a,
+        Some(json!({
+            "workflow_id": wf_id,
+            "agent_id": agent_id,
+            "agent_version": "1.0.0",
+            "idempotency_key": format!("ms-ok-{}", Uuid::new_v4().simple()),
+            "worker_card_id": card_id,
+            "input": {}
+        })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::CREATED, "task ok failed: {task_ok}");
+    let tid = orbit_core::TaskId::from_uuid(
+        Uuid::parse_str(task_ok["task_id"].as_str().unwrap()).unwrap(),
+    );
+    let stored = h.store.get_task(tid).await.unwrap().unwrap();
+    assert_eq!(stored.budget_limits.model_calls, Some(4));
+    assert_eq!(stored.budget_limits.tool_calls, Some(4));
+    let events = h.store.list_events_for_task(tid).await.unwrap();
+    let ev = events
+        .iter()
+        .find(|e| e.kind == orbit_core::EventKind::WorkerCardCompiledToTask)
+        .expect("WorkerCardCompiledToTask event must be emitted");
+    let detail: Value = serde_json::from_str(&ev.detail_json).unwrap();
+    assert_eq!(detail["max_steps"], 4);
 }

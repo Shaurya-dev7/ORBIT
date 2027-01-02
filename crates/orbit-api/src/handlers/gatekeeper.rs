@@ -6,11 +6,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
 use orbit_core::{
     authorize_action, decode_receipt_payload_unverified, derive_gatekeeper_release_token,
-    evaluate_gatekeeper_policy, sha256_hex, validate_verifier_separation, verify_receipt_offline,
-    AttestationId, AuthAction, AuthPrincipal, ContentDigest, CoreError, EventKind, ExecutionMode,
-    GatekeeperPolicyInput, GatekeeperVerdict, ReceiptVerificationStatus, ReleaseTokenId,
-    ReleaseTokenRequestScope, TaskId, TrustTier, VerifierAttestation, VerifierEvidenceInput,
-    WorkflowId, WORKER_TASK_TOKEN_PREFIX,
+    evaluate_gatekeeper_policy, extract_model_family, sha256_hex, validate_verifier_separation,
+    verify_receipt_offline, AttestationId, AuthAction, AuthPrincipal, ContentDigest, CoreError,
+    EventKind, ExecutionMode, GatekeeperPolicyInput, GatekeeperVerdict, ReceiptVerificationStatus,
+    ReleaseTokenId, ReleaseTokenRequestScope, TaintState, TaskId, TrustTier, VerifierAttestation,
+    VerifierDecision, VerifierEvidenceInput, WorkflowId,
 };
 use orbit_protocol::{
     GatekeeperEvaluateRequest, GatekeeperEvaluateResponse, GatekeeperTokenAuditDto,
@@ -31,31 +31,6 @@ use super::*;
 pub struct ListGatekeeperTokensQuery {
     pub task_id: Option<String>,
     pub limit: Option<u32>,
-}
-
-fn is_worker_token_caller(headers: &HeaderMap) -> bool {
-    let bearer = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or("");
-    let task_tok = headers
-        .get("x-orbit-task-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    bearer.starts_with(WORKER_TASK_TOKEN_PREFIX) || task_tok.starts_with(WORKER_TASK_TOKEN_PREFIX)
-}
-
-fn parse_task_id(raw: &str, rid: Option<Uuid>) -> Result<TaskId, ApiError> {
-    let u = Uuid::parse_str(raw).map_err(|_| {
-        ApiError::from_state(
-            StateError::Core(CoreError::InvalidIdentifier {
-                reason: format!("invalid task_id '{raw}'"),
-            }),
-            rid,
-        )
-    })?;
-    Ok(TaskId::from_uuid(u))
 }
 
 fn stored_att_to_dto(s: StoredVerifierAttestation) -> VerifierAttestationDto {
@@ -85,11 +60,11 @@ fn stored_tok_to_dto(t: StoredGatekeeperToken) -> GatekeeperTokenAuditDto {
     }
 }
 
-async fn find_task_bound_card(
+async fn find_task_card_binding(
     state: &AppState,
     tenant_id: &orbit_core::TenantId,
     task_id: TaskId,
-) -> Result<Option<orbit_state::StoredWorkerCard>, StateError> {
+) -> Result<Option<(orbit_state::StoredWorkerCard, ContentDigest, bool)>, StateError> {
     let events = state.store.list_events_for_task(task_id).await?;
     let Some(ev) = events
         .iter()
@@ -105,10 +80,23 @@ async fn find_task_bound_card(
     let Ok(u) = Uuid::parse_str(card_id_str) else {
         return Ok(None);
     };
-    state
+    let bound_digest = detail
+        .get("card_digest")
+        .and_then(|v| v.as_str())
+        .and_then(|s| ContentDigest::new(s.to_string()).ok());
+    let audit_probe = detail
+        .get("audit_probe")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let Some(card) = state
         .store
         .get_worker_card_by_id(tenant_id, orbit_core::WorkerCardId::from_uuid(u))
-        .await
+        .await?
+    else {
+        return Ok(None);
+    };
+    let digest = bound_digest.unwrap_or_else(|| card.card_digest.clone());
+    Ok(Some((card, digest, audit_probe)))
 }
 
 async fn verify_stored_receipt_offline(
@@ -118,7 +106,8 @@ async fn verify_stored_receipt_offline(
     _now: OffsetDateTime,
 ) -> Result<ReceiptVerificationStatus, StateError> {
     let keyring = state.store.list_receipt_signing_keys(tenant_id).await?;
-    let res = verify_receipt_offline(&receipt.envelope, &keyring, None, false);
+    // MED-1: Always reject receipts signed by revoked keys inside Gatekeeper.
+    let res = verify_receipt_offline(&receipt.envelope, &keyring, None, true);
     Ok(res.status)
 }
 
@@ -141,7 +130,7 @@ pub async fn record_verifier_attestation(
     }
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let task_id = parse_task_id(&raw_task_id, rid)?;
+    let task_id = parse_task_id_param(&raw_task_id, rid)?;
 
     let task = state
         .store
@@ -168,7 +157,7 @@ pub async fn record_verifier_attestation(
         ));
     }
 
-    let card = find_task_bound_card(&state, &principal.tenant_id, task_id)
+    let (card, _, _) = find_task_card_binding(&state, &principal.tenant_id, task_id)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?
         .ok_or_else(|| {
@@ -182,6 +171,27 @@ pub async fn record_verifier_attestation(
 
     validate_verifier_separation(&card.model_pin, &req.verifier_model_family, false)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    // HIGH-2: `deterministic_only` must never be accepted as a blank bypass without real check outcomes.
+    if extract_model_family(&req.verifier_model_family) == "deterministic_only" {
+        if req.deterministic_checks.is_empty() {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::GatekeeperDenied {
+                    reason: "verifier_model_family='deterministic_only' requires non-empty deterministic_checks".to_string(),
+                }),
+                rid,
+            ));
+        }
+        if req.verdict == VerifierDecision::Pass
+            && req.deterministic_checks.iter().any(|c| !c.passed)
+        {
+            return Err(ApiError::from_state(
+                StateError::Core(CoreError::GatekeeperDenied {
+                    reason: "verifier_model_family='deterministic_only' cannot attest pass when deterministic_checks failed".to_string(),
+                }),
+                rid,
+            ));
+        }
+    }
 
     let receipt = state
         .store
@@ -272,7 +282,7 @@ pub async fn list_verifier_attestations(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::ReadState)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
-    let task_id = parse_task_id(&raw_task_id, rid)?;
+    let task_id = parse_task_id_param(&raw_task_id, rid)?;
     let list = state
         .store
         .list_verifier_attestations_for_task(&principal.tenant_id, task_id, 50)
@@ -324,6 +334,57 @@ pub async fn evaluate_gatekeeper(
             )
         })?;
 
+    let task = state
+        .store
+        .get_task(req.task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+        .ok_or_else(|| {
+            ApiError::from_state(StateError::NotFound(format!("task {}", req.task_id)), rid)
+        })?;
+    let task_tenant = state
+        .store
+        .get_task_tenant(req.task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    if task_tenant.as_ref() != Some(&principal.tenant_id) {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::TenantAccessDenied {
+                principal_tenant: principal.tenant_id.to_string(),
+                target_tenant: task_tenant
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "unknown".to_string()),
+            }),
+            rid,
+        ));
+    }
+
+    let binding = find_task_card_binding(&state, &principal.tenant_id, req.task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let task_card_digest_matches = binding
+        .as_ref()
+        .is_some_and(|(bound_card, bound_digest, _)| {
+            bound_card.card_id == req.worker_card_id && *bound_digest == card.card_digest
+        });
+    let is_audit_probe = binding.as_ref().is_some_and(|(_, _, probe)| *probe);
+
+    let human_approved_by = if req.approve_as_human && !caller_is_worker {
+        Some(principal.subject.clone())
+    } else {
+        None
+    };
+
+    // HIGH-5: Surprise audit probe tasks MUST undergo explicit human review before releasing irreversible caps.
+    if is_audit_probe && human_approved_by.is_none() {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::GatekeeperApprovalRequired {
+                reason: "scheduled audit probe task requires explicit human approval".to_string(),
+            }),
+            rid,
+        ));
+    }
+
     let now = OffsetDateTime::now_utc();
     let trust_tier = card
         .trust_states
@@ -331,6 +392,8 @@ pub async fn evaluate_gatekeeper(
         .copied()
         .unwrap_or(TrustTier::Manual);
 
+    // HIGH-3: Use authoritative task TaintState (not substring scan of JSON) and verify receipt belongs to task + card.
+    let task_taint_clean = task.taint_state == TaintState::Clean;
     let (receipt_verification, receipt_card_digest_match, receipt_taint_clean, resolved_receipt_id) =
         if let Some(rcpt_id) = req.receipt_id {
             match state
@@ -343,20 +406,23 @@ pub async fn evaluate_gatekeeper(
                     let st = verify_stored_receipt_offline(&state, &principal.tenant_id, &r, now)
                         .await
                         .map_err(|e| ApiError::from_state(e, rid))?;
-                    let taint_clean = decode_receipt_payload_unverified(&r.envelope)
+                    let payload_task_matches = decode_receipt_payload_unverified(&r.envelope)
                         .map(|p| {
-                            !serde_json::to_string(&p)
-                                .unwrap_or_default()
-                                .to_ascii_lowercase()
-                                .contains("tainted")
+                            p.worker.task_id == req.task_id
+                                && p.worker.tenant_id == principal.tenant_id
                         })
                         .unwrap_or(false);
-                    (Some(st), true, taint_clean, Some(rcpt_id))
+                    (
+                        Some(st),
+                        payload_task_matches && task_card_digest_matches,
+                        task_taint_clean,
+                        Some(rcpt_id),
+                    )
                 }
                 None => (None, false, false, None),
             }
         } else {
-            (None, false, true, None)
+            (None, false, task_taint_clean, None)
         };
 
     let latest_att = state
@@ -364,12 +430,6 @@ pub async fn evaluate_gatekeeper(
         .get_latest_verifier_attestation_for_task(&principal.tenant_id, req.task_id)
         .await
         .map_err(|e| ApiError::from_state(e, rid))?;
-
-    let human_approved_by = if req.approve_as_human && !caller_is_worker {
-        Some(principal.subject.clone())
-    } else {
-        None
-    };
 
     let input = GatekeeperPolicyInput {
         card_status: card.status.as_str().to_string(),
@@ -400,13 +460,22 @@ pub async fn evaluate_gatekeeper(
             ..
         } => {
             let release_token_id = ReleaseTokenId::from_uuid(Uuid::new_v4());
-            let secret = std::env::var("ORBIT_GATEKEEPER_SECRET").unwrap_or_else(|_| {
-                state
-                    .auth_config
-                    .worker_secret
-                    .clone()
-                    .unwrap_or_else(|| "orbit-local-gk-secret".to_string())
-            });
+            // HIGH-4: Never share worker_secret or fall back to a hardcoded literal secret.
+            let secret = std::env::var("ORBIT_GATEKEEPER_SECRET")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| state.ops.gatekeeper_secret.clone())
+                .ok_or_else(|| {
+                    ApiError::from_state(
+                        StateError::Core(CoreError::GatekeeperDenied {
+                            reason:
+                                "ORBIT_GATEKEEPER_SECRET must be configured in non-local auth mode"
+                                    .to_string(),
+                        }),
+                        rid,
+                    )
+                })?;
             let raw_token = derive_gatekeeper_release_token(
                 &secret,
                 release_token_id,
@@ -499,7 +568,7 @@ pub async fn list_gatekeeper_tokens(
     let task_id = query
         .task_id
         .as_deref()
-        .map(|s| parse_task_id(s, rid))
+        .map(|s| parse_task_id_param(s, rid))
         .transpose()?;
     let tokens = state
         .store
