@@ -291,6 +291,25 @@ pub struct OpsRuntimeState {
     pub started_at: std::time::Instant,
     pub sysinfo_system: Arc<std::sync::Mutex<sysinfo::System>>,
     pub receipt_signer: std::sync::RwLock<Option<Arc<dyn orbit_signer::ReceiptSigner>>>,
+    /// Dedicated HMAC secret for Gatekeeper one-shot release tokens (`ORBIT_GATEKEEPER_SECRET`).
+    /// Never shares `worker_secret` and never uses a static hardcoded literal.
+    pub gatekeeper_secret: Option<String>,
+}
+
+fn gatekeeper_secret_from_env(auth_mode: AuthMode) -> Option<String> {
+    if let Ok(raw) = std::env::var("ORBIT_GATEKEEPER_SECRET") {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some(trimmed);
+        }
+    }
+    if auth_mode == AuthMode::Local {
+        let mut bytes = [0u8; 32];
+        if getrandom::fill(&mut bytes).is_ok() {
+            return Some(hex::encode(bytes));
+        }
+    }
+    None
 }
 
 use orbit_gateway::vault_master_key_from_env;
@@ -348,6 +367,7 @@ impl OpsRuntimeState {
             started_at: std::time::Instant::now(),
             sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
             receipt_signer: std::sync::RwLock::new(None),
+            gatekeeper_secret: gatekeeper_secret_from_env(auth_mode),
         }
     }
 
@@ -416,6 +436,7 @@ impl OpsRuntimeState {
             started_at: std::time::Instant::now(),
             sysinfo_system: Arc::new(std::sync::Mutex::new(sys)),
             receipt_signer: std::sync::RwLock::new(None),
+            gatekeeper_secret: gatekeeper_secret_from_env(AuthMode::Local),
         }
     }
 

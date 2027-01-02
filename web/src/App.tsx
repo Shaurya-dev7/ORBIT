@@ -7,6 +7,7 @@ import OverviewPage from "./pages/OverviewPage";
 
 const WorkflowsPage = lazy(() => import("./pages/WorkflowsPage"));
 const WorkspacesPage = lazy(() => import("./pages/WorkspacesPage"));
+const WorkerCardsPage = lazy(() => import("./pages/WorkerCardsPage"));
 const TaskDetailPage = lazy(() => import("./pages/TaskDetailPage"));
 const AnalyticsPage = lazy(() => import("./pages/AnalyticsPage"));
 const ProvidersPage = lazy(() => import("./pages/ProvidersPage"));
@@ -54,6 +55,14 @@ export function App() {
                   element={
                     <Suspense fallback={<PageLoader />}>
                       <WorkspacesPage />
+                    </Suspense>
+                  }
+                />
+                <Route
+                  path="/worker-cards"
+                  element={
+                    <Suspense fallback={<PageLoader />}>
+                      <WorkerCardsPage />
                     </Suspense>
                   }
                 />

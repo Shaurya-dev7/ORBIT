@@ -459,6 +459,7 @@ async fn tier2_selective_tool_suppression_and_truncation_auto_boost() {
                     idempotency_key: None,
                     arguments: json!({ "fail": true, "endpoint": tool_url }),
                     approved_taint_override: false,
+                    release_token: None,
                     observed_definition_digest: None,
                 },
             })
@@ -478,6 +479,7 @@ async fn tier2_selective_tool_suppression_and_truncation_auto_boost() {
                 idempotency_key: None,
                 arguments: json!({ "fail": true, "endpoint": tool_url }),
                 approved_taint_override: false,
+                release_token: None,
                 observed_definition_digest: None,
             },
         })
@@ -499,6 +501,7 @@ async fn tier2_selective_tool_suppression_and_truncation_auto_boost() {
                 idempotency_key: None,
                 arguments: json!({ "fail": false, "endpoint": tool_url }),
                 approved_taint_override: false,
+                release_token: None,
                 observed_definition_digest: None,
             },
         })

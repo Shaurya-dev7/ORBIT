@@ -1282,6 +1282,166 @@ pub trait StateStore: Send + Sync {
         limit: u32,
     ) -> Result<Vec<StoredRecoveryExecution>, StateError>;
 
+    async fn register_worker_card_atomic(
+        &self,
+        params: RegisterWorkerCardParams,
+    ) -> Result<(StoredWorkerCard, bool), StateError>;
+
+    async fn get_worker_card_by_id(
+        &self,
+        tenant_id: &TenantId,
+        card_id: orbit_core::WorkerCardId,
+    ) -> Result<Option<StoredWorkerCard>, StateError>;
+
+    async fn get_worker_card_by_digest(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+    ) -> Result<Option<StoredWorkerCard>, StateError>;
+
+    async fn get_latest_worker_card_by_slug(
+        &self,
+        tenant_id: &TenantId,
+        slug: &str,
+    ) -> Result<Option<StoredWorkerCard>, StateError>;
+
+    async fn list_worker_cards_for_tenant(
+        &self,
+        tenant_id: &TenantId,
+        slug: Option<&str>,
+        status: Option<orbit_core::WorkerCardStatus>,
+        limit: u32,
+    ) -> Result<Vec<StoredWorkerCard>, StateError>;
+
+    async fn list_worker_card_trust_states(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+    ) -> Result<BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>, StateError>;
+
+    async fn revoke_worker_card_atomic(
+        &self,
+        tenant_id: &TenantId,
+        card_id: orbit_core::WorkerCardId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredWorkerCard, StateError>;
+
+    async fn record_verifier_attestation_atomic(
+        &self,
+        params: RecordVerifierAttestationParams,
+    ) -> Result<StoredVerifierAttestation, StateError>;
+
+    async fn list_verifier_attestations_for_task(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+        limit: u32,
+    ) -> Result<Vec<StoredVerifierAttestation>, StateError>;
+
+    async fn get_latest_verifier_attestation_for_task(
+        &self,
+        tenant_id: &TenantId,
+        task_id: TaskId,
+    ) -> Result<Option<StoredVerifierAttestation>, StateError>;
+
+    async fn issue_gatekeeper_release_token_atomic(
+        &self,
+        params: IssueGatekeeperTokenParams,
+    ) -> Result<StoredGatekeeperToken, StateError>;
+
+    async fn consume_gatekeeper_release_token_atomic(
+        &self,
+        params: ConsumeGatekeeperTokenParams,
+    ) -> Result<StoredGatekeeperToken, StateError>;
+
+    async fn list_gatekeeper_release_tokens(
+        &self,
+        tenant_id: &TenantId,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<StoredGatekeeperToken>, StateError>;
+
+    async fn list_card_action_outcomes_since(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+        since: Option<OffsetDateTime>,
+        limit: u32,
+    ) -> Result<Vec<StoredActionOutcomeEvidence>, StateError>;
+
+    async fn get_worker_card_trust_window_reset(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+        action_risk_class: orbit_core::ActionRiskClass,
+    ) -> Result<Option<OffsetDateTime>, StateError>;
+
+    async fn create_trust_promotion_request_atomic(
+        &self,
+        params: CreateTrustPromotionParams,
+    ) -> Result<StoredTrustPromotionRequest, StateError>;
+
+    async fn list_trust_promotion_requests(
+        &self,
+        tenant_id: &TenantId,
+        status: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<StoredTrustPromotionRequest>, StateError>;
+
+    async fn decide_trust_promotion_atomic(
+        &self,
+        tenant_id: &TenantId,
+        request_id: orbit_core::PromotionRequestId,
+        approve: bool,
+        reviewed_by: &str,
+        review_note: &str,
+        now: OffsetDateTime,
+    ) -> Result<StoredTrustPromotionRequest, StateError>;
+
+    async fn apply_trust_demotion_atomic(
+        &self,
+        params: ApplyTrustDemotionParams,
+    ) -> Result<StoredTrustTierAudit, StateError>;
+
+    async fn list_trust_tier_audit_log(
+        &self,
+        tenant_id: &TenantId,
+        card_digest: &ContentDigest,
+        limit: u32,
+    ) -> Result<Vec<StoredTrustTierAudit>, StateError>;
+
+    async fn create_worker_card_schedule_atomic(
+        &self,
+        params: CreateCardScheduleParams,
+    ) -> Result<StoredWorkerCardSchedule, StateError>;
+
+    async fn get_worker_card_schedule(
+        &self,
+        tenant_id: &TenantId,
+        schedule_id: orbit_core::ScheduleId,
+    ) -> Result<Option<StoredWorkerCardSchedule>, StateError>;
+
+    async fn list_worker_card_schedules(
+        &self,
+        tenant_id: &TenantId,
+        limit: u32,
+    ) -> Result<Vec<StoredWorkerCardSchedule>, StateError>;
+
+    async fn set_worker_card_schedule_enabled(
+        &self,
+        tenant_id: &TenantId,
+        schedule_id: orbit_core::ScheduleId,
+        enabled: bool,
+    ) -> Result<StoredWorkerCardSchedule, StateError>;
+
+    async fn advance_worker_card_schedule_atomic(
+        &self,
+        tenant_id: &TenantId,
+        schedule_id: orbit_core::ScheduleId,
+        now: OffsetDateTime,
+    ) -> Result<StoredWorkerCardSchedule, StateError>;
+
     /// Returns the maximum of `license_clock_watermark.high_water_unix_secs` and `MAX(ts)` from `events`.
     async fn get_clock_watermark(&self) -> Result<Option<OffsetDateTime>, StateError>;
 
@@ -3323,4 +3483,210 @@ pub(crate) fn extract_sha256_digests_into(text: &str, out: &mut std::collections
             i += 1;
         }
     }
+}
+
+/// Parameters for atomically registering a compiled, content-addressed Worker Card (`F2.1`).
+#[derive(Debug, Clone)]
+pub struct RegisterWorkerCardParams {
+    pub card_id: orbit_core::WorkerCardId,
+    pub tenant_id: TenantId,
+    pub manifest: orbit_core::WorkerCardManifest,
+    pub compiled_policy: orbit_core::CompiledWorkerPolicy,
+    pub created_by: String,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted compiled Worker Card version (`F2.1`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredWorkerCard {
+    pub card_id: orbit_core::WorkerCardId,
+    pub tenant_id: TenantId,
+    pub slug: String,
+    pub version_seq: u64,
+    pub card_digest: ContentDigest,
+    pub schema_version: String,
+    pub harness_kind: String,
+    pub model_pin: String,
+    pub schedule_eligible: bool,
+    pub status: orbit_core::WorkerCardStatus,
+    pub manifest: orbit_core::WorkerCardManifest,
+    pub compiled_policy: orbit_core::CompiledWorkerPolicy,
+    pub trust_states: BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>,
+    pub created_by: String,
+    pub created_at: OffsetDateTime,
+    pub revoked_at: Option<OffsetDateTime>,
+    pub revocation_reason: Option<String>,
+}
+
+/// Parameters for persisting an evidence-only Plane 2 verifier attestation (`F2.2`).
+#[derive(Debug, Clone)]
+pub struct RecordVerifierAttestationParams {
+    pub attestation: orbit_core::VerifierAttestation,
+    pub evidence_summary: serde_json::Value,
+    pub created_by: String,
+}
+
+/// Persisted Plane 2 verifier attestation (`F2.2`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredVerifierAttestation {
+    pub attestation: orbit_core::VerifierAttestation,
+    pub evidence_summary: serde_json::Value,
+    pub created_by: String,
+}
+
+/// Parameters for issuing a one-shot Gatekeeper capability release token (`F2.2`).
+#[derive(Debug, Clone)]
+pub struct IssueGatekeeperTokenParams {
+    pub release_token_id: orbit_core::ReleaseTokenId,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub action_class: String,
+    pub target_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub token_hmac_sha256: String,
+    pub approved_via: String,
+    pub approved_by: Option<String>,
+    pub receipt_id: Option<orbit_core::ReceiptId>,
+    pub attestation_id: Option<orbit_core::AttestationId>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+}
+
+/// Parameters for atomically consuming a one-shot Gatekeeper release token (`F2.2`).
+#[derive(Debug, Clone)]
+pub struct ConsumeGatekeeperTokenParams {
+    pub tenant_id: TenantId,
+    pub token_hmac_sha256: String,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub target_digest: ContentDigest,
+    pub effect_id: Option<EffectId>,
+    pub now: OffsetDateTime,
+}
+
+/// Audit metadata for a Gatekeeper release token (never includes raw token secret).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredGatekeeperToken {
+    pub release_token_id: orbit_core::ReleaseTokenId,
+    pub tenant_id: TenantId,
+    pub task_id: TaskId,
+    pub attempt_epoch: AttemptEpoch,
+    pub card_digest: ContentDigest,
+    pub tool_id: String,
+    pub action_class: String,
+    pub target_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub approved_via: String,
+    pub approved_by: Option<String>,
+    pub receipt_id: Option<orbit_core::ReceiptId>,
+    pub attestation_id: Option<orbit_core::AttestationId>,
+    pub issued_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+    pub consumed_at: Option<OffsetDateTime>,
+    pub consumed_by_effect_id: Option<EffectId>,
+}
+
+/// Parameters for creating a human-gated trust promotion request (`F2.3`).
+#[derive(Debug, Clone)]
+pub struct CreateTrustPromotionParams {
+    pub request_id: orbit_core::PromotionRequestId,
+    pub tenant_id: TenantId,
+    pub card_id: orbit_core::WorkerCardId,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub from_tier: orbit_core::TrustTier,
+    pub to_tier: orbit_core::TrustTier,
+    pub stage: String,
+    pub eligibility_snapshot: serde_json::Value,
+    pub requested_by: String,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted trust promotion request (`F2.3`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredTrustPromotionRequest {
+    pub request_id: orbit_core::PromotionRequestId,
+    pub tenant_id: TenantId,
+    pub card_id: orbit_core::WorkerCardId,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub from_tier: orbit_core::TrustTier,
+    pub to_tier: orbit_core::TrustTier,
+    pub stage: String,
+    pub eligibility_snapshot: serde_json::Value,
+    pub status: String,
+    pub requested_by: String,
+    pub reviewed_by: Option<String>,
+    pub review_note: Option<String>,
+    pub created_at: OffsetDateTime,
+    pub reviewed_at: Option<OffsetDateTime>,
+}
+
+/// Parameters for auto-demoting/quarantining a Worker Card digest and resetting its evidence window (`F2.3`).
+#[derive(Debug, Clone)]
+pub struct ApplyTrustDemotionParams {
+    pub tenant_id: TenantId,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub from_tier: orbit_core::TrustTier,
+    pub to_tier: orbit_core::TrustTier,
+    pub trigger_kind: String,
+    pub actor: String,
+    pub reason: String,
+    pub now: OffsetDateTime,
+}
+
+/// Append-only trust-tier change audit row (`F2.3`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredTrustTierAudit {
+    pub audit_id: Uuid,
+    pub tenant_id: TenantId,
+    pub card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub from_tier: orbit_core::TrustTier,
+    pub to_tier: orbit_core::TrustTier,
+    pub trigger_kind: String,
+    pub actor: String,
+    pub reason: String,
+    pub evidence_window_reset_at: Option<OffsetDateTime>,
+    pub created_at: OffsetDateTime,
+}
+
+/// Parameters for creating a policy-guarded Worker Card schedule (`F2.3`).
+#[derive(Debug, Clone)]
+pub struct CreateCardScheduleParams {
+    pub schedule_id: orbit_core::ScheduleId,
+    pub tenant_id: TenantId,
+    pub card_id: orbit_core::WorkerCardId,
+    pub pinned_card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub interval_seconds: u64,
+    pub input_json: serde_json::Value,
+    pub audit_probe_bps: u32,
+    pub created_by: String,
+    pub now: OffsetDateTime,
+}
+
+/// Persisted policy-guarded Worker Card schedule (`F2.3`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct StoredWorkerCardSchedule {
+    pub schedule_id: orbit_core::ScheduleId,
+    pub tenant_id: TenantId,
+    pub card_id: orbit_core::WorkerCardId,
+    pub pinned_card_digest: ContentDigest,
+    pub action_risk_class: orbit_core::ActionRiskClass,
+    pub interval_seconds: u64,
+    pub input_json: serde_json::Value,
+    pub enabled: bool,
+    pub audit_probe_bps: u32,
+    pub run_seq: u64,
+    pub last_run_at: Option<OffsetDateTime>,
+    pub next_run_at: OffsetDateTime,
+    pub created_by: String,
+    pub created_at: OffsetDateTime,
 }

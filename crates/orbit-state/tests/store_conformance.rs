@@ -815,6 +815,9 @@ async fn run_full_conformance<S: StateStore + 'static>(store: Arc<S>) {
     test_workspace_storm_occ_leases_and_quarantine(Arc::clone(&store)).await;
     test_receipts_keys_and_action_outcomes(Arc::clone(&store)).await;
     test_scoped_recovery_lineage_and_compensators(Arc::clone(&store)).await;
+    test_worker_cards_conformance(Arc::clone(&store)).await;
+    test_gatekeeper_tokens_conformance(Arc::clone(&store)).await;
+    test_earned_autonomy_conformance(Arc::clone(&store)).await;
 }
 
 async fn test_workspace_storm_occ_leases_and_quarantine<S: StateStore + 'static>(store: Arc<S>) {
@@ -2243,4 +2246,406 @@ async fn test_scoped_recovery_lineage_and_compensators<S: StateStore + 'static>(
             .len(),
         1
     );
+}
+
+async fn test_worker_cards_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant_a = orbit_core::TenantId::new("wc-tenant-a").unwrap();
+    let tenant_b = orbit_core::TenantId::new("wc-tenant-b").unwrap();
+
+    let mut manifest = orbit_core::WorkerCardManifest {
+        schema_version: orbit_core::WORKER_CARD_SCHEMA_VERSION.to_string(),
+        slug: "conformance-fixer".to_string(),
+        display_name: "Conformance Fixer".to_string(),
+        harness_kind: "coding_agent".to_string(),
+        model_pin: "anthropic/claude-sonnet-4".to_string(),
+        max_budget_nano_usd: orbit_core::NanoUsd::new(100_000_000).unwrap(),
+        max_steps: 10,
+        sandbox_enforcement_policy: orbit_core::WorkspaceEnforcementPolicy::AllowDevFallback,
+        workspace_mounts: vec![orbit_core::WorkspaceMountSpec {
+            workspace_id: None,
+            path_globs: vec!["src/*".to_string()],
+            access: orbit_core::MountAccess::ReadWrite,
+        }],
+        memory_mounts: vec![],
+        tool_scopes: vec![],
+        pinned_mcp_tools: vec![],
+        action_risk_map: std::collections::BTreeMap::new(),
+        schedule_eligible: false,
+        required_checks: vec![],
+        verifier_policy_hash: digest("verifier-v1"),
+    };
+    let compiled_v1 = orbit_core::compile_worker_card(&manifest).unwrap();
+    let card_v1_id = orbit_core::WorkerCardId::from_uuid(Uuid::new_v4());
+    let (card_v1, created) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id: card_v1_id,
+            tenant_id: tenant_a.clone(),
+            manifest: manifest.clone(),
+            compiled_policy: compiled_v1.clone(),
+            created_by: "op".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(created);
+    assert_eq!(card_v1.version_seq, 1);
+    for risk in orbit_core::ActionRiskClass::ALL {
+        assert_eq!(
+            card_v1.trust_states.get(&risk).copied(),
+            Some(orbit_core::TrustTier::Manual)
+        );
+    }
+
+    // Re-registering same digest is idempotent
+    let (dup, created_dup) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id: orbit_core::WorkerCardId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant_a.clone(),
+            manifest: manifest.clone(),
+            compiled_policy: compiled_v1.clone(),
+            created_by: "op".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(!created_dup);
+    assert_eq!(dup.card_id, card_v1.card_id);
+
+    // Tenant B cannot see Tenant A's card
+    assert!(store
+        .get_worker_card_by_id(&tenant_b, card_v1.card_id)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Mutating model_pin creates version 2 with fresh digest initialized strictly at Manual
+    manifest.model_pin = "openai/gpt-5".to_string();
+    let compiled_v2 = orbit_core::compile_worker_card(&manifest).unwrap();
+    assert_ne!(compiled_v2.card_digest, compiled_v1.card_digest);
+    let (card_v2, created_v2) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id: orbit_core::WorkerCardId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant_a.clone(),
+            manifest: manifest.clone(),
+            compiled_policy: compiled_v2,
+            created_by: "op".into(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(created_v2);
+    assert_eq!(card_v2.version_seq, 2);
+    assert_eq!(
+        store
+            .get_latest_worker_card_by_slug(&tenant_a, "conformance-fixer")
+            .await
+            .unwrap()
+            .unwrap()
+            .card_id,
+        card_v2.card_id
+    );
+    for risk in orbit_core::ActionRiskClass::ALL {
+        assert_eq!(
+            card_v2.trust_states.get(&risk).copied(),
+            Some(orbit_core::TrustTier::Manual)
+        );
+    }
+
+    // Revoking v1 marks status=revoked and all trust states quarantined
+    let revoked = store
+        .revoke_worker_card_atomic(&tenant_a, card_v1.card_id, "compromised model", now)
+        .await
+        .unwrap();
+    assert_eq!(revoked.status, orbit_core::WorkerCardStatus::Revoked);
+    for risk in orbit_core::ActionRiskClass::ALL {
+        assert_eq!(
+            revoked.trust_states.get(&risk).copied(),
+            Some(orbit_core::TrustTier::Quarantined)
+        );
+    }
+}
+
+async fn test_gatekeeper_tokens_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = orbit_core::TenantId::new("gk-tenant").unwrap();
+    let task_id = TaskId::from_uuid(Uuid::new_v4());
+    let epoch = AttemptEpoch::new(1);
+    let card_digest = digest("gk-card-v1");
+    let target_digest = digest("gk-target-v1");
+
+    // 1. Record verifier attestation
+    let att_id = orbit_core::AttestationId::from_uuid(Uuid::new_v4());
+    let stored_att = store
+        .record_verifier_attestation_atomic(orbit_state::RecordVerifierAttestationParams {
+            attestation: orbit_core::VerifierAttestation {
+                attestation_id: att_id,
+                tenant_id: tenant.clone(),
+                task_id,
+                attempt_epoch: epoch,
+                receipt_id: orbit_core::ReceiptId::from_uuid(Uuid::new_v4()),
+                card_digest: card_digest.clone(),
+                worker_model_pin: "anthropic/claude-sonnet-4".to_string(),
+                verifier_model_family: "openai".to_string(),
+                verdict: orbit_core::VerifierDecision::Pass,
+                evidence_sha256: digest("gk-ev"),
+                rationale_codes: vec!["ok".to_string()],
+                created_at: now,
+            },
+            evidence_summary: serde_json::json!({"ok": true}),
+            created_by: "verifier".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored_att.attestation.attestation_id, att_id);
+    assert!(store
+        .get_latest_verifier_attestation_for_task(&tenant, task_id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // 2. Issue token (hash only)
+    let tok_id = orbit_core::ReleaseTokenId::from_uuid(Uuid::new_v4());
+    let tok_hash = orbit_core::sha256_hex(b"orb_rel_test_secret_1");
+    store
+        .issue_gatekeeper_release_token_atomic(orbit_state::IssueGatekeeperTokenParams {
+            release_token_id: tok_id,
+            tenant_id: tenant.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            action_class: "external_write".to_string(),
+            target_digest: target_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::IrreversibleNarrow,
+            token_hmac_sha256: tok_hash.clone(),
+            approved_via: "human_approval".to_string(),
+            approved_by: Some("op".to_string()),
+            receipt_id: None,
+            attestation_id: Some(att_id),
+            issued_at: now,
+            expires_at: now + time::Duration::seconds(300),
+        })
+        .await
+        .unwrap();
+
+    // 3. Scope mismatch rejected
+    let mm = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant.clone(),
+            token_hmac_sha256: tok_hash.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.other".to_string(),
+            target_digest: target_digest.clone(),
+            effect_id: None,
+            now,
+        })
+        .await;
+    assert!(matches!(
+        mm,
+        Err(orbit_state::StateError::Core(
+            orbit_core::CoreError::ReleaseTokenScopeMismatch { .. }
+        ))
+    ));
+
+    // 4. First valid consume succeeds
+    let consumed = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant.clone(),
+            token_hmac_sha256: tok_hash.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            target_digest: target_digest.clone(),
+            effect_id: None,
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(consumed.consumed_at.is_some());
+
+    // 5. Second consume rejected with RELEASE_TOKEN_ALREADY_CONSUMED
+    let replay = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant.clone(),
+            token_hmac_sha256: tok_hash,
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            target_digest: target_digest.clone(),
+            effect_id: None,
+            now,
+        })
+        .await;
+    assert!(matches!(
+        replay,
+        Err(orbit_state::StateError::Core(
+            orbit_core::CoreError::ReleaseTokenAlreadyConsumed
+        ))
+    ));
+
+    // 6. Expired token rejected
+    let exp_hash = orbit_core::sha256_hex(b"orb_rel_test_secret_expired");
+    store
+        .issue_gatekeeper_release_token_atomic(orbit_state::IssueGatekeeperTokenParams {
+            release_token_id: orbit_core::ReleaseTokenId::from_uuid(Uuid::new_v4()),
+            tenant_id: tenant.clone(),
+            task_id,
+            attempt_epoch: epoch,
+            card_digest: card_digest.clone(),
+            tool_id: "deploy.prod".to_string(),
+            action_class: "external_write".to_string(),
+            target_digest: target_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::IrreversibleNarrow,
+            token_hmac_sha256: exp_hash.clone(),
+            approved_via: "human_approval".to_string(),
+            approved_by: Some("op".to_string()),
+            receipt_id: None,
+            attestation_id: None,
+            issued_at: now - time::Duration::seconds(60),
+            expires_at: now - time::Duration::seconds(1),
+        })
+        .await
+        .unwrap();
+    let exp = store
+        .consume_gatekeeper_release_token_atomic(orbit_state::ConsumeGatekeeperTokenParams {
+            tenant_id: tenant,
+            token_hmac_sha256: exp_hash,
+            task_id,
+            attempt_epoch: epoch,
+            card_digest,
+            tool_id: "deploy.prod".to_string(),
+            target_digest,
+            effect_id: None,
+            now,
+        })
+        .await;
+    assert!(matches!(
+        exp,
+        Err(orbit_state::StateError::Core(
+            orbit_core::CoreError::ReleaseTokenExpired
+        ))
+    ));
+}
+
+async fn test_earned_autonomy_conformance<S: StateStore + 'static>(store: Arc<S>) {
+    let now = OffsetDateTime::now_utc();
+    let tenant = orbit_core::TenantId::new("ea-tenant").unwrap();
+    let manifest = orbit_core::WorkerCardManifest {
+        schema_version: orbit_core::WORKER_CARD_SCHEMA_VERSION.to_string(),
+        slug: "ea-card".to_string(),
+        display_name: "EA Card".to_string(),
+        harness_kind: "coding_agent".to_string(),
+        model_pin: "anthropic/claude-sonnet-4".to_string(),
+        max_budget_nano_usd: orbit_core::NanoUsd::new(100_000_000).unwrap(),
+        max_steps: 10,
+        sandbox_enforcement_policy: orbit_core::WorkspaceEnforcementPolicy::AllowDevFallback,
+        workspace_mounts: vec![],
+        memory_mounts: vec![],
+        tool_scopes: vec![],
+        pinned_mcp_tools: vec![],
+        action_risk_map: std::collections::BTreeMap::new(),
+        schedule_eligible: false,
+        required_checks: vec![],
+        verifier_policy_hash: digest("ea-v1"),
+    };
+    let compiled = orbit_core::compile_worker_card(&manifest).unwrap();
+    let card_id = orbit_core::WorkerCardId::from_uuid(Uuid::new_v4());
+    let (card, _) = store
+        .register_worker_card_atomic(orbit_state::RegisterWorkerCardParams {
+            card_id,
+            tenant_id: tenant.clone(),
+            manifest,
+            compiled_policy: compiled,
+            created_by: "op".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+
+    // 1. Promotion request -> approve atomically updates trust tier + audit log
+    let req_id = orbit_core::PromotionRequestId::from_uuid(Uuid::new_v4());
+    store
+        .create_trust_promotion_request_atomic(orbit_state::CreateTrustPromotionParams {
+            request_id: req_id,
+            tenant_id: tenant.clone(),
+            card_id,
+            card_digest: card.card_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::ReversibleNarrow,
+            from_tier: orbit_core::TrustTier::Manual,
+            to_tier: orbit_core::TrustTier::Assisted,
+            stage: "stage_a_baseline".to_string(),
+            eligibility_snapshot: serde_json::json!({"eligible": true}),
+            requested_by: "op".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    let decided = store
+        .decide_trust_promotion_atomic(&tenant, req_id, true, "admin", "approved", now)
+        .await
+        .unwrap();
+    assert_eq!(decided.status, "approved");
+
+    // 2. Auto-demotion resets evidence window and logs audit entry
+    let dem = store
+        .apply_trust_demotion_atomic(orbit_state::ApplyTrustDemotionParams {
+            tenant_id: tenant.clone(),
+            card_digest: card.card_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::ReversibleNarrow,
+            from_tier: orbit_core::TrustTier::Assisted,
+            to_tier: orbit_core::TrustTier::Quarantined,
+            trigger_kind: "zero_tolerance_fault".to_string(),
+            actor: "kernel".to_string(),
+            reason: "tamper".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert!(dem.evidence_window_reset_at.is_some());
+    assert!(store
+        .get_worker_card_trust_window_reset(
+            &tenant,
+            &card.card_digest,
+            orbit_core::ActionRiskClass::ReversibleNarrow
+        )
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        store
+            .list_trust_tier_audit_log(&tenant, &card.card_digest, 20)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 3. Schedule create + advance
+    let sid = orbit_core::ScheduleId::from_uuid(Uuid::new_v4());
+    let created = store
+        .create_worker_card_schedule_atomic(orbit_state::CreateCardScheduleParams {
+            schedule_id: sid,
+            tenant_id: tenant.clone(),
+            card_id,
+            pinned_card_digest: card.card_digest.clone(),
+            action_risk_class: orbit_core::ActionRiskClass::ReversibleNarrow,
+            interval_seconds: 60,
+            input_json: serde_json::json!({"job": "nightly"}),
+            audit_probe_bps: 1000,
+            created_by: "op".to_string(),
+            now,
+        })
+        .await
+        .unwrap();
+    assert_eq!(created.run_seq, 0);
+    let adv = store
+        .advance_worker_card_schedule_atomic(&tenant, sid, now)
+        .await
+        .unwrap();
+    assert_eq!(adv.run_seq, 1);
 }

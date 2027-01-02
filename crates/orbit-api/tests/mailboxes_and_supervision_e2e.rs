@@ -861,6 +861,7 @@ async fn mailbox_taint_anti_laundering_blocks_mutating_tool() {
         arguments: serde_json::json!({"text": "secret"}),
         observed_definition_digest: Some(tool_dto.pinned_definition_digest),
         approved_taint_override: false,
+        release_token: None,
     };
     let (st, err): (StatusCode, ApiErrorResponse) = http_json(
         &client,
@@ -915,6 +916,8 @@ async fn supervision_restart_subtree_succeeds_and_exhausts_max_restarts() {
         required_tags: vec![],
         supervision_policy: Some(SupervisionPolicy::RestartSubtree { max_restarts: 2 }),
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, created_ok): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -961,6 +964,8 @@ async fn supervision_restart_subtree_succeeds_and_exhausts_max_restarts() {
         required_tags: vec![],
         supervision_policy: Some(SupervisionPolicy::RestartSubtree { max_restarts: 1 }),
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, created_fail): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -1188,6 +1193,8 @@ async fn supervision_isolate_branch_fail_workflow_and_inv05_pause() {
         required_tags: vec![],
         supervision_policy: Some(SupervisionPolicy::RestartSubtree { max_restarts: 3 }),
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, created_inv): (StatusCode, TaskResponse) = http_json(
         &client,

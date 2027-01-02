@@ -124,6 +124,21 @@ pub enum EventKind {
     WorkspaceRevertBlocked,
     SagaCompensationExecuted,
     WorkspaceHybridForkCreated,
+    WorkerCardRegistered,
+    WorkerCardRevoked,
+    WorkerCardCompiledToTask,
+    VerifierAttestationRecorded,
+    GatekeeperReleaseGranted,
+    GatekeeperReleaseDenied,
+    GatekeeperReleaseConsumed,
+    TrustTierPromotionRequested,
+    TrustTierPromoted,
+    TrustTierAutoDemoted,
+    AutonomyDriftDetected,
+    CardScheduleCreated,
+    CardScheduleDispatched,
+    CardScheduleBlocked,
+    ScheduledAuditProbeTriggered,
 }
 
 /// Immutable, monotonically sequenced event journal record (`REQ-REP-001`).

@@ -63,8 +63,10 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 mod admin;
+mod autonomy;
 mod cloud;
 mod coord;
+mod gatekeeper;
 mod gateway;
 mod goals;
 mod mcp;
@@ -72,11 +74,14 @@ mod ops;
 mod receipts;
 mod recovery;
 mod tasks;
+mod worker_cards;
 mod workspaces;
 
 pub use admin::*;
+pub use autonomy::*;
 pub use cloud::*;
 pub use coord::*;
+pub use gatekeeper::*;
 pub use gateway::*;
 pub use goals::*;
 pub use mcp::*;
@@ -84,7 +89,52 @@ pub use ops::*;
 pub use receipts::*;
 pub use recovery::*;
 pub use tasks::*;
+pub use worker_cards::*;
 pub use workspaces::*;
+
+/// Shared helper: returns `true` when the caller authenticated using an `orb_wt_` worker task token.
+pub(crate) fn is_worker_token_caller(headers: &HeaderMap) -> bool {
+    let bearer = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .unwrap_or("");
+    let task_tok = headers
+        .get("x-orbit-task-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    bearer.starts_with(orbit_core::WORKER_TASK_TOKEN_PREFIX)
+        || task_tok.starts_with(orbit_core::WORKER_TASK_TOKEN_PREFIX)
+}
+
+/// Shared helper: parses a UUID-backed [`orbit_core::WorkerCardId`] path parameter.
+pub(crate) fn parse_worker_card_id(
+    raw: &str,
+    rid: Option<Uuid>,
+) -> Result<orbit_core::WorkerCardId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid card_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(orbit_core::WorkerCardId::from_uuid(u))
+}
+
+/// Shared helper: parses a UUID-backed [`TaskId`] path parameter.
+pub(crate) fn parse_task_id_param(raw: &str, rid: Option<Uuid>) -> Result<TaskId, ApiError> {
+    let u = Uuid::parse_str(raw).map_err(|_| {
+        ApiError::from_state(
+            StateError::Core(CoreError::InvalidIdentifier {
+                reason: format!("invalid task_id '{raw}'"),
+            }),
+            rid,
+        )
+    })?;
+    Ok(TaskId::from_uuid(u))
+}
 
 /// Shared application state for `orbit-api`.
 #[derive(Clone)]
@@ -270,11 +320,15 @@ impl ApiError {
                     | CoreError::WorkspaceConflicted { .. }
                     | CoreError::RecoveryIrreversibleBlocked { .. }
                     | CoreError::RecoveryDependencyConflict { .. }
-                    | CoreError::ReplayWorkspaceBaseMismatch { .. } => StatusCode::CONFLICT,
+                    | CoreError::ReplayWorkspaceBaseMismatch { .. }
+                    | CoreError::WorkerCardDigestMismatch { .. }
+                    | CoreError::AutonomyBaselineInsufficient { .. }
+                    | CoreError::ScheduleCardDigestDrifted { .. } => StatusCode::CONFLICT,
                     CoreError::BudgetReservationNotFound { .. }
                     | CoreError::ToolNotFound { .. }
                     | CoreError::BarrierNotFound { .. }
                     | CoreError::StateNotFound { .. }
+                    | CoreError::WorkerCardNotFound { .. }
                     | CoreError::LeaseNotFound { .. }
                     | CoreError::MessageNotFound { .. }
                     | CoreError::ModelNotFound { .. }
@@ -286,7 +340,23 @@ impl ApiError {
                     | CoreError::WorkspaceNotFound { .. }
                     | CoreError::ReceiptNotFound { .. }
                     | CoreError::SigningKeyNotFound { .. }
-                    | CoreError::RecoverySnapshotMissing { .. } => StatusCode::NOT_FOUND,
+                    | CoreError::RecoverySnapshotMissing { .. }
+                    | CoreError::ScheduleNotFound { .. } => StatusCode::NOT_FOUND,
+                    CoreError::WorkerCardInvalid { .. } => StatusCode::BAD_REQUEST,
+                    CoreError::WorkerCardRevoked { .. }
+                    | CoreError::WorkerCardPolicyViolation { .. }
+                    | CoreError::WorkerSelfAttestationForbidden { .. }
+                    | CoreError::VerifierSameFamilyForbidden { .. }
+                    | CoreError::GatekeeperDenied { .. }
+                    | CoreError::GatekeeperApprovalRequired { .. }
+                    | CoreError::ReleaseTokenInvalid { .. }
+                    | CoreError::ReleaseTokenExpired
+                    | CoreError::ReleaseTokenAlreadyConsumed
+                    | CoreError::ReleaseTokenScopeMismatch { .. }
+                    | CoreError::AutonomyHardCapViolation { .. }
+                    | CoreError::AutonomyPromotionIneligible { .. }
+                    | CoreError::AutonomyHumanApprovalRequired { .. }
+                    | CoreError::ScheduleTrustTierInsufficient { .. } => StatusCode::FORBIDDEN,
                     CoreError::BudgetExceeded { .. }
                     | CoreError::PlanBudgetExceeded { .. }
                     | CoreError::LicenseTierRequired { .. }

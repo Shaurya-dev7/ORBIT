@@ -53,14 +53,17 @@ use crate::store::{
 /// Embedded PostgreSQL schema migrations (`crates/orbit-state/migrations_pg`).
 mod admin;
 mod auth_audit;
+mod autonomy;
 mod billing;
 mod cloud;
 mod coord;
+mod gatekeeper;
 mod goals;
 mod planning;
 mod receipts;
 mod recovery;
 mod tasks;
+mod worker_cards;
 
 pub static MIGRATOR_PG: Migrator = sqlx::migrate!("./migrations_pg");
 
@@ -3200,6 +3203,242 @@ impl StateStore for PostgresStore {
         limit: u32,
     ) -> Result<Vec<crate::store::StoredRecoveryExecution>, StateError> {
         self.list_recovery_executions_impl(tenant_id, workspace_id, limit)
+            .await
+    }
+
+    async fn register_worker_card_atomic(
+        &self,
+        params: crate::store::RegisterWorkerCardParams,
+    ) -> Result<(crate::store::StoredWorkerCard, bool), StateError> {
+        self.register_worker_card_atomic_impl(params).await
+    }
+
+    async fn get_worker_card_by_id(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_id: orbit_core::WorkerCardId,
+    ) -> Result<Option<crate::store::StoredWorkerCard>, StateError> {
+        self.get_worker_card_by_id_impl(tenant_id, card_id).await
+    }
+
+    async fn get_worker_card_by_digest(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &orbit_core::ContentDigest,
+    ) -> Result<Option<crate::store::StoredWorkerCard>, StateError> {
+        self.get_worker_card_by_digest_impl(tenant_id, card_digest)
+            .await
+    }
+
+    async fn get_latest_worker_card_by_slug(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        slug: &str,
+    ) -> Result<Option<crate::store::StoredWorkerCard>, StateError> {
+        self.get_latest_worker_card_by_slug_impl(tenant_id, slug)
+            .await
+    }
+
+    async fn list_worker_cards_for_tenant(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        slug: Option<&str>,
+        status: Option<orbit_core::WorkerCardStatus>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredWorkerCard>, StateError> {
+        self.list_worker_cards_for_tenant_impl(tenant_id, slug, status, limit)
+            .await
+    }
+
+    async fn list_worker_card_trust_states(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &orbit_core::ContentDigest,
+    ) -> Result<BTreeMap<orbit_core::ActionRiskClass, orbit_core::TrustTier>, StateError> {
+        self.list_worker_card_trust_states_impl(tenant_id, card_digest)
+            .await
+    }
+
+    async fn revoke_worker_card_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_id: orbit_core::WorkerCardId,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredWorkerCard, StateError> {
+        self.revoke_worker_card_atomic_impl(tenant_id, card_id, reason, now)
+            .await
+    }
+
+    async fn record_verifier_attestation_atomic(
+        &self,
+        params: crate::store::RecordVerifierAttestationParams,
+    ) -> Result<crate::store::StoredVerifierAttestation, StateError> {
+        self.record_verifier_attestation_atomic_impl(params).await
+    }
+
+    async fn list_verifier_attestations_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredVerifierAttestation>, StateError> {
+        self.list_verifier_attestations_for_task_impl(tenant_id, task_id, limit)
+            .await
+    }
+
+    async fn get_latest_verifier_attestation_for_task(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: TaskId,
+    ) -> Result<Option<crate::store::StoredVerifierAttestation>, StateError> {
+        self.get_latest_verifier_attestation_for_task_impl(tenant_id, task_id)
+            .await
+    }
+
+    async fn issue_gatekeeper_release_token_atomic(
+        &self,
+        params: crate::store::IssueGatekeeperTokenParams,
+    ) -> Result<crate::store::StoredGatekeeperToken, StateError> {
+        self.issue_gatekeeper_release_token_atomic_impl(params)
+            .await
+    }
+
+    async fn consume_gatekeeper_release_token_atomic(
+        &self,
+        params: crate::store::ConsumeGatekeeperTokenParams,
+    ) -> Result<crate::store::StoredGatekeeperToken, StateError> {
+        self.consume_gatekeeper_release_token_atomic_impl(params)
+            .await
+    }
+
+    async fn list_gatekeeper_release_tokens(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        task_id: Option<TaskId>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredGatekeeperToken>, StateError> {
+        self.list_gatekeeper_release_tokens_impl(tenant_id, task_id, limit)
+            .await
+    }
+
+    async fn list_card_action_outcomes_since(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &ContentDigest,
+        since: Option<OffsetDateTime>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredActionOutcomeEvidence>, StateError> {
+        self.list_card_action_outcomes_since_impl(tenant_id, card_digest, since, limit)
+            .await
+    }
+
+    async fn get_worker_card_trust_window_reset(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &ContentDigest,
+        action_risk_class: orbit_core::ActionRiskClass,
+    ) -> Result<Option<OffsetDateTime>, StateError> {
+        self.get_worker_card_trust_window_reset_impl(tenant_id, card_digest, action_risk_class)
+            .await
+    }
+
+    async fn create_trust_promotion_request_atomic(
+        &self,
+        params: crate::store::CreateTrustPromotionParams,
+    ) -> Result<crate::store::StoredTrustPromotionRequest, StateError> {
+        self.create_trust_promotion_request_atomic_impl(params)
+            .await
+    }
+
+    async fn list_trust_promotion_requests(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        status: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredTrustPromotionRequest>, StateError> {
+        self.list_trust_promotion_requests_impl(tenant_id, status, limit)
+            .await
+    }
+
+    async fn decide_trust_promotion_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        request_id: orbit_core::PromotionRequestId,
+        approve: bool,
+        reviewed_by: &str,
+        review_note: &str,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredTrustPromotionRequest, StateError> {
+        self.decide_trust_promotion_atomic_impl(
+            tenant_id,
+            request_id,
+            approve,
+            reviewed_by,
+            review_note,
+            now,
+        )
+        .await
+    }
+
+    async fn apply_trust_demotion_atomic(
+        &self,
+        params: crate::store::ApplyTrustDemotionParams,
+    ) -> Result<crate::store::StoredTrustTierAudit, StateError> {
+        self.apply_trust_demotion_atomic_impl(params).await
+    }
+
+    async fn list_trust_tier_audit_log(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        card_digest: &ContentDigest,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredTrustTierAudit>, StateError> {
+        self.list_trust_tier_audit_log_impl(tenant_id, card_digest, limit)
+            .await
+    }
+
+    async fn create_worker_card_schedule_atomic(
+        &self,
+        params: crate::store::CreateCardScheduleParams,
+    ) -> Result<crate::store::StoredWorkerCardSchedule, StateError> {
+        self.create_worker_card_schedule_atomic_impl(params).await
+    }
+
+    async fn get_worker_card_schedule(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        schedule_id: orbit_core::ScheduleId,
+    ) -> Result<Option<crate::store::StoredWorkerCardSchedule>, StateError> {
+        self.get_worker_card_schedule_impl(tenant_id, schedule_id)
+            .await
+    }
+
+    async fn list_worker_card_schedules(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        limit: u32,
+    ) -> Result<Vec<crate::store::StoredWorkerCardSchedule>, StateError> {
+        self.list_worker_card_schedules_impl(tenant_id, limit).await
+    }
+
+    async fn set_worker_card_schedule_enabled(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        schedule_id: orbit_core::ScheduleId,
+        enabled: bool,
+    ) -> Result<crate::store::StoredWorkerCardSchedule, StateError> {
+        self.set_worker_card_schedule_enabled_impl(tenant_id, schedule_id, enabled)
+            .await
+    }
+
+    async fn advance_worker_card_schedule_atomic(
+        &self,
+        tenant_id: &orbit_core::TenantId,
+        schedule_id: orbit_core::ScheduleId,
+        now: OffsetDateTime,
+    ) -> Result<crate::store::StoredWorkerCardSchedule, StateError> {
+        self.advance_worker_card_schedule_atomic_impl(tenant_id, schedule_id, now)
             .await
     }
 

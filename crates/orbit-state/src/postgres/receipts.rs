@@ -199,14 +199,30 @@ impl PostgresStore {
         .execute(&mut *tx)
         .await?;
 
+        // Automatically resolve card_digest for card-bound tasks within the same transaction.
+        let card_digest_opt: Option<String> = sqlx::query_scalar(
+            "SELECT detail_json FROM events
+             WHERE task_id = $1 AND event_kind = 'worker_card_compiled_to_task'
+             ORDER BY seq_id DESC LIMIT 1",
+        )
+        .bind(params.payload.worker.task_id.to_string())
+        .fetch_optional(&mut *tx)
+        .await?
+        .and_then(|raw: String| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("card_digest")
+                .and_then(|d| d.as_str())
+                .map(String::from)
+        });
+
         for outcome in &params.payload.action_outcomes {
             let ev_id = Uuid::new_v4().to_string();
             sqlx::query(
                 "INSERT INTO action_outcome_evidence (
                     evidence_id, tenant_id, receipt_id, task_id, attempt_epoch,
                     action_class, reversibility_class, verification_status,
-                    conflict_status, human_override, recorded_at
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+                    conflict_status, human_override, recorded_at, card_digest
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
             .bind(ev_id)
             .bind(params.tenant_id.as_str())
@@ -219,6 +235,7 @@ impl PostgresStore {
             .bind(&outcome.conflict_status)
             .bind(&outcome.human_override)
             .bind(&now_str)
+            .bind(card_digest_opt.as_deref())
             .execute(&mut *tx)
             .await?;
         }

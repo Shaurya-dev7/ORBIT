@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { StatusBadge } from "../components/StatusBadge";
 import { ReceiptInspectorDrawer } from "../components/ReceiptInspectorDrawer";
 import { RecoveryReplayDrawer } from "../components/RecoveryReplayDrawer";
@@ -43,6 +44,7 @@ describe("F1 Web Ops Console components", () => {
         }}
       />,
     );
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
     expect(screen.getByText("VERIFIED")).toBeInTheDocument();
     expect(screen.getByText(/Dev Trust Warning/i)).toBeInTheDocument();
     expect(screen.getAllByText(/local_dev/i).length).toBeGreaterThanOrEqual(1);
@@ -73,7 +75,52 @@ describe("F1 Web Ops Console components", () => {
     expect(screen.getByText("TAMPERED")).toBeInTheDocument();
   });
 
-  it("blocks Execute Revert on irreversible effects until local_workspace_only + ack are enabled, and shows sibling conflict IDs", () => {
+  it("supports Escape dismissal, copy feedback, and resets state when switching receipt", async () => {
+    const onClose = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const { rerender } = render(
+      <ReceiptInspectorDrawer
+        open
+        onClose={onClose}
+        receipt={{
+          ...BASE_RECEIPT,
+          verification: { valid: true, status: "verified", detail: "ok" },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy base_tree_sha" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("111111111111");
+      expect(screen.getByText("Hash copied to clipboard")).toBeInTheDocument();
+    });
+
+    rerender(
+      <ReceiptInspectorDrawer
+        open
+        onClose={onClose}
+        receipt={{
+          ...BASE_RECEIPT,
+          receipt_id: "rcpt-2",
+          verification: { valid: false, status: "tampered", detail: "bad sig" },
+        }}
+      />,
+    );
+
+    expect(screen.getByText("TAMPERED")).toBeInTheDocument();
+    expect(screen.queryByText("Hash copied to clipboard")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("blocks Execute Revert on irreversible effects until local_workspace_only + ack are enabled, shows sibling conflict link, Escape, and resets on task switch", () => {
+    const onClose = vi.fn();
     const preview: RecoveryPreviewDto = {
       target_task_id: "task-a",
       workspace_id: "ws-1",
@@ -96,18 +143,22 @@ describe("F1 Web Ops Console components", () => {
       ],
     };
 
-    render(
-      <RecoveryReplayDrawer
-        open
-        onClose={() => undefined}
-        taskId="task-a"
-        workspaceId="ws-1"
-        initialPreview={preview}
-      />,
+    const { rerender } = render(
+      <MemoryRouter>
+        <RecoveryReplayDrawer
+          open
+          onClose={onClose}
+          taskId="task-a"
+          workspaceId="ws-1"
+          initialPreview={preview}
+        />
+      </MemoryRouter>,
     );
 
+    expect(screen.getByRole("dialog")).toHaveAttribute("aria-modal", "true");
     expect(screen.getByText(/Irreversible External Effects Detected/i)).toBeInTheDocument();
-    expect(screen.getByText(/task-sibling-99/i)).toBeInTheDocument();
+    const siblingLink = screen.getByRole("link", { name: /task-sibling-99/i });
+    expect(siblingLink).toHaveAttribute("href", "/tasks/task-sibling-99");
 
     const execBtn = screen.getByRole("button", { name: /Execute Revert/i });
     expect(execBtn).toBeDisabled();
@@ -123,5 +174,26 @@ describe("F1 Web Ops Console components", () => {
     const scopeSelect = screen.getByRole("combobox");
     fireEvent.change(scopeSelect, { target: { value: "full" } });
     expect(execBtn).toBeDisabled();
+
+    // Switching taskId resets ack checkbox back to unchecked
+    rerender(
+      <MemoryRouter>
+        <RecoveryReplayDrawer
+          open
+          onClose={onClose}
+          taskId="task-b"
+          workspaceId="ws-1"
+          initialPreview={{ ...preview, target_task_id: "task-b" }}
+        />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /I acknowledge external side effects will remain untouched/i,
+      }),
+    ).not.toBeChecked();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

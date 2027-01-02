@@ -6,6 +6,7 @@
 pub mod admin;
 pub mod agent;
 pub mod auth;
+pub mod autonomy;
 pub mod billing;
 pub mod budget;
 pub mod capability;
@@ -20,6 +21,7 @@ pub mod effect;
 pub mod ephemeral;
 pub mod error;
 pub mod event;
+pub mod gatekeeper;
 pub mod goal;
 pub mod handoff;
 pub mod hybrid_search;
@@ -43,6 +45,7 @@ pub mod tool;
 pub mod tool_ops;
 pub mod verification;
 pub mod watchdog;
+pub mod worker_card;
 pub mod workspace_coord;
 
 pub use admin::{
@@ -65,6 +68,11 @@ pub use auth::{
     verify_worker_task_token, AuthAction, AuthMethod, AuthPrincipal, ProjectId, Role, TenantId,
     TenantQuota, TenantRecord, TenantStatus, DEFAULT_PROJECT_ID, DEFAULT_TENANT_ID,
     WORKER_TASK_TOKEN_PREFIX,
+};
+pub use autonomy::{
+    evaluate_drift, evaluate_promotion_eligibility, evaluate_schedule_dispatch,
+    should_trigger_audit_probe, wilson_lower_bound_95, AutonomyGovernanceConfig, DriftReport,
+    EvidenceOutcomeSample, PromotionEligibility, ScheduleDispatchVerdict,
 };
 pub use billing::{
     compute_invoice_tax_breakdown, format_invoice_number, indian_financial_year_code,
@@ -133,6 +141,13 @@ pub use ephemeral::{
 };
 pub use error::CoreError;
 pub use event::{EventKind, EventRecord};
+pub use gatekeeper::{
+    compute_tool_target_digest, derive_gatekeeper_release_token, evaluate_gatekeeper_policy,
+    extract_model_family, validate_verifier_separation, verify_gatekeeper_release_token,
+    DeterministicCheckOutcome, GatekeeperPolicyInput, GatekeeperVerdict, PlaneRole,
+    ReleaseTokenRequestScope, VerifierAttestation, VerifierDecision, VerifierEvidenceInput,
+    DEFAULT_RELEASE_TOKEN_TTL_SECS, RELEASE_TOKEN_PREFIX,
+};
 pub use goal::{
     evaluate_goal_complexity, AgentRoleCard, GoalExecutionMode, GoalRecord, GoalRoutingDecision,
     GoalStatus,
@@ -147,9 +162,10 @@ pub use hybrid_search::{
     fuse_rrf, hamming_distance, validate_embedding, DEFAULT_RRF_K, MAX_EMBEDDING_DIM,
 };
 pub use ids::{
-    AgentId, AttemptEpoch, BarrierId, ContentDigest, ContextBundleId, EffectId, EventSeq, GoalId,
-    GrantId, IdempotencyKey, MessageId, PlanId, ReceiptId, RecoveryId, ReservationId, StepKey,
-    TaskId, ToolId, VerificationId, WorkflowId, MAX_KEY_LEN,
+    AgentId, AttemptEpoch, AttestationId, BarrierId, ContentDigest, ContextBundleId, EffectId,
+    EventSeq, GoalId, GrantId, IdempotencyKey, MessageId, PlanId, PromotionRequestId, ReceiptId,
+    RecoveryId, ReleaseTokenId, ReservationId, ScheduleId, StepKey, TaskId, ToolId, VerificationId,
+    WorkerCardId, WorkflowId, MAX_KEY_LEN,
 };
 pub use license::{
     decode_license_claims_unverified, evaluate_license_policy,
@@ -266,6 +282,13 @@ pub use watchdog::{
     trigram_jaccard_similarity, CallFingerprint, LoopIntervention, SelfHealingConfig,
     SpiralPattern, TaskWatchdogState, TrajectoryObservation, UsageSource, WatchdogConfig,
     WatchdogOperationKind, WatchdogVerdict,
+};
+pub use worker_card::{
+    compile_worker_card, compute_worker_card_digest, export_a2a_agent_card,
+    parse_tool_scope_to_capability, validate_worker_card, ActionRiskClass, CompiledWorkerPolicy,
+    MemoryNamespaceMount, MountAccess, PinnedMcpTool, RequiredCheckSpec, TrustTier,
+    WorkerCardManifest, WorkerCardStatus, WorkspaceMountSpec, WORKER_CARD_DIGEST_DOMAIN,
+    WORKER_CARD_SCHEMA_VERSION,
 };
 pub use workspace_coord::{
     check_enforcement_tier, normalize_workspace_rel_path, validate_storm_commit,

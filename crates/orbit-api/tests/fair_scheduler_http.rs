@@ -164,6 +164,8 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
         required_tags: vec![],
         supervision_policy: None,
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, _): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -204,6 +206,8 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
             required_tags: vec![],
             supervision_policy: None,
             auto_steer_topics: Vec::new(),
+            worker_card_id: None,
+            expected_card_digest: None,
         };
         let (st, _): (StatusCode, TaskResponse) = http_json(
             &client,
@@ -229,6 +233,8 @@ async fn admission_backpressure_returns_429_and_tracks_metrics() {
         required_tags: vec![],
         supervision_policy: None,
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, err): (StatusCode, ApiErrorResponse) = http_json(
         &client,

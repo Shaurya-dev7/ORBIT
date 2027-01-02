@@ -598,6 +598,110 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
             }
         }
 
+        // 6b. Feature 2 Phase F2.2: One-shot Gatekeeper release token enforcement for
+        // card-bound tasks invoking IrreversibleNarrow / IrreversibleWide tools.
+        // Fail closed on any state-store error (never swallow DB errors with unwrap_or_default).
+        let task_events = self.store.list_events_for_task(input.task_id).await?;
+        if let Some(ev) = task_events
+            .iter()
+            .rev()
+            .find(|e| e.kind == EventKind::WorkerCardCompiledToTask)
+        {
+            if let Ok(detail) = serde_json::from_str::<serde_json::Value>(&ev.detail_json) {
+                if let Some(card_id_str) = detail.get("card_id").and_then(|v| v.as_str()) {
+                    if let Ok(card_uuid) = Uuid::parse_str(card_id_str) {
+                        let card_id = orbit_core::WorkerCardId::from_uuid(card_uuid);
+                        let tenant_id = self
+                            .store
+                            .get_task_tenant(input.task_id)
+                            .await?
+                            .unwrap_or_else(|| {
+                                orbit_core::TenantId::new(orbit_core::DEFAULT_TENANT_ID)
+                                    .expect("default tenant id")
+                            });
+                        if let Some(card) = self
+                            .store
+                            .get_worker_card_by_id(&tenant_id, card_id)
+                            .await?
+                        {
+                            let risk = card
+                                .compiled_policy
+                                .action_risk_classes
+                                .get(&tool.name)
+                                .copied()
+                                .or_else(|| card.manifest.action_risk_map.get(&tool.name).copied());
+                            if matches!(
+                                risk,
+                                Some(
+                                    orbit_core::ActionRiskClass::IrreversibleNarrow
+                                        | orbit_core::ActionRiskClass::IrreversibleWide
+                                )
+                            ) {
+                                // CodeRabbit #43: Reject revoked or quarantined cards BEFORE redeeming a pre-issued token.
+                                if card.status != orbit_core::WorkerCardStatus::Active {
+                                    return Err(GatewayError::Core(CoreError::WorkerCardRevoked {
+                                        card_id: card.card_id.to_string(),
+                                        reason: card.revocation_reason.unwrap_or_else(|| {
+                                            "worker card is revoked".to_string()
+                                        }),
+                                    }));
+                                }
+                                let risk_val = risk.expect("matched irreversible risk");
+                                let trust_tier = card
+                                    .trust_states
+                                    .get(&risk_val)
+                                    .copied()
+                                    .unwrap_or(orbit_core::TrustTier::Manual);
+                                if trust_tier == orbit_core::TrustTier::Quarantined {
+                                    return Err(GatewayError::Core(CoreError::GatekeeperDenied {
+                                        reason: format!(
+                                            "worker card '{}' risk '{}' is quarantined",
+                                            card.slug,
+                                            risk_val.as_str()
+                                        ),
+                                    }));
+                                }
+                                let raw_tok = input
+                                    .req
+                                    .release_token
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .ok_or_else(|| {
+                                        CoreError::GatekeeperApprovalRequired {
+                                            reason: format!(
+                                                "tool '{}' requires a one-shot Gatekeeper release token",
+                                                tool.name
+                                            ),
+                                        }
+                                    })?;
+                                let target_digest = orbit_core::compute_tool_target_digest(
+                                    &tool.name,
+                                    &input.req.arguments,
+                                );
+                                let token_hash = orbit_core::sha256_hex(raw_tok.as_bytes());
+                                self.store
+                                    .consume_gatekeeper_release_token_atomic(
+                                        orbit_state::ConsumeGatekeeperTokenParams {
+                                            tenant_id,
+                                            token_hmac_sha256: token_hash,
+                                            task_id: input.task_id,
+                                            attempt_epoch: input.attempt_epoch,
+                                            card_digest: card.card_digest,
+                                            tool_id: tool.name.clone(),
+                                            target_digest,
+                                            effect_id: None,
+                                            now,
+                                        },
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 7. Input Schema Validation, Selective Signature Masking, Watchdog & Atomic Budget Reservation
         validate_arguments_against_schema(
             &tool.name,
@@ -1822,6 +1926,7 @@ impl<S: StateStore + ?Sized + 'static> ToolGateway<S> {
                             idempotency_key: None,
                             observed_definition_digest: observed_digest,
                             approved_taint_override: false,
+                            release_token: None,
                         },
                     })
                     .await;

@@ -296,6 +296,8 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         required_tags: vec![],
         supervision_policy: None,
         auto_steer_topics: Vec::new(),
+        worker_card_id: None,
+        expected_card_digest: None,
     };
     let (st, parent_dto): (StatusCode, TaskResponse) = http_json(
         &client,
@@ -420,6 +422,7 @@ async fn http_dag_cycle_child_escalation_and_taint_propagation() {
         arguments: serde_json::json!({"msg": "leak"}),
         observed_definition_digest: None,
         approved_taint_override: false,
+        release_token: None,
     };
     // Insert grant on child for http tool so capability passes and taint block triggers
     let mut gset = orbit_core::CapabilitySet::new();

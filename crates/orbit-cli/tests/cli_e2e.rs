@@ -512,3 +512,253 @@ async fn f1_4_workspaces_quarantine_recover_and_honest_replay_cli_e2e() {
     shutdown.cancel();
     let _ = srv_task.await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn f2_4_worker_cards_autonomy_and_schedules_cli_e2e() {
+    let dir = TempDir::new().unwrap();
+    let store: Arc<dyn orbit_state::StateStore> = Arc::new(
+        SqliteStore::connect(&dir.path().join("cli-f24.db"), false)
+            .await
+            .unwrap(),
+    );
+    let artifacts = Arc::new(LocalArtifactStore::new(dir.path()));
+    let ipc_addr = default_ipc_address(dir.path(), Uuid::new_v4());
+    let cfg = SupervisorConfig::new(find_mock_worker_bin(), ipc_addr);
+    let supervisor = Arc::new(Supervisor::new(Arc::clone(&store), cfg));
+
+    let app = build_router(AppState {
+        store: Arc::clone(&store),
+        artifacts,
+        supervisor: supervisor.handle(),
+        gateway: None,
+        tool_gateway: None,
+        planner: None,
+        context_builder: None,
+        verifier: None,
+        api_key: None,
+        auth_config: orbit_api::AuthConfig::default(),
+        ui_dir: None,
+        cors_origins: vec![],
+        draining: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ops: Arc::new(orbit_api::OpsRuntimeState::default()),
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let url = format!("http://{addr}");
+    let shutdown = CancellationToken::new();
+    let srv_shut = shutdown.clone();
+    let srv_task = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move { srv_shut.cancelled().await })
+            .await
+            .unwrap();
+    });
+
+    // Write a Worker Card manifest JSON file
+    let manifest_path = dir.path().join("card.json");
+    let manifest = serde_json::json!({
+        "schema_version": "orbit.worker_card.v1",
+        "slug": "cli-f24-worker",
+        "display_name": "CLI F2.4 Worker",
+        "harness_kind": "coding_agent",
+        "model_pin": "anthropic/claude-sonnet-4",
+        "max_budget_nano_usd": 500_000_000,
+        "max_steps": 10,
+        "sandbox_enforcement_policy": "allow_dev_fallback",
+        "workspace_mounts": [{ "path_globs": ["src/*"], "access": "read_write" }],
+        "schedule_eligible": true,
+        "required_checks": [
+            { "check_id": "rcpt", "kind": "signed_receipt", "required": true }
+        ],
+        "verifier_policy_hash": "a".repeat(64)
+    });
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let mpath = manifest_path.to_string_lossy().to_string();
+
+    // 1. cards validate / register / list / inspect / a2a
+    let val_out = run_orbit(&url, &["cards", "validate", &mpath, "--json"]).await;
+    assert!(
+        val_out.status.success(),
+        "cards validate failed: {}",
+        String::from_utf8_lossy(&val_out.stderr)
+    );
+    let val_json: serde_json::Value = serde_json::from_slice(&val_out.stdout).unwrap();
+    let expected_digest = val_json["card_digest"].as_str().unwrap().to_string();
+
+    let reg_out = run_orbit(&url, &["cards", "register", &mpath, "--json"]).await;
+    assert!(
+        reg_out.status.success(),
+        "cards register failed: {}",
+        String::from_utf8_lossy(&reg_out.stderr)
+    );
+    let reg_json: serde_json::Value = serde_json::from_slice(&reg_out.stdout).unwrap();
+    let card_id = reg_json["card_id"].as_str().unwrap().to_string();
+    assert_eq!(reg_json["card_digest"].as_str().unwrap(), expected_digest);
+
+    for args in [
+        vec!["cards", "list", "--json"],
+        vec!["cards", "inspect", &card_id, "--json"],
+        vec!["cards", "a2a", &card_id, "--json"],
+    ] {
+        let out = run_orbit(&url, &args).await;
+        assert!(
+            out.status.success(),
+            "orbit {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    }
+
+    // 2. autonomy status / request-promotion / queue / decide / audit-log
+    let st_out = run_orbit(&url, &["autonomy", "status", &card_id, "--json"]).await;
+    assert!(
+        st_out.status.success(),
+        "autonomy status failed: {}",
+        String::from_utf8_lossy(&st_out.stderr)
+    );
+    let _: serde_json::Value = serde_json::from_slice(&st_out.stdout).unwrap();
+
+    let req_out = run_orbit(
+        &url,
+        &[
+            "autonomy",
+            "request-promotion",
+            &card_id,
+            "--risk",
+            "read_only",
+            "--to",
+            "assisted",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        req_out.status.success(),
+        "autonomy request-promotion failed: {}",
+        String::from_utf8_lossy(&req_out.stderr)
+    );
+    let req_json: serde_json::Value = serde_json::from_slice(&req_out.stdout).unwrap();
+    let request_id = req_json["request_id"].as_str().unwrap().to_string();
+
+    let q_out = run_orbit(&url, &["autonomy", "queue", "--json"]).await;
+    assert!(q_out.status.success());
+    let q_json: serde_json::Value = serde_json::from_slice(&q_out.stdout).unwrap();
+    assert!(!q_json["promotions"].as_array().unwrap().is_empty());
+
+    let dec_out = run_orbit(
+        &url,
+        &[
+            "autonomy",
+            "decide",
+            &request_id,
+            "--decision",
+            "approve",
+            "--note",
+            "cli f24 approval",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        dec_out.status.success(),
+        "autonomy decide failed: {}",
+        String::from_utf8_lossy(&dec_out.stderr)
+    );
+
+    // Promote read_only from assisted -> scheduled so `schedules trigger` dispatches
+    let req2_out = run_orbit(
+        &url,
+        &[
+            "autonomy",
+            "request-promotion",
+            &card_id,
+            "--risk",
+            "read_only",
+            "--to",
+            "scheduled",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        req2_out.status.success(),
+        "autonomy request-promotion (scheduled) failed: {}",
+        String::from_utf8_lossy(&req2_out.stderr)
+    );
+    let req2_json: serde_json::Value = serde_json::from_slice(&req2_out.stdout).unwrap();
+    let req2_id = req2_json["request_id"].as_str().unwrap().to_string();
+    let dec2_out = run_orbit(
+        &url,
+        &[
+            "autonomy",
+            "decide",
+            &req2_id,
+            "--decision",
+            "approve",
+            "--note",
+            "cli f24 schedule approval",
+            "--json",
+        ],
+    )
+    .await;
+    assert!(
+        dec2_out.status.success(),
+        "autonomy decide (scheduled) failed: {}",
+        String::from_utf8_lossy(&dec2_out.stderr)
+    );
+
+    let audit_out = run_orbit(&url, &["autonomy", "audit-log", &card_id, "--json"]).await;
+    assert!(
+        audit_out.status.success(),
+        "autonomy audit-log failed: {}",
+        String::from_utf8_lossy(&audit_out.stderr)
+    );
+    let audit_json: serde_json::Value = serde_json::from_slice(&audit_out.stdout).unwrap();
+    assert!(!audit_json["entries"].as_array().unwrap().is_empty());
+
+    // 3. Create a schedule via HTTP, then exercise `schedules list` and `schedules trigger`
+    let http = reqwest::Client::new();
+    let sched_resp: serde_json::Value = http
+        .post(format!("{url}/v1/schedules"))
+        .json(&serde_json::json!({
+            "card_id": card_id,
+            "action_risk_class": "read_only",
+            "interval_seconds": 3600,
+            "input": { "job": "cli-test" },
+            "audit_probe_bps": 1000
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sched_id = sched_resp["schedule_id"].as_str().unwrap().to_string();
+
+    let sl_out = run_orbit(&url, &["schedules", "list", "--json"]).await;
+    assert!(
+        sl_out.status.success(),
+        "schedules list failed: {}",
+        String::from_utf8_lossy(&sl_out.stderr)
+    );
+    let sl_json: serde_json::Value = serde_json::from_slice(&sl_out.stdout).unwrap();
+    assert_eq!(sl_json["schedules"].as_array().unwrap().len(), 1);
+
+    let tr_out = run_orbit(&url, &["schedules", "trigger", &sched_id, "--json"]).await;
+    assert!(
+        tr_out.status.success(),
+        "schedules trigger failed: {}",
+        String::from_utf8_lossy(&tr_out.stderr)
+    );
+    let tr_json: serde_json::Value = serde_json::from_slice(&tr_out.stdout).unwrap();
+    assert_eq!(tr_json["schedule_id"].as_str().unwrap(), sched_id);
+
+    shutdown.cancel();
+    let _ = srv_task.await;
+}

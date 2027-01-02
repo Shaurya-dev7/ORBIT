@@ -9095,6 +9095,634 @@
           }
         }
       }
+    },
+    "/v1/worker-cards": {
+      "post": {
+        "operationId": "registerWorkerCard",
+        "summary": "Register and compile a content-addressed Worker Card (JSON or YAML)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Worker Card registered"
+          },
+          "200": {
+            "description": "Existing identical digest returned"
+          },
+          "400": {
+            "description": "Invalid manifest"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listWorkerCards",
+        "summary": "List tenant-scoped Worker Cards",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "revoked"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Worker Cards listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/validate": {
+      "post": {
+        "operationId": "validateWorkerCardDryRun",
+        "summary": "Dry-run validate and compile a Worker Card without DB writes",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validation preview"
+          },
+          "400": {
+            "description": "Invalid manifest"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}": {
+      "get": {
+        "operationId": "getWorkerCard",
+        "summary": "Get a compiled Worker Card and its trust states",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Worker Card"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/revoke": {
+      "post": {
+        "operationId": "revokeWorkerCard",
+        "summary": "Revoke a Worker Card and quarantine its trust states",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Worker Card revoked"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/a2a-card": {
+      "get": {
+        "operationId": "exportWorkerCardA2a",
+        "summary": "Export an A2A-compatible discovery card for a compiled Worker Card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A2A discovery JSON"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/tasks/{task_id}/verifier-attestations": {
+      "post": {
+        "operationId": "recordVerifierAttestation",
+        "summary": "Record an evidence-only cross-family Plane 2 verifier attestation",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Attestation recorded"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listVerifierAttestations",
+        "summary": "List Plane 2 verifier attestations for a task",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Attestations listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
+    },
+    "/v1/gatekeeper/evaluate": {
+      "post": {
+        "operationId": "evaluateGatekeeper",
+        "summary": "Run deterministic Zero-LLM Gatekeeper and mint one-shot release token if approved",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approved with one-shot token"
+          },
+          "403": {
+            "description": "Denied"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/gatekeeper/tokens": {
+      "get": {
+        "operationId": "listGatekeeperTokens",
+        "summary": "List Gatekeeper release token audit metadata (no raw token secrets)",
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tokens listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/autonomy": {
+      "get": {
+        "operationId": "getCardAutonomy",
+        "summary": "Get earned autonomy status, Wilson 95% LCB, and drift report for a Worker Card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "statistical_governance",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "min_baseline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Autonomy status"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/promotions": {
+      "post": {
+        "operationId": "createPromotionRequest",
+        "summary": "Request a human-gated trust-tier promotion for a Worker Card digest",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Promotion request created"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "409": {
+            "description": "Baseline insufficient"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
+    },
+    "/v1/autonomy/promotions": {
+      "get": {
+        "operationId": "listPromotions",
+        "summary": "List tenant-scoped trust-tier promotion requests",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Promotions listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/autonomy/promotions/{request_id}/decide": {
+      "post": {
+        "operationId": "decidePromotion",
+        "summary": "Approve or reject a pending trust-tier promotion request",
+        "parameters": [
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Promotion decided"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/evaluate-drift": {
+      "post": {
+        "operationId": "evaluateCardDrift",
+        "summary": "Run zero-tolerance fault and CUSUM/dual-window drift evaluation for a Worker Card",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Drift evaluation result"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/worker-cards/{card_id}/audit-log": {
+      "get": {
+        "operationId": "listCardAuditLog",
+        "summary": "List append-only trust-tier audit log for a Worker Card digest",
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Audit log entries"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/schedules": {
+      "post": {
+        "operationId": "createCardSchedule",
+        "summary": "Create a policy-guarded Worker Card schedule pinned to card_digest",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Schedule created"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listCardSchedules",
+        "summary": "List tenant-scoped Worker Card schedules",
+        "responses": {
+          "200": {
+            "description": "Schedules listed"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          }
+        }
+      }
+    },
+    "/v1/schedules/{schedule_id}/trigger": {
+      "post": {
+        "operationId": "triggerCardSchedule",
+        "summary": "Evaluate policy guard and trigger a scheduled Worker Card run (with deterministic audit probe)",
+        "parameters": [
+          {
+            "name": "schedule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Triggered"
+          },
+          "403": {
+            "description": "Blocked"
+          },
+          "409": {
+            "description": "Card digest drifted"
+          },
+          "400": {
+            "description": "Invalid request or identifier"
+          },
+          "404": {
+            "description": "Resource not found"
+          }
+        }
+      }
     }
   }
 }

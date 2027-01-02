@@ -335,4 +335,60 @@ export const orbitApi = {
       `/v1/tasks/${encodeURIComponent(taskId)}/replay/honest`,
       { method: "POST", body: JSON.stringify(payload) },
     ),
+
+  // Feature 2: Worker Cards, Gatekeeper & Earned Autonomy
+  listWorkerCards: (opts?: { slug?: string; status?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.slug) params.set("slug", opts.slug);
+    if (opts?.status) params.set("status", opts.status);
+    if (opts?.limit) params.set("limit", String(opts.limit));
+    const qs = params.toString() ? `?${params.toString()}` : "";
+    return requestJson<{ worker_cards: Array<Record<string, unknown>> }>(
+      `/v1/worker-cards${qs}`,
+    );
+  },
+  getWorkerCard: (cardId: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/worker-cards/${encodeURIComponent(cardId)}`,
+    ),
+  revokeWorkerCard: (cardId: string, reason: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/revoke`,
+      { method: "POST", body: JSON.stringify({ reason }) },
+    ),
+  getWorkerCardA2a: (cardId: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/a2a-card`,
+    ),
+  getCardAutonomy: (cardId: string, statisticalGovernance = false) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/autonomy${
+        statisticalGovernance ? "?statistical_governance=true" : ""
+      }`,
+    ),
+  listTrustPromotions: (status?: string) =>
+    requestJson<{ promotions: Array<Record<string, unknown>> }>(
+      `/v1/autonomy/promotions${status ? `?status=${encodeURIComponent(status)}` : ""}`,
+    ),
+  decideTrustPromotion: (requestId: string, approve: boolean, note = "") =>
+    requestJson<Record<string, unknown>>(
+      `/v1/autonomy/promotions/${encodeURIComponent(requestId)}/decide`,
+      { method: "POST", body: JSON.stringify({ approve, note }) },
+    ),
+  evaluateCardDrift: (cardId: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/evaluate-drift`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
+  listCardAuditLog: (cardId: string) =>
+    requestJson<{ entries: Array<Record<string, unknown>> }>(
+      `/v1/worker-cards/${encodeURIComponent(cardId)}/audit-log`,
+    ),
+  listCardSchedules: () =>
+    requestJson<{ schedules: Array<Record<string, unknown>> }>(`/v1/schedules`),
+  triggerCardSchedule: (scheduleId: string) =>
+    requestJson<Record<string, unknown>>(
+      `/v1/schedules/${encodeURIComponent(scheduleId)}/trigger`,
+      { method: "POST", body: JSON.stringify({}) },
+    ),
 };

@@ -1,5 +1,14 @@
-import { useEffect, useState } from "react";
-import { Download, RefreshCw, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  Copy,
+  Download,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { orbitApi } from "../api/client";
 import type {
   ActionOutcomeEvidenceDto,
@@ -46,7 +55,7 @@ function verificationBadgeStyle(
   if (norm.includes("revoked")) {
     return {
       label: "KEY_REVOKED",
-      cls: "border-[#F59E0B]/40 bg-[#F59E0B]/15 text-[#FBBF24]",
+      cls: "border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#FCD34D]",
       isOk: false,
     };
   }
@@ -59,7 +68,7 @@ function verificationBadgeStyle(
   }
   return {
     label: status.toUpperCase(),
-    cls: "border-[#334155] bg-[#161B26] text-[#94A3B8]",
+    cls: "border-[#475569] bg-[#161B26] text-[#CBD5E1]",
     isOk: false,
   };
 }
@@ -71,16 +80,41 @@ export function ReceiptInspectorDrawer({
   outcomes = [],
   initialVerification = null,
 }: ReceiptInspectorDrawerProps) {
+  const titleId = useId();
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   const [verifying, setVerifying] = useState(false);
   const [verification, setVerification] =
     useState<ReceiptVerificationResultDto | null>(initialVerification);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     setVerification(initialVerification);
     setVerifyError(null);
     setVerifying(false);
+    setCopiedKey(null);
   }, [receipt?.receipt_id, initialVerification]);
+
+  // Accessible dialog focus management + Escape dismissal
+  useEffect(() => {
+    if (!open) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      previousFocusRef.current?.focus?.();
+    };
+  }, [open, onClose]);
 
   if (!open || !receipt) return null;
 
@@ -102,9 +136,15 @@ export function ReceiptInspectorDrawer({
   const sandboxTier = String(
     payload.sandbox_enforcement_tier ?? "unenforced_dev",
   );
-  const baseTree = typeof payload.base_tree_sha === "string" ? payload.base_tree_sha : null;
-  const postTree = typeof payload.post_tree_sha === "string" ? payload.post_tree_sha : null;
-  const diffText = typeof payload.diff_text === "string" ? payload.diff_text : null;
+  const workerId = typeof payload.worker_id === "string" ? payload.worker_id : "—";
+  const attemptEpoch =
+    payload.attempt_epoch !== undefined ? String(payload.attempt_epoch) : "—";
+  const baseTree =
+    typeof payload.base_tree_sha === "string" ? payload.base_tree_sha : null;
+  const postTree =
+    typeof payload.post_tree_sha === "string" ? payload.post_tree_sha : null;
+  const diffText =
+    typeof payload.diff_text === "string" ? payload.diff_text : null;
   const toolCalls = Array.isArray(payload.tool_calls)
     ? (payload.tool_calls as Array<Record<string, unknown>>)
     : [];
@@ -116,13 +156,29 @@ export function ReceiptInspectorDrawer({
     typeof payload.pre_redaction_payload_sha256 === "string"
       ? payload.pre_redaction_payload_sha256
       : null;
+  const merkleRoot =
+    typeof payload.tool_calls_merkle_root === "string"
+      ? payload.tool_calls_merkle_root
+      : null;
 
   const receiptId =
     receipt.receipt_id ??
     (typeof payload.receipt_id === "string" ? payload.receipt_id : "");
 
+  async function copyText(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((cur) => (cur === key ? null : cur));
+      }, 1800);
+    } catch {
+      // Clipboard API unavailable in restricted contexts
+    }
+  }
+
   async function handleReverify() {
-    if (!receiptId) return;
+    if (!receiptId || verifying) return;
     setVerifying(true);
     setVerifyError(null);
     try {
@@ -149,180 +205,361 @@ export function ReceiptInspectorDrawer({
     URL.revokeObjectURL(url);
   }
 
+  const isSevereFailure =
+    badge.label === "TAMPERED" ||
+    badge.label === "KEY_REVOKED" ||
+    badge.label === "INVALID_SIGNATURE";
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end bg-black/70"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="Receipt Inspector"
+      aria-labelledby={titleId}
     >
       <div
         className="flex h-full w-full max-w-2xl flex-col border-l border-[#1F2633] bg-[#0D1017] text-[#F1F5F9] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#1F2633] px-5 py-4">
-          <div className="flex items-center gap-3">
-            {badge.isOk ? (
-              <ShieldCheck className="h-5 w-5 text-[#34D399]" />
-            ) : (
-              <ShieldAlert className="h-5 w-5 text-[#F87171]" />
-            )}
-            <div>
-              <h2 className="text-sm font-semibold text-white">
-                Cryptographic Run Receipt Proof
-              </h2>
-              <p className="font-mono text-[11px] text-[#64748B]">
-                {env.schema_version ?? "orbit.receipt.v1"} · kid: {signerKid} · seq: {signerSeq}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close receipt inspector"
-            className="rounded p-1.5 text-[#94A3B8] hover:bg-[#161B26] hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+        <div aria-live="polite" className="sr-only">
+          {copiedKey ? "Hash copied to clipboard" : ""}
         </div>
 
-        <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
-          {/* Status & Action Row */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#1F2633] bg-[#11151E] p-3">
+        {/* Sticky Header */}
+        <div className="sticky top-0 z-10 border-b border-[#1F2633] bg-[#0D1017] px-5 py-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              {badge.isOk ? (
+                <ShieldCheck
+                  className="h-5 w-5 shrink-0 text-[#34D399]"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+              ) : (
+                <ShieldAlert
+                  className="h-5 w-5 shrink-0 text-[#F87171]"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+              )}
+              <div className="min-w-0">
+                <h2 id={titleId} className="truncate text-sm font-semibold text-white">
+                  Cryptographic run receipt proof
+                </h2>
+                <p className="truncate font-mono text-[11px] text-[#8A99B0] tabular-nums">
+                  {receiptId || "unassigned"} · {env.schema_version ?? "orbit.receipt.v1"}
+                </p>
+              </div>
+            </div>
+            <button
+              ref={closeBtnRef}
+              type="button"
+              onClick={onClose}
+              aria-label="Close receipt inspector"
+              className="flex min-h-9 min-w-9 items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#161B26] hover:text-white"
+            >
+              <X className="h-4 w-4" strokeWidth={1.5} />
+            </button>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${badge.cls}`}
+            >
+              {badge.isOk ? (
+                <ShieldCheck className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+              ) : (
+                <AlertTriangle className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+              )}
+              {badge.label}
+            </span>
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center rounded border px-2 py-0.5 font-mono text-[11px] font-semibold ${badge.cls}`}
+              <button
+                type="button"
+                onClick={() => void handleReverify()}
+                disabled={verifying || !receiptId}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[#2C3547] bg-[#161B26] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:bg-[#1E2534] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {badge.label}
-              </span>
+                <RefreshCw
+                  className={`h-3 w-3 ${verifying ? "animate-spin" : ""}`}
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+                {verifying ? "Verifying..." : "Re-Verify Signature"}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-[#2C3547] bg-[#161B26] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:bg-[#1E2534]"
+              >
+                <Download className="h-3 w-3" strokeWidth={1.5} aria-hidden="true" />
+                Download Receipt JSON
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Scrollable Proof Chapters */}
+        <div className="flex-1 divide-y divide-[#1F2633] overflow-y-auto px-5 text-xs">
+          {/* Chapter 1: Cryptographic Verification & Trust Posture */}
+          <section className="space-y-3 py-5">
+            <h3 className="text-xs font-semibold text-white">
+              Cryptographic verification &amp; trust posture
+            </h3>
+            <div className="flex flex-wrap gap-2 font-mono text-[11px]">
               <span
-                className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                className={`rounded border px-2 py-0.5 ${
                   signerTrustTier === "local_dev"
-                    ? "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FBBF24]"
-                    : "border-[#334155] bg-[#161B26] text-[#94A3B8]"
+                    ? "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]"
+                    : "border-[#334155] bg-[#161B26] text-[#CBD5E1]"
                 }`}
               >
                 signer: {signerTrustTier}
               </span>
               <span
-                className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                className={`rounded border px-2 py-0.5 ${
                   sandboxTier === "unenforced_dev"
-                    ? "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FBBF24]"
-                    : "border-[#10B981]/30 bg-[#10B981]/10 text-[#34D399]"
+                    ? "border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FCD34D]"
+                    : "border-[#10B981]/35 bg-[#10B981]/10 text-[#34D399]"
                 }`}
               >
                 sandbox: {sandboxTier}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleReverify}
-                disabled={verifying || !receiptId}
-                className="inline-flex items-center gap-1.5 rounded border border-[#2C3547] bg-[#161B26] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:bg-[#1E2534] disabled:opacity-50"
+
+            {verifyError && (
+              <div
+                role="alert"
+                className="rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 p-3 text-[#FCA5A5]"
               >
-                <RefreshCw className={`h-3 w-3 ${verifying ? "animate-spin" : ""}`} />
-                Re-Verify Signature
-              </button>
-              <button
-                type="button"
-                onClick={handleDownload}
-                className="inline-flex items-center gap-1.5 rounded border border-[#2C3547] bg-[#161B26] px-2.5 py-1 text-[11px] font-medium text-[#F1F5F9] hover:bg-[#1E2534]"
+                {verifyError}
+              </div>
+            )}
+
+            {isSevereFailure && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-md border border-[#EF4444]/50 bg-[#EF4444]/10 p-3 text-[#FCA5A5]"
               >
-                <Download className="h-3 w-3" />
-                Download Receipt JSON
-              </button>
-            </div>
-          </div>
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+                <div>
+                  <div className="font-semibold text-white">
+                    Signature trust check failed ({badge.label})
+                  </div>
+                  <p className="mt-0.5">
+                    Do not rely on this receipt as tamper-evident proof until the
+                    signing key status and payload integrity are investigated.
+                  </p>
+                </div>
+              </div>
+            )}
 
-          {verifyError && (
-            <div className="rounded border border-[#EF4444]/40 bg-[#EF4444]/10 p-2.5 text-[#FCA5A5]">
-              {verifyError}
-            </div>
-          )}
+            {(signerTrustTier === "local_dev" || sandboxTier === "unenforced_dev") && (
+              <div className="flex items-start gap-2 rounded-md border border-[#F59E0B]/35 bg-[#F59E0B]/10 p-3 text-[#FCD34D]">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} />
+                <div>
+                  <strong>Dev Trust Warning:</strong>{" "}
+                  {signerTrustTier === "local_dev" &&
+                    "Signed with a local_dev key (not hardware-isolated). "}
+                  {sandboxTier === "unenforced_dev" &&
+                    "Executed in an unenforced_dev sandbox tier."}
+                </div>
+              </div>
+            )}
+          </section>
 
-          {(signerTrustTier === "local_dev" || sandboxTier === "unenforced_dev") && (
-            <div className="rounded-lg border border-[#F59E0B]/30 bg-[#F59E0B]/10 p-3 text-[#FCD34D]">
-              <strong>Dev Trust Warning:</strong>{" "}
-              {signerTrustTier === "local_dev" &&
-                "Signed with a local_dev key (not hardware-isolated). "}
-              {sandboxTier === "unenforced_dev" &&
-                "Executed in an unenforced_dev sandbox tier."}
-            </div>
-          )}
+          {/* Chapter 2: Identity & Key Metadata */}
+          <section className="space-y-3 py-5">
+            <h3 className="text-xs font-semibold text-white">
+              Identity &amp; key metadata
+            </h3>
+            <dl className="grid gap-3 font-mono text-[11px] sm:grid-cols-2">
+              <div>
+                <dt className="font-sans text-[#94A3B8]">Worker ID</dt>
+                <dd className="mt-0.5 text-white">{workerId}</dd>
+              </div>
+              <div>
+                <dt className="font-sans text-[#94A3B8]">Attempt epoch</dt>
+                <dd className="mt-0.5 text-white tabular-nums">{attemptEpoch}</dd>
+              </div>
+              <div>
+                <dt className="font-sans text-[#94A3B8]">Signer key ID</dt>
+                <dd className="mt-0.5 truncate text-white" title={signerKid}>
+                  {signerKid}
+                </dd>
+              </div>
+              <div>
+                <dt className="font-sans text-[#94A3B8]">Signer sequence</dt>
+                <dd className="mt-0.5 text-white tabular-nums">{signerSeq}</dd>
+              </div>
+            </dl>
+            {redacted && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#3B82F6]/35 bg-[#3B82F6]/10 p-3 font-mono text-[11px] text-[#93C5FD]">
+                <span className="truncate">
+                  PII Redacted · pre_redaction_payload_sha256:{" "}
+                  {preRedactionSha ?? "unavailable"}
+                </span>
+                {preRedactionSha && (
+                  <button
+                    type="button"
+                    onClick={() => void copyText("pre", preRedactionSha)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded border border-[#3B82F6]/40 px-2 py-0.5 text-[10px] hover:bg-[#3B82F6]/20"
+                  >
+                    {copiedKey === "pre" ? (
+                      <>
+                        <Check className="h-3 w-3" /> Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" /> Copy
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
 
-          {redacted && (
-            <div className="rounded-lg border border-[#3B82F6]/30 bg-[#3B82F6]/10 p-3 font-mono text-[11px] text-[#93C5FD]">
-              PII Redacted · pre_redaction_payload_sha256:{" "}
-              {preRedactionSha ?? "unavailable"}
-            </div>
-          )}
-
-          {/* Tree Hashes & Diff */}
+          {/* Chapter 3: Workspace Diff & Tree Hashes */}
           {(baseTree || postTree || diffText) && (
-            <section className="space-y-2">
-              <h3 className="font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Workspace Tree Proof
+            <section className="space-y-3 py-5">
+              <h3 className="text-xs font-semibold text-white">
+                Workspace diff &amp; tree hashes
               </h3>
-              <div className="rounded border border-[#1F2633] bg-[#0B0D12] p-3 font-mono text-[11px] text-[#CBD5E1]">
-                <div>base_tree_sha: {baseTree ?? "—"}</div>
-                <div>post_tree_sha: {postTree ?? "—"}</div>
+              <div className="space-y-1.5 rounded-md border border-[#1F2633] bg-[#0B0D12] p-3 font-mono text-[11px] text-[#CBD5E1]">
+                {[
+                  { label: "base_tree_sha", val: baseTree },
+                  { label: "post_tree_sha", val: postTree },
+                ].map((row) => (
+                  <div key={row.label} className="flex items-center justify-between gap-2">
+                    <span className="truncate tabular-nums">
+                      <span className="text-[#94A3B8]">{row.label}: </span>
+                      {row.val ?? "—"}
+                    </span>
+                    {row.val && (
+                      <button
+                        type="button"
+                        aria-label={`Copy ${row.label}`}
+                        onClick={() => void copyText(row.label, row.val!)}
+                        className="shrink-0 rounded p-1 text-[#94A3B8] hover:bg-[#161B26] hover:text-white"
+                      >
+                        {copiedKey === row.label ? (
+                          <Check className="h-3 w-3 text-[#34D399]" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
               {diffText && (
-                <pre className="max-h-56 overflow-auto rounded border border-[#1F2633] bg-[#0B0D12] p-3 font-mono text-[11px] text-[#CBD5E1]">
-                  {diffText}
+                <pre className="max-h-60 overflow-auto rounded-md border border-[#1F2633] bg-[#0B0D12] p-3 font-mono text-[11px] leading-relaxed">
+                  {diffText.split("\n").map((line, i) => {
+                    const cls = line.startsWith("+")
+                      ? "text-[#34D399]"
+                      : line.startsWith("-")
+                        ? "text-[#FDA4AF]"
+                        : line.startsWith("@@")
+                          ? "text-[#93C5FD]"
+                          : "text-[#CBD5E1]";
+                    return (
+                      <div key={i} className={cls}>
+                        {line || " "}
+                      </div>
+                    );
+                  })}
                 </pre>
               )}
             </section>
           )}
 
-          {/* Tool / Shell Calls */}
-          {toolCalls.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Tool &amp; Shell Calls ({toolCalls.length})
-              </h3>
-              <div className="overflow-x-auto rounded border border-[#1F2633]">
-                <table className="w-full text-left font-mono text-[11px]">
-                  <thead className="bg-[#11151E] text-[#64748B]">
-                    <tr>
-                      <th className="px-3 py-2">Tool</th>
-                      <th className="px-3 py-2">Exit</th>
-                      <th className="px-3 py-2">Duration</th>
-                      <th className="px-3 py-2">Args Digest</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1F2633]">
-                    {toolCalls.map((tc, i) => (
-                      <tr key={i}>
-                        <td className="px-3 py-2 text-white">
-                          {String(tc.tool_name ?? tc.name ?? "—")}
-                        </td>
-                        <td className="px-3 py-2 text-[#94A3B8]">
-                          {String(tc.exit_code ?? "—")}
-                        </td>
-                        <td className="px-3 py-2 text-[#94A3B8]">
-                          {String(tc.duration_ms ?? "—")}ms
-                        </td>
-                        <td className="px-3 py-2 text-[#64748B]">
-                          {String(tc.args_sha256 ?? "—").slice(0, 12)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {/* Chapter 4: Tool Calls & Merkle Root */}
+          {(toolCalls.length > 0 || merkleRoot) && (
+            <section className="space-y-3 py-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-white">
+                  Tool &amp; shell calls ({toolCalls.length})
+                </h3>
+                {merkleRoot && (
+                  <button
+                    type="button"
+                    onClick={() => void copyText("merkle", merkleRoot)}
+                    className="inline-flex items-center gap-1 font-mono text-[10px] text-[#94A3B8] hover:text-white"
+                    title={`Merkle root: ${merkleRoot}`}
+                  >
+                    root: {merkleRoot.slice(0, 12)}
+                    {copiedKey === "merkle" ? (
+                      <Check className="h-3 w-3 text-[#34D399]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                )}
               </div>
+              {toolCalls.length > 0 && (
+                <div className="table-wrap rounded-md border border-[#1F2633]">
+                  <table className="w-full text-left font-mono text-[11px]">
+                    <thead className="bg-[#11151E] text-[#94A3B8]">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">#</th>
+                        <th className="px-3 py-2 font-medium">Tool</th>
+                        <th className="px-3 py-2 font-medium">Exit</th>
+                        <th className="px-3 py-2 font-medium">Duration</th>
+                        <th className="px-3 py-2 font-medium">Args digest</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#1F2633]">
+                      {toolCalls.map((tc, i) => {
+                        const exitCode = tc.exit_code;
+                        const exitOk = exitCode === 0 || exitCode === "0";
+                        return (
+                          <tr key={i}>
+                            <td className="px-3 py-2 text-[#8A99B0] tabular-nums">
+                              {i + 1}
+                            </td>
+                            <td className="px-3 py-2 text-white">
+                              {String(tc.tool_name ?? tc.name ?? "—")}
+                            </td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                                  exitCode === undefined || exitCode === null
+                                    ? "border-[#334155] text-[#94A3B8]"
+                                    : exitOk
+                                      ? "border-[#10B981]/35 bg-[#10B981]/10 text-[#34D399]"
+                                      : "border-[#EF4444]/40 bg-[#EF4444]/10 text-[#FCA5A5]"
+                                }`}
+                              >
+                                {exitCode !== undefined && exitCode !== null
+                                  ? String(exitCode)
+                                  : "—"}
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-[#CBD5E1] tabular-nums">
+                              {tc.duration_ms !== undefined ? `${tc.duration_ms}ms` : "—"}
+                            </td>
+                            <td className="px-3 py-2 text-[#94A3B8] tabular-nums">
+                              {String(tc.args_sha256 ?? "—").slice(0, 12)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </section>
           )}
 
-          {/* Structured Verifier Verdicts */}
+          {/* Verifier Verdicts */}
           {verdicts.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Verifier Verdicts ({verdicts.length})
+            <section className="space-y-2 py-5">
+              <h3 className="text-xs font-semibold text-white">
+                Verifier verdicts ({verdicts.length})
               </h3>
-              <pre className="overflow-auto rounded border border-[#1F2633] bg-[#0B0D12] p-3 font-mono text-[11px] text-[#CBD5E1]">
+              <pre className="overflow-auto rounded-md border border-[#1F2633] bg-[#0B0D12] p-3 font-mono text-[11px] text-[#CBD5E1]">
                 {JSON.stringify(verdicts, null, 2)}
               </pre>
             </section>
@@ -330,17 +567,17 @@ export function ReceiptInspectorDrawer({
 
           {/* Action Outcomes */}
           {outcomes.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="font-semibold uppercase tracking-wider text-[#94A3B8]">
-                Action Outcomes Evidence ({outcomes.length})
+            <section className="space-y-2 py-5">
+              <h3 className="text-xs font-semibold text-white">
+                Action outcomes evidence ({outcomes.length})
               </h3>
-              <div className="overflow-x-auto rounded border border-[#1F2633]">
+              <div className="table-wrap rounded-md border border-[#1F2633]">
                 <table className="w-full text-left font-mono text-[11px]">
-                  <thead className="bg-[#11151E] text-[#64748B]">
+                  <thead className="bg-[#11151E] text-[#94A3B8]">
                     <tr>
-                      <th className="px-3 py-2">Kind</th>
-                      <th className="px-3 py-2">Reversibility</th>
-                      <th className="px-3 py-2">Status</th>
+                      <th className="px-3 py-2 font-medium">Kind</th>
+                      <th className="px-3 py-2 font-medium">Reversibility</th>
+                      <th className="px-3 py-2 font-medium">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1F2633]">
@@ -349,10 +586,10 @@ export function ReceiptInspectorDrawer({
                         <td className="px-3 py-2 text-white">
                           {o.action_kind ?? "—"}
                         </td>
-                        <td className="px-3 py-2 text-[#94A3B8]">
+                        <td className="px-3 py-2 text-[#CBD5E1]">
                           {o.reversibility_class ?? "—"}
                         </td>
-                        <td className="px-3 py-2 text-[#94A3B8]">
+                        <td className="px-3 py-2 text-[#CBD5E1]">
                           {o.status ?? "—"}
                         </td>
                       </tr>

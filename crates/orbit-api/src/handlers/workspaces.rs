@@ -409,6 +409,15 @@ pub async fn read_workspace_file(
 
     let rel_path = normalize_workspace_rel_path(&req.rel_path)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    enforce_bound_card_workspace_policy(
+        &state,
+        &principal.tenant_id,
+        task_id,
+        workspace_id,
+        None,
+        rid,
+    )
+    .await?;
     authorize_fs_capability(&state, task_id, &rel_path, false, now, rid).await?;
 
     let full_path = resolve_confined_path(FsPath::new(&ws.root_path), &rel_path, rid)?;
@@ -466,6 +475,68 @@ pub async fn read_workspace_file(
     }))
 }
 
+async fn enforce_bound_card_workspace_policy(
+    state: &AppState,
+    tenant_id: &orbit_core::TenantId,
+    task_id: TaskId,
+    workspace_id: WorkspaceId,
+    commit_tier: Option<orbit_core::SandboxEnforcementTier>,
+    rid: Option<Uuid>,
+) -> Result<(), ApiError> {
+    let events = state
+        .store
+        .list_events_for_task(task_id)
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?;
+    let Some(ev) = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == EventKind::WorkerCardCompiledToTask)
+    else {
+        return Ok(());
+    };
+    let detail: serde_json::Value = serde_json::from_str(&ev.detail_json)
+        .map_err(|e| ApiError::from_state(StateError::Serialization(e), rid))?;
+    let Some(card_id_str) = detail.get("card_id").and_then(|v| v.as_str()) else {
+        return Ok(());
+    };
+    let Ok(u) = Uuid::parse_str(card_id_str) else {
+        return Ok(());
+    };
+    let Some(card) = state
+        .store
+        .get_worker_card_by_id(tenant_id, orbit_core::WorkerCardId::from_uuid(u))
+        .await
+        .map_err(|e| ApiError::from_state(e, rid))?
+    else {
+        return Ok(());
+    };
+    // CodeRabbit #1: Enforce the bound card's sandbox_enforcement_policy on commits.
+    if let Some(tier) = commit_tier {
+        check_enforcement_tier(card.compiled_policy.sandbox_policy, tier)
+            .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    }
+    // CodeRabbit #11: When mounts pin explicit workspace_id values, reject other workspaces.
+    let explicit_ws: Vec<WorkspaceId> = card
+        .manifest
+        .workspace_mounts
+        .iter()
+        .filter_map(|m| m.workspace_id)
+        .collect();
+    if !explicit_ws.is_empty() && !explicit_ws.contains(&workspace_id) {
+        return Err(ApiError::from_state(
+            StateError::Core(CoreError::WorkerCardPolicyViolation {
+                reason: format!(
+                    "workspace '{workspace_id}' is not permitted by worker card '{}' mounts",
+                    card.slug
+                ),
+            }),
+            rid,
+        ));
+    }
+    Ok(())
+}
+
 /// `POST /v1/workspaces/{workspace_id}/commit`
 pub async fn commit_workspace_patch(
     State(state): State<AppState>,
@@ -520,6 +591,15 @@ pub async fn commit_workspace_patch(
         })?;
     check_enforcement_tier(ws.enforcement_policy, req.sandbox_enforcement_tier)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    enforce_bound_card_workspace_policy(
+        &state,
+        &principal.tenant_id,
+        task_id,
+        workspace_id,
+        Some(req.sandbox_enforcement_tier),
+        rid,
+    )
+    .await?;
 
     let task = state
         .store

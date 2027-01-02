@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ArrowLeft,
   PauseCircle,
   RotateCcw,
@@ -135,6 +136,7 @@ export default function TaskDetailPage() {
   const [steerError, setSteerError] = useState<string | null>(null);
   const [receiptOpen, setReceiptOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [confirmReleaseQuarantine, setConfirmReleaseQuarantine] = useState(false);
 
   const taskQuery = useQuery({
     queryKey: ["task", taskId],
@@ -204,6 +206,7 @@ export default function TaskDetailPage() {
   const releaseQuarantineMutation = useMutation({
     mutationFn: () => orbitApi.clearTaskQuarantine(taskId),
     onSuccess: () => {
+      setConfirmReleaseQuarantine(false);
       void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
       void queryClient.invalidateQueries({ queryKey: ["taskEvents", taskId] });
     },
@@ -237,6 +240,12 @@ export default function TaskDetailPage() {
   const defaultWorkspaceId =
     receiptWorkspaceId || workspacesQuery.data?.workspaces?.[0]?.workspace_id || "";
   const isQuarantined = task?.state.toLowerCase() === "quarantined";
+  const isConflicted = task?.state.toLowerCase() === "conflicted";
+  const taskActionError =
+    preemptMutation.error ??
+    replayMutation.error ??
+    cancelMutation.error ??
+    releaseQuarantineMutation.error;
   const events = eventsQuery.data?.events ?? [];
   const effects = effectsQuery.data?.effects ?? [];
   const checkpoints = checkpointsQuery.data ?? [];
@@ -252,16 +261,17 @@ export default function TaskDetailPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#1F2633] pb-5">
         <div className="flex items-center gap-3">
           <Link
             to="/workflows"
-            className="rounded-md border border-[#1F2738] bg-[#11151E] p-1.5 text-[#94A3B8] hover:text-white"
+            aria-label="Back to workflows"
+            className="flex min-h-11 min-w-11 items-center justify-center rounded-md border border-[#1F2738] bg-[#11151E] text-[#94A3B8] hover:text-white sm:min-h-9 sm:min-w-9"
           >
-            <ArrowLeft className="h-4 w-4" strokeWidth={1.5} />
+            <ArrowLeft className="h-4 w-4" strokeWidth={1.5} aria-hidden="true" />
           </Link>
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h1 className="font-mono text-base font-semibold text-white">
                 Task {shortId(taskId, 16)}
               </h1>
@@ -281,74 +291,148 @@ export default function TaskDetailPage() {
             type="button"
             onClick={() => preemptMutation.mutate()}
             disabled={preemptMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#FBBF24] hover:bg-[#161B26]"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs font-medium text-[#FBBF24] hover:bg-[#161B26] disabled:opacity-50 sm:min-h-9"
           >
-            <PauseCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Preempt
+            <PauseCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            {preemptMutation.isPending ? "Preempting…" : "Preempt"}
           </button>
           <button
             type="button"
             onClick={() => replayMutation.mutate()}
             disabled={replayMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#60A5FA] hover:bg-[#161B26]"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs font-medium text-[#60A5FA] hover:bg-[#161B26] disabled:opacity-50 sm:min-h-9"
           >
-            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Recorded Replay
+            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            {replayMutation.isPending ? "Replaying…" : "Recorded Replay"}
           </button>
           <button
             type="button"
             onClick={() => setReceiptOpen(true)}
             disabled={receipts.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#34D399] hover:bg-[#161B26] disabled:opacity-40"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs font-medium text-[#34D399] hover:bg-[#161B26] disabled:opacity-40 sm:min-h-9"
           >
-            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Receipt Proof
+            <ShieldCheck className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            Inspect Signed Receipt
           </button>
           <button
             type="button"
             onClick={() => setRecoveryOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs text-[#60A5FA] hover:bg-[#161B26]"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#1F2738] bg-[#11151E] px-3 py-1.5 text-xs font-medium text-[#60A5FA] hover:bg-[#161B26] sm:min-h-9"
           >
-            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Recovery &amp; Replay
+            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            Scoped Recovery &amp; Replay
           </button>
           <button
             type="button"
             onClick={() => cancelMutation.mutate()}
             disabled={cancelMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#F43F5E]/30 bg-[#F43F5E]/10 px-3 py-1.5 text-xs text-[#FB7185] hover:bg-[#F43F5E]/20"
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-[#F43F5E]/35 bg-[#F43F5E]/10 px-3 py-1.5 text-xs font-medium text-[#FB7185] hover:bg-[#F43F5E]/20 disabled:opacity-50 sm:min-h-9"
           >
-            <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} />
-            Cancel
+            <XCircle className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
+            {cancelMutation.isPending ? "Cancelling…" : "Cancel"}
           </button>
         </div>
       </div>
 
-      {isQuarantined && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#EF4444]/50 bg-[#EF4444]/10 p-4 text-xs text-[#FCA5A5]">
-          <div className="flex items-center gap-2.5">
-            <ShieldOff className="h-4 w-4 shrink-0 text-[#F87171]" />
+      {taskActionError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-md border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#FCA5A5]"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+          <span>
+            Task action failed:{" "}
+            {taskActionError instanceof Error
+              ? taskActionError.message
+              : String(taskActionError)}
+          </span>
+        </div>
+      )}
+
+      {isConflicted && (
+        <section
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 p-4 text-xs text-[#FCD34D]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#FBBF24]" strokeWidth={1.5} aria-hidden="true" />
             <div>
               <div className="font-semibold text-white">
-                Task Quarantined — Downstream commits &amp; DAG edges blocked
+                Workspace commit conflicted — OCC read-set stale
               </div>
-              <p className="text-[#FCA5A5]">
+              <p className="mt-0.5 text-[#FDE68A]">
+                A concurrent task modified one or more files read by this attempt. Inspect
+                conflicting siblings in Workspaces or preview a selective rollback before
+                retrying.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              to="/workspaces"
+              className="inline-flex min-h-9 items-center rounded-md border border-[#F59E0B]/45 px-3 py-1.5 font-medium text-white hover:bg-[#F59E0B]/20"
+            >
+              View Workspaces
+            </Link>
+            <button
+              type="button"
+              onClick={() => setRecoveryOpen(true)}
+              className="inline-flex min-h-9 items-center rounded-md bg-[#F59E0B] px-3 py-1.5 font-semibold text-[#0B0D12] hover:bg-[#D97706]"
+            >
+              Preview Recovery
+            </button>
+          </div>
+        </section>
+      )}
+
+      {isQuarantined && (
+        <section
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#EF4444]/50 bg-[#EF4444]/10 p-4 text-xs text-[#FCA5A5]"
+        >
+          <div className="flex items-start gap-2.5">
+            <ShieldOff className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" strokeWidth={1.5} aria-hidden="true" />
+            <div>
+              <div className="font-semibold text-white">
+                Task quarantined — downstream commits &amp; DAG edges blocked
+              </div>
+              <p className="mt-0.5 text-[#FCA5A5]">
                 Operator review is required before releasing this task from quarantine.
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (window.confirm("Release this task from quarantine?")) {
-                releaseQuarantineMutation.mutate();
-              }
-            }}
-            disabled={releaseQuarantineMutation.isPending}
-            className="rounded-md bg-[#EF4444] px-3 py-1.5 font-semibold text-white hover:bg-[#DC2626] disabled:opacity-50"
-          >
-            {releaseQuarantineMutation.isPending ? "Releasing..." : "Release Quarantine"}
-          </button>
+          {confirmReleaseQuarantine ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-white">
+                Confirm release from quarantine?
+              </span>
+              <button
+                type="button"
+                onClick={() => releaseQuarantineMutation.mutate()}
+                disabled={releaseQuarantineMutation.isPending}
+                className="inline-flex min-h-9 items-center rounded-md bg-[#EF4444] px-3 py-1.5 font-semibold text-white hover:bg-[#DC2626] disabled:opacity-50"
+              >
+                {releaseQuarantineMutation.isPending ? "Releasing…" : "Confirm Release"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmReleaseQuarantine(false)}
+                disabled={releaseQuarantineMutation.isPending}
+                className="inline-flex min-h-9 items-center rounded-md border border-[#475569] bg-[#11151E] px-3 py-1.5 font-medium text-[#CBD5E1] hover:text-white disabled:opacity-50"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmReleaseQuarantine(true)}
+              disabled={releaseQuarantineMutation.isPending}
+              className="inline-flex min-h-9 items-center rounded-md bg-[#EF4444] px-3 py-1.5 font-semibold text-white hover:bg-[#DC2626] disabled:opacity-50"
+            >
+              Release Quarantine
+            </button>
+          )}
         </section>
       )}
 
@@ -373,7 +457,7 @@ export default function TaskDetailPage() {
             <h2 className="text-xs font-semibold uppercase tracking-wider text-[#94A3B8]">
               Live Steer Bar
             </h2>
-            <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+            <span className="font-mono text-[11px] text-[#8A99B0] tabular-nums">
               {directives.length} directive{directives.length === 1 ? "" : "s"}
             </span>
           </div>
@@ -383,7 +467,7 @@ export default function TaskDetailPage() {
               value={steerInput}
               onChange={(e) => setSteerInput(e.target.value)}
               placeholder="Inject live steering directive for next LLM turn..."
-              className="flex-1 rounded-md border border-[#1F2738] bg-[#0B0D12] px-3 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#3B82F6] focus:outline-none"
+              className="flex-1 rounded-md border border-[#1F2738] bg-[#0B0D12] px-3 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#8A99B0] focus:border-[#3B82F6] focus:outline-none"
             />
             <button
               type="submit"
@@ -428,7 +512,7 @@ export default function TaskDetailPage() {
                       </span>
                       <span className="truncate text-[#F1F5F9]">{d.message}</span>
                     </div>
-                    <span className="text-[11px] text-[#64748B] tabular-nums">
+                    <span className="text-[11px] text-[#8A99B0] tabular-nums">
                       {formatTimestamp(d.created_at)}
                     </span>
                   </div>
@@ -469,7 +553,7 @@ export default function TaskDetailPage() {
                         {cp.kind}
                       </span>
                     </div>
-                    <span className="text-[#64748B] tabular-nums">
+                    <span className="text-[#8A99B0] tabular-nums">
                       e{cp.attempt_epoch} · {formatTimestamp(cp.created_at)}
                     </span>
                   </div>
@@ -480,7 +564,7 @@ export default function TaskDetailPage() {
               );
             })}
             {checkpoints.length === 0 && (
-              <p className="py-6 text-center text-xs text-[#64748B]">
+              <p className="py-6 text-center text-xs text-[#8A99B0]">
                 No checkpoints committed for this task yet.
               </p>
             )}
@@ -499,7 +583,7 @@ export default function TaskDetailPage() {
               >
                 <div>
                   <p className="text-white">{ef.idempotency_key}</p>
-                  <p className="mt-0.5 text-[11px] text-[#64748B]">
+                  <p className="mt-0.5 text-[11px] text-[#8A99B0] tabular-nums">
                     effect {shortId(ef.effect_id, 10)} · e{ef.attempt_epoch}
                   </p>
                 </div>
@@ -507,7 +591,7 @@ export default function TaskDetailPage() {
               </div>
             ))}
             {effects.length === 0 && (
-              <p className="py-6 text-center text-xs text-[#64748B]">
+              <p className="py-6 text-center text-xs text-[#8A99B0]">
                 No external side effects recorded.
               </p>
             )}
@@ -527,16 +611,16 @@ export default function TaskDetailPage() {
               className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#1F2738] bg-[#0D1017] px-3 py-2"
             >
               <div className="flex items-center gap-3">
-                <span className="text-[#64748B] tabular-nums">#{ev.seq_id}</span>
+                <span className="text-[#8A99B0] tabular-nums">#{ev.seq_id}</span>
                 {renderEventKindBadge(ev.kind, ev.detail)}
               </div>
-              <span className="text-[#64748B] tabular-nums">
+              <span className="text-[#8A99B0] tabular-nums">
                 {formatTimestamp(ev.ts)}
               </span>
             </div>
           ))}
           {events.length === 0 && (
-            <p className="py-6 text-center font-sans text-xs text-[#64748B]">
+            <p className="py-6 text-center font-sans text-xs text-[#8A99B0]">
               No events recorded for this task.
             </p>
           )}

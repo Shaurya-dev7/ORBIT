@@ -604,6 +604,91 @@ pub enum CoreError {
     /// Replay workspace base tree SHA does not match the recorded commit/receipt base.
     #[error("replay workspace base mismatch: expected {expected}, actual {actual}")]
     ReplayWorkspaceBaseMismatch { expected: String, actual: String },
+
+    /// Referenced Worker Card does not exist or is outside tenant scope.
+    #[error("worker card '{card_id}' not found")]
+    WorkerCardNotFound { card_id: String },
+
+    /// Worker Card manifest failed schema, slug, mount, wildcard, or policy validation.
+    #[error("worker card invalid: {reason}")]
+    WorkerCardInvalid { reason: String },
+
+    /// Submitted task expected a different content-addressed Worker Card digest.
+    #[error("worker card digest mismatch: expected {expected}, actual {actual}")]
+    WorkerCardDigestMismatch { expected: String, actual: String },
+
+    /// Worker Card has been revoked and cannot be compiled into new tasks.
+    #[error("worker card '{card_id}' is revoked: {reason}")]
+    WorkerCardRevoked { card_id: String, reason: String },
+
+    /// Caller requested capabilities or budget exceeding the compiled Worker Card policy.
+    #[error("worker card policy violation: {reason}")]
+    WorkerCardPolicyViolation { reason: String },
+
+    /// Plane 1 worker token attempted to self-attest or approve its own release token.
+    #[error("worker self-attestation forbidden: {reason}")]
+    WorkerSelfAttestationForbidden { reason: String },
+
+    /// Verifier shares the same model family as the worker being audited.
+    #[error(
+        "verifier same-family forbidden: worker '{worker_family}' == verifier '{verifier_family}'"
+    )]
+    VerifierSameFamilyForbidden {
+        worker_family: String,
+        verifier_family: String,
+    },
+
+    /// Zero-LLM Gatekeeper denied capability release.
+    #[error("gatekeeper denied: {reason}")]
+    GatekeeperDenied { reason: String },
+
+    /// Zero-LLM Gatekeeper requires explicit non-worker human approval for this risk/tier.
+    #[error("gatekeeper approval required: {reason}")]
+    GatekeeperApprovalRequired { reason: String },
+
+    /// One-shot release token is missing or cryptographically invalid.
+    #[error("release token invalid: {reason}")]
+    ReleaseTokenInvalid { reason: String },
+
+    /// One-shot release token has expired.
+    #[error("release token expired")]
+    ReleaseTokenExpired,
+
+    /// One-shot release token was already consumed.
+    #[error("release token already consumed")]
+    ReleaseTokenAlreadyConsumed,
+
+    /// One-shot release token does not match the invoking task/epoch/card/tool/target scope.
+    #[error("release token scope mismatch: {reason}")]
+    ReleaseTokenScopeMismatch { reason: String },
+
+    /// Earned autonomy hard cap forbids promoting this risk class or unverified card to Scheduled.
+    #[error("autonomy hard cap violation: {reason}")]
+    AutonomyHardCapViolation { reason: String },
+
+    /// Worker Card digest is not eligible for the requested trust-tier promotion.
+    #[error("autonomy promotion ineligible: {reason}")]
+    AutonomyPromotionIneligible { reason: String },
+
+    /// Stage B statistical governance requires more verified outcome evidence before promotion.
+    #[error("autonomy baseline insufficient: {have} < {required} verified samples")]
+    AutonomyBaselineInsufficient { have: u64, required: u64 },
+
+    /// Trust-tier promotion or approval strictly requires an authenticated non-worker human operator.
+    #[error("autonomy human approval required: {reason}")]
+    AutonomyHumanApprovalRequired { reason: String },
+
+    /// Pinned Worker Card digest on schedule no longer matches active card digest.
+    #[error("schedule card digest drifted: expected {expected}, actual {actual}")]
+    ScheduleCardDigestDrifted { expected: String, actual: String },
+
+    /// Worker Card trust tier is below `scheduled` for unattended schedule dispatch.
+    #[error("schedule trust tier insufficient: {reason}")]
+    ScheduleTrustTierInsufficient { reason: String },
+
+    /// Referenced Worker Card schedule does not exist or is outside tenant scope.
+    #[error("schedule '{schedule_id}' not found")]
+    ScheduleNotFound { schedule_id: String },
 }
 
 impl CoreError {
@@ -730,6 +815,26 @@ impl CoreError {
             Self::RecoverySnapshotMissing { .. } => "RECOVERY_SNAPSHOT_MISSING",
             Self::SagaCompensatorMissing { .. } => "SAGA_COMPENSATOR_MISSING",
             Self::ReplayWorkspaceBaseMismatch { .. } => "REPLAY_WORKSPACE_BASE_MISMATCH",
+            Self::WorkerCardNotFound { .. } => "WORKER_CARD_NOT_FOUND",
+            Self::WorkerCardInvalid { .. } => "WORKER_CARD_INVALID",
+            Self::WorkerCardDigestMismatch { .. } => "WORKER_CARD_DIGEST_MISMATCH",
+            Self::WorkerCardRevoked { .. } => "WORKER_CARD_REVOKED",
+            Self::WorkerCardPolicyViolation { .. } => "WORKER_CARD_POLICY_VIOLATION",
+            Self::WorkerSelfAttestationForbidden { .. } => "WORKER_SELF_ATTESTATION_FORBIDDEN",
+            Self::VerifierSameFamilyForbidden { .. } => "VERIFIER_SAME_FAMILY_FORBIDDEN",
+            Self::GatekeeperDenied { .. } => "GATEKEEPER_DENIED",
+            Self::GatekeeperApprovalRequired { .. } => "GATEKEEPER_APPROVAL_REQUIRED",
+            Self::ReleaseTokenInvalid { .. } => "RELEASE_TOKEN_INVALID",
+            Self::ReleaseTokenExpired => "RELEASE_TOKEN_EXPIRED",
+            Self::ReleaseTokenAlreadyConsumed => "RELEASE_TOKEN_ALREADY_CONSUMED",
+            Self::ReleaseTokenScopeMismatch { .. } => "RELEASE_TOKEN_SCOPE_MISMATCH",
+            Self::AutonomyHardCapViolation { .. } => "AUTONOMY_HARD_CAP_VIOLATION",
+            Self::AutonomyPromotionIneligible { .. } => "AUTONOMY_PROMOTION_INELIGIBLE",
+            Self::AutonomyBaselineInsufficient { .. } => "AUTONOMY_BASELINE_INSUFFICIENT",
+            Self::AutonomyHumanApprovalRequired { .. } => "AUTONOMY_HUMAN_APPROVAL_REQUIRED",
+            Self::ScheduleCardDigestDrifted { .. } => "SCHEDULE_CARD_DIGEST_DRIFTED",
+            Self::ScheduleTrustTierInsufficient { .. } => "SCHEDULE_TRUST_TIER_INSUFFICIENT",
+            Self::ScheduleNotFound { .. } => "SCHEDULE_NOT_FOUND",
         }
     }
 
