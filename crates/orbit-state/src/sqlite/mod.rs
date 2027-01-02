@@ -4334,8 +4334,15 @@ impl StateStore for SqliteStore {
         expires_at: Option<OffsetDateTime>,
         now: OffsetDateTime,
     ) -> Result<Option<orbit_core::CouponRecord>, StateError> {
-        self.update_coupon_impl(coupon_id, description, active, max_redemptions, expires_at, now)
-            .await
+        self.update_coupon_impl(
+            coupon_id,
+            description,
+            active,
+            max_redemptions,
+            expires_at,
+            now,
+        )
+        .await
     }
 
     async fn delete_coupon(
