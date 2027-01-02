@@ -74,7 +74,7 @@ async function verifyJwtWithJwksRetry(
     if (!canRefresh) {
       throw err;
     }
-    jwksCache.delete(jwksUrl);
+    // Preserve existing cached JWKS until forced refresh actually succeeds.
     const refreshed = await fetchJwksWithCache(jwksUrl, fetchFn, true);
     return await jwtVerify(token, createLocalJWKSet(refreshed.jwks), verifyOpts);
   }

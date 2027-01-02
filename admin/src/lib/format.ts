@@ -118,3 +118,19 @@ export function buildInvoicesCsv(invoices: BillingInvoiceDto[]): string {
   }
   return lines.join("\r\n");
 }
+
+/**
+ * Returns true only when a Worker Card has at least one tracked risk class
+ * and every tracked risk class is already quarantined.
+ */
+export function isCardFullyQuarantined(
+  trustTiers: Record<string, string> | undefined | null,
+): boolean {
+  const entries = Object.values(trustTiers ?? {});
+  return entries.length > 0 && entries.every((t) => t === "quarantined");
+}
+
+/**
+ * Canonical PATCH body for recording license EULA acceptance (`AdminUpdateEnterpriseLicenseRequest`).
+ */
+export const EULA_ACCEPTANCE_PAYLOAD = { eula_accepted: true } as const;

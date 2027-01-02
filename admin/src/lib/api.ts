@@ -78,7 +78,12 @@ export class AdminApiClient {
       allowRefreshRetry &&
       this.creds.onUnauthorizedRefresh
     ) {
-      const freshToken = await this.creds.onUnauthorizedRefresh();
+      const freshToken = await Promise.race([
+        this.creds.onUnauthorizedRefresh(),
+        new Promise<null>((resolve) => {
+          setTimeout(() => resolve(null), 10_000);
+        }),
+      ]);
       if (freshToken) {
         this.creds.jwtToken = freshToken;
         return this.request<T>(method, path, opts, false, freshToken);

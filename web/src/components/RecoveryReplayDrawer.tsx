@@ -97,9 +97,12 @@ export function RecoveryReplayDrawer({
     };
   }, [open, onClose]);
 
-  // Auto-load recovery preview on drawer open when no initialPreview is passed.
+  // Auto-load recovery preview on drawer open or target task switch when no initialPreview is passed.
   useEffect(() => {
-    if (!open || !workspaceId || !taskId || initialPreview || preview) {
+    if (!open || !workspaceId || !taskId || initialPreview) {
+      return;
+    }
+    if (preview && preview.target_task_id === taskId && preview.workspace_id === workspaceId) {
       return;
     }
     let cancelled = false;

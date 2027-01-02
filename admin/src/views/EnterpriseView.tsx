@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Copy, KeyRound, RefreshCw, ShieldCheck } from "lucide-react";
 import { AdminApiClient } from "../lib/api";
-import { parseStrictNumber } from "../lib/format";
+import { EULA_ACCEPTANCE_PAYLOAD, parseStrictNumber } from "../lib/format";
 import type {
   EnterpriseLeadDto,
   EnterpriseLicenseRecordDto,
@@ -408,11 +408,11 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
                           onClick={() =>
                             onConfirm({
                               title: `Record EULA Acceptance (${lic.subject})`,
-                              description: `Records current timestamp as eula_accepted_at for ${lic.registry_id}.`,
+                              description: `Records current server timestamp as eula_accepted_at for ${lic.registry_id}.`,
                               onConfirm: async (reason) => {
                                 await api.patch(
                                   `/api/admin/enterprise/licenses/${encodeURIComponent(lic.registry_id)}`,
-                                  { eula_accepted_at: new Date().toISOString() },
+                                  EULA_ACCEPTANCE_PAYLOAD,
                                   reason,
                                 );
                                 await load();

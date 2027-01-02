@@ -64,6 +64,23 @@ export function AppShell() {
   });
 
   useEffect(() => {
+    const onAuthChange = () => {
+      void queryClient.invalidateQueries();
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === "orbit_api_token" || e.key === null) {
+        void queryClient.invalidateQueries();
+      }
+    };
+    window.addEventListener("orbit-auth-changed", onAuthChange);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("orbit-auth-changed", onAuthChange);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [queryClient]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();

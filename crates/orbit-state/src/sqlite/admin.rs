@@ -1130,7 +1130,7 @@ impl SqliteStore {
         .fetch_one(self.reader_pool())
         .await?;
         let sched_row = sqlx::query(
-            "SELECT COUNT(DISTINCT card_digest) AS scheduled_cnt
+            "SELECT COUNT(DISTINCT tenant_id || ':' || card_digest) AS scheduled_cnt
              FROM worker_card_trust_states
              WHERE trust_tier = 'scheduled'",
         )

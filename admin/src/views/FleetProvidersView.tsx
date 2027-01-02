@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw, Send, ShieldOff, XOctagon } from "lucide-react";
 import { AdminApiClient } from "../lib/api";
-import { parseStrictNumber } from "../lib/format";
+import { isCardFullyQuarantined, parseStrictNumber } from "../lib/format";
 import type {
   AdminLiveTaskDto,
   AdminPricingResponse,
@@ -254,7 +254,7 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
                   <td>
                     <button
                       className="btn btn-danger"
-                      disabled={c.highest_trust_tier === "quarantined"}
+                      disabled={isCardFullyQuarantined(c.trust_tiers)}
                       onClick={() =>
                         onConfirm({
                           title: `Force-Quarantine Worker Card ${c.slug}`,

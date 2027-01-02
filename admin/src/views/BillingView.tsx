@@ -37,18 +37,20 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
   const [supInclusive, setSupInclusive] = useState(true);
   const [invoices, setInvoices] = useState<BillingInvoiceDto[]>([]);
   const [fyFilter, setFyFilter] = useState("");
+  const [loadedFyFilter, setLoadedFyFilter] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    const requestedFy = fyFilter.trim();
     try {
       const qs = new URLSearchParams({ limit: "60" });
       if (providerFilter) qs.set("provider", providerFilter);
       if (statusFilter) qs.set("status", statusFilter);
       const invQs = new URLSearchParams({ limit: "60" });
-      if (fyFilter.trim()) invQs.set("fy_code", fyFilter.trim());
+      if (requestedFy) invQs.set("fy_code", requestedFy);
 
       const [s, w, invResp] = await Promise.all([
         api.get<PlatformSettingsDto>("/api/admin/platform-settings"),
@@ -62,6 +64,7 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
       setSettings(s);
       setDeliveries(w.deliveries);
       setInvoices(invResp.invoices ?? []);
+      setLoadedFyFilter(requestedFy);
       setInrRate((s.inr_per_usd_rate_millis / 1000).toFixed(2));
       setMinInrRupees(String(Math.floor(s.min_topup_inr_paise / 100)));
       setMinUsdDollars(String(Math.floor(s.min_topup_usd_cents / 100)));
@@ -359,7 +362,7 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement("a");
                 a.href = url;
-                a.download = `orbit-invoices-${fyFilter.trim() || "all"}.csv`;
+                a.download = `orbit-invoices-${loadedFyFilter || "all"}.csv`;
                 a.click();
                 URL.revokeObjectURL(url);
               }}

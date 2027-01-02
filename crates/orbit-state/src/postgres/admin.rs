@@ -1159,7 +1159,7 @@ impl PostgresStore {
         .fetch_one(&mut *tx)
         .await?;
         let sched_row = sqlx::query(
-            "SELECT COUNT(DISTINCT card_digest)::BIGINT AS scheduled_cnt
+            "SELECT COUNT(DISTINCT (tenant_id, card_digest))::BIGINT AS scheduled_cnt
              FROM worker_card_trust_states
              WHERE trust_tier = 'scheduled'",
         )
@@ -1269,7 +1269,8 @@ impl PostgresStore {
         let existing_states = sqlx::query(
             "SELECT action_risk_class, trust_tier
              FROM worker_card_trust_states
-             WHERE tenant_id = $1 AND card_digest = $2",
+             WHERE tenant_id = $1 AND card_digest = $2
+             FOR UPDATE",
         )
         .bind(&tenant_str)
         .bind(&digest_str)

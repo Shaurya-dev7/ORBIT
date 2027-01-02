@@ -7,6 +7,8 @@ import { AdminApiClient } from "../src/lib/api";
 import {
   buildInvoicesCsv,
   csvCell,
+  EULA_ACCEPTANCE_PAYLOAD,
+  isCardFullyQuarantined,
   isLoopbackHostname,
   parseStrictNumber,
 } from "../src/lib/format";
@@ -168,5 +170,25 @@ describe("Admin Pre-Release Pass 2 UI & Helpers", () => {
     const html = renderToStaticMarkup(React.createElement(App));
     expect(html).toContain("ORBIT Mission Control");
     expect(html).not.toContain("Local Loopback Dev Sign-In");
+  });
+
+  it("8. CodeRabbit #6 & #7 helpers: eula_accepted boolean & partial-quarantine check", () => {
+    expect(EULA_ACCEPTANCE_PAYLOAD).toEqual({ eula_accepted: true });
+    expect("eula_accepted_at" in EULA_ACCEPTANCE_PAYLOAD).toBe(false);
+
+    // Partial quarantine (one quarantined, one still scheduled) MUST stay enabled
+    expect(
+      isCardFullyQuarantined({
+        reversible_narrow: "quarantined",
+        irreversible_narrow: "scheduled",
+      }),
+    ).toBe(false);
+    expect(isCardFullyQuarantined({})).toBe(false);
+    expect(
+      isCardFullyQuarantined({
+        reversible_narrow: "quarantined",
+        irreversible_narrow: "quarantined",
+      }),
+    ).toBe(true);
   });
 });

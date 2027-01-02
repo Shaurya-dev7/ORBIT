@@ -67,50 +67,77 @@ export default function App() {
   // Break-Glass 15m audited read-only timer
   const [breakGlassTenantId, setBreakGlassTenantId] = useState<string | null>(null);
   const [breakGlassSecondsLeft, setBreakGlassSecondsLeft] = useState(0);
+  const [breakGlassEndError, setBreakGlassEndError] = useState<string | null>(null);
+  const [breakGlassFailedTenantId, setBreakGlassFailedTenantId] = useState<string | null>(null);
+  const refreshInFlightRef = useRef<Promise<string | null> | null>(null);
 
   const refreshNeonJwt = useCallback(async (): Promise<string | null> => {
     if (!neonAuthUrl) return null;
-    const base = neonAuthUrl.replace(/\/+$/, "");
-    const params = new URLSearchParams(window.location.search);
-    const verifier = params.get("neon_auth_session_verifier");
-    const sessionUrl = verifier
-      ? `${base}/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`
-      : `${base}/get-session`;
-    try {
-      const res = await fetch(sessionUrl, { credentials: "include" });
-      if (!res.ok) return null;
-      let tok = res.headers.get("set-auth-jwt") ?? "";
-      if (!tok) {
-        const tokRes = await fetch(`${base}/token`, { credentials: "include" });
-        if (tokRes.ok) {
-          const d = (await tokRes.json().catch(() => ({}))) as {
-            token?: string;
-            jwt?: string;
-          };
-          tok = d.token ?? d.jwt ?? "";
-        }
-      }
-      if (tok) {
-        jwtRef.current = tok;
-        setJwtToken(tok);
-        if (verifier) {
-          params.delete("neon_auth_session_verifier");
-          const qs = params.toString();
-          window.history.replaceState(
-            null,
-            "",
-            `${window.location.pathname}${qs ? `?${qs}` : ""}`,
-          );
-        }
-        return tok;
-      }
-    } catch {
-      // Ignore silent probe failures when signed out
+    if (refreshInFlightRef.current) {
+      return refreshInFlightRef.current;
     }
-    jwtRef.current = "";
-    setJwtToken("");
-    setSession(null);
-    return null;
+    const task = (async (): Promise<string | null> => {
+      const base = neonAuthUrl.replace(/\/+$/, "");
+      const params = new URLSearchParams(window.location.search);
+      const verifier = params.get("neon_auth_session_verifier");
+      const sessionUrl = verifier
+        ? `${base}/get-session?neon_auth_session_verifier=${encodeURIComponent(verifier)}`
+        : `${base}/get-session`;
+      try {
+        const res = await fetch(sessionUrl, {
+          credentials: "include",
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) {
+          jwtRef.current = "";
+          setJwtToken("");
+          setSession(null);
+          return null;
+        }
+        let tok = res.headers.get("set-auth-jwt") ?? "";
+        if (!tok) {
+          const tokRes = await fetch(`${base}/token`, {
+            credentials: "include",
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (tokRes.ok) {
+            const d = (await tokRes.json().catch(() => ({}))) as {
+              token?: string;
+              jwt?: string;
+            };
+            tok = d.token ?? d.jwt ?? "";
+          }
+        }
+        if (tok) {
+          jwtRef.current = tok;
+          setJwtToken(tok);
+          if (verifier) {
+            params.delete("neon_auth_session_verifier");
+            const qs = params.toString();
+            window.history.replaceState(
+              null,
+              "",
+              `${window.location.pathname}${qs ? `?${qs}` : ""}`,
+            );
+          }
+          return tok;
+        }
+      } catch {
+        // Ignore silent probe failures when signed out or timed out
+      }
+      jwtRef.current = "";
+      setJwtToken("");
+      setSession(null);
+      return null;
+    })();
+    refreshInFlightRef.current = task;
+    try {
+      return await task;
+    } finally {
+      if (refreshInFlightRef.current === task) {
+        refreshInFlightRef.current = null;
+      }
+    }
   }, [neonAuthUrl]);
 
   const api = useMemo(
@@ -178,8 +205,15 @@ export default function App() {
           { action: "end" },
           "Break-glass session ended",
         );
-      } catch {
-        // Non-blocking on expiry/unmount; session state is already cleared locally
+        setBreakGlassEndError(null);
+        setBreakGlassFailedTenantId(null);
+      } catch (e) {
+        setBreakGlassFailedTenantId(tid);
+        setBreakGlassEndError(
+          e instanceof Error
+            ? `Failed to record break-glass end for ${tid}: ${e.message}`
+            : `Failed to record break-glass end for ${tid}.`,
+        );
       }
     },
     [api],
@@ -417,6 +451,45 @@ export default function App() {
             </span>
           ) : null}
         </header>
+
+        {breakGlassEndError && !breakGlassTenantId ? (
+          <div
+            role="alert"
+            style={{
+              background: "rgba(244, 63, 94, 0.14)",
+              borderBottom: "1px solid rgba(244, 63, 94, 0.45)",
+              padding: "8px 20px",
+              fontSize: 12,
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+            }}
+          >
+            <span>{breakGlassEndError}</span>
+            <div style={{ display: "flex", gap: 6 }}>
+              {breakGlassFailedTenantId ? (
+                <button
+                  className="btn btn-danger"
+                  style={{ padding: "3px 8px" }}
+                  onClick={() => void exitBreakGlass(breakGlassFailedTenantId)}
+                >
+                  Retry Audit End
+                </button>
+              ) : null}
+              <button
+                className="btn"
+                style={{ padding: "3px 8px" }}
+                onClick={() => {
+                  setBreakGlassEndError(null);
+                  setBreakGlassFailedTenantId(null);
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         {breakGlassTenantId ? (
           <div

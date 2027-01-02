@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Eye, KeyRound, Lock, RefreshCw, Search, ShieldOff } from "lucide-react";
 import { AdminApiClient, formatUsd } from "../lib/api";
 import { parseStrictNumber } from "../lib/format";
@@ -36,6 +36,7 @@ export const TenantsView: React.FC<Props> = ({
   const [tenantTasks, setTenantTasks] = useState<AdminLiveTaskDto[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const detailSeqRef = useRef(0);
 
   // Editors
   const [maxTasks, setMaxTasks] = useState("");
@@ -72,6 +73,7 @@ export const TenantsView: React.FC<Props> = ({
 
   const loadDetail = useCallback(
     async (tid: string) => {
+      const seq = ++detailSeqRef.current;
       setErr(null);
       try {
         const [d, fleet] = await Promise.all([
@@ -82,6 +84,7 @@ export const TenantsView: React.FC<Props> = ({
             `/api/admin/fleet/tasks?tenant_id=${encodeURIComponent(tid)}&limit=25`,
           ),
         ]);
+        if (detailSeqRef.current !== seq) return;
         setDetail(d);
         setTenantTasks(fleet.tasks);
         setMaxTasks(String(d.tenant.tenant.quota.max_concurrent_tasks));
@@ -92,6 +95,7 @@ export const TenantsView: React.FC<Props> = ({
         setDailyCapUsd(String((d.guardrails.daily_spend_cap_nano_usd ?? 0) / 1_000_000_000));
         setLoopHealing(d.guardrails.enforce_loop_healing);
       } catch (e) {
+        if (detailSeqRef.current !== seq) return;
         setErr(e instanceof Error ? e.message : "Failed to load tenant detail");
       }
     },
