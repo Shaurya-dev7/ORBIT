@@ -143,9 +143,19 @@ export async function authenticateAdminRequest(
   let neonSub = "";
   let neonEmail = "";
   try {
-    const verifyOpts: { issuer?: string } = {};
+    const verifyOpts: { issuer?: string | string[] } = {};
     if (env.NEON_AUTH_BASE_URL) {
-      verifyOpts.issuer = env.NEON_AUTH_BASE_URL.trim().replace(/\/+$/, "");
+      const normalized = env.NEON_AUTH_BASE_URL.trim().replace(/\/+$/, "");
+      try {
+        const origin = new URL(normalized).origin;
+        // Neon Managed Better Auth sets `iss` to the endpoint origin (without
+        // path suffixes like `/neondb/auth`). Strictly allow only the exact
+        // configured URL or its exact origin (with or without trailing slash).
+        const allowed = new Set<string>([normalized, origin, `${origin}/`]);
+        verifyOpts.issuer = Array.from(allowed);
+      } catch {
+        verifyOpts.issuer = normalized;
+      }
     }
     const { payload } = await verifyJwtWithJwksRetry(
       token,

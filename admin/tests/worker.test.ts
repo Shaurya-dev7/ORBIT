@@ -622,4 +622,212 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     );
     expect(noReasonBg.status).toBe(400);
   });
+
+  it("14. /api/neon-auth/* strips host/cf-*/x-forwarded-*/content-length and rewrites cookies for loopback HTTP", async () => {
+    let seenUrl = "";
+    let seenHeaders = new Headers();
+    const res = await handleAdminRequest(
+      new Request("http://127.0.0.1:8788/api/neon-auth/get-session?neon_auth_session_verifier=v123", {
+        method: "GET",
+        headers: {
+          host: "evil.example.com",
+          "cf-connecting-ip": "1.2.3.4",
+          "cf-access-jwt-assertion": "should-not-forward",
+          "x-forwarded-for": "9.9.9.9",
+          "content-length": "999",
+          accept: "application/json",
+          "x-force-fetch": "true",
+          cookie: "__orbit_sec_better-auth.session_token=tok123; __orbit_host_state=st1",
+        },
+      }),
+      baseEnv(),
+      async (url, init) => {
+        seenUrl = String(url);
+        seenHeaders = new Headers(init?.headers);
+        const h = new Headers({
+          "content-type": "application/json",
+          "set-auth-jwt": "jwt.header.value",
+        });
+        h.append(
+          "set-cookie",
+          "__Secure-better-auth.session_token=fresh; Domain=.neon.tech; Path=/neondb/auth; Secure; HttpOnly; SameSite=None; Partitioned",
+        );
+        return new Response(JSON.stringify({ user: { email: "founder.admin@gmail.com" } }), {
+          status: 200,
+          headers: h,
+        });
+      },
+    );
+
+    expect(res.status).toBe(200);
+    expect(seenUrl).toBe(
+      `${NEON_ISS}/get-session?neon_auth_session_verifier=v123`,
+    );
+    expect(seenHeaders.get("host")).toBeNull();
+    expect(seenHeaders.get("cf-connecting-ip")).toBeNull();
+    expect(seenHeaders.get("cf-access-jwt-assertion")).toBeNull();
+    expect(seenHeaders.get("x-forwarded-for")).toBeNull();
+    expect(seenHeaders.get("content-length")).toBeNull();
+    expect(seenHeaders.get("x-force-fetch")).toBe("true");
+    expect(seenHeaders.get("accept")).toBe("application/json");
+    expect(seenHeaders.get("origin")).toBe("http://127.0.0.1:8788");
+    expect(seenHeaders.get("cookie")).toBe(
+      "__Secure-better-auth.session_token=tok123; __Host-state=st1",
+    );
+
+    expect(res.headers.get("set-auth-jwt")).toBe("jwt.header.value");
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    expect(res.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+    const rewrittenCookie = res.headers.get("set-cookie") ?? "";
+    expect(rewrittenCookie).toContain("__orbit_sec_better-auth.session_token=fresh");
+    expect(rewrittenCookie).not.toMatch(/domain=/i);
+    expect(rewrittenCookie).not.toMatch(/;\s*secure\b/i);
+    expect(rewrittenCookie).not.toMatch(/;\s*partitioned\b/i);
+    expect(rewrittenCookie).toContain("SameSite=Lax");
+    expect(rewrittenCookie).toContain("Path=/");
+  });
+
+  it("15. /api/neon-auth/* returns 503 when unconfigured, 502 on upstream failure, and 403 on cross-site mutation", async () => {
+    const unconfigured = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/neon-auth/get-session"),
+      baseEnv({ NEON_AUTH_BASE_URL: "" }),
+    );
+    expect(unconfigured.status).toBe(503);
+    expect(((await unconfigured.json()) as { error: string }).error).toBe(
+      "NEON_AUTH_NOT_CONFIGURED",
+    );
+
+    const upstreamFail = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/neon-auth/get-session"),
+      baseEnv(),
+      async () => {
+        throw new Error("connection reset");
+      },
+    );
+    expect(upstreamFail.status).toBe(502);
+    expect(((await upstreamFail.json()) as { error: string }).error).toBe(
+      "NEON_AUTH_UPSTREAM_FAILED",
+    );
+
+    const crossSite = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/neon-auth/sign-in/email", {
+        method: "POST",
+        headers: {
+          "sec-fetch-site": "cross-site",
+          origin: "https://evil.example.com",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ email: "a@b.com", password: "secret" }),
+      }),
+      baseEnv(),
+    );
+    expect(crossSite.status).toBe(403);
+    expect(((await crossSite.json()) as { error: string }).error).toBe(
+      "CSRF_ORIGIN_MISMATCH",
+    );
+  });
+
+  it("16. allows allowlisted founder gmail through Lock 1 and blocks non-allowlisted email with 403 ADMIN_EMAIL_FORBIDDEN", async () => {
+    const env = baseEnv({ ADMIN_EMAILS: "founder.admin@gmail.com" });
+    const jwksFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const allowedJwt = await signNeonJwt("Founder.Admin@gmail.com", "founder_sub");
+    const allowedRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${allowedJwt}` },
+      }),
+      env,
+      jwksFetch,
+    );
+    expect(allowedRes.status).toBe(200);
+    const body = (await allowedRes.json()) as { actor_email: string; auth_mode: string };
+    expect(body.actor_email).toBe("founder.admin@gmail.com");
+    expect(body.auth_mode).toBe("neon_jwt");
+
+    const blockedJwt = await signNeonJwt("other.person@gmail.com", "other_sub");
+    const blockedRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${blockedJwt}` },
+      }),
+      env,
+      jwksFetch,
+    );
+    expect(blockedRes.status).toBe(403);
+    expect(((await blockedRes.json()) as { error: string }).error).toBe(
+      "ADMIN_EMAIL_FORBIDDEN",
+    );
+  });
+
+  it("17. accepts Neon Auth JWT when iss is the endpoint origin (without /neondb/auth path) and rejects wrong origin or wrong path", async () => {
+    const pathBase = `${NEON_ISS}/neondb/auth`;
+    const env = baseEnv({
+      NEON_AUTH_BASE_URL: pathBase,
+      NEON_AUTH_JWKS_URL: `${pathBase}/.well-known/jwks.json`,
+      ADMIN_EMAILS: "founder.admin@gmail.com",
+    });
+    const jwksFetch: typeof fetch = async (url) => {
+      if (String(url) === `${pathBase}/.well-known/jwks.json`) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response("{}", { status: 404 });
+    };
+
+    const signWithIss = async (iss: string) =>
+      new SignJWT({ email: "founder.admin@gmail.com" })
+        .setProtectedHeader({ alg: "EdDSA", kid: "neon-k1" })
+        .setIssuer(iss)
+        .setSubject("founder_sub")
+        .setIssuedAt()
+        .setExpirationTime("10m")
+        .sign(neonPrivKey);
+
+    // Exact origin (what Neon Managed Better Auth emits) -> 200
+    const originRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${await signWithIss(NEON_ISS)}` },
+      }),
+      env,
+      jwksFetch,
+    );
+    expect(originRes.status).toBe(200);
+
+    // Full configured URL with path -> 200
+    const fullRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${await signWithIss(pathBase)}` },
+      }),
+      env,
+      jwksFetch,
+    );
+    expect(fullRes.status).toBe(200);
+
+    // Different origin -> 401
+    const evilOriginRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: {
+          authorization: `Bearer ${await signWithIss("https://evil.example.com")}`,
+        },
+      }),
+      env,
+      jwksFetch,
+    );
+    expect(evilOriginRes.status).toBe(401);
+
+    // Same origin, different path suffix -> 401
+    const wrongPathRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: {
+          authorization: `Bearer ${await signWithIss(`${NEON_ISS}/other/auth`)}`,
+        },
+      }),
+      env,
+      jwksFetch,
+    );
+    expect(wrongPathRes.status).toBe(401);
+  });
 });

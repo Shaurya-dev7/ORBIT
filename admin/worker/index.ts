@@ -111,6 +111,164 @@ function matchAllowlistedRoute(method: string, targetPath: string): RouteRule | 
   return null;
 }
 
+function isHttpLoopbackUrl(url: URL): boolean {
+  return (
+    url.protocol === "http:" &&
+    (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1")
+  );
+}
+
+function restoreUpstreamCookieHeader(rawCookie: string, isHttpLoopback: boolean): string {
+  if (!isHttpLoopback || !rawCookie) return rawCookie;
+  return rawCookie
+    .replace(/(^|;\s*)__orbit_sec_/g, "$1__Secure-")
+    .replace(/(^|;\s*)__orbit_host_/g, "$1__Host-");
+}
+
+function rewriteSetCookieForPortal(rawSetCookie: string, isHttpLoopback: boolean): string {
+  let out = rawSetCookie
+    .replace(/;\s*domain=[^;]*/gi, "")
+    .replace(/;\s*path=[^;]*/gi, "; Path=/")
+    .replace(/;\s*samesite=none/gi, "; SameSite=Lax");
+  if (!/;\s*path=/i.test(out)) {
+    out += "; Path=/";
+  }
+  if (!/;\s*samesite=/i.test(out)) {
+    out += "; SameSite=Lax";
+  }
+  if (isHttpLoopback) {
+    out = out
+      .replace(/;\s*secure\b/gi, "")
+      .replace(/;\s*partitioned\b/gi, "")
+      .replace(/^__Secure-/i, "__orbit_sec_")
+      .replace(/^__Host-/i, "__orbit_host_");
+  }
+  return out;
+}
+
+async function handleNeonAuthProxy(
+  req: Request,
+  env: AdminEnv,
+  url: URL,
+  fetchFn: typeof fetch,
+): Promise<Response> {
+  const methodUpper = req.method.toUpperCase();
+  const isLoopbackHttp = isHttpLoopbackUrl(url);
+
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(methodUpper)) {
+    const secFetchSite = (req.headers.get("sec-fetch-site") || "").trim().toLowerCase();
+    if (secFetchSite === "cross-site") {
+      return adminErrorResponse(
+        "CSRF_ORIGIN_MISMATCH",
+        "Cross-site state-changing auth request blocked",
+        403,
+      );
+    }
+    const reqOrigin = req.headers.get("origin")?.trim();
+    if (reqOrigin) {
+      const allowedOrigins = new Set([url.origin]);
+      if (isLoopbackHttp || env.ADMIN_DEV_AUTH_BYPASS === "1") {
+        for (const devOrigin of [
+          "http://localhost:5175",
+          "http://127.0.0.1:5175",
+          "http://localhost:5174",
+          "http://127.0.0.1:5174",
+          "http://localhost:8788",
+          "http://127.0.0.1:8788",
+        ]) {
+          allowedOrigins.add(devOrigin);
+        }
+      }
+      if (!allowedOrigins.has(reqOrigin)) {
+        return adminErrorResponse(
+          "CSRF_ORIGIN_MISMATCH",
+          "Untrusted Origin for auth mutation",
+          403,
+        );
+      }
+    }
+  }
+
+  if (!env.NEON_AUTH_BASE_URL || !env.NEON_AUTH_BASE_URL.trim()) {
+    return adminErrorResponse(
+      "NEON_AUTH_NOT_CONFIGURED",
+      "NEON_AUTH_BASE_URL is not configured",
+      503,
+    );
+  }
+
+  const base = env.NEON_AUTH_BASE_URL.trim().replace(/\/+$/, "");
+  const suffix = url.pathname.slice("/api/neon-auth".length);
+  const targetUrl = `${base}${suffix}${url.search}`;
+
+  // Strict header allowlist: never forward host, cf-*, x-forwarded-*, or content-length
+  const headers = new Headers();
+  const contentType = req.headers.get("content-type");
+  if (contentType) headers.set("content-type", contentType);
+  const accept = req.headers.get("accept");
+  if (accept) headers.set("accept", accept);
+  const authorization = req.headers.get("authorization");
+  if (authorization) headers.set("authorization", authorization);
+  const forceFetch = req.headers.get("x-force-fetch");
+  if (forceFetch) headers.set("x-force-fetch", forceFetch);
+  const cookie = req.headers.get("cookie");
+  if (cookie) {
+    headers.set("cookie", restoreUpstreamCookieHeader(cookie, isLoopbackHttp));
+  }
+  headers.set("origin", url.origin);
+
+  const hasBody = !["GET", "HEAD"].includes(methodUpper);
+  const body = hasBody ? await req.arrayBuffer() : undefined;
+
+  let upstream: Response;
+  try {
+    upstream = await fetchFn(targetUrl, {
+      method: req.method,
+      headers,
+      body,
+      redirect: "manual",
+    });
+  } catch (err) {
+    return adminErrorResponse(
+      "NEON_AUTH_UPSTREAM_FAILED",
+      err instanceof Error ? err.message : "Failed to reach Neon Auth upstream",
+      502,
+    );
+  }
+
+  const respHeaders = new Headers();
+  const upContentType = upstream.headers.get("content-type");
+  if (upContentType) respHeaders.set("content-type", upContentType);
+  const setAuthJwt = upstream.headers.get("set-auth-jwt");
+  if (setAuthJwt) respHeaders.set("set-auth-jwt", setAuthJwt);
+  const location = upstream.headers.get("location");
+  if (location) respHeaders.set("location", location);
+  respHeaders.set("cache-control", "private, no-store");
+  respHeaders.set("x-robots-tag", "noindex, nofollow");
+  respHeaders.set("x-content-type-options", "nosniff");
+  respHeaders.set("x-frame-options", "DENY");
+  respHeaders.set("referrer-policy", "no-referrer");
+  respHeaders.set("strict-transport-security", "max-age=63072000; includeSubDomains; preload");
+
+  const headersWithGetSetCookie = upstream.headers as Headers & {
+    getSetCookie?: () => string[];
+  };
+  const setCookies: string[] =
+    typeof headersWithGetSetCookie.getSetCookie === "function"
+      ? headersWithGetSetCookie.getSetCookie()
+      : upstream.headers.get("set-cookie")
+        ? [upstream.headers.get("set-cookie") as string]
+        : [];
+  for (const sc of setCookies) {
+    respHeaders.append("set-cookie", rewriteSetCookieForPortal(sc, isLoopbackHttp));
+  }
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: respHeaders,
+  });
+}
+
 export async function handleAdminRequest(
   req: Request,
   env: AdminEnv,
@@ -124,6 +282,10 @@ export async function handleAdminRequest(
       return env.ASSETS.fetch(req);
     }
     return adminErrorResponse("NOT_FOUND", "Static assets binding unavailable", 404);
+  }
+
+  if (path === "/api/neon-auth" || path.startsWith("/api/neon-auth/")) {
+    return handleNeonAuthProxy(req, env, url, fetchFn);
   }
 
   if (!path.startsWith("/api/admin/")) {

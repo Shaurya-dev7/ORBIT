@@ -163,12 +163,15 @@ describe("Admin Pre-Release Pass 2 UI & Helpers", () => {
     expect(fleetHtml).toContain('aria-label="Filter worker cards by trust tier"');
   });
 
-  it("7. App hides Local Loopback Dev Sign-In on non-loopback production hostnames", () => {
+  it("7. App renders Email + Google + GitHub sign-in and hides Local Loopback Dev Sign-In on non-loopback hostnames", () => {
     vi.stubGlobal("window", {
       location: { hostname: "admin.orbitkernel.dev", href: "https://admin.orbitkernel.dev/" },
     });
     const html = renderToStaticMarkup(React.createElement(App));
     expect(html).toContain("ORBIT Mission Control");
+    expect(html).toContain("Sign In with Email");
+    expect(html).toContain("Continue with Google");
+    expect(html).toContain("Continue with GitHub");
     expect(html).not.toContain("Local Loopback Dev Sign-In");
   });
 

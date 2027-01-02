@@ -41,19 +41,40 @@ export const FleetProvidersView: React.FC<Props> = ({ api, onConfirm }) => {
       if (tenantFilter.trim()) cardQs.set("tenant_id", tenantFilter.trim());
       if (cardTierFilter) cardQs.set("trust_tier", cardTierFilter);
 
-      const [tResp, wcResp, pResp, prResp] = await Promise.all([
+      const [tRes, wcRes, pRes, prRes] = await Promise.allSettled([
         api.get<{ tasks: AdminLiveTaskDto[] }>(`/api/admin/fleet/tasks?${qs.toString()}`),
         api.get<{ worker_cards: AdminWorkerCardSummaryDto[] }>(`/api/admin/worker-cards?${cardQs.toString()}`),
         api.get<{ providers: AdminProviderStatusDto[] }>("/api/admin/providers"),
         api.get<AdminPricingResponse>("/api/admin/pricing"),
       ]);
-      setTasks(tResp.tasks);
-      setWorkerCards(wcResp.worker_cards ?? []);
-      setProviders(pResp.providers);
-      setPricing(prResp);
-      setGatewayCallNano(String(prResp.credit_schedule.gateway_call_nano_usd));
-      setDurableStepNano(String(prResp.credit_schedule.durable_step_nano_usd));
-      setSecurityCheckNano(String(prResp.credit_schedule.security_check_nano_usd));
+
+      const errors: string[] = [];
+      if (tRes.status === "fulfilled") {
+        setTasks(tRes.value.tasks);
+      } else {
+        errors.push(`tasks: ${tRes.reason instanceof Error ? tRes.reason.message : "failed"}`);
+      }
+      if (wcRes.status === "fulfilled") {
+        setWorkerCards(wcRes.value.worker_cards ?? []);
+      } else {
+        errors.push(`worker-cards: ${wcRes.reason instanceof Error ? wcRes.reason.message : "failed"}`);
+      }
+      if (pRes.status === "fulfilled") {
+        setProviders(pRes.value.providers);
+      } else {
+        errors.push(`providers: ${pRes.reason instanceof Error ? pRes.reason.message : "failed"}`);
+      }
+      if (prRes.status === "fulfilled") {
+        setPricing(prRes.value);
+        setGatewayCallNano(String(prRes.value.credit_schedule.gateway_call_nano_usd));
+        setDurableStepNano(String(prRes.value.credit_schedule.durable_step_nano_usd));
+        setSecurityCheckNano(String(prRes.value.credit_schedule.security_check_nano_usd));
+      } else {
+        errors.push(`pricing: ${prRes.reason instanceof Error ? prRes.reason.message : "failed"}`);
+      }
+      if (errors.length > 0) {
+        setErr(errors.join(" | "));
+      }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load fleet/providers");
     } finally {
