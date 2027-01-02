@@ -269,7 +269,7 @@ export default function WorkerCardsPage() {
       {tab === "inspector" && (
         <div className="grid gap-6 lg:grid-cols-3">
           {/* Left Master List */}
-          <div className="space-y-3">
+          <div className="min-w-0 space-y-3">
             <div className="flex items-center gap-2 rounded-md border border-[#1F2633] bg-[#0D1017] px-2.5 py-1.5">
               <Search className="h-3.5 w-3.5 shrink-0 text-[#8A99B0]" strokeWidth={1.5} />
               <input
@@ -360,7 +360,7 @@ export default function WorkerCardsPage() {
           </div>
 
           {/* Right Detail Panel */}
-          <div className="divide-y divide-[#1F2633] rounded-md border border-[#1F2633] bg-[#0D1017] text-xs lg:col-span-2">
+          <div className="min-w-0 divide-y divide-[#1F2633] rounded-md border border-[#1F2633] bg-[#0D1017] text-xs lg:col-span-2">
             {!selectedCard ? (
               <div className="p-6 text-[#94A3B8]">
                 Select a worker card to inspect its compiled kernel policy and
@@ -370,12 +370,12 @@ export default function WorkerCardsPage() {
               <>
                 <div className="space-y-4 p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <h2 className="text-base font-semibold text-white">
                         {String(selectedCard.slug)} (v{String(selectedCard.version_seq)})
                       </h2>
-                      <div className="mt-1 flex items-center gap-1.5 font-mono text-[11px] text-[#8A99B0]">
-                        <span className="truncate tabular-nums">
+                      <div className="mt-1 flex min-w-0 items-start gap-1.5 font-mono text-[11px] text-[#8A99B0]">
+                        <span className="min-w-0 flex-1 break-all tabular-nums">
                           card_digest: {String(selectedCard.card_digest ?? "")}
                         </span>
                         <button
@@ -558,15 +558,29 @@ export default function WorkerCardsPage() {
                     <div className="flex flex-wrap gap-1.5">
                       {visibleCaps.map((cap, idx) => {
                         const kind = String(cap.kind ?? cap.type ?? "cap");
+                        const serverTool =
+                          cap.server && cap.tool
+                            ? `${String(cap.server)}.${String(cap.tool)}`
+                            : cap.tool_name
+                              ? String(cap.tool_name)
+                              : "";
                         const target =
-                          cap.path_prefix ?? cap.model ?? cap.host ?? cap.namespace ?? "";
+                          serverTool ||
+                          cap.path_prefix ||
+                          cap.model ||
+                          cap.host ||
+                          cap.namespace ||
+                          cap.scope ||
+                          "";
+                        const label = target
+                          ? `${kind}:${String(target)}`
+                          : kind;
                         return (
                           <span
                             key={idx}
-                            className="rounded border border-[#1F2633] bg-[#11151E] px-2 py-0.5 font-mono text-[11px] text-[#CBD5E1]"
+                            className="break-all rounded border border-[#1F2633] bg-[#11151E] px-2 py-0.5 font-mono text-[11px] text-[#CBD5E1]"
                           >
-                            {kind}
-                            {target ? `:${String(target)}` : ""}
+                            {label}
                           </span>
                         );
                       })}
@@ -751,24 +765,37 @@ export default function WorkerCardsPage() {
                   const probePct = (bps / 100).toFixed(0);
                   const isThisTriggering =
                     triggerMutation.isPending && triggerMutation.variables === sid;
+                  const pinnedDigest = String(s.pinned_card_digest ?? "");
+                  const matchingCard = cards.find(
+                    (c) =>
+                      String(c.card_id ?? "") === String(s.card_id ?? "") ||
+                      (pinnedDigest && String(c.card_digest ?? "") === pinnedDigest),
+                  );
+                  const cardRevoked =
+                    String(matchingCard?.status ?? "").toLowerCase() === "revoked";
                   return (
                     <div
                       key={sid}
                       className="flex flex-wrap items-center justify-between gap-3 p-4"
                     >
-                      <div className="space-y-0.5 font-mono">
+                      <div className="min-w-0 space-y-0.5 font-mono">
                         <div className="text-white tabular-nums">
                           {sid.slice(0, 8)} · {String(s.action_risk_class)} ·
                           run_seq={String(s.run_seq ?? 0)}
                         </div>
                         <div className="text-[11px] text-[#8A99B0] tabular-nums">
-                          pinned: {String(s.pinned_card_digest ?? "").slice(0, 16)} ·{" "}
+                          pinned: {pinnedDigest.slice(0, 16)} ·{" "}
                           {probePct}% probe ({bps} bps)
                         </div>
+                        {cardRevoked && (
+                          <div className="font-sans text-[11px] text-[#FCA5A5]">
+                            Card revoked — dispatch blocked
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"
-                        disabled={triggerMutation.isPending}
+                        disabled={triggerMutation.isPending || cardRevoked}
                         onClick={() => triggerMutation.mutate(sid)}
                         className="inline-flex min-h-8 items-center gap-1.5 rounded-md bg-[#3B82F6] px-3 py-1.5 font-semibold text-white hover:bg-[#2563EB] disabled:cursor-not-allowed disabled:opacity-50"
                       >

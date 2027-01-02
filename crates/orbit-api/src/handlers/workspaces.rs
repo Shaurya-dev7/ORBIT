@@ -572,6 +572,12 @@ pub async fn commit_workspace_patch(
         rid,
     )
     .await?;
+    if let Some(reason) = state.ops.drain_mode_reason() {
+        return Err(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorResponse::new("PLATFORM_DRAIN_MODE", reason, true, rid),
+        });
+    }
 
     let ws_lock = workspace_mutex(workspace_id);
     let _guard = ws_lock.lock().await;

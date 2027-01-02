@@ -6508,7 +6508,7 @@
         "tags": [
           "Super Admin"
         ],
-        "summary": "Live host CPU, RAM, disk, uptime, and Oracle Always Free watchdog vitals",
+        "summary": "Live host CPU, RAM, disk, uptime, signer health, F1/F2 counts, and Oracle Always Free watchdog vitals",
         "security": [
           {
             "BearerAuth": []
@@ -6523,6 +6523,177 @@
           },
           "403": {
             "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/admin/tenants/{tenant_id}/break-glass": {
+      "post": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Start or end an audited read-only break-glass impersonation session (max 15m, requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "action"
+                ],
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "start",
+                      "end"
+                    ]
+                  },
+                  "ttl_minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 15
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid action or missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Tenant not found"
+          }
+        }
+      }
+    },
+    "/v1/admin/worker-cards": {
+      "get": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Cross-tenant Worker Card overview for emergency super-admin triage",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "trust_tier",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid trust_tier filter"
+          },
+          "403": {
+            "description": "Forbidden"
+          }
+        }
+      }
+    },
+    "/v1/admin/worker-cards/{card_id}/quarantine": {
+      "post": {
+        "tags": [
+          "Super Admin"
+        ],
+        "summary": "Emergency cross-tenant force-quarantine of all trust tiers for a Worker Card (requires X-Admin-Reason)",
+        "security": [
+          {
+            "BearerAuth": []
+          },
+          {
+            "ApiKeyHeader": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "card_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "400": {
+            "description": "Invalid card_id UUID or missing X-Admin-Reason"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Worker card not found"
           }
         }
       }

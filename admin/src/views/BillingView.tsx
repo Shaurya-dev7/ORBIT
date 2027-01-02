@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { RefreshCw, RotateCcw } from "lucide-react";
+import { Download, RefreshCw, RotateCcw } from "lucide-react";
 import { AdminApiClient, formatUsd } from "../lib/api";
+import { buildInvoicesCsv, parseStrictNumber } from "../lib/format";
 import type {
   BillingInvoiceDto,
   PaymentWebhookDeliveryDto,
@@ -36,16 +37,20 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
   const [supInclusive, setSupInclusive] = useState(true);
   const [invoices, setInvoices] = useState<BillingInvoiceDto[]>([]);
   const [fyFilter, setFyFilter] = useState("");
+  const [loadedFyFilter, setLoadedFyFilter] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setErr(null);
+    const requestedFy = fyFilter.trim();
     try {
       const qs = new URLSearchParams({ limit: "60" });
       if (providerFilter) qs.set("provider", providerFilter);
       if (statusFilter) qs.set("status", statusFilter);
       const invQs = new URLSearchParams({ limit: "60" });
-      if (fyFilter.trim()) invQs.set("fy_code", fyFilter.trim());
+      if (requestedFy) invQs.set("fy_code", requestedFy);
 
       const [s, w, invResp] = await Promise.all([
         api.get<PlatformSettingsDto>("/api/admin/platform-settings"),
@@ -59,6 +64,7 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
       setSettings(s);
       setDeliveries(w.deliveries);
       setInvoices(invResp.invoices ?? []);
+      setLoadedFyFilter(requestedFy);
       setInrRate((s.inr_per_usd_rate_millis / 1000).toFixed(2));
       setMinInrRupees(String(Math.floor(s.min_topup_inr_paise / 100)));
       setMinUsdDollars(String(Math.floor(s.min_topup_usd_cents / 100)));
@@ -77,6 +83,8 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
       }
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load billing desk");
+    } finally {
+      setLoading(false);
     }
   }, [api, providerFilter, statusFilter, fyFilter]);
 
@@ -95,7 +103,7 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
             Live INR/USD FX rate, Razorpay &amp; Dodo toggles, minimum floors, and idempotent delivery replay.
           </p>
         </div>
-        <button className="btn" onClick={() => void load()}>
+        <button className="btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={13} /> Refresh
         </button>
       </div>
@@ -108,7 +116,12 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
             <div>
               <label style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-                INR / USD Rate (₹{inrRate} = {Math.round(Number(inrRate) * 1000)} millis)
+                {(() => {
+                  const parsed = parseStrictNumber(inrRate, { min: 0.01 });
+                  return parsed.ok
+                    ? `INR / USD Rate (₹${parsed.value.toFixed(2)} = ${Math.round(parsed.value * 1000)} millis)`
+                    : "INR / USD Rate (invalid)";
+                })()}
               </label>
               <input className="input mono" value={inrRate} onChange={(e) => setInrRate(e.target.value)} />
             </div>
@@ -143,30 +156,27 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
             </label>
             <button
               className="btn btn-primary"
-              onClick={() =>
+              onClick={() => {
+                const fxRes = parseStrictNumber(inrRate, { min: 0.01, label: "INR / USD rate" });
+                if (!fxRes.ok) { setErr(fxRes.error); return; }
+                const minInrRes = parseStrictNumber(minInrRupees, { min: 0, label: "Min Razorpay top-up (₹)" });
+                if (!minInrRes.ok) { setErr(minInrRes.error); return; }
+                const minUsdRes = parseStrictNumber(minUsdDollars, { min: 0, label: "Min Dodo top-up ($)" });
+                if (!minUsdRes.ok) { setErr(minUsdRes.error); return; }
+                const starterRes = parseStrictNumber(starterGrantUsd, { min: 0, label: "Starter grant ($)" });
+                if (!starterRes.ok) { setErr(starterRes.error); return; }
+                setErr(null);
                 onConfirm({
                   title: "Update Live FX & Payment Controls",
-                  description: `Applies ₹${inrRate}/USD, min ₹${minInrRupees} / $${minUsdDollars}, starter grant $${starterGrantUsd}.`,
+                  description: `Applies ₹${fxRes.value}/USD, min ₹${minInrRes.value} / $${minUsdRes.value}, starter grant $${starterRes.value}.`,
                   onConfirm: async (reason) => {
-                    const fx = Number(inrRate);
-                    const minInr = Number(minInrRupees);
-                    const minUsd = Number(minUsdDollars);
-                    const starter = Number(starterGrantUsd);
-                    if (
-                      !Number.isFinite(fx) || fx <= 0 ||
-                      !Number.isFinite(minInr) || minInr < 0 ||
-                      !Number.isFinite(minUsd) || minUsd < 0 ||
-                      !Number.isFinite(starter) || starter < 0
-                    ) {
-                      throw new Error("All numeric billing values must be valid non-negative numbers.");
-                    }
                     await api.put(
                       "/api/admin/platform-settings",
                       {
-                        inr_per_usd_rate_millis: Math.round(fx * 1000),
-                        min_topup_inr_paise: Math.round(minInr * 100),
-                        min_topup_usd_cents: Math.round(minUsd * 100),
-                        starter_grant_nano_usd: Math.round(starter * 1_000_000_000),
+                        inr_per_usd_rate_millis: Math.round(fxRes.value * 1000),
+                        min_topup_inr_paise: Math.round(minInrRes.value * 100),
+                        min_topup_usd_cents: Math.round(minUsdRes.value * 100),
+                        starter_grant_nano_usd: Math.round(starterRes.value * 1_000_000_000),
                         razorpay_enabled: razorpayOn,
                         dodo_enabled: dodoOn,
                         supplier_tax: {
@@ -186,8 +196,8 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
                     );
                     await load();
                   },
-                })
-              }
+                });
+              }}
             >
               Save Payment &amp; Tax Settings
             </button>
@@ -335,13 +345,31 @@ export const BillingView: React.FC<Props> = ({ api, onConfirm }) => {
       <div className="card" style={{ display: "grid", gap: 10 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <strong style={{ fontSize: 14 }}>Global Issued Invoices ({invoices.length})</strong>
-          <input
-            className="input mono"
-            style={{ width: 140 }}
-            placeholder="FY e.g. 26-27"
-            value={fyFilter}
-            onChange={(e) => setFyFilter(e.target.value)}
-          />
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              className="input mono"
+              style={{ width: 140 }}
+              placeholder="FY e.g. 26-27"
+              value={fyFilter}
+              onChange={(e) => setFyFilter(e.target.value)}
+            />
+            <button
+              className="btn"
+              disabled={invoices.length === 0}
+              onClick={() => {
+                const csv = buildInvoicesCsv(invoices);
+                const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `orbit-invoices-${loadedFyFilter || "all"}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <Download size={13} /> Export Invoices CSV
+            </button>
+          </div>
         </div>
         <div style={{ overflowX: "auto" }}>
           <table className="table">

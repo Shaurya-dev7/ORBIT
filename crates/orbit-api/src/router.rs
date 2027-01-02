@@ -221,6 +221,9 @@ pub fn api_route_manifest() -> &'static [(&'static str, &'static str)] {
         ("PUT", "/v1/admin/kill-switches"),
         ("GET", "/v1/admin/fleet/tasks"),
         ("POST", "/v1/admin/tenants/{tenant_id}/kill-all"),
+        ("POST", "/v1/admin/tenants/{tenant_id}/break-glass"),
+        ("GET", "/v1/admin/worker-cards"),
+        ("POST", "/v1/admin/worker-cards/{card_id}/quarantine"),
         ("POST", "/v1/admin/tasks/{task_id}/steer"),
         ("POST", "/v1/admin/tasks/{task_id}/cancel"),
         ("GET", "/v1/admin/providers"),
@@ -675,6 +678,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/v1/admin/tenants/{tenant_id}/kill-all",
             post(handlers::admin_tenant_kill_all),
+        )
+        .route(
+            "/v1/admin/tenants/{tenant_id}/break-glass",
+            post(handlers::admin_break_glass),
+        )
+        .route(
+            "/v1/admin/worker-cards",
+            get(handlers::admin_list_worker_cards),
+        )
+        .route(
+            "/v1/admin/worker-cards/{card_id}/quarantine",
+            post(handlers::admin_quarantine_worker_card),
         )
         .route(
             "/v1/admin/tasks/{task_id}/steer",

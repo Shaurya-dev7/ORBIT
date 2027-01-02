@@ -280,4 +280,67 @@ describe("F2 WorkerCardsPage", () => {
       expect(taskLink).toHaveAttribute("href", "/tasks/task-probe-42");
     });
   });
+
+  it("formats mcp_tool capability chips with server.tool scope and disables Trigger Now on revoked cards", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith("/v1/worker-cards")) {
+          return new Response(
+            JSON.stringify({
+              worker_cards: [
+                {
+                  card_id: "card-rev",
+                  slug: "revoked-bot",
+                  version_seq: 1,
+                  card_digest: "cccccccccccccccccccccccccccccccc",
+                  model_pin: "anthropic/claude-sonnet-4",
+                  max_budget_nano_usd: 10000000,
+                  status: "revoked",
+                  compiled_capabilities: [
+                    { kind: "mcp_tool", server: "github", tool: "open_pr" },
+                  ],
+                  trust_states_by_risk: { reversible_narrow: "manual" },
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/v1/schedules")) {
+          return new Response(
+            JSON.stringify({
+              schedules: [
+                {
+                  schedule_id: "sched-rev-1",
+                  card_id: "card-rev",
+                  pinned_card_digest: "cccccccccccccccccccccccccccccccc",
+                  action_risk_class: "reversible_narrow",
+                  audit_probe_bps: 1000,
+                  run_seq: 1,
+                },
+              ],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({ by_risk: [], promotions: [], entries: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+
+    renderWorkerCards();
+    await waitFor(() => {
+      expect(screen.getByText("mcp_tool:github.open_pr")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Schedules & Audit Trail/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Card revoked — dispatch blocked")).toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: "Trigger Now" })).toBeDisabled();
+  });
 });

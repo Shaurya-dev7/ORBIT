@@ -30,11 +30,12 @@ export function resolveNeonJwksUrl(env: AdminEnv): string | undefined {
 async function fetchJwksWithCache(
   jwksUrl: string,
   fetchFn: typeof fetch,
-): Promise<JSONWebKeySet> {
+  forceRefresh = false,
+): Promise<{ jwks: JSONWebKeySet; fetchedAt: number; fromCache: boolean }> {
   const now = Date.now();
   const cached = jwksCache.get(jwksUrl);
-  if (cached && now - cached.fetchedAt < 300_000) {
-    return cached.jwks;
+  if (!forceRefresh && cached && now - cached.fetchedAt < 300_000) {
+    return { jwks: cached.jwks, fetchedAt: cached.fetchedAt, fromCache: true };
   }
   const resp = await fetchFn(jwksUrl);
   if (!resp.ok) {
@@ -45,7 +46,38 @@ async function fetchJwksWithCache(
     throw new Error("Malformed JWKS response");
   }
   jwksCache.set(jwksUrl, { jwks: body, fetchedAt: now });
-  return body;
+  return { jwks: body, fetchedAt: now, fromCache: false };
+}
+
+function isRotatableJwksError(err: unknown): boolean {
+  const code = (err as { code?: string } | null)?.code;
+  return (
+    code === "ERR_JWKS_NO_MATCHING_KEY" ||
+    code === "ERR_JWS_SIGNATURE_VERIFICATION_FAILED"
+  );
+}
+
+async function verifyJwtWithJwksRetry(
+  token: string,
+  jwksUrl: string,
+  fetchFn: typeof fetch,
+  verifyOpts: Parameters<typeof jwtVerify>[2],
+) {
+  const first = await fetchJwksWithCache(jwksUrl, fetchFn, false);
+  try {
+    return await jwtVerify(token, createLocalJWKSet(first.jwks), verifyOpts);
+  } catch (err) {
+    const canRefresh =
+      first.fromCache &&
+      isRotatableJwksError(err) &&
+      Date.now() - first.fetchedAt >= 10_000;
+    if (!canRefresh) {
+      throw err;
+    }
+    // Preserve existing cached JWKS until forced refresh actually succeeds.
+    const refreshed = await fetchJwksWithCache(jwksUrl, fetchFn, true);
+    return await jwtVerify(token, createLocalJWKSet(refreshed.jwks), verifyOpts);
+  }
 }
 
 function isLoopbackRequest(req: Request): boolean {
@@ -111,13 +143,16 @@ export async function authenticateAdminRequest(
   let neonSub = "";
   let neonEmail = "";
   try {
-    const jwks = await fetchJwksWithCache(jwksUrl, fetchFn);
-    const localJwks = createLocalJWKSet(jwks);
     const verifyOpts: { issuer?: string } = {};
     if (env.NEON_AUTH_BASE_URL) {
       verifyOpts.issuer = env.NEON_AUTH_BASE_URL.trim().replace(/\/+$/, "");
     }
-    const { payload } = await jwtVerify(token, localJwks, verifyOpts);
+    const { payload } = await verifyJwtWithJwksRetry(
+      token,
+      jwksUrl,
+      fetchFn,
+      verifyOpts,
+    );
     if (typeof payload.sub !== "string" || !payload.sub) {
       return adminErrorResponse("UNAUTHORIZED", "JWT missing sub claim", 401);
     }
@@ -170,13 +205,16 @@ export async function authenticateAdminRequest(
     const cfCertsUrl = `${cfIssuer}/cdn-cgi/access/certs`;
 
     try {
-      const cfJwks = await fetchJwksWithCache(cfCertsUrl, fetchFn);
-      const localCfJwks = createLocalJWKSet(cfJwks);
-      const { payload } = await jwtVerify(cfJwt, localCfJwks, {
-        algorithms: ["RS256"],
-        audience: cfAud,
-        issuer: cfIssuer,
-      });
+      const { payload } = await verifyJwtWithJwksRetry(
+        cfJwt,
+        cfCertsUrl,
+        fetchFn,
+        {
+          algorithms: ["RS256"],
+          audience: cfAud,
+          issuer: cfIssuer,
+        },
+      );
       const cfEmail =
         typeof payload.email === "string" ? payload.email.trim().toLowerCase() : "";
       if (!cfEmail || !allowlist.has(cfEmail) || cfEmail !== neonEmail) {

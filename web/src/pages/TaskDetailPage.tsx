@@ -279,8 +279,13 @@ export default function TaskDetailPage() {
             </div>
             {task && (
               <p className="mt-0.5 font-mono text-xs text-[#94A3B8] tabular-nums">
-                workflow {shortId(task.workflow_id, 12)} · epoch {task.attempt_epoch} ·{" "}
-                {task.execution_mode}
+                {[
+                  `workflow ${shortId(task.workflow_id, 12)}`,
+                  `epoch ${task.attempt_epoch}`,
+                  task.execution_mode?.trim(),
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
               </p>
             )}
           </div>

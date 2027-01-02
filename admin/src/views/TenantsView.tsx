@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Eye, KeyRound, Lock, RefreshCw, Search, ShieldOff } from "lucide-react";
 import { AdminApiClient, formatUsd } from "../lib/api";
+import { parseStrictNumber } from "../lib/format";
 import type {
   AdminLiveTaskDto,
   AdminTenantDetailResponse,
@@ -34,6 +35,8 @@ export const TenantsView: React.FC<Props> = ({
   const [detail, setDetail] = useState<AdminTenantDetailResponse | null>(null);
   const [tenantTasks, setTenantTasks] = useState<AdminLiveTaskDto[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const detailSeqRef = useRef(0);
 
   // Editors
   const [maxTasks, setMaxTasks] = useState("");
@@ -51,6 +54,7 @@ export const TenantsView: React.FC<Props> = ({
   const [suspendOnKill, setSuspendOnKill] = useState(false);
 
   const loadList = useCallback(async () => {
+    setLoading(true);
     setErr(null);
     try {
       const qs = new URLSearchParams({ limit: "100" });
@@ -62,11 +66,14 @@ export const TenantsView: React.FC<Props> = ({
       setTenants(res.tenants);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load tenants");
+    } finally {
+      setLoading(false);
     }
   }, [api, search, statusFilter]);
 
   const loadDetail = useCallback(
     async (tid: string) => {
+      const seq = ++detailSeqRef.current;
       setErr(null);
       try {
         const [d, fleet] = await Promise.all([
@@ -77,6 +84,7 @@ export const TenantsView: React.FC<Props> = ({
             `/api/admin/fleet/tasks?tenant_id=${encodeURIComponent(tid)}&limit=25`,
           ),
         ]);
+        if (detailSeqRef.current !== seq) return;
         setDetail(d);
         setTenantTasks(fleet.tasks);
         setMaxTasks(String(d.tenant.tenant.quota.max_concurrent_tasks));
@@ -87,6 +95,7 @@ export const TenantsView: React.FC<Props> = ({
         setDailyCapUsd(String((d.guardrails.daily_spend_cap_nano_usd ?? 0) / 1_000_000_000));
         setLoopHealing(d.guardrails.enforce_loop_healing);
       } catch (e) {
+        if (detailSeqRef.current !== seq) return;
         setErr(e instanceof Error ? e.message : "Failed to load tenant detail");
       }
     },
@@ -102,7 +111,11 @@ export const TenantsView: React.FC<Props> = ({
   }, [initialTenantId]);
 
   useEffect(() => {
-    if (selectedId) void loadDetail(selectedId);
+    if (selectedId) {
+      setDetail(null);
+      setTenantTasks([]);
+      void loadDetail(selectedId);
+    }
   }, [selectedId, loadDetail]);
 
   const isBreakGlassActive =
@@ -149,7 +162,7 @@ export const TenantsView: React.FC<Props> = ({
             <option value="active">Active</option>
             <option value="suspended">Suspended</option>
           </select>
-          <button className="btn" onClick={() => void loadList()}>
+          <button className="btn" onClick={() => void loadList()} disabled={loading}>
             <RefreshCw size={13} />
           </button>
         </div>
@@ -433,26 +446,23 @@ export const TenantsView: React.FC<Props> = ({
                   className="btn btn-primary"
                   onClick={() => {
                     const tid = detail.tenant.tenant.tenant_id;
+                    const tRes = parseStrictNumber(maxTasks, { min: 1, integer: true, label: "Max concurrent tasks" });
+                    if (!tRes.ok) { setErr(tRes.error); return; }
+                    const aRes = parseStrictNumber(maxAgents, { min: 1, integer: true, label: "Max agents" });
+                    if (!aRes.ok) { setErr(aRes.error); return; }
+                    const kRes = parseStrictNumber(maxKeys, { min: 1, integer: true, label: "Max API keys" });
+                    if (!kRes.ok) { setErr(kRes.error); return; }
+                    setErr(null);
                     onConfirm({
                       title: `Update Quotas for ${tid}`,
                       description: "Applies new concurrency, agent, and API key limits.",
                       onConfirm: async (reason) => {
-                        const tasks = Number(maxTasks);
-                        const agents = Number(maxAgents);
-                        const keys = Number(maxKeys);
-                        if (
-                          !Number.isFinite(tasks) || tasks <= 0 ||
-                          !Number.isFinite(agents) || agents <= 0 ||
-                          !Number.isFinite(keys) || keys <= 0
-                        ) {
-                          throw new Error("Quota limits must be positive numbers.");
-                        }
                         await api.put(
                           `/api/admin/tenants/${encodeURIComponent(tid)}/quotas`,
                           {
-                            max_concurrent_tasks: Math.round(tasks),
-                            max_agents: Math.round(agents),
-                            max_api_keys: Math.round(keys),
+                            max_concurrent_tasks: tRes.value,
+                            max_agents: aRes.value,
+                            max_api_keys: kRes.value,
                           },
                           reason,
                         );
@@ -492,20 +502,19 @@ export const TenantsView: React.FC<Props> = ({
                   className="btn btn-primary"
                   onClick={() => {
                     const tid = detail.tenant.tenant.tenant_id;
+                    const capRes = parseStrictNumber(dailyCapUsd, { min: 0, label: "Daily USD cap" });
+                    if (!capRes.ok) { setErr(capRes.error); return; }
+                    setErr(null);
                     onConfirm({
                       title: `Update Guardrails for ${tid}`,
                       description: "Updates PII mode, preset, daily spend cap, and loop healing.",
                       onConfirm: async (reason) => {
-                        const cap = Number(dailyCapUsd);
-                        if (!Number.isFinite(cap) || cap < 0) {
-                          throw new Error("Daily USD cap must be a valid non-negative number.");
-                        }
                         await api.put(
                           `/api/admin/tenants/${encodeURIComponent(tid)}/guardrails`,
                           {
                             pii_mode: piiMode,
                             pii_preset: piiPreset,
-                            daily_spend_cap_nano_usd: Math.round(cap * 1_000_000_000),
+                            daily_spend_cap_nano_usd: Math.round(capRes.value * 1_000_000_000),
                             enforce_loop_healing: loopHealing,
                           },
                           reason,
@@ -609,16 +618,19 @@ export const TenantsView: React.FC<Props> = ({
                       ? { background: "#dc2626", borderColor: "#ef4444", color: "#ffffff" }
                       : undefined
                   }
-                  disabled={!Number.isFinite(Number(creditUsd)) || Number(creditUsd) <= 0}
+                  disabled={!parseStrictNumber(creditUsd, { min: 0.000001 }).ok}
                   onClick={() => {
                     const tid = detail.tenant.tenant.tenant_id;
-                    const absNano = Math.round(Math.abs(Number(creditUsd)) * 1_000_000_000);
+                    const amtRes = parseStrictNumber(creditUsd, { min: 0.000001, label: "Credit amount (USD)" });
+                    if (!amtRes.ok) { setErr(amtRes.error); return; }
+                    setErr(null);
+                    const absNano = Math.round(Math.abs(amtRes.value) * 1_000_000_000);
                     const signedNano = creditOp === "deduct" ? -absNano : absNano;
                     const effectiveKind = creditOp === "deduct" ? "adjustment" : creditKind;
                     const verb = creditOp === "deduct" ? "Deduct" : "Credit";
                     onConfirm({
                       title: `${verb} Credits for ${tid}`,
-                      description: `${verb} ${creditUsd} USD (${signedNano} NanoUsd) as ${effectiveKind}.`,
+                      description: `${verb} ${amtRes.value} USD (${signedNano} NanoUsd) as ${effectiveKind}.`,
                       onConfirm: async (reason) => {
                         await api.post(
                           `/api/admin/tenants/${encodeURIComponent(tid)}/credits/adjust`,

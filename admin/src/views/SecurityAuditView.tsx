@@ -34,8 +34,10 @@ export const SecurityAuditView: React.FC<Props> = ({
   const [bannerCtaUrl, setBannerCtaUrl] = useState("");
   const [actionFilter, setActionFilter] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setErr(null);
     try {
       const audQs = new URLSearchParams({ limit: "60" });
@@ -61,6 +63,8 @@ export const SecurityAuditView: React.FC<Props> = ({
       setBannerCtaUrl(s.announcement_banner?.cta_url ?? "");
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load security & audit");
+    } finally {
+      setLoading(false);
     }
   }, [api, actionFilter, onAuditVerified]);
 
@@ -89,7 +93,7 @@ export const SecurityAuditView: React.FC<Props> = ({
             Public signup gate, announcement banner, cross-tenant threat feed, and SHA-256 audit verification.
           </p>
         </div>
-        <button className="btn" onClick={() => void load()}>
+        <button className="btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={13} /> Refresh
         </button>
       </div>

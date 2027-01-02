@@ -1884,6 +1884,21 @@ pub trait StateStore: Send + Sync {
         filter: &AdminLiveTasksFilter,
     ) -> Result<Vec<AdminLiveTaskSummary>, StateError>;
 
+    async fn get_admin_f1_f2_vitals_counts(&self) -> Result<AdminF1F2VitalsCounts, StateError>;
+
+    async fn list_admin_worker_cards(
+        &self,
+        filter: &AdminWorkerCardsFilter,
+    ) -> Result<Vec<AdminWorkerCardSummary>, StateError>;
+
+    async fn force_quarantine_worker_card(
+        &self,
+        card_id: orbit_core::WorkerCardId,
+        actor: &str,
+        reason: &str,
+        now: OffsetDateTime,
+    ) -> Result<Option<(AdminWorkerCardSummary, usize)>, StateError>;
+
     async fn cancel_all_active_tasks_for_tenant(
         &self,
         tenant_id: &TenantId,
@@ -2051,6 +2066,38 @@ pub struct AdminLiveTasksFilter {
     pub tenant_id: Option<String>,
     pub status: Option<String>,
     pub limit: usize,
+}
+
+/// Cross-tenant F1/F2 health counters included in `/v1/admin/system/vitals`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdminF1F2VitalsCounts {
+    pub quarantined_tasks_count: u64,
+    pub conflicted_tasks_count: u64,
+    pub scheduled_worker_cards_count: u64,
+}
+
+/// Filter parameters for cross-tenant Worker Card overview (`/v1/admin/worker-cards`).
+#[derive(Debug, Clone, Default)]
+pub struct AdminWorkerCardsFilter {
+    pub tenant_id: Option<String>,
+    pub status: Option<String>,
+    pub trust_tier: Option<String>,
+    pub limit: usize,
+}
+
+/// Cross-tenant Worker Card summary row for `/v1/admin/worker-cards`.
+#[derive(Debug, Clone)]
+pub struct AdminWorkerCardSummary {
+    pub card_id: orbit_core::WorkerCardId,
+    pub tenant_id: TenantId,
+    pub slug: String,
+    pub version_seq: u64,
+    pub card_digest: ContentDigest,
+    pub model_pin: String,
+    pub status: String,
+    pub schedule_eligible: bool,
+    pub trust_tiers: BTreeMap<String, String>,
+    pub created_at: OffsetDateTime,
 }
 
 /// Cross-tenant task summary row for `/v1/admin/fleet/tasks`.

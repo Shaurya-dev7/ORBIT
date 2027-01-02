@@ -680,3 +680,382 @@ async fn super_admin_phase_a2_operational_controls_e2e() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(verify["verified"].as_bool(), Some(true));
 }
+
+#[tokio::test]
+async fn admin_prerelease_pass1_actor_drain_break_glass_and_f1_f2_controls() {
+    let h = setup().await;
+    let now = h.clock.now();
+
+    // 1. P0-1: X-Orbit-Admin-Actor attribution persisted in admin_audit_log
+    let (st, _) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/status", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Suspend tenant for billing check"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({ "status": "suspended" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Restore tenant_a with malformed header (newline/space rejected via fallback)
+    let (st, _) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/status", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Restore tenant_a"),
+        &[("x-orbit-admin-actor", "bad actor with spaces")],
+        Some(json!({ "status": "active" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, aud) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/audit-log?limit=10", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let entries = aud["entries"].as_array().expect("audit entries");
+    assert!(entries
+        .iter()
+        .any(|e| e["action"] == "tenant.suspend" && e["actor"] == "founder@orbitkernel.dev"));
+    assert!(entries.iter().any(|e| e["action"] == "tenant.restore"
+        && e["actor"].as_str().unwrap_or("").starts_with("key:")));
+
+    // 2. P0-4: Audited Break-Glass start/end (rejects invalid action / missing tenant)
+    let (st, bg_bad) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/break-glass", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Invalid break glass test"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({ "action": "bogus" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "bg_bad={bg_bad}");
+
+    let (st, bg_missing) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/no_such_tenant/break-glass", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Missing tenant test"),
+        &[],
+        Some(json!({ "action": "start" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "bg_missing={bg_missing}");
+
+    let (st, bg_start) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/break-glass", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Support ticket #101 investigation"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({ "action": "start", "ttl_minutes": 15 })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bg_start={bg_start}");
+    assert_eq!(bg_start["action"], "start");
+    assert_eq!(bg_start["actor"], "founder@orbitkernel.dev");
+    assert!(bg_start["expires_at"].is_string());
+
+    let (st, bg_end) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/tenants/tenant_a/break-glass", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Support ticket #101 closed"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({ "action": "end" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bg_end={bg_end}");
+    assert_eq!(bg_end["action"], "end");
+
+    // 3. Register tenant_a Worker Card -> promote -> schedule + Workspace + quarantined task
+    let (st, card) = send_json(
+        Method::POST,
+        &format!("{}/v1/worker-cards", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        Some(json!({
+            "manifest": {
+                "schema_version": "orbit.worker_card.v1",
+                "slug": "admin-drain-card",
+                "display_name": "Admin Drain Card",
+                "harness_kind": "coding_agent",
+                "model_pin": "anthropic/claude-sonnet-4",
+                "max_budget_nano_usd": 500_000_000,
+                "max_steps": 10,
+                "sandbox_enforcement_policy": "allow_dev_fallback",
+                "workspace_mounts": [{ "path_globs": ["src/*"], "access": "read_write" }],
+                "schedule_eligible": true,
+                "required_checks": [
+                    { "check_id": "rcpt", "kind": "signed_receipt", "required": true }
+                ],
+                "verifier_policy_hash": "a".repeat(64)
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "card={card}");
+    let card_id = card["card_id"].as_str().expect("card_id").to_string();
+
+    for target in ["assisted", "scheduled"] {
+        let (st, promo) = send_json(
+            Method::POST,
+            &format!("{}/v1/worker-cards/{card_id}/promotions", h.base_url),
+            Some(&h.tenant_a_key),
+            None,
+            &[],
+            Some(json!({ "action_risk_class": "reversible_narrow", "target_tier": target })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "promo={promo}");
+        let pid = promo["request_id"].as_str().expect("pid");
+        let (st, dec) = send_json(
+            Method::POST,
+            &format!("{}/v1/autonomy/promotions/{pid}/decide", h.base_url),
+            Some(&h.tenant_a_key),
+            None,
+            &[],
+            Some(json!({ "approve": true, "note": "approved for test" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "dec={dec}");
+    }
+
+    let (st, sched) = send_json(
+        Method::POST,
+        &format!("{}/v1/schedules", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        Some(json!({
+            "card_id": card_id,
+            "action_risk_class": "reversible_narrow",
+            "interval_seconds": 60,
+            "input": { "job": "sync" },
+            "audit_probe_bps": 1000
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "sched={sched}");
+    let sched_id = sched["schedule_id"].as_str().expect("sched_id").to_string();
+
+    // Register a workspace + task for tenant_a
+    let repo_dir = TempDir::new().expect("repo dir");
+    std::fs::create_dir_all(repo_dir.path().join("src")).expect("src dir");
+    let (st, ws) = send_json(
+        Method::POST,
+        &format!("{}/v1/workspaces", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        Some(json!({
+            "name": "admin-drain-ws",
+            "root_path": repo_dir.path().to_string_lossy().to_string(),
+            "enforcement_policy": "allow_dev_fallback"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "ws={ws}");
+    let ws_id = ws["workspace_id"].as_str().expect("ws_id").to_string();
+
+    let (st, task_resp) = send_json(
+        Method::POST,
+        &format!("{}/v1/tasks", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        Some(json!({
+            "workflow_id": Uuid::new_v4(),
+            "agent_id": h.agent_id_str,
+            "agent_version": "1.0.0",
+            "idempotency_key": format!("ws-drain-{}", Uuid::new_v4()),
+            "input": {},
+            "requested_capabilities": [h.cap_grant],
+            "budget_limits": { "cost_nano_usd": 10_000_000 }
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "task_resp={task_resp}");
+    let task_id_str = task_resp["task_id"].as_str().expect("task_id");
+    let task_id = TaskId::from_uuid(Uuid::parse_str(task_id_str).expect("uuid"));
+    let running = h
+        .store
+        .transition_task(task_id, TaskTransitionTrigger::Dispatched, None, now)
+        .await
+        .expect("dispatch task");
+    let epoch = running.attempt_epoch.as_u64();
+
+    // 4. P0-2: Enable Global Drain Mode -> F2 schedule trigger AND F1 workspace commit return 503
+    let (st, _) = send_json(
+        Method::PUT,
+        &format!("{}/v1/admin/kill-switches", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Incident drain check"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({ "global_drain_mode": true, "drain_reason": "maintenance window" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, dr_sched) = send_json(
+        Method::POST,
+        &format!("{}/v1/schedules/{sched_id}/trigger", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "dr_sched={dr_sched}");
+    assert_eq!(dr_sched["code"], "PLATFORM_DRAIN_MODE");
+
+    let (st, dr_ws) = send_json(
+        Method::POST,
+        &format!("{}/v1/workspaces/{ws_id}/commit", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[
+            ("x-orbit-task-id", task_id_str),
+            ("x-orbit-attempt-epoch", &epoch.to_string()),
+        ],
+        Some(json!({
+            "attempt_epoch": epoch,
+            "sandbox_enforcement_tier": "unenforced_dev",
+            "ops": []
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "dr_ws={dr_ws}");
+    assert_eq!(dr_ws["code"], "PLATFORM_DRAIN_MODE");
+
+    // Disable Drain Mode -> schedule trigger resumes
+    let (st, _) = send_json(
+        Method::PUT,
+        &format!("{}/v1/admin/kill-switches", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Drain window completed"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        Some(json!({ "global_drain_mode": false, "clear_drain_reason": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, ok_sched) = send_json(
+        Method::POST,
+        &format!("{}/v1/schedules/{sched_id}/trigger", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "ok_sched={ok_sched}");
+    assert_eq!(ok_sched["dispatched"], true);
+
+    // 5. P1-3: Vitals signer/F1/F2 counts, fleet ?status=quarantined, cross-tenant worker-cards & force-quarantine
+    // Move task into quarantined directly via state transition so vitals & fleet filter see it
+    h.store
+        .transition_task(
+            task_id,
+            TaskTransitionTrigger::Quarantined {
+                reason: "tamper simulation".to_string(),
+            },
+            Some(orbit_core::AttemptEpoch::new(epoch)),
+            now,
+        )
+        .await
+        .expect("quarantine task");
+
+    let (st, vitals) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/system/vitals", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "vitals={vitals}");
+    assert_eq!(vitals["signer_status"], "unconfigured");
+    assert_eq!(vitals["scheduled_worker_cards_count"].as_u64(), Some(1));
+    assert_eq!(vitals["quarantined_tasks_count"].as_u64(), Some(1));
+
+    let (st, q_tasks) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/fleet/tasks?status=quarantined", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "q_tasks={q_tasks}");
+    assert_eq!(q_tasks["tasks"].as_array().map(|a| a.len()), Some(1));
+
+    let (st, cards_list) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/worker-cards?trust_tier=scheduled", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "cards_list={cards_list}");
+    assert_eq!(
+        cards_list["worker_cards"].as_array().map(|a| a.len()),
+        Some(1)
+    );
+    assert_eq!(cards_list["worker_cards"][0]["tenant_id"], "tenant_a");
+
+    // Cross-tenant admin force-quarantine blocks subsequent schedule trigger
+    let (st, q_card) = send_json(
+        Method::POST,
+        &format!("{}/v1/admin/worker-cards/{card_id}/quarantine", h.base_url),
+        Some(&h.default_admin_key),
+        Some("Emergency containment"),
+        &[("x-orbit-admin-actor", "founder@orbitkernel.dev")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "q_card={q_card}");
+    assert_eq!(q_card["card"]["highest_trust_tier"], "quarantined");
+    assert!(q_card["quarantined_risk_classes"].as_u64().unwrap_or(0) >= 1);
+
+    let (st, blocked_after_q) = send_json(
+        Method::POST,
+        &format!("{}/v1/schedules/{sched_id}/trigger", h.base_url),
+        Some(&h.tenant_a_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "blocked={blocked_after_q}");
+    assert_eq!(
+        blocked_after_q["blocked_code"],
+        "SCHEDULE_TRUST_TIER_INSUFFICIENT"
+    );
+
+    // Confirm SHA-256 audit chain remains intact with all new audited actions
+    let (st, verify) = send_json(
+        Method::GET,
+        &format!("{}/v1/admin/audit-log/verify", h.base_url),
+        Some(&h.default_admin_key),
+        None,
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(verify["verified"].as_bool(), Some(true));
+}

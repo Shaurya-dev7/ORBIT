@@ -3133,6 +3133,79 @@ pub struct AdminSystemVitalsResponse {
     pub active_workers: usize,
     pub orbitd_version: String,
     pub oracle_watchdog_status: String,
+    #[serde(default)]
+    pub signer_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_active_kid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_trust_tier: Option<String>,
+    #[serde(default)]
+    pub quarantined_tasks_count: u64,
+    #[serde(default)]
+    pub conflicted_tasks_count: u64,
+    #[serde(default)]
+    pub scheduled_worker_cards_count: u64,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/break-glass` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminBreakGlassRequest {
+    pub action: String,
+    #[serde(default)]
+    pub ttl_minutes: Option<u32>,
+}
+
+/// `POST /v1/admin/tenants/{tenant_id}/break-glass` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminBreakGlassResponse {
+    pub tenant_id: String,
+    pub action: String,
+    pub actor: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// Query parameters for `GET /v1/admin/worker-cards`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdminWorkerCardsQuery {
+    #[serde(default)]
+    pub tenant_id: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub trust_tier: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Cross-tenant Worker Card summary row for `GET /v1/admin/worker-cards`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminWorkerCardSummaryDto {
+    pub card_id: String,
+    pub tenant_id: String,
+    pub slug: String,
+    pub version_seq: u64,
+    pub card_digest: String,
+    pub model_pin: String,
+    pub status: String,
+    pub schedule_eligible: bool,
+    pub highest_trust_tier: String,
+    #[serde(default)]
+    pub trust_tiers: std::collections::BTreeMap<String, String>,
+    pub created_at: String,
+}
+
+/// `GET /v1/admin/worker-cards` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminWorkerCardsResponse {
+    pub worker_cards: Vec<AdminWorkerCardSummaryDto>,
+}
+
+/// `POST /v1/admin/worker-cards/{card_id}/quarantine` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdminQuarantineWorkerCardResponse {
+    pub card: AdminWorkerCardSummaryDto,
+    pub quarantined_risk_classes: usize,
 }
 
 /// Public `POST /v1/public/enterprise-leads` request.

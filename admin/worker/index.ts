@@ -46,6 +46,10 @@ const ADMIN_ROUTE_ALLOWLIST: RouteRule[] = [
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/api-keys\/[^/]+\/revoke$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/credits\/adjust$/ },
   { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/kill-all$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/tenants\/[^/]+\/break-glass$/ },
+  // Worker Cards (F2 emergency controls)
+  { method: "GET", pattern: /^\/v1\/admin\/worker-cards$/ },
+  { method: "POST", pattern: /^\/v1\/admin\/worker-cards\/[^/]+\/quarantine$/ },
   // Kill Switches & Fleet
   { method: "GET", pattern: /^\/v1\/admin\/kill-switches$/ },
   { method: "PUT", pattern: /^\/v1\/admin\/kill-switches$/ },
@@ -173,6 +177,45 @@ export async function handleAdminRequest(
   }
 
   const isMutating = ["POST", "PUT", "PATCH", "DELETE"].includes(req.method.toUpperCase());
+  const breakGlassReadonly = req.headers.get("x-orbit-break-glass-readonly") === "1";
+  const isBreakGlassEndpoint =
+    req.method.toUpperCase() === "POST" &&
+    /^\/v1\/admin\/tenants\/[^/]+\/break-glass$/.test(targetPath);
+
+  const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
+  let body: string | undefined;
+  if (hasBody) {
+    const contentLength = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(contentLength) && contentLength > 262_144) {
+      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    }
+    body = await req.text();
+    if (new TextEncoder().encode(body).byteLength > 262_144) {
+      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
+    }
+  }
+
+  if (breakGlassReadonly && isMutating) {
+    let allowEnd = false;
+    if (isBreakGlassEndpoint && body) {
+      try {
+        const parsed = JSON.parse(body) as { action?: unknown };
+        allowEnd =
+          typeof parsed?.action === "string" &&
+          parsed.action.trim().toLowerCase() === "end";
+      } catch {
+        allowEnd = false;
+      }
+    }
+    if (!allowEnd) {
+      return adminErrorResponse(
+        "BREAK_GLASS_READONLY_ACTIVE",
+        "Mutating admin requests are blocked while break-glass read-only mode is active.",
+        403,
+      );
+    }
+  }
+
   const reason = req.headers.get("x-admin-reason")?.trim() ?? "";
   if (isMutating && !matched.reasonExempt) {
     if (reason.length < 3 || reason.length > 500) {
@@ -199,18 +242,8 @@ export async function handleAdminRequest(
   if (reason) {
     headers.set("x-admin-reason", reason);
   }
-  const hasBody = !["GET", "HEAD"].includes(req.method.toUpperCase());
-  let body: string | undefined;
   if (hasBody) {
-    const contentLength = Number(req.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > 262_144) {
-      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
-    }
     headers.set("content-type", "application/json");
-    body = await req.text();
-    if (new TextEncoder().encode(body).byteLength > 262_144) {
-      return adminErrorResponse("PAYLOAD_TOO_LARGE", "Request body exceeds 256 KiB limit", 413);
-    }
   }
 
   const upstream = await fetchFn(`${base}${targetPath}${url.search}`, {

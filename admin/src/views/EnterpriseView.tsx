@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Copy, KeyRound, RefreshCw, ShieldCheck } from "lucide-react";
 import { AdminApiClient } from "../lib/api";
+import { EULA_ACCEPTANCE_PAYLOAD, parseStrictNumber } from "../lib/format";
 import type {
   EnterpriseLeadDto,
   EnterpriseLicenseRecordDto,
@@ -19,6 +20,7 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
   const [expiringOnly, setExpiringOnly] = useState(false);
   const [leadStatusFilter, setLeadStatusFilter] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
 
   // Offline keygen builder
   const [kid, setKid] = useState("k1");
@@ -33,6 +35,7 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
   const [copied, setCopied] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    setLoading(true);
     setErr(null);
     try {
       const leadQs = new URLSearchParams({ limit: "60" });
@@ -52,6 +55,8 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
       setLicenses(licResp.licenses);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to load enterprise CRM");
+    } finally {
+      setLoading(false);
     }
   }, [api, leadStatusFilter, expiringOnly]);
 
@@ -59,26 +64,52 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
     void load();
   }, [load]);
 
-  const buildSpec = () => ({
-    kid: kid.trim(),
-    subject: subject.trim(),
-    tier,
-    days: Number(days) || 14,
-    grace_hours: Number(graceHours) || 0,
-    max_tenants: maxTenants.trim() ? Number(maxTenants) : undefined,
-    max_concurrent_tasks: maxTasks.trim() ? Number(maxTasks) : undefined,
-    features: features
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-  });
+  const buildSpec = () => {
+    const dRes = parseStrictNumber(days, { min: 1, integer: true, label: "License days" });
+    if (!dRes.ok) return { ok: false as const, error: dRes.error };
+    const gRes = parseStrictNumber(graceHours, { min: 0, integer: true, label: "Grace hours" });
+    if (!gRes.ok) return { ok: false as const, error: gRes.error };
+    let parsedMaxTenants: number | undefined;
+    if (maxTenants.trim()) {
+      const mt = parseStrictNumber(maxTenants, { min: 1, integer: true, label: "Max tenants" });
+      if (!mt.ok) return { ok: false as const, error: mt.error };
+      parsedMaxTenants = mt.value;
+    }
+    let parsedMaxTasks: number | undefined;
+    if (maxTasks.trim()) {
+      const mk = parseStrictNumber(maxTasks, { min: 1, integer: true, label: "Max tasks" });
+      if (!mk.ok) return { ok: false as const, error: mk.error };
+      parsedMaxTasks = mk.value;
+    }
+    return {
+      ok: true as const,
+      spec: {
+        kid: kid.trim(),
+        subject: subject.trim(),
+        tier,
+        days: dRes.value,
+        grace_hours: gRes.value,
+        max_tenants: parsedMaxTenants,
+        max_concurrent_tasks: parsedMaxTasks,
+        features: features
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      },
+    };
+  };
 
   const previewCommands = async () => {
+    const built = buildSpec();
+    if (!built.ok) {
+      setErr(built.error);
+      return;
+    }
     setErr(null);
     try {
       const cmds = await api.post<OfflineKeygenCommandsDto>(
         "/api/admin/enterprise/licenses/command-preview",
-        buildSpec(),
+        built.spec,
       );
       setCommands(cmds);
     } catch (e) {
@@ -107,7 +138,7 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
             VPC pilot lead pipeline, license metadata registry, and offline `orbit-keygen` command builder.
           </p>
         </div>
-        <button className="btn" onClick={() => void load()}>
+        <button className="btn" onClick={() => void load()} disabled={loading}>
           <RefreshCw size={13} /> Refresh
         </button>
       </div>
@@ -229,21 +260,27 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
           </button>
           <button
             className="btn btn-primary"
-            onClick={() =>
+            onClick={() => {
+              const built = buildSpec();
+              if (!built.ok) {
+                setErr(built.error);
+                return;
+              }
+              setErr(null);
               onConfirm({
                 title: `Register Commercial License (${subject})`,
                 description: "Records metadata in enterprise_license_registry and generates local orbit-keygen commands.",
                 onConfirm: async (reason) => {
                   const res = await api.post<{ commands: OfflineKeygenCommandsDto }>(
                     "/api/admin/enterprise/licenses",
-                    buildSpec(),
+                    built.spec,
                     reason,
                   );
                   setCommands(res.commands);
                   await load();
                 },
-              })
-            }
+              });
+            }}
           >
             Register &amp; Generate CLI
           </button>
@@ -289,6 +326,7 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
                 <th>Expires</th>
                 <th>GHCR</th>
                 <th>EULA</th>
+                <th>Controls</th>
               </tr>
             </thead>
             <tbody>
@@ -297,10 +335,96 @@ export const EnterpriseView: React.FC<Props> = ({ api, onConfirm }) => {
                   <td className="mono">{lic.license_id.slice(0, 14)}…</td>
                   <td>{lic.subject}</td>
                   <td className="mono">{lic.tier}</td>
-                  <td><span className="badge">{lic.status}</span></td>
+                  <td>
+                    <span
+                      className={`badge ${
+                        lic.status === "active"
+                          ? "badge-ok"
+                          : lic.status === "revoked"
+                            ? "badge-danger"
+                            : "badge-warn"
+                      }`}
+                    >
+                      {lic.status}
+                    </span>
+                  </td>
                   <td className="mono">{lic.expires_at.slice(0, 10)}</td>
                   <td>{lic.ghcr_pull_token_issued ? "Issued" : "No"}</td>
                   <td>{lic.eula_accepted_at ? "Accepted" : "Pending"}</td>
+                  <td>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                      <select
+                        className="select"
+                        aria-label={`License status for ${lic.subject}`}
+                        style={{ width: 105, padding: "4px 6px", fontSize: 11 }}
+                        value={lic.status}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value;
+                          onConfirm({
+                            title: `Update License ${lic.subject} status to ${nextStatus}`,
+                            description: `Updates registry entry ${lic.registry_id} status from ${lic.status} to ${nextStatus}.`,
+                            danger: nextStatus === "revoked",
+                            confirmPhrase: nextStatus === "revoked" ? lic.subject : undefined,
+                            onConfirm: async (reason) => {
+                              await api.patch(
+                                `/api/admin/enterprise/licenses/${encodeURIComponent(lic.registry_id)}`,
+                                { status: nextStatus },
+                                reason,
+                              );
+                              await load();
+                            },
+                          });
+                        }}
+                      >
+                        <option value="active">active</option>
+                        <option value="revoked">revoked</option>
+                        <option value="expired">expired</option>
+                      </select>
+                      <button
+                        className="btn"
+                        style={{ padding: "4px 8px", fontSize: 11 }}
+                        onClick={() => {
+                          const nextGhcr = !lic.ghcr_pull_token_issued;
+                          onConfirm({
+                            title: `${nextGhcr ? "Mark" : "Clear"} GHCR Token (${lic.subject})`,
+                            description: `Sets ghcr_pull_token_issued=${String(nextGhcr)} on license ${lic.registry_id}.`,
+                            onConfirm: async (reason) => {
+                              await api.patch(
+                                `/api/admin/enterprise/licenses/${encodeURIComponent(lic.registry_id)}`,
+                                { ghcr_pull_token_issued: nextGhcr },
+                                reason,
+                              );
+                              await load();
+                            },
+                          });
+                        }}
+                      >
+                        {lic.ghcr_pull_token_issued ? "Clear GHCR" : "Issue GHCR"}
+                      </button>
+                      {!lic.eula_accepted_at ? (
+                        <button
+                          className="btn"
+                          style={{ padding: "4px 8px", fontSize: 11 }}
+                          onClick={() =>
+                            onConfirm({
+                              title: `Record EULA Acceptance (${lic.subject})`,
+                              description: `Records current server timestamp as eula_accepted_at for ${lic.registry_id}.`,
+                              onConfirm: async (reason) => {
+                                await api.patch(
+                                  `/api/admin/enterprise/licenses/${encodeURIComponent(lic.registry_id)}`,
+                                  EULA_ACCEPTANCE_PAYLOAD,
+                                  reason,
+                                );
+                                await load();
+                              },
+                            })
+                          }
+                        >
+                          Record EULA
+                        </button>
+                      ) : null}
+                    </div>
+                  </td>
                 </tr>
               ))}
             </tbody>

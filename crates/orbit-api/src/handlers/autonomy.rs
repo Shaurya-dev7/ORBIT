@@ -706,6 +706,12 @@ pub async fn trigger_card_schedule(
     let rid = req_id(&headers);
     authorize_action(&principal, &principal.tenant_id, AuthAction::SubmitTask)
         .map_err(|e| ApiError::from_state(StateError::Core(e), rid))?;
+    if let Some(reason) = state.ops.drain_mode_reason() {
+        return Err(ApiError {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            body: ApiErrorResponse::new("PLATFORM_DRAIN_MODE", reason, true, rid),
+        });
+    }
     let schedule_id = parse_schedule_id(&raw_sched_id, rid)?;
     let sched = state
         .store

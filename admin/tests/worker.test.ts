@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT, type JWK, type KeyLike } from "jose";
 import { clearJwksCacheForTest } from "../worker/auth";
 import { clearAdminRateLimitForTest, handleAdminRequest } from "../worker/index";
@@ -387,5 +387,239 @@ describe("ORBIT Super-Admin Double-Lock Worker BFF", () => {
     );
     expect(throttled.status).toBe(429);
     expect(Number(throttled.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+  });
+
+  it("10. force-refreshes Cloudflare Access JWKS once on key rotation (kid-1 -> kid-2) inside 5m TTL", async () => {
+    vi.useFakeTimers();
+    try {
+      const baseTime = Date.now();
+      vi.setSystemTime(baseTime);
+
+      const neonJwt = await signNeonJwt("founder@orbit.dev");
+      const envWithCf = baseEnv({
+        CF_ACCESS_TEAM_DOMAIN: CF_DOMAIN,
+        CF_ACCESS_AUD: CF_AUD,
+        REQUIRE_CF_ACCESS: "1",
+      });
+
+      const rotatedPair = await generateKeyPair("RS256");
+      const rotatedJwk = await exportJWK(rotatedPair.publicKey);
+      rotatedJwk.kid = "cf-k2";
+      rotatedJwk.alg = "RS256";
+      const rotatedJwks = { keys: [rotatedJwk] };
+      let cfFetchCount = 0;
+
+      const mockFetch: typeof fetch = async (url) => {
+        const s = String(url);
+        if (s === NEON_JWKS_URL) {
+          return new Response(JSON.stringify(neonJwks), { status: 200 });
+        }
+        if (s === CF_JWKS_URL) {
+          cfFetchCount += 1;
+          return new Response(
+            JSON.stringify(cfFetchCount === 1 ? cfJwks : rotatedJwks),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 404 });
+      };
+
+      // Warm cache with kid-1
+      const cfJwt1 = await signCfJwt("founder@orbit.dev");
+      const firstRes = await handleAdminRequest(
+        new Request("https://admin.orbit.dev/api/admin/session", {
+          headers: {
+            authorization: `Bearer ${neonJwt}`,
+            "cf-access-jwt-assertion": cfJwt1,
+          },
+        }),
+        envWithCf,
+        mockFetch,
+      );
+      expect(firstRes.status).toBe(200);
+      expect(cfFetchCount).toBe(1);
+
+      // Advance 15s (still inside 5-minute TTL, past 10s refresh cooldown)
+      vi.setSystemTime(baseTime + 15_000);
+      const cfJwt2 = await new SignJWT({ email: "founder@orbit.dev" })
+        .setProtectedHeader({ alg: "RS256", kid: "cf-k2" })
+        .setIssuer(CF_ISS)
+        .setAudience(CF_AUD)
+        .setSubject("cf_1")
+        .setIssuedAt()
+        .setExpirationTime("10m")
+        .sign(rotatedPair.privateKey);
+
+      const rotatedRes = await handleAdminRequest(
+        new Request("https://admin.orbit.dev/api/admin/session", {
+          headers: {
+            authorization: `Bearer ${neonJwt}`,
+            "cf-access-jwt-assertion": cfJwt2,
+          },
+        }),
+        envWithCf,
+        mockFetch,
+      );
+      expect(rotatedRes.status).toBe(200);
+      expect(cfFetchCount).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("11. enforces X-Orbit-Break-Glass-Readonly: 1 on mutations while allowing GET and break-glass end", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    let upstreamHits = 0;
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      upstreamHits += 1;
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const blockedMut = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/status", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Attempt during break glass",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ status: "suspended" }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(blockedMut.status).toBe(403);
+    expect(((await blockedMut.json()) as { error: string }).error).toBe(
+      "BREAK_GLASS_READONLY_ACTIVE",
+    );
+    expect(upstreamHits).toBe(0);
+
+    // break-glass start is also blocked when readonly header is active
+    const blockedStart = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/break-glass", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Re-start attempt",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ action: "start" }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(blockedStart.status).toBe(403);
+    expect(upstreamHits).toBe(0);
+
+    // GET remains allowed
+    const getOk = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1", {
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-orbit-break-glass-readonly": "1",
+        },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(getOk.status).toBe(200);
+    expect(upstreamHits).toBe(1);
+
+    // break-glass end is allowed
+    const endOk = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/break-glass", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Finished read-only investigation",
+          "x-orbit-break-glass-readonly": "1",
+        },
+        body: JSON.stringify({ action: "end" }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(endOk.status).toBe(200);
+    expect(upstreamHits).toBe(2);
+  });
+
+  it("12. emits Strict-Transport-Security header on /api/admin/* JSON responses", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const res = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/session", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      async (url) => {
+        if (String(url) === NEON_JWKS_URL) {
+          return new Response(JSON.stringify(neonJwks), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      },
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("strict-transport-security")).toBe(
+      "max-age=63072000; includeSubDomains; preload",
+    );
+  });
+
+  it("13. allowlists break-glass and worker-card emergency routes and enforces X-Admin-Reason", async () => {
+    const neonJwt = await signNeonJwt("founder@orbit.dev");
+    const cardId = "11111111-1111-4111-8111-111111111111";
+    const mockFetch: typeof fetch = async (url) => {
+      if (String(url) === NEON_JWKS_URL) {
+        return new Response(JSON.stringify(neonJwks), { status: 200 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const cardsRes = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/worker-cards?trust_tier=scheduled", {
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(cardsRes.status).toBe(200);
+
+    const noReasonQuarantine = await handleAdminRequest(
+      new Request(`https://admin.orbit.dev/api/admin/worker-cards/${cardId}/quarantine`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${neonJwt}` },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(noReasonQuarantine.status).toBe(400);
+    expect(((await noReasonQuarantine.json()) as { error: string }).error).toBe(
+      "ADMIN_REASON_REQUIRED",
+    );
+
+    const okQuarantine = await handleAdminRequest(
+      new Request(`https://admin.orbit.dev/api/admin/worker-cards/${cardId}/quarantine`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${neonJwt}`,
+          "x-admin-reason": "Emergency containment ticket #42",
+        },
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(okQuarantine.status).toBe(200);
+
+    const noReasonBg = await handleAdminRequest(
+      new Request("https://admin.orbit.dev/api/admin/tenants/t1/break-glass", {
+        method: "POST",
+        headers: { authorization: `Bearer ${neonJwt}` },
+        body: JSON.stringify({ action: "start" }),
+      }),
+      baseEnv(),
+      mockFetch,
+    );
+    expect(noReasonBg.status).toBe(400);
   });
 });
